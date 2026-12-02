@@ -161,7 +161,7 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], summary)
         with sqlite3.connect(path) as database:
-            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 8)
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 9)
 
     def test_only_the_input_receipt_survives_restart(self):
         state = self.runtime / "state"
@@ -382,6 +382,27 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state, "--agents", agents):
             self.assertEqual(require(self.runtime, "tool-status", "tool-operation", id=goal,
                                      request_id=tool), allowed)
+
+    def test_owned_denial_events_are_bounded_and_survive_restart(self):
+        state = self.runtime / "state"
+        with serve(self.runtime, "--state", state):
+            goal = create(self.runtime)
+            other = create(self.runtime)
+            for _ in range(40):
+                reply = require(self.runtime, "goal-grant-input", "error", id=goal,
+                                data_hex="outside-hex")
+                self.assertEqual(reply["code"], "invalid-request")
+            require(self.runtime, "goal-grant-input", "error", id="0"*32, data_hex="bad")
+            require(self.runtime, "goal-grant-input", "goal-input", id=goal, data_hex="aa")
+            self.assertEqual(require(self.runtime, "goal-events", "goal-events", id=other)["log"]["events"], [])
+            audit = require(self.runtime, "goal-events", "goal-events", id=goal)["log"]
+            self.assertEqual((audit["last_sequence"], audit["overwritten"]), (40, 8))
+            self.assertEqual([row["sequence"] for row in audit["events"]], list(range(9, 41)))
+            self.assertTrue(all(row["category"] == "input-grant" and row["reason"] == "invalid-request"
+                                for row in audit["events"]))
+            self.assertNotIn("outside-hex", json.dumps(audit))
+        with serve(self.runtime, "--state", state):
+            self.assertEqual(require(self.runtime, "goal-events", "goal-events", id=goal)["log"], audit)
 
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):

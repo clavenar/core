@@ -2,9 +2,11 @@
 
 use crate::cgroup::ResourceUsage;
 use crate::definitions::ModelResult;
+use crate::events::{self, EventCategory, EventLog};
 use crate::goals::{GoalId, GoalState, GoalSummary, MAX_GOALS};
 use crate::ledger::{self, Dispatch, ModelBudget, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
+use crate::protocol::ErrorCode;
 use crate::publication::{self, Publication, PublicationRoot, PublicationState};
 use crate::sandbox::{InputReceipt, MAX_INPUT_BYTES, OUTPUT_LIMIT};
 use crate::tool_ledger::{self, ToolBudget, ToolReceipt, ToolResult};
@@ -15,7 +17,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-const SCHEMA_VERSION: u32 = 8;
+const SCHEMA_VERSION: u32 = 9;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -323,6 +325,19 @@ impl Store {
         Ok(())
     }
 
+    pub fn record_denial(
+        &self,
+        id: &GoalId,
+        category: EventCategory,
+        reason: ErrorCode,
+    ) -> io::Result<()> {
+        events::record(&self.connection, id, category, reason)
+    }
+
+    pub fn event_log(&self, id: &GoalId) -> io::Result<EventLog> {
+        events::log(&self.connection, id)
+    }
+
     pub fn remove(&self, owner: libc::uid_t, id: &GoalId) -> io::Result<()> {
         let changed = self
             .connection
@@ -350,7 +365,7 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if (identity, version) == (APPLICATION_ID, SCHEMA_VERSION) {
         return Ok(());
     }
-    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=7)) {
+    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=8)) {
         return Err(rusqlite::Error::InvalidQuery);
     }
 
@@ -388,7 +403,10 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     } else if version == 6 {
         tx.execute_batch("ALTER TABLE tool_operations ADD COLUMN result TEXT;")?;
     }
-    tx.execute_batch(publication::CREATE_LEDGER)?;
+    if version < 8 {
+        tx.execute_batch(publication::CREATE_LEDGER)?;
+    }
+    tx.execute_batch(events::CREATE_LEDGER)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()
 }

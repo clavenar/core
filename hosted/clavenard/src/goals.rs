@@ -3,6 +3,7 @@
 use crate::broker::{ActiveEffect, Broker, EffectKind, ProviderOutcome};
 use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions, Provider};
+use crate::events;
 use crate::ledger::{self, Dispatch, EffectState, ReserveError};
 use crate::protocol::{ErrorCode, Operation, Reply};
 use crate::publication::{Publication, PublicationRoot, PublicationState, valid_target};
@@ -294,6 +295,20 @@ impl Goals {
     }
 
     pub fn handle(&mut self, owner: libc::uid_t, operation: Operation) -> Reply {
+        let observed = events::observed_operation(&operation)
+            .filter(|(id, _)| self.goals.get(id).is_some_and(|goal| goal.owner == owner))
+            .map(|(id, category)| (id.clone(), category));
+        let reply = self.handle_operation(owner, operation);
+        if let (Some(store), Some((id, category)), Some(reason)) =
+            (&self.store, observed, events::reason(&reply))
+            && let Err(error) = store.record_denial(&id, category, reason)
+        {
+            return persistence_error(error);
+        }
+        reply
+    }
+
+    fn handle_operation(&mut self, owner: libc::uid_t, operation: Operation) -> Reply {
         match operation {
             Operation::Features {} => Reply::Features {
                 backend: "linux".into(),
@@ -302,6 +317,7 @@ impl Goals {
                 sandbox: self.sandbox.as_ref().map(Sandbox::info),
             },
             Operation::GoalCancel { id } => self.cancel(owner, &id),
+            Operation::GoalEvents { id } => self.event_log(owner, id),
             Operation::GoalUsage { id } => self.usage(owner, id),
             Operation::GoalResult { id } => self.result(owner, id),
             Operation::GoalRevokeInput { id } => self.revoke_input(owner, id),
@@ -360,6 +376,19 @@ impl Goals {
             Operation::GoalForget { id } => self.forget(owner, id),
             Operation::GoalList {} => self.list(owner),
             Operation::GoalStatus { id } => self.status(owner, &id),
+        }
+    }
+
+    fn event_log(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+        if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        }
+        let Some(store) = &self.store else {
+            return Reply::error(ErrorCode::Unavailable, "goal events need durable state");
+        };
+        match store.event_log(&id) {
+            Ok(log) => Reply::GoalEvents { id, log },
+            Err(error) => persistence_error(error),
         }
     }
 

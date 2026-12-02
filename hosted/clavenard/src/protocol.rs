@@ -2,6 +2,7 @@
 
 use crate::cgroup::ResourceUsage;
 use crate::definitions::{DefinitionInfo, DefinitionPin};
+use crate::events::EventLog;
 use crate::goals::{GoalId, GoalSummary};
 use crate::ledger::{ModelBudget, Reservation};
 use crate::publication::Publication;
@@ -122,6 +123,9 @@ pub enum Operation {
     GoalResult {
         id: GoalId,
     },
+    GoalEvents {
+        id: GoalId,
+    },
     GoalUsage {
         id: GoalId,
     },
@@ -185,6 +189,10 @@ pub enum Reply {
         id: GoalId,
         stdout_hex: String,
     },
+    GoalEvents {
+        id: GoalId,
+        log: EventLog,
+    },
     GoalUsage {
         id: GoalId,
         complete: bool,
@@ -206,7 +214,7 @@ pub enum Reply {
     },
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ErrorCode {
     InvalidRequest,

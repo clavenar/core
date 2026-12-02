@@ -220,7 +220,7 @@ disabled and `qwen2.5:0.5b` available. The approved MCP fixture on port 8765
 must expose stateless Streamable HTTP and return `Hello from MCP` for the
 literal `Hello`. The test uses an independent review request before it
 publishes the worker's file, then verifies the file and receipts after restart.
-[Ollama and MCP setup](docs/qemu-walkthroughs.md#verify-brokered-publication-from-a-release)
+[Ollama and MCP setup](docs/qemu-walkthroughs.md#verify-brokered-publication-from-a-release-bundle)
 
 ```sh
 systemd-run --user --wait --pipe --collect \

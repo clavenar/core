@@ -1,6 +1,7 @@
 mod broker;
 mod cgroup;
 mod definitions;
+mod events;
 mod goals;
 mod ledger;
 mod linux_elf;
@@ -27,7 +28,7 @@ use std::process::ExitCode;
 const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE] [--publish-dir DIRECTORY]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--definition NAME --definition-sha256 HASH]
-       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage|input-status|revoke-input> ID
+       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage|events|input-status|revoke-input> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-tool-input ID REQUEST
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE
        clavenard model ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST TOKENS
@@ -72,6 +73,7 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
             match action.as_str() {
                 "cancel" => Ok(Operation::GoalCancel { id }),
+                "events" => Ok(Operation::GoalEvents { id }),
                 "usage" => Ok(Operation::GoalUsage { id }),
                 "result" => Ok(Operation::GoalResult { id }),
                 "revoke-input" => Ok(Operation::GoalRevokeInput { id }),

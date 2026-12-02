@@ -1,0 +1,145 @@
+//! Bounded durable denial events for an authenticated goal owner.
+
+use crate::goals::GoalId;
+use crate::protocol::{ErrorCode, Operation, Reply};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use std::io;
+
+const RETAINED_EVENTS: i64 = 32;
+
+pub const CREATE_LEDGER: &str = "CREATE TABLE goal_events (
+    goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    sequence INTEGER NOT NULL CHECK(sequence > 0),
+    category TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    PRIMARY KEY (goal_id,sequence)
+) STRICT;";
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EventCategory {
+    InputGrant,
+    ModelReserve,
+    ModelDispatch,
+    ToolReserve,
+    ToolDispatch,
+    PublicationApprove,
+    PublicationCommit,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DenialEvent {
+    pub sequence: i64,
+    pub category: EventCategory,
+    pub reason: ErrorCode,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventLog {
+    pub last_sequence: i64,
+    pub overwritten: i64,
+    pub events: Vec<DenialEvent>,
+}
+
+pub fn observed_operation(operation: &Operation) -> Option<(&GoalId, EventCategory)> {
+    use EventCategory::*;
+    match operation {
+        Operation::GoalGrantInput { id, .. } | Operation::GoalGrantToolInput { id, .. } => {
+            Some((id, InputGrant))
+        }
+        Operation::ModelReserve { id, .. } => Some((id, ModelReserve)),
+        Operation::ModelDispatch { id, .. } => Some((id, ModelDispatch)),
+        Operation::ToolReserve { id, .. } => Some((id, ToolReserve)),
+        Operation::ToolDispatch { id, .. } => Some((id, ToolDispatch)),
+        Operation::PublicationApprove { id, .. } => Some((id, PublicationApprove)),
+        Operation::PublicationCommit { id, .. } => Some((id, PublicationCommit)),
+        _ => None,
+    }
+}
+
+pub fn reason(reply: &Reply) -> Option<ErrorCode> {
+    match reply {
+        Reply::Error { code, .. }
+            if matches!(
+                code,
+                ErrorCode::Conflict
+                    | ErrorCode::Forbidden
+                    | ErrorCode::InvalidRequest
+                    | ErrorCode::InvalidState
+                    | ErrorCode::Limit
+            ) =>
+        {
+            Some(*code)
+        }
+        _ => None,
+    }
+}
+
+pub fn record(
+    database: &Connection,
+    goal: &GoalId,
+    category: EventCategory,
+    reason: ErrorCode,
+) -> io::Result<()> {
+    let tx = database.unchecked_transaction().map_err(io::Error::other)?;
+    let sequence = latest(&tx, goal)?.checked_add(1).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "goal event sequence exhausted")
+    })?;
+    tx.execute(
+        "INSERT INTO goal_events(goal_id,sequence,category,reason) VALUES (?1,?2,?3,?4)",
+        params![
+            goal.as_str(),
+            sequence,
+            serde_json::to_string(&category)?,
+            serde_json::to_string(&reason)?
+        ],
+    )
+    .map_err(io::Error::other)?;
+    tx.execute(
+        "DELETE FROM goal_events WHERE goal_id=?1 AND sequence <= ?2",
+        params![goal.as_str(), sequence.saturating_sub(RETAINED_EVENTS)],
+    )
+    .map_err(io::Error::other)?;
+    tx.commit().map_err(io::Error::other)
+}
+
+pub fn log(database: &Connection, goal: &GoalId) -> io::Result<EventLog> {
+    let last_sequence = latest(database, goal)?;
+    let mut statement = database
+        .prepare(
+            "SELECT sequence,category,reason FROM goal_events WHERE goal_id=?1
+        ORDER BY sequence LIMIT ?2",
+        )
+        .map_err(io::Error::other)?;
+    let mut rows = statement
+        .query(params![goal.as_str(), RETAINED_EVENTS])
+        .map_err(io::Error::other)?;
+    let mut events = Vec::new();
+    while let Some(row) = rows.next().map_err(io::Error::other)? {
+        let category: String = row.get(1).map_err(io::Error::other)?;
+        let reason: String = row.get(2).map_err(io::Error::other)?;
+        events.push(DenialEvent {
+            sequence: row.get(0).map_err(io::Error::other)?,
+            category: serde_json::from_str(&category)?,
+            reason: serde_json::from_str(&reason)?,
+        });
+    }
+    Ok(EventLog {
+        last_sequence,
+        overwritten: (last_sequence - RETAINED_EVENTS).max(0),
+        events,
+    })
+}
+
+fn latest(database: &Connection, goal: &GoalId) -> io::Result<i64> {
+    database
+        .query_row(
+            "SELECT coalesce(max(sequence),0) FROM goal_events WHERE goal_id=?1",
+            [goal.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)
+}
