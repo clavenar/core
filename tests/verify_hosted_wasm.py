@@ -77,10 +77,12 @@ def compare_native(runtime, architecture, accelerator, bundle, module, score):
     bundle = bundle.resolve()
     manifest = sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest()
     directory = runtime / architecture
-    run(["python3", "-B", ROOT / "platforms/qemu-riscv64-virt/host_bridge.py",
+    result = run(["python3", "-B", ROOT / "platforms/qemu-riscv64-virt/host_bridge.py",
          "--arch", architecture, "--accel", accelerator, "--standalone",
          "--bundle", bundle, "--bundle-sha256", manifest, "--run-goal", "local-rank",
-         "--lease-ms", "12000", "--machine-dir", directory], cwd=ROOT, timeout=16, check=True)
+         "--lease-ms", "12000", "--machine-dir", directory, "--rank-result"],
+                 cwd=ROOT, timeout=16, check=True, capture_output=True)
+    assert result.stdout == score.to_bytes(4, "little", signed=True), result.stdout
     record = json.loads((directory / "machine.json").read_bytes())
     release, goal = record["release"], record["goal"]
     assert record["state"] == "finished" and record["exit_status"] == 0, record

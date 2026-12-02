@@ -230,6 +230,21 @@ def rank_steps(spec, release):
     )
 
 
+def public_rank_result(record):
+    goal = record.get("goal", {})
+    score = goal.get("score")
+    if (record.get("state") != "finished" or record.get("exit_status") != 0
+            or record.get("transport") != "standalone" or record.get("broker_session") is not None
+            or goal.get("definition") != "local-rank" or goal.get("state") != "completed"
+            or goal.get("private") is not False or goal.get("reply_bytes") != 4
+            or type(score) is not int or not -(2**31) <= score < 2**31):
+        raise ValueError("the machine did not confirm a public rank result")
+    encoded = score.to_bytes(4, "little", signed=True)
+    if sha256(encoded).hexdigest() != goal.get("result_sha256"):
+        raise ValueError("machine result differs from the guest receipt")
+    return encoded
+
+
 def default_goal(name, provenance=None, release=None):
     spec = {"schema": 1, "definition": name}
     if name == "publish-note":

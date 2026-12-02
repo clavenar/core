@@ -30,7 +30,7 @@ from machine_artifact import (
 )
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
-from machine_goal import DEFINITIONS, RECOVERY_GOALS, SERVICE_MODES, default_goal, read_goal
+from machine_goal import DEFINITIONS, RECOVERY_GOALS, SERVICE_MODES, default_goal, public_rank_result, read_goal
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
 from ollama_backend import (
@@ -574,6 +574,7 @@ def main() -> int:
     definitions = lease_options.add_mutually_exclusive_group()
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
     definitions.add_argument("--run-goal", choices=DEFINITIONS, help="execute a native goal unattended")
+    lease_options.add_argument("--rank-result", action="store_true", help="write the confirmed public rank as four binary bytes")
     lease_options.add_argument("--goal-sha256", type=digest_argument, help="required digest of the goal specification")
     seeds = lease_options.add_mutually_exclusive_group()
     seeds.add_argument("--input-from-machine", type=Path, help="seed private scratch with a reviewed machine output")
@@ -623,6 +624,9 @@ def main() -> int:
         help="host response to exercise (interactive default: search)",
     )
     args = parser.parse_args()
+    if args.rank_result and (not args.standalone or not args.bundle_sha256
+                             or not (args.run_goal == "local-rank" or args.goal_spec)):
+        parser.error("--rank-result requires a standalone rank goal with a pinned native bundle")
     if args.export_artifact is not None:
         if args.artifact_sha256 is None or args.output is None:
             parser.error("artifact export requires --artifact-sha256 and --output")
@@ -711,6 +715,10 @@ def main() -> int:
             parser.error("artifact path differs from the declared goal output")
         args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
+    if args.rank_result and (definition != "local-rank" or goal.receipt["private"]
+                             or any((args.scratch_tree, args.scratch_checkpoint, args.checkpoint_disk,
+                                     args.durable_disk, args.checkpoint_from_machine, args.input_from_machine))):
+        parser.error("--rank-result requires a public rank goal without attached data disks")
     args.mode = args.mode or ("probe-only" if args.standalone else "search")
     if args.retain_checkpoint and definition != "pause-search":
         parser.error("--retain-checkpoint requires the pause-search goal")
@@ -795,12 +803,19 @@ def main() -> int:
                 except (OSError, ValueError) as error:
                     record.finish("failed", 1)
                     parser.error(str(error))
-            return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
+            code = supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
                              scratch=args.scratch_tree, artifact_path=args.artifact_path, review_ms=args.review_ms,
                              goal=goal, journal=journal, retain_checkpoint=args.retain_checkpoint,
                              checkpoint=checkpoint,
                              cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,
                                                                          args.cpu_percent or 100, args.cpu_ms), base=base)
+            if args.rank_result and code == 0:
+                try:
+                    output = public_rank_result(record.data)
+                except ValueError as error:
+                    parser.error(str(error))
+                sys.stdout.buffer.write(output)
+            return code
         finally:
             if record:
                 record.close()
