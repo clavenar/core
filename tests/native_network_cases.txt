@@ -59,3 +59,4 @@ netd-restart-smoke restart_smoke_fault_expiry_and_timeout
 netd-restart-budget restart_budget_terminal_fourth_failure
 netd-restart-cleanup restart_hung_https_cleanup
 mcp mcp_initialization_cancelled
+mcp mcp_initialization_complete
