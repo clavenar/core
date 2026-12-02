@@ -163,9 +163,11 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
     assert observed["broker_session"] is None and observed["storage"]["state"] == "unchanged", observed
     assert observed["goal"]["tree_sha256"] == pin and observed["input_tree"]["machine_id"] == source_id
     assert observed["input_tree"]["publication"] == publication
+    result = None
     if "text_bytes" in target_release:
-        measure_recovered_file(source, consumer, target_args, pin, artifact, target_release["text_bytes"])
+        result = measure_recovered_file(source, consumer, target_args, pin, artifact, target_release["text_bytes"])
     assert (source / "tree.img").read_bytes() == saved
+    return {"publication": publication, "tree_sha256": pin, "file_measurement": result}
 
 
 def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=None, recover_backup=False, organizer=False):
@@ -187,6 +189,7 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             raise ValueError("native organizer bundles must measure the same plan")
         if left.get("text_bytes") != right.get("text_bytes"):
             raise ValueError("native organizer bundles must measure the same portable file counter")
+    reports = []
     with TemporaryDirectory(prefix="clavenar-native-tap-") as temp:
         root = Path(temp)
         for index, (source, target) in enumerate(((first, second), (second, first))):
@@ -214,7 +217,9 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             assert machine["broker_session"] is None and not (producer / "broker.sqlite3").exists()
             assert machine["network"]["profile_sha256"] == release["native_network"]["profile_sha256"]
             if organizer:
-                recover_organizer(producer, machine, consumer, target_args, recover_backup, workload, target_release)
+                report = recover_organizer(producer, machine, consumer, target_args,
+                                           recover_backup, workload, target_release)
+                reports.append({"producer": arch, "consumer": target_arch, **report})
                 verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}",
                                       tap, peer, reply, definition, persistence)
                 verify_local_miss(source_args, root / f"local-miss-{index}", tap, workload)
@@ -254,6 +259,7 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}",
                                   tap, peer, reply, definition, persistence)
             print(f"Verified one native MCP call on {arch} and offline recovery on {target_arch}", flush=True)
+    return reports
 
 
 if __name__ == "__main__":
