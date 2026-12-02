@@ -327,7 +327,9 @@ impl Goals {
             Operation::GoalEvents { id, query } => self.event_log(owner, id, &query),
             Operation::GoalUsage { id } => self.usage(owner, id),
             Operation::GoalResult { id } => self.result(owner, id),
-            Operation::GoalRevokeInput { id } => self.revoke_input(owner, id),
+            Operation::GoalRevokeInput { id, grant_id } => {
+                self.revoke_input(owner, id, grant_id.as_deref())
+            }
             Operation::GoalInputStatus { id } => self.input_status(owner, id),
             Operation::GoalGrantToolInput { id, request_id } => {
                 self.grant_tool_input(owner, id, &request_id)
@@ -1290,13 +1292,21 @@ impl Goals {
         Reply::Goal { goal: summary }
     }
 
-    fn revoke_input(&mut self, owner: libc::uid_t, id: GoalId) -> Reply {
+    fn revoke_input(&mut self, owner: libc::uid_t, id: GoalId, expected: Option<&str>) -> Reply {
         let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
         let Some(input) = goal.input.as_mut() else {
             return Reply::error(ErrorCode::NotFound, "the goal has no input grant");
         };
+        if let Some(expected) = expected {
+            if !ledger::valid_id(expected) {
+                return Reply::error(ErrorCode::InvalidRequest, "invalid input grant ID");
+            }
+            if input.receipt.grant_id.as_deref() != Some(expected) {
+                return Reply::error(ErrorCode::Conflict, "the current input grant differs");
+            }
+        }
         if input.receipt.state == InputState::Revoked {
             return Reply::GoalInput {
                 id,

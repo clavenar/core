@@ -499,6 +499,19 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"]["state"], "disarmed")
 
+    def test_a_stale_revocation_cannot_remove_an_identical_reissued_input(self):
+        with serve(self.runtime):
+            goal = create(self.runtime)
+            first = require(self.runtime, "goal-grant-input", "goal-input", id=goal, data_hex="f0")
+            first_id = first["input"]["grant_id"]
+            require(self.runtime, "goal-revoke-input", "goal-input", id=goal, grant_id=first_id)
+            second = require(self.runtime, "goal-grant-input", "goal-input", id=goal, data_hex="f0")
+            self.assertNotEqual(second["input"]["grant_id"], first_id)
+            self.assertEqual(second["input"]["sha256"], first["input"]["sha256"])
+            self.assertEqual(require(self.runtime, "goal-revoke-input", "error", id=goal,
+                                     grant_id=first_id)["code"], "conflict")
+            self.assertEqual(require(self.runtime, "goal-input-status", "goal-input", id=goal), second)
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)

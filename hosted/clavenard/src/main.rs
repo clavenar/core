@@ -30,8 +30,9 @@ use std::process::ExitCode;
 const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE] [--publish-dir DIRECTORY]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--definition NAME --definition-sha256 HASH]
-       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage|input-status|revoke-input> ID
+       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage|input-status> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR events ID [--after SEQ] [--limit N] [--category NAME] [--reason CODE]
+       clavenard goal ABSOLUTE_RUNTIME_DIR revoke-input ID [--grant-id GRANT]
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-tool-input ID REQUEST
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE
        clavenard model ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST TOKENS
@@ -75,6 +76,16 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
             })
         }
         [action, value, options @ ..] if action == "events" => event_query(value, options),
+        [action, value, options @ ..] if action == "revoke-input" => {
+            let id = GoalId::try_from(value.clone())
+                .map_err(|detail| io::Error::new(io::ErrorKind::InvalidInput, detail))?;
+            let grant_id = match options {
+                [] => None,
+                [flag, id] if flag == "--grant-id" => Some(id.clone()),
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
+            };
+            Ok(Operation::GoalRevokeInput { id, grant_id })
+        }
         [action, value] => {
             let id = GoalId::try_from(value.clone())
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
@@ -82,7 +93,6 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
                 "cancel" => Ok(Operation::GoalCancel { id }),
                 "usage" => Ok(Operation::GoalUsage { id }),
                 "result" => Ok(Operation::GoalResult { id }),
-                "revoke-input" => Ok(Operation::GoalRevokeInput { id }),
                 "input-status" => Ok(Operation::GoalInputStatus { id }),
                 "start" => Ok(Operation::GoalStart { id }),
                 "status" => Ok(Operation::GoalStatus { id }),

@@ -107,6 +107,7 @@ pub enum Operation {
     },
     GoalRevokeInput {
         id: GoalId,
+        grant_id: Option<String>,
     },
     GoalInputStatus {
         id: GoalId,
