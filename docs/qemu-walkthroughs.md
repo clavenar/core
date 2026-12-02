@@ -290,6 +290,19 @@ choose `cancel-search` when creating the consumer. Its generation-two
 receipt records `cancelled`. A resume or cancellation reserves the source
 before boot. If the consumer crashes after admission the claim remains spent.
 
+Once the consumer exits, record its disposition on the producer.
+
+```sh
+python3 -B "$host" --reconcile-checkpoint "$out/producer" \
+  --consumer-machine "$out/consumer" --checkpoint-sha256 "$digest"
+```
+
+Look for `checkpoint.completion`. A confirmed receipt includes the settled
+generation and CRC-32. A consumer that loses its lease before confirmation
+records an unconfirmed outcome. The producer's claim remains spent in
+either case. Revoking the retained disk preserves the claim and its
+recorded disposition for inspection with `--machine-status`.
+
 ## Back up and recover an approved native tree
 
 Build or extract an RV64 bundle and an AMD64 bundle. Set `from_bundle`

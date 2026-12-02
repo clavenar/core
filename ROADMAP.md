@@ -64,6 +64,11 @@ publish a reviewed successor while preserving the previous journal slot.
 An offline backup binds the exact tree bytes and commit receipt. A restore
 creates a fresh owner review. [Back up and recover a tree](docs/qemu-walkthroughs.md#back-up-and-recover-an-approved-native-tree)
 
+Native journal status reports the write condition and any unconfirmed
+attempt alongside the last confirmed receipt. The paired release verifier
+reconciles successful and expired checkpoint claims in both directions.
+[Reconcile a checkpoint handoff](docs/qemu-walkthroughs.md#hand-a-paused-search-to-another-native-machine)
+
 ## Hosted
 
 - An approved static AMD64 worker runs in Bubblewrap with syscall filtering. A delegated profile gives each active goal its own CPU, memory and task limits. The daemon supports up to four configured worker slots and can recover interrupted usage when the original cgroup is available. [Supervised Hosted goal](README.md#run-a-supervised-hosted-goal)

@@ -769,6 +769,15 @@ agent's reply-byte allowance.
 | 75 `goal_review_batch_granted` | `a2` review mode. Modes 0 (combined) and 1 (preview) take the reviewer's output address and capacity in `a0` and `a1`. Modes 2 (approval) and 3 (rejection) take a SHA-256 digest address and length of 32 in `a0` and `a1`. Mode 4 (read original) takes the zero-based entry in `a0`, output address in `a1` and capacity in `a3`. | Mode 1 returns bytes copied, entry count and base revision in `a0`–`a2`. After queuing a receipt, mode 2 returns zero in `a0` and verdict 1–4 in `a2`. Mode 3 returns zero in `a0` and rejection verdict 6 in `a2`. Mode 0 returns bytes copied, entry count and verdict. Mode 4 returns the original length in `a0` and base revision in `a1`. Invalid inputs or failed delivery return -1 in `a0`. |
 | 76 `host_bridge` | `a0` operations 0 submit plan, 1 collect reply, or 2 submit tool. Submit takes zeros in `a1` and `a2`. Collect takes a writable user address in `a1`, capacity 32 in `a2` and mode in `a3` (0 poll, 1 wait). | Submit returns the request ID. Collect returns the length copied. A pending poll returns zero. An error returns -1 in `a0` with a reason in `a1`. |
 
+The shell-only journal health views use selector 6 of `goal_status` with
+`a0=0` for RamFS and selector 4 of `agent_status` with `a0=0` for a checkpoint
+when no goal is open. They return a `JournalWriteState` in `a0`, the ignored
+slot's starting sector or zero in `a1`, and the generation and CRC-32 of an
+unconfirmed write in `a2` and `a3`. Both attempt fields are zero for an
+ordinary confirmed, empty, or write-disabled journal. Use the existing
+status views for the last confirmed generation and receipt.
+
+
 ### Host bridge requests
 
 Call 76 accepts live agent launches pinned to revisions 5 through 8 of
