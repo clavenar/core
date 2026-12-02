@@ -86,6 +86,27 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             "publication_backup": publication_backup, "native": identities}
 
 
+def previous_native_identity(report, inputs):
+    paired = {}
+    identities = set()
+    for architecture, directory, pin in inputs:
+        if architecture not in report["native"] or architecture in paired:
+            raise ValueError("expected one previous bundle for each native architecture")
+        bundle = boot_bundle(Path(directory).resolve(), pin, verify_files=True)
+        if bundle.arch != architecture:
+            raise ValueError("the previous native bundle has a different architecture")
+        identity = bundle.identity
+        identities.add((identity["revision"], identity["version"], identity.get("abi_version")))
+        paired[architecture] = {"manifest_sha256": identity["manifest_sha256"],
+                                "kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256}
+    if paired.keys() != report["native"].keys() or len(identities) != 1:
+        raise ValueError("the previous native bundles must come from one paired release")
+    (revision, version, abi), = identities
+    if revision == report["revision"]:
+        raise ValueError("the previous native bundles must differ from the candidate revision")
+    return {"revision": revision, "core_version": version, "abi_version": abi, "native": paired}
+
+
 def verify_policy_receipts(report, options):
     from verify_native_policy import qualify
 
@@ -365,6 +386,8 @@ def main():
     parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
+    parser.add_argument("--previous-native", action="append", nargs=3, metavar=("ARCH", "DIRECTORY", "SHA256"),
+                        help="pin one native bundle from the previous paired release")
     parser.add_argument("--previous-hosted-bundle", type=Path, help="verify a systemd upgrade and rollback")
     parser.add_argument("--previous-hosted-sha256", help="pin the previous Hosted checksum manifest")
     parser.add_argument("--uefi-code", type=Path, help="check the AMD64 ISO with this OVMF code image")
@@ -413,6 +436,8 @@ def main():
                                 options.revision, options.core_version,
                                 rv64_pin=options.rv64_sha256, amd64_pin=options.amd64_sha256,
                                 require_reproducible=options.require_reproducible)
+        if options.previous_native:
+            report["previous_native"] = previous_native_identity(report, options.previous_native)
         if options.policy_receipt:
             report["native_policy"] = verify_policy_receipts(report, options)
         if options.qualify_standalone:
