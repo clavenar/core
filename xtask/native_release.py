@@ -164,7 +164,8 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                 if worker != second_worker:
                     raise SystemExit("The portable worker differs from an independent release build.")
         if uefi_media:
-            media = build_uefi_media(output, elf, initrd)
+            source_date = int(check_output(["git", "show", "-s", "--format=%ct", revision], cwd=ROOT))
+            media = build_uefi_media(output, elf, initrd, source_date=source_date, revision=revision)
             with media.open("rb") as source:
                 metadata["boot_media"] = {"file": media.name, "firmware": "uefi",
                                           "sha256": file_digest(source, "sha256").hexdigest()}
