@@ -133,3 +133,4 @@ mcp-modern mcp_modern_mcp_call_input_required_malformed
 mcp-modern mcp_modern_mcp_call_invalid_pattern_header
 mcp-modern mcp_modern_mcp_call_rate_limited_call
 mcp-modern mcp_modern_mcp_call_redirected_call
+mcp-modern mcp_modern_mcp_call_rpc_error_call
