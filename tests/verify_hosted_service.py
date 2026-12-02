@@ -127,6 +127,8 @@ def verify_switch(bundle, pin, previous, previous_pin):
         raise ValueError("use two distinct Hosted release manifests")
     previous_schema = verify_bundle(previous, previous_pin)["build"].get("ledger_schema")
     next_schema = verify_bundle(bundle, pin)["build"].get("ledger_schema")
+    if previous_schema is not None and next_schema is not None and next_schema < previous_schema:
+        raise ValueError("the candidate Hosted release predates the previous ledger schema")
     migration = (previous_schema is not None and next_schema is not None
                  and next_schema > previous_schema)
     with TemporaryDirectory(prefix="clv-hosted-switch-") as directory:
@@ -147,7 +149,16 @@ def verify_switch(bundle, pin, previous, previous_pin):
             backup = run([previous_daemon, "backup", state, snapshot], check=True,
                          capture_output=True, timeout=5)
             snapshot_pin = json.loads(backup.stdout)["manifest_sha256"]
-        install(bundle, prefix, pin)
+        if next_schema is None:
+            install(bundle, prefix, pin)
+        else:
+            staged = installation_command("--install", bundle, "--prefix", prefix,
+                                          "--manifest-sha256", pin)
+            staged.check_returncode()
+            selected = installation_command("--select-installed", "--prefix", prefix,
+                                            "--manifest-sha256", pin, "--current-sha256", previous_pin,
+                                            "--state", state)
+            selected.check_returncode()
         unit = start_service(prefix, runtime, state)
         try:
             upgraded = measured_service(unit, prefix, pin)
