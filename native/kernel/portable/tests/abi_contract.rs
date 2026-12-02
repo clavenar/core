@@ -320,3 +320,8 @@ fn external_reviewer_requires_the_extended_layout() {
 fn external_reviewer_requires_review_flag() {
     assert!(decode_goal_fields(7, 17, &[(2, 1 << 17)]).is_none());
 }
+
+#[test]
+fn v8_requires_nonempty_publication_literal() {
+    assert!(decode_goal_fields(8, 26, &[(17, 0), (18, 0)]).is_none());
+}
