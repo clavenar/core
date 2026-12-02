@@ -357,6 +357,11 @@ def native_organizer_steps(network, peer_status, audit):
          rb"(?m)^publication goal=(?P<observed_goal>" + HANDLE
          + rb") outcome=published renames=1 reviewer=(?P<observed_reviewer>" + HANDLE + rb")\r?$"),
         ("goal close", b"goal closed"),
+        ("goal audit --publication-digest --last-closed",
+         rb'(?m)^source="/work/source\.txt" new_name="final\.txt" base=(?P<published_base>[0-9]+)'
+         rb" revision=(?P<publication_revision>[0-9]+) outcome=published goal=(?P<published_goal>" + HANDLE
+         + rb") reviewer=(?P<published_reviewer>" + HANDLE + rb") staged_by=(?P<published_child>" + HANDLE
+         + rb") batch_sha256=(?P<published_batch>[0-9a-f]{64})\r?$"),
     )
 
 
@@ -628,6 +633,16 @@ class MachineGoal:
                                           or self.receipt["monitor_id"] in
                                           (self.receipt["child_id"], self.receipt["reviewer_id"])):
             raise ValueError("the monitor did not observe the independently reviewed publication")
+        if "published_goal" in fields:
+            revision = self.receipt["base_revision"]
+            if (fields.pop("published_goal") != self.receipt["goal_id"]
+                    or fields.pop("published_reviewer") != self.receipt["reviewer_id"]
+                    or fields.pop("published_child") != self.receipt["child_id"]
+                    or fields.pop("published_batch") != self.receipt["batch_sha256"]
+                    or int(fields.pop("published_base")) != revision
+                    or int(fields["publication_revision"]) != revision + 1):
+                raise ValueError("the publication audit differs from the native organizer review")
+            fields["publication_revision"] = revision + 1
         if "reflex_goal" in fields and (fields.pop("reflex_goal") != self.receipt["goal_id"]
                                          or int(fields["suppressed"]) != self.receipt["threshold"] - 1):
             raise ValueError("the reflex alert differs from the admitted goal or threshold")
