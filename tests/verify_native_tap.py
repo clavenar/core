@@ -185,6 +185,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
         plans = [release.get("native_organizer", {}).get("plan_sha256") for release in (left, right)]
         if plans[0] != plans[1]:
             raise ValueError("native organizer bundles must measure the same plan")
+        if left.get("text_bytes") != right.get("text_bytes"):
+            raise ValueError("native organizer bundles must measure the same portable file counter")
     with TemporaryDirectory(prefix="clavenar-native-tap-") as temp:
         root = Path(temp)
         for index, (source, target) in enumerate(((first, second), (second, first))):
