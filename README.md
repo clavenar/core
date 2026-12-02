@@ -260,6 +260,37 @@ Reissuing the same extraction confirms the existing bytes. An occupied
 path with a different file causes an error. Hosted native machine
 directories are retained through their own lifecycle.
 
+### Feed a reviewed publication to another Hosted goal
+
+Create a ready goal in a Hosted instance with a configured worker. Grant an
+already published result from the same ledger by its source goal and exact
+review digest. Set `next_goal`, `goal_id` and `review_digest` to those values,
+and `runtime` to the daemon's absolute runtime directory.
+
+```sh
+"$prefix/current/bin/clavenard" goal "$runtime" grant-publication-input \
+  "$next_goal" "$goal_id" --review-sha256 "$review_digest"
+```
+
+For a daemon running from a restored backup, append
+`--archive-sha256 "$snapshot_digest"`. The daemon verifies the retained
+backup manifest and the publication bytes before sealing the input. After
+resuming a checkpoint, reissue the grant with the same source goal and
+review digest. An archive-based checkpoint requires the same archive pin.
+A live-source checkpoint can use a pinned restore of the same publication
+if the original directory is unavailable.
+
+Once both goals are closed, save their audits using `clavenard goal DIRECTORY
+audit ID`. The two independent audit digests verify the dispatched input
+against the source's reviewed output. Use `--backup` to also verify an
+archive-based handoff against the original backup directory.
+
+```sh
+"$prefix/current/bin/clavenard" verify-audit "$consumer_audit" \
+  --sha256 "$consumer_audit_sha256" --source-audit "$source_audit" \
+  --source-sha256 "$source_audit_sha256" --backup "$snapshot_root/backup"
+```
+
 ### Verify one deployment revision
 
 Build the RV64 and AMD64 native bundles and the Hosted bundle from the
