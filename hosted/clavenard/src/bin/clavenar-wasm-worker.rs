@@ -59,31 +59,31 @@ fn run() -> Result<Outcome, Error> {
     };
     let bytes = read_bounded(module, MAX_MODULE_BYTES).map_err(|_| Error::InvalidModule)?;
     match mode.as_str() {
-        "run" | "run-stdin" => {
-            let (module, input) = if mode == "run-stdin" {
-                if module == "/input" {
+        "run" | "run-stdin" | "run-stdio" => {
+            let input = if mode == "run" {
+                None
+            } else {
+                if module != "/module" {
                     return Err(Error::MissingStdin);
                 }
-                let bytes_in =
-                    read_bounded("/input", MAX_STDIN_BYTES).map_err(|_| Error::MissingStdin)?;
-                let bindings = WasiBindings {
-                    stdin: true,
-                    stdout: false,
-                };
-                (Module::parse_with_wasi(&bytes, bindings)?, Some(bytes_in))
-            } else {
-                (Module::parse(&bytes)?, None)
+                Some(read_bounded("/input", MAX_STDIN_BYTES).map_err(|_| Error::MissingStdin)?)
             };
-            let (value, _) = module.run_i32_with_wasi(
+            let mut capture = [0; MAX_STDOUT_BYTES];
+            let stdout = (mode == "run-stdio").then_some(capture.as_mut_slice());
+            let bindings = WasiBindings {
+                stdin: input.is_some(),
+                stdout: stdout.is_some(),
+            };
+            let module = Module::parse_with_wasi(&bytes, bindings)?;
+            let (value, length) = module.run_i32_with_wasi(
                 &integer_arguments(values)?,
                 &mut fuel,
                 input.as_deref(),
-                None,
+                stdout,
             )?;
-            Ok(Outcome {
-                status: 0,
-                bytes: value.to_le_bytes().to_vec(),
-            })
+            let mut bytes = value.to_le_bytes().to_vec();
+            bytes.extend_from_slice(&capture[..length]);
+            Ok(Outcome { status: 0, bytes })
         }
         "command" => {
             let arguments: Vec<_> = values.iter().map(|value| value.as_bytes()).collect();

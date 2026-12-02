@@ -316,6 +316,15 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
         launch(stdin, ["--module", "run-stdin", "0"],
                 "failed", b"", 1, pinned=True, stdin=b"A" * 65)
         hosted = {"module_sha256": sha256(module).hexdigest(), "result": 9}
+        if hosted_bundle is None:
+            stream = build_wasm_fixture(runtime, "stream").read_bytes()
+            payload = b"AB\n"
+            output = b"\0" * 4 + payload
+            launch(stream, ["--fuel", "96", "--module", "run-stdio"],
+                   "succeeded", output, 0, pinned=True, stdin=payload)
+            hosted["wasi_stream"] = {"module_sha256": sha256(stream).hexdigest(),
+                                     "input_sha256": sha256(payload).hexdigest(),
+                                     "result_sha256": sha256(output).hexdigest()}
         if archived is not None:
             hosted["publication_archive"] = archived
         hosted["native"] = [
