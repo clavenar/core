@@ -64,7 +64,27 @@ def archive_and_restore(root, producer, machine, saved):
     return restored, recovery
 
 
-def recover_organizer(producer, machine, consumer, target_args):
+def restore_organizer_tree(producer, machine, tree, expected):
+    pin = tree["sha256"]
+    archive = producer.with_suffix(".backup.json")
+    receipt = status("--backup-tree", producer, "--tree-sha256", pin, "--output", archive)
+    backup_pin = receipt["backup_sha256"]
+    assert sha256(archive.read_bytes()).hexdigest() == backup_pin
+    verified = status("--verify-tree-backup", archive, "--backup-sha256", backup_pin)
+    assert verified["tree"]["batch_sha256"] == tree["batch_sha256"]
+    assert verified["files"] == [{"path_hex": ORGANIZER_OUTPUT.encode("ascii").hex(),
+                                  "sha256": sha256(expected).hexdigest(), "bytes": len(expected)}]
+    assert status("--cancel-machine", producer)["tree"]["state"] == "revoked"
+    assert not (producer / "tree.img").exists()
+    restored = producer.with_name(producer.name + "-restored")
+    recovery = status("--restore-tree-backup", archive, "--backup-sha256", backup_pin, "--machine-dir", restored)
+    assert recovery["tree"]["state"] == "pending" and recovery["tree"]["sha256"] == pin
+    assert recovery["restored_from"]["source_machine_id"] == machine["machine_id"]
+    assert status("--approve-tree", restored, "--tree-sha256", pin)["tree"]["state"] == "approved"
+    return restored, recovery["machine_id"]
+
+
+def recover_organizer(producer, machine, consumer, target_args, recover_backup):
     artifact, tree, goal = machine["artifact"], machine["tree"], machine["goal"]
     expected = ORGANIZER_SOURCE.encode("ascii") + b"\r\n"
     assert artifact["state"] == "pending" and artifact["guest_path"] == ORGANIZER_OUTPUT, artifact
@@ -77,19 +97,22 @@ def recover_organizer(producer, machine, consumer, target_args):
     assert sha256(saved).hexdigest() == pin
     approved = status("--approve-tree", producer, "--tree-sha256", pin)
     assert approved["tree"]["state"] == "approved"
+    source, source_id = producer, machine["machine_id"]
+    if recover_backup:
+        source, source_id = restore_organizer_tree(producer, machine, tree, expected)
     run([sys.executable, "-B", PLATFORM / "host_bridge.py", *target_args,
-         "--run-goal", "inspect-tree", "--tree-from-machine", producer, "--tree-sha256", pin],
+         "--run-goal", "inspect-tree", "--tree-from-machine", source, "--tree-sha256", pin],
         cwd=ROOT, check=True, timeout=25)
     observed = status("--machine-status", consumer)
     assert observed["state"] == "finished" and observed["transport"] == "standalone", observed
     assert observed["broker_session"] is None and observed["storage"]["state"] == "unchanged", observed
-    assert observed["goal"]["tree_sha256"] == pin and observed["input_tree"]["machine_id"] == machine["machine_id"]
-    assert (producer / "tree.img").read_bytes() == saved
+    assert observed["goal"]["tree_sha256"] == pin and observed["input_tree"]["machine_id"] == source_id
+    assert (source / "tree.img").read_bytes() == saved
 
 
 def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=None, recover_backup=False, organizer=False):
-    if organizer and (failure or recover_backup):
-        raise ValueError("the organizer check expects a successful publication and a direct tree handoff")
+    if organizer and failure:
+        raise ValueError("the organizer check expects a successful publication")
     verify_release_files(*first)
     verify_release_files(*second)
     first_arch, _, _, _, _, left = boot_bundle(*first)
@@ -121,7 +144,7 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             assert machine["broker_session"] is None and not (producer / "broker.sqlite3").exists()
             assert machine["network"]["profile_sha256"] == release["native_network"]["profile_sha256"]
             if organizer:
-                recover_organizer(producer, machine, consumer, target_args)
+                recover_organizer(producer, machine, consumer, target_args, recover_backup)
                 print(f"Verified the native organizer on {arch} and offline tree recovery on {target_arch}", flush=True)
                 continue
             checkpoint = machine["checkpoint"]
