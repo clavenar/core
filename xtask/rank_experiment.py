@@ -223,7 +223,11 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
     host_usage = receipt.get("resource_usage") if resources else None
     if resources and (not valid_host_usage(host_usage) or receipt["cgroup"]["state"] != "released"):
         raise ValueError(f"rank trial {trial.name} did not finish its delegated accounting")
-    return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel,
+    lease_elapsed = receipt.get("lease_elapsed_ns")
+    if lease_elapsed is not None and (type(lease_elapsed) is not int or lease_elapsed <= 0):
+        raise ValueError("invalid measured machine lease duration")
+    duration = {} if lease_elapsed is None else {"lease_elapsed_ns": lease_elapsed}
+    return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel, **duration,
             **workload, "machine_id": receipt["machine_id"],
             "bundle_sha256": trial.bundle_sha256, "kernel_sha256": receipt["kernel_sha256"],
             "initrd_sha256": receipt["initrd_sha256"],
@@ -381,8 +385,10 @@ def verify_report(confirmed, expected, report, trials, boots=None, source=None):
         machine = receipt["machine_id"]
         host_usage = receipt.get("host_usage")
         elapsed = receipt.get("elapsed_ns")
+        lease = receipt.get("lease_elapsed_ns")
         if ((host_usage is not None and not valid_host_usage(host_usage))
-                or (elapsed is not None and (type(elapsed) is not int or elapsed <= 0))):
+                or (elapsed is not None and (type(elapsed) is not int or elapsed <= 0))
+                or (lease is not None and (type(lease) is not int or lease <= 0))):
             raise ValueError("the rank trial has invalid resource measurements")
         boot = (boots or {}).get(trial.arch)
         initrd = receipt.get("initrd_sha256")
