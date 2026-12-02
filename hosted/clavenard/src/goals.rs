@@ -1535,6 +1535,37 @@ impl Goals {
                 "this daemon has no configured sandbox",
             );
         };
+        if let (Some(store), Some(generation)) = (&self.store, goal.summary.checkpoint_generation) {
+            let checkpoint = match store.checkpoint(id) {
+                Ok(checkpoint) => checkpoint,
+                Err(error) => return persistence_error(error),
+            };
+            if let Some(current) = checkpoint.as_ref().filter(|checkpoint| {
+                checkpoint.manifest.goal.checkpoint_generation == Some(generation)
+            }) {
+                if current
+                    .manifest
+                    .sandbox_sha256
+                    .as_deref()
+                    .is_some_and(|policy| policy != sandbox.policy_sha256())
+                {
+                    return Reply::error(
+                        ErrorCode::Unavailable,
+                        "the checkpoint sandbox policy digest is unavailable",
+                    );
+                }
+                if let Some(input) = current.manifest.required_input()
+                    && goal.input_receipt().is_none_or(|current| {
+                        current.state != InputState::Issued || !current.same_snapshot(input)
+                    })
+                {
+                    return Reply::error(
+                        ErrorCode::InvalidState,
+                        "restore the checkpoint input before starting",
+                    );
+                }
+            }
+        }
         let mut admitted = goal.summary.clone();
         admitted.state = GoalState::Running;
         admitted.worker_sha256 = Some(sandbox.worker_sha256().into());

@@ -1351,6 +1351,33 @@ class SandboxTest(unittest.TestCase):
             result = require(self.runtime, "goal-result", "goal-result", id=goal_id)
             self.assertEqual(bytes.fromhex(result["stdout_hex"]), wire)
 
+    def test_launch_rechecks_checkpoint_policy_and_required_input(self):
+        state = self.runtime / "state"
+        settings = self.runtime / "profile.json"
+        profile = {"version": 1, "launcher": LAUNCHER, "arguments": ["input"],
+                   "worker": {"file": str(self.worker), "sha256": self.worker_pin}}
+        args = "--sandbox", settings, "--state", state
+        settings.write_text(json.dumps(profile))
+        with serve(self.runtime, *args):
+            goal_id = create(self.runtime)
+            require(self.runtime, "goal-grant-input", "goal-input", id=goal_id, data_hex="aacc")
+            require(self.runtime, "goal-pause", "goal", id=goal_id)
+            require(self.runtime, "goal-resume", "goal", id=goal_id, generation=1)
+        settings.write_text(json.dumps(profile | {"arguments": ["workspace"]}))
+        with serve(self.runtime, *args):
+            require(self.runtime, "goal-grant-input", "goal-input", id=goal_id, data_hex="aacc")
+            wrong = require(self.runtime, "goal-start", "error", id=goal_id)
+            self.assertIn("sandbox policy", wrong["message"])
+        settings.write_text(json.dumps(profile))
+        with serve(self.runtime, *args):
+            require(self.runtime, "goal-grant-input", "goal-input", id=goal_id, data_hex="aacc")
+            require(self.runtime, "goal-revoke-input", "goal-input", id=goal_id)
+            missing = require(self.runtime, "goal-start", "error", id=goal_id)
+            self.assertIn("checkpoint input", missing["message"])
+            require(self.runtime, "goal-grant-input", "goal-input", id=goal_id, data_hex="aacc")
+            require(self.runtime, "goal-start", "goal", id=goal_id)
+            self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "succeeded")
+
     def test_worker_reads_only_the_sealed_input(self):
         self.start_profile("input")
         goal_id = create(self.runtime)

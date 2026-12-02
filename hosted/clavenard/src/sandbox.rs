@@ -73,6 +73,10 @@ pub struct InputReceipt {
 }
 
 impl InputReceipt {
+    pub fn same_snapshot(&self, other: &Self) -> bool {
+        self.sha256 == other.sha256 && self.bytes == other.bytes && self.tool == other.tool
+    }
+
     pub fn matches_payload(&self, bytes: &[u8], tool: Option<&ToolEvidence>) -> bool {
         tool == self.tool.as_ref()
             && usize::from(self.bytes) == bytes.len()
