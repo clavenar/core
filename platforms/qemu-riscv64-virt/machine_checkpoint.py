@@ -203,7 +203,13 @@ def native_checkpoint_seed(directory, expected):
         receipt = native_checkpoint_receipt(data)
         if {"state": "retained-native", **receipt} != retained:
             raise ValueError("native checkpoint bytes differ from the producer receipt")
-        return data, {"machine_id": machine["machine_id"], "architecture": machine["architecture"], **receipt}
+        peer = receipt["peer"]
+        section = "https" if peer == "primary" else f"https_{peer}"
+        anchor = machine.get("network", {}).get("trust_anchor_sha256", {}).get(section)
+        if not isinstance(anchor, str) or not re.fullmatch(r"[a-f0-9]{64}", anchor):
+            raise ValueError("the retained checkpoint has no measured trust anchor")
+        return data, {"machine_id": machine["machine_id"], "architecture": machine["architecture"],
+                      "trust_anchor_sha256": anchor, **receipt}
 
 
 def revoke_checkpoint(directory, machine):

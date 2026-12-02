@@ -32,7 +32,7 @@ from machine_tree_backup import backup_tree, prune_tree_history, restore_tree_ba
 from native_tap import tap_descriptor, tap_name, validate_tap
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
-from machine_goal import DEFINITIONS, NATIVE_CHECKPOINT_GOAL, NATIVE_GOALS, NATIVE_INSPECT_GOAL, READ_ONLY_RECOVERY_GOALS, RECOVERY_GOALS, SERVICE_MODES, default_goal, public_rank_result, read_goal
+from machine_goal import DEFINITIONS, NATIVE_CHECKPOINT_GOAL, NATIVE_GOALS, NATIVE_INSPECT_GOAL, NETWORK_PEERS, READ_ONLY_RECOVERY_GOALS, RECOVERY_GOALS, SERVICE_MODES, default_goal, public_rank_result, read_goal
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
 from ollama_backend import (
@@ -964,6 +964,11 @@ def main() -> int:
                 checkpoint, checkpoint_source = seed(args.checkpoint_from_machine, args.checkpoint_sha256)
             except (OSError, ValueError) as error:
                 parser.error(str(error))
+        if definition == NATIVE_INSPECT_GOAL:
+            section = NETWORK_PEERS[checkpoint_source["peer"]]
+            anchors = (release or {}).get("native_network", {}).get("trust_anchor_sha256", {})
+            if not args.bundle_sha256 or anchors.get(section) != checkpoint_source["trust_anchor_sha256"]:
+                parser.error("native checkpoint inspection requires a pinned bundle with the same peer trust anchor")
         _, worker_args = lease_options.parse_known_args()
         if args.native_tap is not None:
             worker_args.extend(["--bundle", str(args.bundle), "--bundle-sha256", args.bundle_sha256])
