@@ -55,3 +55,4 @@ rng crypto_entropy_split_reads
 rng tcp_entropy_fallback
 rtc rtc_2026_progression
 rtc rtc_2031_progression
+netd-restart-smoke restart_smoke_fault_expiry_and_timeout
