@@ -1,6 +1,7 @@
 """Build a versioned Hosted Linux bundle from a clean Core checkout."""
 
 import argparse
+from contextlib import contextmanager
 from fcntl import LOCK_EX, LOCK_NB, flock
 from gzip import GzipFile
 from hashlib import file_digest, sha256
@@ -222,25 +223,39 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
     return destination
 
 
+def owner_directory(path):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise ValueError("the Hosted prefix must be controlled by the installing user")
+
+
+@contextmanager
+def installation(prefix, *, create=False):
+    prefix = prefix.absolute()
+    if create:
+        prefix.mkdir(mode=0o700, parents=True, exist_ok=True)
+    owner_directory(prefix)
+    lock = os.open(prefix / "install.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(lock, "rb") as owner:
+        info = os.fstat(owner.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise ValueError("expected a private regular Hosted installation lock")
+        flock(owner, LOCK_EX | LOCK_NB)
+        releases = prefix / "releases"
+        if create:
+            releases.mkdir(mode=0o700, exist_ok=True)
+        owner_directory(releases)
+        yield prefix, releases
+
+
 def install_bundle(bundle, prefix, expected, *, activate=False):
     bundle = bundle.resolve()
-    prefix = prefix.absolute()
     if prefix.resolve().is_relative_to(bundle):
         raise ValueError("the installation prefix must be outside the input bundle")
     release = verify_bundle(bundle, expected)
-    prefix.mkdir(mode=0o700, parents=True, exist_ok=True)
-    releases = prefix / "releases"
-    releases.mkdir(mode=0o700, exist_ok=True)
-    for path in (prefix, releases):
-        info = path.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
-            raise ValueError("the Hosted prefix must be controlled by the installing user")
-    lock = os.open(prefix / "install.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-    destination = releases / release["manifest_sha256"]
-    with os.fdopen(lock, "rb") as owner:
-        if not stat.S_ISREG(os.fstat(owner.fileno()).st_mode):
-            raise ValueError("expected a regular Hosted installation lock")
-        flock(owner, LOCK_EX | LOCK_NB)
+    with installation(prefix, create=True) as (prefix, releases):
+        destination = releases / release["manifest_sha256"]
         if destination.exists():
             if destination.is_symlink():
                 raise ValueError("the installed release path is a symbolic link")
