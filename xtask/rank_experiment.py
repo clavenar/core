@@ -322,12 +322,16 @@ def report_bytes(report):
     return json.dumps(report, sort_keys=True, separators=(",", ":")).encode() + b"\n"
 
 
+def private_directory(directory):
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ValueError("expected a private, owner-controlled experiment directory")
+
+
 def run_experiment(options, report, trials, bundles, module, boots, source):
     directory = options.output.absolute()
     if options.resume:
-        info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-            raise ValueError("expected a private, owner-controlled experiment directory")
+        private_directory(directory)
     else:
         directory.mkdir(mode=0o700)
         sync_directory(directory.parent)
@@ -456,6 +460,25 @@ def verify_report(confirmed, expected, report, trials, boots=None, source=None):
     return confirmed | {"report_sha256": expected}
 
 
+def verify_machine_records(directories, trials, report, source):
+    if len(directories) > len(trials):
+        raise ValueError("too many machine receipt directories")
+    directories = [directory.absolute() for directory in directories]
+    for directory in directories:
+        private_directory(directory)
+    for trial, receipt in zip(trials, report["trials"], strict=True):
+        matches = [directory / trial.name for directory in directories if os.path.lexists(directory / trial.name)]
+        if len(matches) != 1:
+            raise ValueError(f"expected one local machine receipt for {trial.name}")
+        directory, = matches
+        private_directory(directory)
+        boot = trial.boot | {"offline_goal_policy": 1}
+        local = confirm_record(trial, directory, report["module_sha256"], True,
+                               receipt.get("elapsed_ns"), boot, source)
+        if local != receipt:
+            raise ValueError(f"the local machine receipt for {trial.name} differs from the pinned report")
+
+
 def shard_trials(trials, index, total):
     if not 1 <= total <= len(trials) or not 0 <= index < total:
         raise ValueError("rank shard requires a zero-based index below its shard count")
@@ -505,6 +528,8 @@ def main():
     parser.add_argument("--resume", action="store_true", help="reuse confirmed runs in the exact incomplete experiment")
     parser.add_argument("--verify-report", type=Path, help="verify a saved result against the approved plan")
     parser.add_argument("--report-sha256")
+    parser.add_argument("--verify-records", type=Path, action="append",
+                        help="verify the measured machine receipts from this local run directory")
     parser.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "TOTAL"),
                         help="run one deterministic zero-based partition of the plan")
     parser.add_argument("--merge-report", action="append", nargs=2, metavar=("FILE", "SHA256"),
@@ -515,6 +540,8 @@ def main():
         parser.error("--resume requires the existing --output directory")
     if bool(options.verify_report) != bool(options.report_sha256) or options.verify_report and options.output:
         parser.error("verify a saved report with its SHA-256 and without --output")
+    if options.verify_records and (options.verify_report is None or options.tree_from_machine is None):
+        parser.error("--verify-records requires a pinned report and approved file input")
     if options.merge_output and not options.merge_report:
         parser.error("--merge-output requires --merge-report")
     if options.merge_report and (options.output or options.verify_report or options.shard):
@@ -526,6 +553,8 @@ def main():
         plan_sha256, trials, declared, selected, measured = read_plan(options.plan)
         if measured:
             options.resources = True
+        elif options.verify_records:
+            raise ValueError("local machine receipts require a measured file plan")
         if selected is None and options.tree_from_machine is not None:
             raise ValueError("--tree-from-machine requires a file experiment plan")
         source = None
@@ -567,6 +596,8 @@ def main():
         if options.verify_report is not None:
             report = verify_report(load_report(options.verify_report, options.report_sha256),
                                    options.report_sha256, report, trials, boots, source)
+            if options.verify_records:
+                verify_machine_records(options.verify_records, trials, report, source)
         elif options.output is None:
             report["trials"] = [trial.name for trial in trials]
         else:
