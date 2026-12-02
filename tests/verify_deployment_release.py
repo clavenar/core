@@ -34,6 +34,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     counter = build.get("portable_file_counter_sha256")
     words = build.get("portable_word_counter_sha256")
     abi = build.get("core_abi_version")
+    abi_source = build.get("core_abi_source_sha256")
     identities = {}
     for expected, bundle, approved in (("rv64", rv64, rv64_pin), ("amd64", amd64, amd64_pin)):
         native = boot_bundle(bundle, approved, verify_files=True)
@@ -51,6 +52,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             raise ValueError(f"{expected} portable word counter differs from the Hosted release")
         if abi is not None and release.get("abi_version") != abi:
             raise ValueError(f"{expected} shared ABI differs from the Hosted release")
+        if abi_source is not None and release.get("abi_source_sha256") != abi_source:
+            raise ValueError(f"{expected} ABI sources differ from the Hosted release")
         identity = {"manifest_sha256": release["manifest_sha256"], "kernel_sha256": native.kernel_sha256,
                     "initrd_sha256": native.initrd_sha256}
         if "native_network" in release:
@@ -62,7 +65,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     publication_backup = build.get("publication_backup")
     return {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],
             "hosted_manifest_sha256": hosted_receipt["manifest_sha256"], "module_sha256": module,
-            "core_abi_version": abi, "file_counter_sha256": counter, "word_counter_sha256": words,
+            "core_abi_version": abi, "abi_source_sha256": abi_source, "file_counter_sha256": counter, "word_counter_sha256": words,
             "launcher_manifest_sha256": launcher_manifest,
             "publication_input": build.get("publication_input"),
             "native_tree_input": build.get("native_tree_input"),
