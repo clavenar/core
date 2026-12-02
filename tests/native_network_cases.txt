@@ -71,3 +71,4 @@ mcp mcp_initialization_wrong_version
 mcp-list mcp_discovery_cancelled
 mcp-list mcp_discovery_complete
 mcp-list mcp_discovery_invalid_cursor
+mcp-list mcp_discovery_list_wrong_id
