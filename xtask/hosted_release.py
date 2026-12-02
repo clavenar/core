@@ -119,6 +119,10 @@ def verify_bundle(directory, expected=None):
     module = metadata.get("portable_classifier_sha256")
     if module is not None and (not isinstance(module, str) or admitted.get("assets/text_rank.wasm") != module):
         raise ValueError("the packaged classifier differs from the release metadata")
+    if "portable_file_counter_sha256" in metadata:
+        counter = metadata["portable_file_counter_sha256"]
+        if not isinstance(counter, str) or admitted.get("assets/text_bytes.wasm") != counter:
+            raise ValueError("the packaged file counter differs from the release metadata")
     if "publication_backup" in metadata and (type(metadata["publication_backup"]) is not int
                                                or metadata["publication_backup"] not in (2, 3)):
         raise ValueError("unrecognized Hosted publication backup format")
@@ -253,6 +257,14 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 if digest(repeated) != digest(module):
                     raise ValueError("independent build differs for the portable classifier")
         metadata["portable_classifier_sha256"] = digest(module)
+        counter = portable_module(assets, "text_bytes")
+        counter.chmod(0o644)
+        if rebuild_verified:
+            with TemporaryDirectory(prefix="clavenar-hosted-counter-") as directory_name:
+                repeated_counter = portable_module(Path(directory_name), "text_bytes")
+                if digest(repeated_counter) != digest(counter):
+                    raise ValueError("independent build differs for the portable file counter")
+        metadata["portable_file_counter_sha256"] = digest(counter)
         build_info = directory / "build.json"
         build_info.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
         build_info.chmod(0o644)
