@@ -39,8 +39,8 @@ When a commit changes the shared `clv-abi` crate, increment its patch version
 in `crates/clv-abi/Cargo.toml` and update its entry in the root `Cargo.lock`
 in the same commit.
 
-For both version bumps, the highest patch number is 199. After patch 199,
+For both version bumps, the highest patch number is 399. After patch 399,
 increment the minor number and reset the patch to 0. For example,
-`0.3.199` advances to `0.4.0`.
+`0.8.399` advances to `0.9.0`.
 
 Start every commit subject with a lowercase letter and keep it short and descriptive. In each pull request, summarize the change and include the checks you ran. Link a relevant issue when one exists and attach screenshots for visible UI changes. Update this section when the project establishes its own commit or review conventions.
