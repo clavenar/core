@@ -186,6 +186,11 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
         native_tree = selected["native_tree"] if hosted_native_tree else None
         hosted_result = verify_file_counter(*hosted, recovered_data, native_tree=native_tree)
         if native_tree is not None:
+            if (native_tree["source_machine_id"] != publication["machine_id"]
+                    or native_tree["approved_machine_id"] != source_id
+                    or native_tree["tree_sha256"] != pin or native_tree["file_sha256"] != artifact_pin
+                    or native_tree.get("backup_sha256") != report.get("backup_sha256")):
+                raise ValueError("the Hosted input source differs from the verified native archive")
             report["hosted_input_source"] = native_tree
         if hosted_result != result:
             raise ValueError("the Hosted measurement differs from the offline native result")
