@@ -189,6 +189,23 @@ def confirm_native_checkpoint(path, goal):
     return receipt
 
 
+def native_checkpoint_seed(directory, expected):
+    if read_status(directory)["state"] != "finished":
+        raise ValueError("the native checkpoint producer must have finished")
+    with (directory / "lease.lock").open("rb") as lock:
+        flock(lock, LOCK_SH)
+        machine = load_state(directory)
+        retained = machine.get("checkpoint", {})
+        if (machine["state"] != "finished" or retained.get("state") != "retained-native"
+                or retained.get("sha256") != expected):
+            raise ValueError("expected a retained native checkpoint with the specified SHA-256")
+        data = checkpoint_image(directory / "checkpoint.img")
+        receipt = native_checkpoint_receipt(data)
+        if {"state": "retained-native", **receipt} != retained:
+            raise ValueError("native checkpoint bytes differ from the producer receipt")
+        return data, {"machine_id": machine["machine_id"], "architecture": machine["architecture"], **receipt}
+
+
 def revoke_checkpoint(directory, machine):
     receipt = machine.get("checkpoint", {})
     if receipt.get("state") not in ("retained", "retained-native", "claimed", "revoked"):

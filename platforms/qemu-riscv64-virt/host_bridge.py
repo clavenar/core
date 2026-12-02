@@ -24,7 +24,7 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
-from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint, reconcile_checkpoint
+from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint, native_checkpoint_seed, reconcile_checkpoint
 from machine_artifact import (
     EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, deleted_file, export_artifact, export_tree, load_base, owner_status, renamed_files, replaced_file, select_tree_file, tree_base, tree_inventory,
 )
@@ -32,7 +32,7 @@ from machine_tree_backup import backup_tree, prune_tree_history, restore_tree_ba
 from native_tap import tap_descriptor, tap_name, validate_tap
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
-from machine_goal import DEFINITIONS, NATIVE_CHECKPOINT_GOAL, NATIVE_GOALS, RECOVERY_GOALS, SERVICE_MODES, default_goal, public_rank_result, read_goal
+from machine_goal import DEFINITIONS, NATIVE_CHECKPOINT_GOAL, NATIVE_GOALS, NATIVE_INSPECT_GOAL, READ_ONLY_RECOVERY_GOALS, RECOVERY_GOALS, SERVICE_MODES, default_goal, public_rank_result, read_goal
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
 from ollama_backend import (
@@ -960,7 +960,8 @@ def main() -> int:
         checkpoint_source = None
         if args.checkpoint_from_machine:
             try:
-                checkpoint, checkpoint_source = checkpoint_seed(args.checkpoint_from_machine, args.checkpoint_sha256)
+                seed = native_checkpoint_seed if definition == NATIVE_INSPECT_GOAL else checkpoint_seed
+                checkpoint, checkpoint_source = seed(args.checkpoint_from_machine, args.checkpoint_sha256)
             except (OSError, ValueError) as error:
                 parser.error(str(error))
         _, worker_args = lease_options.parse_known_args()
@@ -979,9 +980,9 @@ def main() -> int:
                 record.update("starting", network={"interface": args.native_tap, **release["native_network"]})
         if checkpoint_source:
             record.update("starting", checkpoint_source=checkpoint_source)
-            if definition == "inspect-search":
+            if definition in READ_ONLY_RECOVERY_GOALS:
                 worker_args.append("--checkpoint-read-only")
-        if checkpoint_source and definition != "inspect-search":
+        if checkpoint_source and definition not in READ_ONLY_RECOVERY_GOALS:
             record.update("starting", checkpoint_completion={
                 "state": "unconfirmed", "source_sha256": checkpoint_source["sha256"],
                 "phase": "completed" if definition == "resume-search" else "cancelled",
@@ -1003,7 +1004,7 @@ def main() -> int:
         elif record and args.mode == "replay" and args.journal is None:
             worker_args.extend(["--journal", str(record.directory / "broker.sqlite3")])
         try:
-            if checkpoint_source and definition != "inspect-search":
+            if checkpoint_source and definition not in READ_ONLY_RECOVERY_GOALS:
                 try:
                     claim_checkpoint(args.checkpoint_from_machine, checkpoint_source, record.data["machine_id"], definition)
                 except (OSError, ValueError) as error:

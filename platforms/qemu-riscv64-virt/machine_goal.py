@@ -199,7 +199,15 @@ CANCEL_SEARCH = (
     ("recv --checkpoint hello", b"no completed checkpoint reply"),
 )
 
-RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, "resume-search": RESUME_SEARCH, "cancel-search": CANCEL_SEARCH}
+NATIVE_INSPECT_GOAL = "inspect-native-search"
+READ_ONLY_RECOVERY_GOALS = ("inspect-search", NATIVE_INSPECT_GOAL)
+INSPECT_NATIVE_SEARCH = (
+    (None, b"agent native MCP checkpoint completed"),
+    ("agent status", b"checkpoint=native-completed journal_writes=unavailable"),
+)
+
+RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, NATIVE_INSPECT_GOAL: INSPECT_NATIVE_SEARCH,
+                  "resume-search": RESUME_SEARCH, "cancel-search": CANCEL_SEARCH}
 SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, **RECOVERY_GOALS, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
 NATIVE_CHECKPOINT_GOAL = "native-record-search"
 NATIVE_GOALS = {"native-probe": "https-probe", "native-search": "mcp-call", NATIVE_CHECKPOINT_GOAL: "mcp-call"}
