@@ -49,6 +49,20 @@ def verify_tiny_allowance(options, directory, request, tap, peer, reply, definit
         assert not (request / "tree.img").exists() and not (request / "candidate.bin").exists()
 
 
+def verify_local_miss(options, request, tap, workload):
+    denied = request.with_suffix(".json")
+    spec = {key: value for key, value in workload.items() if key != "input_sha256"}
+    denied.write_text(json.dumps(spec | {"text": "ordinary note"}))
+    result = run([sys.executable, "-B", PLATFORM / "host_bridge.py", *options[:-1], request,
+                  "--native-tap", tap, "--goal-spec", denied, "--retain-tree"], cwd=ROOT,
+                 capture_output=True, timeout=25)
+    assert result.returncode == 1, result.stderr
+    observed = status("--machine-status", request)
+    assert observed["state"] == "failed" and observed["storage"]["state"] == "discarded", observed
+    assert observed["artifact"]["state"] == "unavailable" and "reply_sha256" not in observed["goal"], observed
+    assert not (request / "candidate.bin").exists() and not (request / "tree.img").exists()
+
+
 def archive_and_restore(root, producer, machine, saved):
     archive = root / (producer.name + "-backup.json")
     captured = status("--backup-native-checkpoint", producer, "--checkpoint-sha256", saved["sha256"],
@@ -165,6 +179,7 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
                 recover_organizer(producer, machine, consumer, target_args, recover_backup, workload)
                 verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}",
                                       tap, peer, reply, definition, persistence)
+                verify_local_miss(source_args, root / f"local-miss-{index}", tap, workload)
                 print(f"Verified the native organizer on {arch} and offline tree recovery on {target_arch}", flush=True)
                 continue
             checkpoint = machine["checkpoint"]
