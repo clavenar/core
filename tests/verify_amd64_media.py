@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import re
 from shutil import copyfile
+from subprocess import check_output
 from tempfile import TemporaryDirectory
 
 from test_amd64 import ROOT, boot_until, pci_disk
@@ -200,9 +201,35 @@ def measure_firmware_input_in_hosted(hosted, scratch, restored, tree):
     return measurements, source
 
 
+def run_file_experiment(rv64, amd64, scratch, approved, tree):
+    measurements = tree["file_measurements"].get("words")
+    if measurements is None:
+        raise ValueError("the file experiment needs the paired portable word counter")
+    platforms = [(rv64, "tcg"), (amd64, "tcg")]
+    if os.getenv("CLV_AMD64_ACCEL") == "kvm":
+        platforms.append((amd64, "kvm"))
+    plan = {"version": 2, "module_sha256": measurements["module_sha256"],
+            "input": {"guest_path": "/work/note.txt", "tree_sha256": tree["tree_sha256"],
+                      "sha256": measurements["input_sha256"], "backup_sha256": tree["backup_sha256"]},
+            "trials": [{"name": f"{bundle.arch}-{accel}", "arch": bundle.arch, "accel": accel,
+                        "bundle_sha256": bundle.manifest_sha256} for bundle, accel in platforms]}
+    plan_path = scratch / "file-experiment.json"
+    plan_path.write_text(json.dumps(plan, sort_keys=True))
+    output = scratch / "file-experiment"
+    command = [sys.executable, "-B", ROOT / "xtask/rank_experiment.py", plan_path]
+    executed = check_output([*command, "--rv64-bundle", rv64.directory, "--amd64-bundle", amd64.directory,
+                             "--output", output, "--workers", "2", "--tree-from-machine", approved], timeout=50)
+    report = json.loads(executed)
+    if (len(report["trials"]) != len(platforms)
+            or any(trial["result_sha256"] != measurements["result_sha256"] for trial in report["trials"])):
+        raise ValueError("the word-count experiment differs from the restored firmware measurement")
+    return report
+
+
 def verify_media(directory, code, initial_variables, revision=None, *,
                  require_reproducible=False, usb=False, manifest_sha256=None, check_contents=False,
-                 managed_boot=False, rv64_bundle=None, rv64_pin=None, code_pin=None, variables_pin=None, hosted=None):
+                 managed_boot=False, rv64_bundle=None, rv64_pin=None, code_pin=None, variables_pin=None,
+                 hosted=None, file_experiment=False):
     manifest, _ = verify_release_files(directory, manifest_sha256)
     target, _, kernel_pin, _, initrd_pin, identity = boot_bundle(directory, manifest)
     metadata = json.loads((directory / "build.json").read_bytes())
@@ -220,6 +247,8 @@ def verify_media(directory, code, initial_variables, revision=None, *,
         rv64 = release(rv64_bundle, rv64_pin)
         if rv64.arch != "rv64" or rv64.metadata["git_revision"] != identity["revision"]:
             raise ValueError("RV64 firmware journal recovery requires the paired release revision")
+    if file_experiment and rv64 is None:
+        raise ValueError("the file experiment requires the managed firmware and paired RV64 releases")
     if hosted is not None:
         sys.path.insert(0, str(ROOT / "xtask"))
         from hosted_release import verify_bundle
@@ -280,6 +309,8 @@ def verify_media(directory, code, initial_variables, revision=None, *,
             managed_tree = recover_managed_tree(native, scratch, restored, approval, *boot_options, name="uefi")
             if rv64 is not None:
                 managed_tree["rv64"] = recover_managed_tree(rv64, scratch, restored, approval, name="rv64")
+            if file_experiment:
+                managed_tree["file_experiment"] = run_file_experiment(rv64, native, scratch, restored, managed_tree)
             if hosted is not None:
                 measurements, origin = measure_firmware_input_in_hosted(hosted, scratch, restored, managed_tree)
                 managed_tree["hosted_file_measurements"] = measurements
@@ -310,6 +341,7 @@ if __name__ == "__main__":
     parser.add_argument("--hosted-bundle", type=Path, help="qualify Hosted consumption of the approved firmware file")
     parser.add_argument("--hosted-sha256", type=digest_argument, help="pin the matching Hosted release")
     parser.add_argument("--bubblewrap", type=Path, help="use this executable for Hosted file measurement")
+    parser.add_argument("--file-experiment", action="store_true", help="compare measured file trials on both native architectures")
     parser.add_argument("--json", action="store_true", help="print the measured firmware acceptance result")
     args = parser.parse_args()
     if bool(args.rv64_bundle) != bool(args.rv64_sha256):
@@ -327,7 +359,7 @@ if __name__ == "__main__":
                            manifest_sha256=args.manifest_sha256, check_contents=args.check_contents, managed_boot=args.managed,
                            rv64_bundle=args.rv64_bundle, rv64_pin=args.rv64_sha256,
                            code_pin=args.firmware_code_sha256, variables_pin=args.firmware_vars_sha256,
-                           hosted=hosted)
+                           hosted=hosted, file_experiment=args.file_experiment)
     if args.json:
         print(json.dumps(receipt, sort_keys=True))
     else:
