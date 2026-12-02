@@ -184,7 +184,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
     return destination
 
 
-def install_bundle(bundle, prefix, expected):
+def install_bundle(bundle, prefix, expected, *, activate=False):
     bundle = bundle.resolve()
     prefix = prefix.absolute()
     if prefix.resolve().is_relative_to(bundle):
@@ -214,7 +214,16 @@ def install_bundle(bundle, prefix, expected):
                 verify_bundle(copied, expected)
                 copied.rename(destination)
                 sync_directory(releases)
-    return release | {"installed": str(destination)}
+        if activate:
+            current = prefix / "current"
+            if current.exists() and not current.is_symlink():
+                raise ValueError("the current release pointer must be a symbolic link")
+            with TemporaryDirectory(prefix=".hosted-activate-", dir=prefix) as directory:
+                pointer = Path(directory) / "current"
+                pointer.symlink_to(destination.relative_to(prefix), target_is_directory=True)
+                os.replace(pointer, current)
+                sync_directory(prefix)
+    return release | {"installed": str(destination), "activated": activate}
 
 
 def main():
@@ -228,17 +237,18 @@ def main():
     parser.add_argument("--manifest-sha256")
     parser.add_argument("--archive", action="store_true", help="also emit a deterministic tar.gz")
     parser.add_argument("--verify-reproducible", action="store_true", help="compare two independent binary builds")
+    parser.add_argument("--activate", action="store_true", help="select the verified installation as current")
     args = parser.parse_args()
     if args.install is not None:
         if args.prefix is None or args.manifest_sha256 is None:
             parser.error("--install requires --prefix and --manifest-sha256")
         try:
-            print(json.dumps(install_bundle(args.install, args.prefix, args.manifest_sha256), sort_keys=True))
+            print(json.dumps(install_bundle(args.install, args.prefix, args.manifest_sha256, activate=args.activate), sort_keys=True))
         except (OSError, ValueError, TypeError) as error:
             parser.error(str(error))
         return
-    if args.prefix is not None:
-        parser.error("--prefix requires --install")
+    if args.prefix is not None or args.activate:
+        parser.error("--prefix and --activate require --install")
     if args.verify is not None:
         try:
             print(json.dumps(verify_bundle(args.verify, args.manifest_sha256), sort_keys=True))
