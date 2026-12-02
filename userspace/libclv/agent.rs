@@ -508,6 +508,19 @@ pub fn checkpoint_status() -> Option<CheckpointStatus> {
     CheckpointStatus::from_registers(state, policy, writable, generation)
 }
 
+/// Reads the checkpoint storage condition without exposing its contents.
+pub fn checkpoint_health() -> Option<clv_abi::goal::JournalHealth> {
+    let (writes, invalid_slot, generation, checksum) = ecall(
+        SYS_AGENT_STATUS,
+        CURRENT_AGENT,
+        clv_abi::agent::AGENT_STATUS_CHECKPOINT_HEALTH,
+        0,
+        0,
+        0,
+    );
+    clv_abi::goal::JournalHealth::from_registers(writes, invalid_slot, generation, checksum)
+}
+
 /// Reads the measured executable identity and boot match for an external checkpoint.
 pub fn checkpoint_executable() -> Option<CheckpointExecutableStatus> {
     let mut digest = [0; SHA256_BYTES];

@@ -913,6 +913,17 @@ pub(crate) fn dispatch(
                 .delegate(fs, a0, target, a2, argument)
                 .unwrap_or(SYSCALL_ERROR)
         }
+        SYS_AGENT_STATUS
+            if a0 == CURRENT_AGENT && a1 == clv_abi::agent::AGENT_STATUS_CHECKPOINT_HEALTH =>
+        {
+            scheduler
+                .checkpoint_health()
+                .map_or(SYSCALL_ERROR, |health| {
+                    let (writes, sector, generation, checksum) = health.registers();
+                    frame.results()[3] = checksum;
+                    write_status(frame, (writes, sector, generation))
+                })
+        }
         SYS_AGENT_STATUS if a0 == CURRENT_AGENT && a1 == AGENT_STATUS_CHECKPOINT => scheduler
             .checkpoint_status()
             .map_or(SYSCALL_ERROR, |status| {

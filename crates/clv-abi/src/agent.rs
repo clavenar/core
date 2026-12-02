@@ -59,6 +59,9 @@ pub const AGENT_STATUS_CHECKPOINT: usize = 1;
 pub const AGENT_STATUS_CHECKPOINT_EXECUTABLE: usize = 2;
 /// Copies the native checkpoint's peer fingerprint and saved network accounting.
 pub const AGENT_STATUS_CHECKPOINT_NATIVE: usize = 3;
+/// Reads the storage condition of the attached checkpoint journal.
+pub const AGENT_STATUS_CHECKPOINT_HEALTH: usize = 4;
+
 pub const NATIVE_CHECKPOINT_METADATA_BYTES: usize = SHA256_BYTES + 2 * size_of::<u64>();
 /// Wait for a host checkpoint receipt in SYS_AGENT_RESUME (a1). Zero polls once.
 pub const RESUME_WAIT_FOR_RECEIPT: usize = 1;

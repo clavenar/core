@@ -1108,6 +1108,13 @@ impl Scheduler {
         self.cancel_checkpoint()
     }
 
+    pub(crate) fn checkpoint_health(&self) -> Option<clv_abi::goal::JournalHealth> {
+        if !self.is_shell() || self.goal.is_some() {
+            return None;
+        }
+        Some(self.checkpoint_disk.as_ref()?.disk.health())
+    }
+
     pub(crate) fn checkpoint_status(&self) -> Option<CheckpointStatus> {
         use CheckpointState::{
             Cancelled, Completed, Consumed, HostCancelled, HostCompleted, HostPending,

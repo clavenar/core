@@ -6263,6 +6263,9 @@ class GuestOnlyShellTest(unittest.TestCase):
                 b"checkpoint=paused egress=guest-only journal_writes=unavailable",
                 generation=1,
             )
+            attempt = re.search(rb"generation=(0x[0-9a-f]{16}) checksum=(0x[0-9a-f]{16})", output)
+            self.expect_line("agent status", b"checkpoint_journal_state=outcome-unknown "
+                             b"attempted_generation=%s attempted_checksum=%s" % (attempt[1], attempt[2]))
             self.expect_checkpoint_unavailable(b"checkpoint journal writes unavailable")
 
     def test_recovered_checkpoint_cancellation_write_error(self):

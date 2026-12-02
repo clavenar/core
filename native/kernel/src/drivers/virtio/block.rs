@@ -6,7 +6,8 @@ use super::queue::{DEVICE_WRITES, Descriptor, NEXT, Ring, RingMemory};
 use crate::arch::monotonic_nanos;
 use crate::fs::ramfs::RenameJournalFormat;
 use clv_abi::bridge::CheckpointId;
-use clv_abi::goal::JournalWriteState;
+use clv_abi::goal::{CommitReceipt, JournalHealth, JournalWriteState};
+use core::num::NonZeroU64;
 use core::task::Poll;
 
 use journal::{Append, Format, Journal, RecoveryMode};
@@ -333,10 +334,19 @@ impl JournalDisk {
         }
     }
 
-    pub(crate) fn unconfirmed_record(&self) -> Option<JournalRecord> {
-        match self.retirement {
-            Some(Retirement::Unconfirmed(record)) => Some(record),
+    pub(crate) fn health(&self) -> JournalHealth {
+        let attempt = match self.retirement {
+            Some(Retirement::Unconfirmed(record)) => Some(CommitReceipt {
+                generation: NonZeroU64::new(record.generation)
+                    .expect("journal generations are nonzero"),
+                checksum: record.checksum,
+            }),
             _ => None,
+        };
+        JournalHealth {
+            writes: self.write_state(),
+            invalid_slot_sector: self.invalid_slot_sector().and_then(NonZeroU64::new),
+            attempt,
         }
     }
 

@@ -945,7 +945,7 @@ fn show_https_status(handle: usize) {
     }
 }
 
-fn print_journal_health(health: clv_abi::goal::JournalHealth) {
+fn print_journal_health(label: &[u8], health: clv_abi::goal::JournalHealth) {
     use clv_abi::goal::JournalWriteState;
     let state: &[u8] = match health.writes {
         JournalWriteState::Ready => b"writable",
@@ -958,7 +958,7 @@ fn print_journal_health(health: clv_abi::goal::JournalHealth) {
         JournalWriteState::Failed => b"write-failed",
     };
     let mut line = ConsoleLine::new();
-    line.write(b"journal_state=");
+    line.write(label);
     line.write(state);
     if let Some(sector) = health.invalid_slot_sector {
         line.write(b" invalid_slot_sector=");
@@ -1017,7 +1017,7 @@ fn show_durable_status() {
         line.finish(&[b"none"]);
     }
     if let Some(health) = goal::durable_rename_health() {
-        print_journal_health(health);
+        print_journal_health(b"journal_state=", health);
     }
 }
 
@@ -1531,6 +1531,9 @@ fn print_checkpoint_status() {
     };
     print_line(&[b"checkpoint=", state, policy, b" journal_writes=", writes]);
     print_line(&[b"checkpoint_generation=", &hex(status.generation as usize)]);
+    if let Some(health) = agent::checkpoint_health() {
+        print_journal_health(b"checkpoint_journal_state=", health);
+    }
     if let Some(executable) =
         agent::checkpoint_executable().filter(|saved| saved.generation == status.generation)
     {
