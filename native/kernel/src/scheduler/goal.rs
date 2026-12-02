@@ -23,8 +23,8 @@ use clv_abi::agent::{
     decode_granted_file_pair,
 };
 use clv_abi::audit::{
-    DenialDetail, DenialEvent, DenialReason, EgressOperation, FileGrantDecision, FileGrantDenial,
-    PublicationObservation, PublicationOutcome, ReplyRecord,
+    DenialDetail, DenialEvent, DenialReason, EgressDenial, EgressOperation, FileGrantDecision,
+    FileGrantDenial, PublicationObservation, PublicationOutcome, ReplyRecord,
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action, tool_text};
 use clv_abi::budget::{
@@ -192,6 +192,13 @@ pub(super) struct ClosedGoalAudit {
 impl Goal {
     fn guest_only(&self) -> bool {
         self.egress.is_guest_only()
+    }
+
+    fn external_egress_denial(&self) -> Option<EgressDenial> {
+        match self.egress {
+            EgressPolicy::Scoped => None,
+            EgressPolicy::GuestOnly => Some(EgressDenial::GuestOnly),
+        }
     }
 
     fn new(
@@ -833,13 +840,13 @@ impl Scheduler {
             .ok_or(BridgeFailure::Unavailable)?;
         let launch = member.handle;
         let host_step = member.host_step;
-        if goal.guest_only() {
+        if let Some(denial) = goal.external_egress_denial() {
             let operation = if tool {
                 EgressOperation::HostTool
             } else {
                 EgressOperation::HostPlan
             };
-            self.record_guest_only_egress(Some(launch), operation);
+            self.record_egress_denial(Some(launch), operation, denial);
             return Err(BridgeFailure::EgressDenied);
         }
         let pin = binding

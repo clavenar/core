@@ -750,8 +750,8 @@ impl Scheduler {
                 None if !journal.can_start() => return Err(Unavailable),
                 _ => {}
             }
-            if goal.guest_only() {
-                self.record_guest_only_egress(None, HttpsRequest::McpCall.into());
+            if let Some(denial) = goal.external_egress_denial() {
+                self.record_egress_denial(None, HttpsRequest::McpCall.into(), denial);
                 return Err(AgentLaunchError::NativeEgressDenied);
             }
             if journal.operation.is_some()
@@ -777,8 +777,8 @@ impl Scheduler {
             if goal.cpu.remaining_ns().is_some() || goal.helper_cpu.remaining_ns().is_some() {
                 return Err(Unavailable);
             }
-            if goal.guest_only() {
-                self.record_guest_only_egress(None, EgressOperation::HostCheckpoint);
+            if let Some(denial) = goal.external_egress_denial() {
+                self.record_egress_denial(None, EgressOperation::HostCheckpoint, denial);
                 return Err(EgressDenied);
             }
             if options.suspended || self.host_bridge.is_none() {

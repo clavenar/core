@@ -572,16 +572,17 @@ impl Scheduler {
         })
     }
 
-    pub(super) fn record_guest_only_egress(
+    pub(super) fn record_egress_denial(
         &mut self,
         caller_child: Option<usize>,
         operation: EgressOperation,
+        denial: EgressDenial,
     ) {
-        let goal = self.goal.as_mut().expect("a guest-only denial has a goal");
+        let goal = self.goal.as_mut().expect("an egress denial has a goal");
         let record = EgressRecord {
             caller_child,
             operation,
-            denial: EgressDenial::GuestOnly,
+            denial,
         };
         goal.audit.egress.record(record);
         let event = DenialEvent {
@@ -595,7 +596,11 @@ impl Scheduler {
         let Some(child) = self.current_guest_only_launch() else {
             return false;
         };
-        self.record_guest_only_egress(Some(child), EgressOperation::ConsoleWrite);
+        self.record_egress_denial(
+            Some(child),
+            EgressOperation::ConsoleWrite,
+            EgressDenial::GuestOnly,
+        );
         true
     }
 
