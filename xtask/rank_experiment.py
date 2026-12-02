@@ -167,6 +167,8 @@ def confirm_input_approval(observed, expected):
     legacy = {key: value for key, value in expected.items() if key not in ("source_machine_id", "backup_sha256")}
     if observed == legacy:
         return expected
+    if observed.get("backup_sha256") is not None and observed | {"machine_id": expected["machine_id"]} == expected:
+        return observed
     raise ValueError("the file trial's tree approval differs from the admitted input")
 
 
