@@ -735,6 +735,17 @@ def select_tree_file(base, path, tree):
             "tree_sha256": tree["sha256"], "machine_id": tree["machine_id"]}
 
 
+def export_tree_file(directory, digest, path, destination, expected=None):
+    image, machine = approved_tree(directory, digest)
+    base = tree_base(image, digest)
+    receipt = select_tree_file(base, path, machine["tree"] | {"machine_id": machine["machine_id"]})
+    if expected is not None and receipt["sha256"] != expected:
+        raise ValueError("the approved tree file differs from the requested digest")
+    data = base.files[path.encode("utf-8")]
+    install_verified(destination, data, lambda file: verified_bytes(file, receipt), 0o600)
+    return receipt
+
+
 def export_tree(directory, digest, destination):
     image, machine = approved_tree(directory, digest)
     tree = machine["tree"]
