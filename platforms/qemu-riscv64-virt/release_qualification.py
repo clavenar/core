@@ -28,6 +28,7 @@ COUNTERS = (
 BLOCK_TRANSPORT = {"rv64": "virtio-mmio", "amd64": "virtio-pci"}
 NATIVE_ABI_PROFILES = {"rv64": ("rv64", "tcg"), "amd64": ("amd64", "kvm"), "amd64_tcg": ("amd64", "tcg")}
 NATIVE_DEVICE_PROFILES = set(NATIVE_ABI_PROFILES.values())
+STORAGE_FILESYSTEM = re.compile(r"[A-Za-z0-9._+-]{1,48}")
 NATIVE_ABI_ALL_PROFILES_SINCE = (0, 10, 139)
 RETAINED_WASI_RESULT_SHA256 = sha256(pack("<Ii", 0, 159)).hexdigest()
 
@@ -246,11 +247,15 @@ def confirm_native_device_profile(release, sample, arch, accel):
     }
     schema = sample.get("schema")
     if (any(sample.get(field) != value for field, value in expected.items())
-            or type(schema) is not int or schema not in (1, 2)
+            or type(schema) is not int or schema not in (1, 2, 3)
             or not isinstance(sample.get("qemu_version"), str) or not sample["qemu_version"]):
         raise ValueError(f"the {arch}-{accel} journal measurement differs from the approved deployment")
-    if schema == 2:
+    if schema >= 2:
         measured_digest(sample, f"QEMU executable digest for {arch}-{accel} journal measurement", "qemu_sha256")
+    if schema == 3:
+        filesystem = sample.get("storage_filesystem")
+        if not isinstance(filesystem, str) or STORAGE_FILESYSTEM.fullmatch(filesystem) is None:
+            raise ValueError(f"the {arch}-{accel} journal measurement has an invalid storage filesystem")
     confirm_journal_metrics(sample)
 
 
@@ -271,7 +276,7 @@ def confirm_signed_native_device_io(report):
         for (arch, accel), sample in profiles.items():
             confirm_native_device_profile(report, sample, arch, accel)
             profile = f"{arch}-{accel}"
-            if (sample["schema"] == 2 and isinstance(snapshots, dict) and profile in snapshots
+            if (sample["schema"] >= 2 and isinstance(snapshots, dict) and profile in snapshots
                     and sample["qemu_sha256"] != qualified_qemu_digest(report, profile)):
                 raise ValueError(f"the {profile} journal measurement and snapshot used different QEMU executables")
     except (KeyError, TypeError) as error:

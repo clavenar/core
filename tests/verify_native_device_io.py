@@ -5,7 +5,9 @@ from contextlib import contextmanager
 from functools import partial
 from hashlib import file_digest, sha256
 import json
+import os
 from pathlib import Path
+import re
 from subprocess import check_output
 from tempfile import TemporaryDirectory
 from time import monotonic_ns
@@ -16,13 +18,35 @@ from qemu_monitor import block_stats, qmp_session
 from boot_images import digest_argument
 from machine_artifact import EMPTY_TREE, SECTOR_BYTES
 from machine_snapshot import stage_qemu
-from release_qualification import BLOCK_TRANSPORT, COUNTERS, require_passive, require_persisted
+from release_qualification import BLOCK_TRANSPORT, COUNTERS, STORAGE_FILESYSTEM, require_passive, require_persisted
 
 FAILED_IO_COUNTERS = tuple(
     f"{kind}_{operation}_operations"
     for kind in ("failed", "invalid")
     for operation in ("rd", "wr", "flush")
 )
+
+
+def storage_filesystem(directory):
+    mountinfo = Path("/proc/self/mountinfo")
+    if not mountinfo.is_file():
+        return None
+    directory = directory.resolve()
+    device = directory.stat().st_dev
+    number = f"{os.major(device)}:{os.minor(device)}".encode("ascii")
+    selected, filesystem = -1, None
+    for line in mountinfo.read_bytes().splitlines():
+        mount, separator, details = line.partition(b" - ")
+        fields = mount.split()
+        if not separator or fields[2] != number:
+            continue
+        encoded = re.sub(rb"\\([0-7]{3})", lambda match: bytes((int(match[1], 8),)), fields[4])
+        mountpoint = Path(os.fsdecode(encoded))
+        components = len(mountpoint.parts)
+        if components >= selected and directory.is_relative_to(mountpoint):
+            selected = components
+            filesystem = details.split(maxsplit=1)[0].decode("ascii", errors="replace")
+    return filesystem if filesystem and STORAGE_FILESYSTEM.fullmatch(filesystem) else None
 
 
 @contextmanager
@@ -148,6 +172,7 @@ def verify(directory, approved, accelerator, *, qemu_pin=None):
     package = release(directory, approved)
     with TemporaryDirectory(prefix="clv-device-io-") as directory:
         root = Path(directory)
+        filesystem = storage_filesystem(root)
         qemu = stage_qemu(root, qemu_pin, arch=package.arch, accel=accelerator)
         with qemu.open("rb") as emulator:
             qemu_sha256 = file_digest(emulator, "sha256").hexdigest()
@@ -159,7 +184,7 @@ def verify(directory, approved, accelerator, *, qemu_pin=None):
         }
         checkpoint = measure_checkpoint(package, root / "checkpoint.img", boot)
         cancelled = measure_cancelled_checkpoint(package, root / "cancelled.img", boot)
-    return {
+    receipt = {
         "schema": 2, "revision": package.metadata["git_revision"],
         "core_version": package.metadata["kernel_version"], "architecture": package.arch,
         "accelerator": accelerator, "bundle_sha256": package.manifest_sha256,
@@ -171,6 +196,9 @@ def verify(directory, approved, accelerator, *, qemu_pin=None):
         "clock": "host_monotonic_ns", "block_cache": "writeback", "publication": publication,
         "checkpoint": checkpoint, "cancelled_checkpoint": cancelled,
     }
+    if filesystem is not None:
+        receipt.update(schema=3, storage_filesystem=filesystem)
+    return receipt
 
 
 def main():

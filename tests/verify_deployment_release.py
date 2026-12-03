@@ -526,7 +526,7 @@ def verify_saved_boot_pins(report, options):
     for sample in report.get("native_device_io", ()):
         arch = sample["architecture"]
         pin = qemu_pins[arch]
-        if sample["schema"] == 2 and pin is not None and sample["qemu_sha256"] != pin:
+        if sample["schema"] >= 2 and pin is not None and sample["qemu_sha256"] != pin:
             raise ValueError(f"the signed {arch} journal measurement differs from the approved QEMU executable")
     acceptance = report.get("acceptance")
     if isinstance(acceptance, dict):

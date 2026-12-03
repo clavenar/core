@@ -8673,6 +8673,9 @@ statistics around each operation and checks the resulting guest receipt.
 The report includes host elapsed time, logical read and write counts,
 bytes, flushes and QEMU's accumulated block service times. The numbers
 describe the selected QEMU environment with a writeback cache.
+On Linux, `storage_filesystem` identifies the filesystem used for the
+temporary journal images. If an operation fails, the verifier reports its
+phase and the available device counters alongside the guest diagnostic.
 Each sample records the digest of the private QEMU executable it runs.
 Pass `--qemu-sha256` to the device check to require an approved executable.
 Paired qualification uses the same QEMU pins as its firmware and snapshot
