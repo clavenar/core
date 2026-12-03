@@ -17,6 +17,8 @@ pub const MAX_STDOUT_BYTES: usize = MESSAGE_MAX_BYTES - RESULT_BYTES;
 pub const MAX_STDIN_BYTES: usize = 512;
 /// Request and result marker for the native Wasm limits query.
 pub const PROBE_WASM_LIMITS: usize = 0x434c_5657;
+/// Request and result marker for the native Wasm interpreter limits query.
+pub const PROBE_WASM_INTERPRETER_LIMITS: usize = 0x434c_564d;
 const CAPTURE_STDOUT: u16 = 1 << 15;
 const PIN_MODULE: u16 = 1 << 14;
 const BIND_STDIN: u16 = 1 << 13;
@@ -66,6 +68,48 @@ impl WasmLimits {
             stdin_bytes,
             default_fuel,
             max_fuel,
+        })
+    }
+}
+
+/// Decoding and linear memory limits of the packaged Wasm interpreter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WasmInterpreterLimits {
+    pub instructions: usize,
+    pub memory_pages: usize,
+    pub live_memory_bytes: usize,
+}
+
+impl WasmInterpreterLimits {
+    pub const CURRENT: Self = Self {
+        instructions: 512,
+        memory_pages: 32,
+        live_memory_bytes: 2_048,
+    };
+
+    pub const fn registers(self) -> [usize; 4] {
+        [
+            PROBE_WASM_INTERPRETER_LIMITS,
+            self.instructions,
+            self.memory_pages,
+            self.live_memory_bytes,
+        ]
+    }
+
+    pub fn from_registers(
+        [marker, instructions, memory_pages, live_memory_bytes]: [usize; 4],
+    ) -> Option<Self> {
+        if marker != PROBE_WASM_INTERPRETER_LIMITS
+            || instructions == 0
+            || live_memory_bytes == 0
+            || live_memory_bytes > memory_pages.checked_mul(65_536)?
+        {
+            return None;
+        }
+        Some(Self {
+            instructions,
+            memory_pages,
+            live_memory_bytes,
         })
     }
 }

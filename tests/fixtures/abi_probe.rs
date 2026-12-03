@@ -2,7 +2,7 @@
 #![no_main]
 
 use clv::goal::{EgressPolicy, running_create_support};
-use clv::wasm::{WasmLimits, running_limits};
+use clv::wasm::{WasmInterpreterLimits, WasmLimits, running_interpreter_limits, running_limits};
 use clv_abi::{ABI_COMPATIBILITY_BASELINE, AbiVersion};
 use core::panic::PanicInfo;
 
@@ -17,6 +17,9 @@ pub extern "C" fn _start() -> ! {
     }
     if running_limits() != Some(WasmLimits::CURRENT) {
         clv::exit(6);
+    }
+    if running_interpreter_limits() != Some(WasmInterpreterLimits::CURRENT) {
+        clv::exit(8);
     }
     if !clv_abi::compatible_abi_versions().all(clv::supports_abi_version)
         || clv::supports_abi_version(AbiVersion {

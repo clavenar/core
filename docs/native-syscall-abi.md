@@ -102,6 +102,13 @@ returns 4,096 module bytes, 512 stdin bytes and a fuel word of
 exposes it as `clv::wasm::running_limits()` and returns `None` if the
 running kernel lacks the marker.
 
+Call 0 with `a0 = 0x434c564d` returns the same marker in `a0`, the decoded
+instruction limit in `a1`, the logical linear memory limit in 64 KiB pages
+in `a2` and the live memory capacity in bytes in `a3`. The packaged
+worker currently returns `512`, `32` and `2048`. Its sparse backing has
+64 live 32-byte chunks. The silent query is available through
+`clv::wasm::running_interpreter_limits()`.
+
 Call 0 with `a0 = 0x434c5647` returns the same marker in `a0`, a bitmap
 of goal creation request layouts in `a1`, a bitmap of accepted egress policies
 in `a2` and the largest request size in bytes in `a3`. Layout version

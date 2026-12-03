@@ -1,8 +1,9 @@
-use crate::{Error, MAX_MEMORY_PAGES, MemoryLimits};
+use crate::{Error, MAX_LIVE_MEMORY_BYTES, MAX_MEMORY_PAGES, MemoryLimits};
 
 const PAGE_BYTES: u32 = 65_536;
 const CHUNK_BYTES: usize = 32;
-const MAX_CHUNKS: usize = 64;
+const MAX_CHUNKS: usize = MAX_LIVE_MEMORY_BYTES / CHUNK_BYTES;
+const _: () = assert!(MAX_LIVE_MEMORY_BYTES.is_multiple_of(CHUNK_BYTES));
 const UNUSED: u32 = u32::MAX;
 // The logical memory can include chunk 65535.
 const _: () =

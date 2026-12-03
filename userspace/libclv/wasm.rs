@@ -1,11 +1,11 @@
 use crate::{fs, net, send_reply};
 use clv_abi::agent::SHA256_BYTES;
-pub use clv_abi::wasm::WasmLimits;
 use clv_abi::wasm::{
     Arguments, CommandArguments, DEFAULT_FUEL, Entry, MAX_ARGUMENTS, MAX_COMMAND_ARGUMENT_BYTES,
-    MAX_COMMAND_ARGUMENTS, MAX_FUEL, MAX_STDIN_BYTES, MAX_STDOUT_BYTES, Metered, PROBE_WASM_LIMITS,
-    RESULT_BYTES,
+    MAX_COMMAND_ARGUMENTS, MAX_FUEL, MAX_STDIN_BYTES, MAX_STDOUT_BYTES, Metered,
+    PROBE_WASM_INTERPRETER_LIMITS, PROBE_WASM_LIMITS, RESULT_BYTES,
 };
+pub use clv_abi::wasm::{WasmInterpreterLimits, WasmLimits};
 use clv_abi::{FileReadError, MESSAGE_MAX_BYTES, ReplyKind, RequestKind, SYS_PROBE};
 
 const _: () = assert!(MAX_ARGUMENTS <= clv_wasm::MAX_PARAMETERS);
@@ -16,11 +16,23 @@ const _: () = assert!(DEFAULT_FUEL as usize == clv_wasm::DEFAULT_EXECUTION_STEPS
 const _: () = assert!(MAX_FUEL as usize == clv_wasm::MAX_EXECUTION_STEPS);
 const _: () = assert!(MAX_STDOUT_BYTES == clv_wasm::MAX_STDOUT_BYTES);
 const _: () = assert!(MAX_STDIN_BYTES == clv_wasm::MAX_STDIN_BYTES);
+const _: () = assert!(WasmInterpreterLimits::CURRENT.instructions == clv_wasm::MAX_INSTRUCTIONS);
+const _: () =
+    assert!(WasmInterpreterLimits::CURRENT.memory_pages == clv_wasm::MAX_MEMORY_PAGES as usize);
+const _: () =
+    assert!(WasmInterpreterLimits::CURRENT.live_memory_bytes == clv_wasm::MAX_LIVE_MEMORY_BYTES);
 
 /// Queries the limits of the running native release's packaged Wasm worker.
 pub fn running_limits() -> Option<WasmLimits> {
     let (marker, module, stdin, fuel) = crate::ecall(SYS_PROBE, PROBE_WASM_LIMITS, 0, 0, 0, 0);
     WasmLimits::from_registers([marker, module, stdin, fuel])
+}
+
+/// Queries the instruction and memory limits of the packaged Wasm interpreter.
+pub fn running_interpreter_limits() -> Option<WasmInterpreterLimits> {
+    let (marker, instructions, pages, live_bytes) =
+        crate::ecall(SYS_PROBE, PROBE_WASM_INTERPRETER_LIMITS, 0, 0, 0, 0);
+    WasmInterpreterLimits::from_registers([marker, instructions, pages, live_bytes])
 }
 
 #[derive(Clone, Copy)]
