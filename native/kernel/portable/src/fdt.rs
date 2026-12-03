@@ -22,6 +22,7 @@ pub fn declared_size(header: &[u8]) -> Option<usize> {
 }
 
 pub struct DeviceTree<'a> {
+    total_bytes: usize,
     structure: &'a [u8],
     strings: &'a [u8],
     reservations: &'a [u8],
@@ -101,6 +102,7 @@ impl<'a> DeviceTree<'a> {
         let structure_end = structure_start.checked_add(word_at(bytes, 36)? as usize)?;
         let strings_end = strings_start.checked_add(word_at(bytes, 32)? as usize)?;
         Some(Self {
+            total_bytes: bytes.len(),
             structure: bytes
                 .get(..strings_start)?
                 .get(structure_start..structure_end)?,
@@ -111,6 +113,10 @@ impl<'a> DeviceTree<'a> {
 
     pub fn property(&self, path: &[u8], key: &[u8]) -> Option<&'a [u8]> {
         self.find_property(path, key)?
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.total_bytes
     }
 
     pub fn is_qemu_virt(&self) -> bool {

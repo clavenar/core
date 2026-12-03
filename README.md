@@ -764,8 +764,9 @@ platforms.
 The kernel checks the chosen initramfs against the device tree's RAM
 banks, reservation map and static `/reserved-memory` regions. It requires
 the entire payload inside one enabled RAM bank, above the kernel and
-below the device tree. U-Boot can reserve the exact chosen archive in
-the reservation map. Other overlapping reservations block the mount.
+clear of the device tree's full extent. U-Boot can reserve the exact
+chosen archive in the reservation map. Other overlapping reservations
+block the mount.
 [Devicetree memory description](https://devicetree-specification.readthedocs.io/en/stable/devicenodes.html#memory-node) · [Reservation map](https://devicetree-specification.readthedocs.io/en/stable/flattened-format.html#memory-reservation-block)
 
 The boot hart also checks the supervisor frame pool against those ranges.

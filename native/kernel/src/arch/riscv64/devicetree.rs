@@ -85,16 +85,17 @@ pub(crate) unsafe fn boot_payload<'a>(blob: *const u8, capacity: usize) -> Optio
     let start = usize::try_from(payload.start).ok()?;
     let end = usize::try_from(payload.end).ok()?;
     let length = end.checked_sub(start)?;
+    let dtb_end = blob.addr().checked_add(tree.total_bytes())?;
     unsafe extern "C" {
         static __kernel_end: u8;
     }
     if start < (&raw const __kernel_end).addr()
-        || end > blob.addr()
+        || start < dtb_end && blob.addr() < end
         || !(1..=capacity).contains(&length)
     {
         return None;
     }
-    // SAFETY: The admitted range is readable RAM between the kernel and DTB.
+    // SAFETY: Firmware supplied readable RAM outside the kernel and device tree.
     Some(unsafe { slice::from_raw_parts(ptr::with_exposed_provenance(start), length) })
 }
 
