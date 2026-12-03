@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 from subprocess import run
 import sys
 from tempfile import TemporaryDirectory
@@ -432,20 +433,26 @@ def run_hosted_wasi(runtime, daemon, backend, profile, module_pin, data, input_p
         return summary, output
 
 
-def approved_wasi_uboot(report, options, code, data, publisher):
-    native = report["native"]["rv64"]
-    bundle = boot_bundle(options.rv64_bundle, native["manifest_sha256"], verify_files=True, publisher_key=publisher)
-    media = bundle.identity.get("uboot_media")
-    if media is None or options.require_reproducible and bundle.metadata.get("uboot_media_rebuild_verified") is not True:
-        raise ValueError("the RV64 release lacks the required U-Boot media")
+def approved_packaged_wasi(report, options, arch, code, data, publisher):
+    native = report["native"][arch]
+    directory = options.rv64_bundle if arch == "rv64" else options.amd64_bundle
+    bundle = boot_bundle(directory, native["manifest_sha256"], verify_files=True, publisher_key=publisher)
     command = bundle.identity.get("approved_wasi_command")
     if command is None or command["sha256"] != options.module_sha256 or command["bytes"] != len(code):
-        raise ValueError("the U-Boot release lacks the approved WASI command")
+        raise ValueError(f"the {arch} firmware bundle lacks the approved WASI command")
     packaged_input = command.get("input")
     actual_input = None if packaged_input is None else (packaged_input["sha256"], packaged_input["bytes"])
     expected_input = None if data is None else (options.stdin_sha256, len(data))
     if actual_input != expected_input:
-        raise ValueError("the U-Boot release stdin differs from the approved WASI input")
+        raise ValueError(f"the {arch} firmware bundle stdin differs from the approved WASI input")
+    return bundle
+
+
+def approved_wasi_uboot(report, options, code, data, publisher):
+    bundle = approved_packaged_wasi(report, options, "rv64", code, data, publisher)
+    media = bundle.identity.get("uboot_media")
+    if media is None or options.require_reproducible and bundle.metadata.get("uboot_media_rebuild_verified") is not True:
+        raise ValueError("the RV64 release lacks the required U-Boot media")
     firmware = read_limited(options.rv64_uboot_firmware.resolve(), 8 * 1024 * 1024)
     if sha256(firmware).hexdigest() != options.rv64_uboot_sha256:
         raise ValueError("the RV64 U-Boot firmware differs from its approval")
@@ -464,12 +471,25 @@ def verify_wasi_command(report, options):
                         if options.native_publisher_key is not None else None)
     uboot = (approved_wasi_uboot(report, options, code, data, native_publisher)
              if options.rv64_uboot_firmware is not None else None)
+    uefi = None
+    if options.wasi_uefi is not None:
+        bundle = approved_packaged_wasi(report, options, "amd64", code, data, native_publisher)
+        media = bundle.identity.get("boot_media")
+        if media is None or options.require_reproducible and not media["rebuild_verified"]:
+            raise ValueError("the AMD64 release lacks the required UEFI media")
+        uefi = {"medium": options.wasi_uefi, "image_sha256": media["sha256"],
+                "code_sha256": options.uefi_code_sha256, "variables_sha256": options.uefi_vars_sha256}
     with TemporaryDirectory(prefix="clv-wasi-") as directory:
         runtime = Path(directory)
         opensbi = None
         if options.rv64_opensbi_firmware is not None:
             opensbi = snapshot(options.rv64_opensbi_firmware.resolve(), runtime / "opensbi.bin",
                                options.rv64_opensbi_sha256, maximum=2 * 1024 * 1024)
+        if uefi is not None:
+            efi_code = snapshot(options.uefi_code.resolve(), runtime / "ovmf-code.fd",
+                                uefi["code_sha256"], maximum=8 * 1024 * 1024)
+            efi_vars = snapshot(options.uefi_vars.resolve(), runtime / "ovmf-vars.fd",
+                                uefi["variables_sha256"], maximum=8 * 1024 * 1024)
         module = runtime / "command.wasm"
         module.write_bytes(code)
         profile = wasm_profile(hosted, options.manifest_sha256, options.bubblewrap.resolve(),
@@ -497,6 +517,8 @@ def verify_wasi_command(report, options):
         targets = [("rv64", "rv64", options.rv64_bundle, None), ("amd64", "amd64", options.amd64_bundle, None)]
         if uboot is not None:
             targets.append(("rv64_uboot", "rv64", options.rv64_bundle, uboot))
+        if uefi is not None:
+            targets.append(("amd64_uefi", "amd64", options.amd64_bundle, uefi))
         for name, arch, bundle, firmware in targets:
             expected = report["native"][arch]
             accelerator = "kvm" if arch == "amd64" and options.kvm else "tcg"
@@ -507,9 +529,13 @@ def verify_wasi_command(report, options):
                       "--wasi-result", "--goal-spec", spec, "--goal-sha256", spec_pin]
             if firmware is None:
                 launch.extend(["--wasi-command", module, "--module-sha256", options.module_sha256, *stdin_options])
-            else:
+            elif arch == "rv64":
                 launch.extend(["--uboot-firmware", options.rv64_uboot_firmware.resolve(),
                                "--uboot-firmware-sha256", options.rv64_uboot_sha256])
+            else:
+                launch.extend(["--uefi-boot", firmware["medium"], "--uefi-code", efi_code.path,
+                               "--uefi-vars", efi_vars.path, "--uefi-code-sha256", efi_code.digest,
+                               "--uefi-vars-sha256", efi_vars.digest])
             opensbi_pin = None
             if arch == "rv64" and opensbi is not None:
                 opensbi_pin = opensbi.digest
@@ -522,6 +548,11 @@ def verify_wasi_command(report, options):
             record = json.loads((directory / "machine.json").read_bytes())
             guest = record["goal"]
             initrd = expected["initrd_sha256"] if firmware is not None else record.get("derived_initrd_sha256")
+            if name == "amd64_uefi":
+                loader = record.get("firmware", {}).get("efi_loader_sha256")
+                if not isinstance(loader, str) or re.fullmatch(r"[0-9a-f]{64}", loader) is None:
+                    raise ValueError("the AMD64 UEFI WASI receipt lacks the EFI loader measurement")
+                firmware = firmware | {"efi_loader_sha256": loader}
             if (record["state"] != "finished" or record["transport"] != "standalone" or record["broker_session"] is not None
                     or record["architecture"] != arch or record["accelerator"] != accelerator
                     or record["release"]["manifest_sha256"] != expected["manifest_sha256"]
@@ -547,6 +578,8 @@ def verify_wasi_command(report, options):
                   "native": [native_results["rv64"], native_results["amd64"]]}
         if uboot is not None:
             result["rv64_uboot"] = native_results["rv64_uboot"]
+        if uefi is not None:
+            result["amd64_uefi"] = native_results["amd64_uefi"]
         if options.hosted_kvm:
             expected = report["native"]["amd64"]
             profile = machine_profile(hosted, options.manifest_sha256, options.amd64_bundle, expected["manifest_sha256"],
@@ -702,6 +735,7 @@ def main():
     parser.add_argument("--rv64-uboot-sha256", type=digest_argument, help="pin the U-Boot firmware used for the WASI check")
     parser.add_argument("--rv64-opensbi-firmware", type=Path, help="use this OpenSBI binary for the RV64 WASI checks")
     parser.add_argument("--rv64-opensbi-sha256", type=digest_argument, help="pin the OpenSBI binary")
+    parser.add_argument("--wasi-uefi", choices=("optical", "usb"), help="also run the packaged WASI command from AMD64 UEFI media")
     parser.add_argument("--previous-native", action="append", nargs=3, metavar=("ARCH", "DIRECTORY", "SHA256"),
                         help="pin one native bundle from the previous paired release")
     parser.add_argument("--previous-hosted-bundle", type=Path, help="verify a systemd upgrade and rollback")
@@ -735,6 +769,9 @@ def main():
         parser.error("--rv64-opensbi-firmware and --rv64-opensbi-sha256 are used together")
     if options.rv64_opensbi_firmware is not None and options.wasi_command is None:
         parser.error("the RV64 OpenSBI pin requires --wasi-command")
+    if options.wasi_uefi and not (options.wasi_command and options.uefi_code and options.uefi_vars
+                                 and options.uefi_code_sha256 and options.uefi_vars_sha256):
+        parser.error("--wasi-uefi requires the WASI command and pinned OVMF code and variable files")
     if options.require_network_kvm and not options.native_network_receipt:
         parser.error("--require-network-kvm requires --native-network-receipt")
     if options.measure_native_devices and not (options.rv64_sha256 and options.amd64_sha256):
