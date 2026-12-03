@@ -877,6 +877,8 @@ functions and control-flow blocks can return a single `i32` or `i64`.
 Globals of either integer type are initialized fresh for every evaluation.
 Modules can initialize linear memory from passive data with `memory.init`
 and discard those segments with `data.drop` for the current evaluation.
+A single function table with up to 16 entries supports typed `call_indirect`
+dispatch. The table is initialized from active element segments at validation.
 The bounded `run` entry takes up to four `i32` arguments and returns an `i32`.
 [WebAssembly integer instructions](https://webassembly.github.io/spec/core/exec/instructions.html#numeric-instructions)
 The SHA-256 values appear in `build.json` and the guest launch commands.

@@ -29,6 +29,8 @@ const MAX_TYPES: usize = 6;
 const MAX_FUNCTIONS: usize = 10;
 const MAX_IMPORTS: usize = 9;
 const MAX_CALL_FRAMES: usize = 4;
+const MAX_TABLE_ELEMENTS: usize = 16;
+const MAX_ELEMENT_SEGMENTS: usize = 4;
 const MAX_GLOBALS: usize = 4;
 const MAX_MEMORY_PAGES: u32 = 1;
 const MAX_DATA_SEGMENTS: usize = 4;
@@ -89,6 +91,9 @@ pub struct Module {
     length: usize,
     functions: [Function; MAX_FUNCTIONS],
     function_count: usize,
+    signatures: [Signature; MAX_TYPES],
+    type_count: usize,
+    table: Option<Table>,
     required_streams: WasiBindings,
     bindings: WasiBindings,
     entry: usize,
@@ -124,7 +129,7 @@ impl EntryKind {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Signature {
     parameters: [OperandType; MAX_FUNCTION_PARAMETERS],
     arity: u8,
@@ -212,6 +217,39 @@ struct Execution<'a> {
     dropped_data: u8,
 }
 
+struct Table {
+    entries: [Option<u8>; MAX_TABLE_ELEMENTS],
+    length: usize,
+}
+
+impl Table {
+    fn read(section: &mut Reader<'_>) -> Result<Self, Error> {
+        if section.byte()? != 0x70 {
+            return Err(Error::UnsupportedModule);
+        }
+        let flags = section.byte()?;
+        if flags > 1 {
+            return Err(Error::UnsupportedModule);
+        }
+        let length = section.count(MAX_TABLE_ELEMENTS)?;
+        if flags == 1 && section.count(MAX_TABLE_ELEMENTS)? < length {
+            return Err(Error::InvalidModule);
+        }
+        Ok(Self {
+            entries: [None; MAX_TABLE_ELEMENTS],
+            length,
+        })
+    }
+
+    fn get(&self, index: usize) -> Option<usize> {
+        self.entries[..self.length]
+            .get(index)
+            .copied()
+            .flatten()
+            .map(usize::from)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct MemoryLimits {
     initial: u32,
@@ -277,6 +315,7 @@ enum Instruction {
         width: u8,
     },
     Call(u8),
+    CallIndirect(u8),
     Const(i64),
     Unary(u8),
     Binary(u8),
@@ -378,6 +417,9 @@ impl Module {
             length: 0,
             functions: functions_by_index,
             function_count,
+            signatures,
+            type_count,
+            table: None,
             required_streams,
             bindings,
             entry: 0,
@@ -396,6 +438,12 @@ impl Module {
         }
         functions.finish()?;
 
+        if let Some(mut tables) = module.optional_section(4)? {
+            if tables.count(1)? != 0 {
+                decoded.table = Some(Table::read(&mut tables)?);
+            }
+            tables.finish()?;
+        }
         if let Some(mut memories) = module.optional_section(5)? {
             if memories.count(1)? != 0 {
                 decoded.memory = Some(Memory::new(Some(MemoryLimits::read(&mut memories)?)));
@@ -417,6 +465,10 @@ impl Module {
         decoded.entry = decoded.read_exports(&mut exports)?;
         exports.finish()?;
 
+        if let Some(mut elements) = module.optional_section(9)? {
+            decoded.read_elements(&mut elements)?;
+            elements.finish()?;
+        }
         let declared_data = if let Some(mut count) = module.optional_section(12)? {
             let segments = count.count(MAX_DATA_SEGMENTS)?;
             count.finish()?;
@@ -509,6 +561,7 @@ impl Module {
             let index = exports.leb32(false)? as usize;
             let length = match kind {
                 0 => self.function_count,
+                1 => usize::from(self.table.is_some()),
                 2 => usize::from(self.memory.is_some()),
                 3 => self.global_count,
                 _ => return Err(Error::UnsupportedModule),
@@ -531,6 +584,36 @@ impl Module {
             }
         }
         entry.ok_or(Error::UnsupportedModule)
+    }
+
+    fn read_elements(&mut self, elements: &mut Reader<'_>) -> Result<(), Error> {
+        for _ in 0..elements.count(MAX_ELEMENT_SEGMENTS)? {
+            let encoding = elements.leb32(false)?;
+            match encoding {
+                0 => {}
+                2 if elements.leb32(false)? == 0 => {}
+                2 => return Err(Error::InvalidModule),
+                _ => return Err(Error::UnsupportedModule),
+            }
+            let start = elements.integer_expression(I32)? as u32 as usize;
+            if encoding == 2 && elements.byte()? != 0 {
+                return Err(Error::UnsupportedModule);
+            }
+            let length = elements.count(MAX_TABLE_ELEMENTS)?;
+            let end = start.checked_add(length).ok_or(Error::Trap)?;
+            let table = self.table.as_mut().ok_or(Error::InvalidModule)?;
+            let slots = table.entries[..table.length]
+                .get_mut(start..end)
+                .ok_or(Error::Trap)?;
+            for slot in slots {
+                let index = elements.leb32(false)? as usize;
+                if index >= self.function_count {
+                    return Err(Error::InvalidModule);
+                }
+                *slot = Some(index as u8);
+            }
+        }
+        Ok(())
     }
 
     fn push_instruction(&mut self, instruction: Instruction) -> Result<usize, Error> {
@@ -825,8 +908,25 @@ impl Module {
                         &operands[depth + 1].to_le_bytes()[..usize::from(width)],
                     )?;
                 }
-                Instruction::Call(index) => {
-                    let callee = self.functions[usize::from(index)];
+                Instruction::Call(_) | Instruction::CallIndirect(_) => {
+                    let callee = match instruction {
+                        Instruction::Call(index) => self.functions[usize::from(index)],
+                        Instruction::CallIndirect(signature) => {
+                            depth -= 1;
+                            let slot = operands[depth] as u32 as usize;
+                            let index = self
+                                .table
+                                .as_ref()
+                                .and_then(|table| table.get(slot))
+                                .ok_or(Error::Trap)?;
+                            let function = self.functions[index];
+                            if function.signature != self.signatures[usize::from(signature)] {
+                                return Err(Error::Trap);
+                            }
+                            function
+                        }
+                        _ => unreachable!("decoded call instruction"),
+                    };
                     let input = depth - usize::from(callee.signature.arity);
                     let arguments = &operands[input..depth];
                     let outcome = match callee.kind {
@@ -1192,6 +1292,21 @@ fn parse_sequence(
                     Instruction::Call(index as u8),
                     callee.signature.parameters(),
                     callee.signature.result,
+                )
+            }
+            0x11 => {
+                let index = body.leb32(false)? as usize;
+                let signature = module.signatures[..module.type_count]
+                    .get(index)
+                    .ok_or(Error::InvalidModule)?;
+                if module.table.is_none() || body.leb32(false)? != 0 {
+                    return Err(Error::InvalidModule);
+                }
+                stack.pop(I32)?;
+                (
+                    Instruction::CallIndirect(index as u8),
+                    signature.parameters(),
+                    signature.result,
                 )
             }
             0x1a => (Instruction::Drop, &[Unknown], None),
@@ -1647,7 +1762,7 @@ mod tests {
         imports.splice(15..15, [2, 7, 1, 1, b'm', 1, b'f', 0, 0]);
         assert_eq!(eval_i32(&imports), Err(Error::UnsupportedModule));
         assert_eq!(
-            eval_i32(&module(&[0x11, 0, 0, 0x0b])),
+            eval_i32(&module(&[0x12, 0, 0x0b])),
             Err(Error::UnsupportedModule)
         );
     }
@@ -1792,6 +1907,32 @@ mod tests {
             0x02, 0x7f, 0x02, 0x7e, 0x42, 1, 0x41, 0, 0x0e, 1, 0, 1, 0x0b, 0xa7, 0x0b, 0x0b,
         ]);
         assert_eq!(eval_i32(&incompatible_targets), Err(Error::InvalidModule));
+    }
+
+    #[test]
+    fn indirect_calls_use_the_initialized_table_and_require_matching_types() {
+        let types = [
+            3, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 0, 1, 0x7f, 0x60, 0, 1, 0x7e,
+        ];
+        let entry = [0, 0x20, 0, 0x11, 1, 0, 0x0b];
+        let narrow = [0, 0x41, 42, 0x0b];
+        let wide = [0, 0x42, 42, 0x0b];
+        let mut bytes = with_functions(&types, &[0, 1, 2], 0, &[&entry, &narrow, &wide]);
+        let after_functions = 16 + types.len();
+        let table = [4, 4, 1, 0x70, 0, 3];
+        bytes.splice(after_functions..after_functions, table);
+        let after_exports = after_functions + table.len() + 9;
+        bytes.splice(
+            after_exports..after_exports,
+            [9, 8, 1, 0, 0x41, 0, 0x0b, 2, 1, 2],
+        );
+        let compiled = Module::parse(&bytes).unwrap();
+        assert_eq!(compiled.run_i32_with_args(&[0]), Ok(42));
+        for index in [1, 2, 3, -1] {
+            assert_eq!(compiled.run_i32_with_args(&[index]), Err(Error::Trap));
+        }
+        bytes[after_exports + 9] = 3;
+        assert_eq!(eval_i32_with_args(&bytes, &[0]), Err(Error::InvalidModule));
     }
 
     #[test]
