@@ -82,7 +82,7 @@ pub struct WasmInterpreterLimits {
 
 impl WasmInterpreterLimits {
     pub const CURRENT: Self = Self {
-        instructions: 512,
+        instructions: 768,
         memory_pages: 32,
         live_memory_bytes: 4_096,
     };
