@@ -1068,9 +1068,10 @@ def retained_native_identity(report, inputs, *, publisher_key=None, expected_ref
     return releases
 
 
-def retained_wasi_inputs(inputs):
+def retained_wasi_inputs(inputs, *, worker_refusals=None):
     identities = {}
     sources = {}
+    workers = {}
     for abi, arch, directory, pin in inputs:
         bundle = boot_bundle(directory, pin)
         sample = bundle.identity.get("linear_score")
@@ -1081,7 +1082,19 @@ def retained_wasi_inputs(inputs):
         if identities.setdefault(abi, identity) != identity:
             raise ValueError(f"the retained {abi} WASI samples differ between architectures")
         sources[abi] = bundle.directory / sample["name"], bundle.directory / stdin["name"]
-    return identities, sources
+        if worker_refusals is not None:
+            worker = bundle.identity.get("portable_worker")
+            if worker is None:
+                raise ValueError(f"the retained {abi} {arch} package lacks its original native WASI worker")
+            expected_reads = 0 if abi in worker_refusals else sample["bytes"] + stdin["bytes"]
+            plan = workers.setdefault(abi, {"expectation": "abi-version-refused" if abi in worker_refusals else "completed",
+                                            "read_bytes": expected_reads, "native": {}})
+            if plan["read_bytes"] != expected_reads:
+                raise ValueError(f"the retained {abi} WASI sample sizes differ between architectures")
+            plan["native"][arch] = worker["sha256"]
+    if worker_refusals is not None and not set(worker_refusals) <= workers.keys():
+        raise ValueError("a WASI worker refusal requires a retained SDK pair for that ABI")
+    return identities, sources, workers
 
 
 def verify_policy_receipts(report, options):
@@ -1905,7 +1918,7 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
 
 
 def verify_retained_native_sdks(report, options):
-    from verify_native_pair import verify_packaged_publication, verify_retained_file_grant
+    from verify_native_pair import verify_packaged_publication, verify_retained_file_grant, verify_retained_wasi_worker
 
     candidates = {"rv64": boot_bundle(options.rv64_bundle, report["native"]["rv64"]["manifest_sha256"]),
                   "amd64": boot_bundle(options.amd64_bundle, report["native"]["amd64"]["manifest_sha256"])}
@@ -1919,6 +1932,12 @@ def verify_retained_native_sdks(report, options):
             proof = verify_retained_file_grant(candidate, accel, sdk)
             if "publication_programs" in sdk.identity:
                 proof["publication"] = verify_packaged_publication(candidate, accel, sdk=sdk)
+            if "retained_wasi_workers" in report:
+                expected = report["retained_wasi_workers"][abi]
+                proof["wasi_worker"] = verify_retained_wasi_worker(
+                    candidate, accel, sdk, expect_refusal=expected["expectation"] == "abi-version-refused",
+                    result_sha256=RETAINED_WASI_RESULT_SHA256,
+                )
             confirm_retained_sdk_result(report, release, arch, accel, proof)
             exercised[f"{arch}-{accel}"] = proof
         results[abi] = exercised
@@ -2254,6 +2273,10 @@ def main():
                         help="require both SDK archives for every advertised compatible native ABI")
     parser.add_argument("--require-retained-wasi", action="store_true",
                         help="require execution evidence for the original WASI sample in every retained SDK pair")
+    parser.add_argument("--require-retained-wasi-workers", action="store_true",
+                        help="also run each SDK pair's original native WASI worker on the candidate kernel")
+    parser.add_argument("--expect-retained-wasi-worker-refusal", action="append", default=[], metavar="ABI",
+                        help="expect the corresponding original native WASI worker to refuse the newer ABI")
     parser.add_argument("--expect-retained-sdk-refusal", action="append", default=[], metavar="ABI",
                         help="expect the retained SDK reader to refuse a newer ABI before reading")
     parser.add_argument("--previous-hosted-bundle", type=Path, help="verify a systemd upgrade and rollback")
@@ -2280,6 +2303,10 @@ def main():
     parser.add_argument("--measure-native-devices", action="store_true",
                         help="measure native journal I/O across the approved QEMU targets")
     options = parser.parse_args()
+    if options.require_retained_wasi_workers:
+        options.require_retained_wasi = True
+    if options.expect_retained_wasi_worker_refusal and not options.require_retained_wasi_workers:
+        parser.error("--expect-retained-wasi-worker-refusal requires --require-retained-wasi-workers")
     if options.sign_qualification is not None and not options.qualify_paired:
         parser.error("--sign-qualification requires --qualify-paired")
     if (options.verify_qualification is None) != (options.qualification_publisher_key is None):
@@ -2510,7 +2537,12 @@ def main():
             if retained_support:
                 continuity["retained_goal_create_support"] = retained_support
         if options.require_retained_wasi:
-            report["retained_wasi"], options.retained_wasi_sources = retained_wasi_inputs(options.retained_native_sdk)
+            refusals = options.expect_retained_wasi_worker_refusal if options.require_retained_wasi_workers else None
+            samples, options.retained_wasi_sources, workers = retained_wasi_inputs(options.retained_native_sdk,
+                                                                                 worker_refusals=refusals)
+            report["retained_wasi"] = samples
+            if workers:
+                report["retained_wasi_workers"] = workers
             with (options.hosted_bundle / "bin/clavenar-wasm-worker").open("rb") as worker:
                 report["retained_wasi_worker_sha256"] = file_digest(worker, "sha256").hexdigest()
         if options.previous_hosted_bundle is not None:

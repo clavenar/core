@@ -792,6 +792,12 @@ Hosted Wasm and Hosted KVM. Paired qualification reuses a run when the
 original module and input digests match. Offline review requires the same
 SDK archive pairs. Native and Hosted release checks verify the signed WASI
 results when the qualification includes them.
+Use `--require-retained-wasi-workers` to also boot the original native WASI
+worker from each retained pair on all three native profiles. For earlier
+workers that require an exact ABI version, repeat
+`--expect-retained-wasi-worker-refusal ABI`. The verifier checks the
+refusal before any input reads. Supply the same options during offline
+review of that worker evidence.
 During offline review, repeat `--additional-qualification REPORT PUBLIC_KEY`
 to verify further signed reports for the same deployment. Each report must
 match the approved release and any supplied emulator, firmware and archive

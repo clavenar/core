@@ -148,6 +148,14 @@ def confirm_retained_sdk_result(report, release, arch, accel, proof):
                        "sdk_abi_source_sha256": release["abi_source_sha256"], "read_grant": read_grant}
     if "publication_programs" in sdk:
         expected["publication"] = boot | {"programs": sdk["publication_programs"]}
+    if workers := report.get("retained_wasi_workers"):
+        abi = release["abi_version"]
+        worker = workers[abi]
+        refused = worker["expectation"] == "abi-version-refused"
+        expected["wasi_worker"] = report["retained_wasi"][abi] | {
+            "worker_sha256": worker["native"][arch], "exit_status": 3 if refused else 0,
+            "read_bytes": worker["read_bytes"], "result_sha256": None if refused else RETAINED_WASI_RESULT_SHA256,
+        }
     if not isinstance(proof, dict) or any(proof.get(field) != value for field, value in expected.items()):
         raise ValueError(f"the retained {release['abi_version']} SDK differs from its approval on {arch} {accel}")
 
@@ -155,7 +163,8 @@ def confirm_retained_sdk_result(report, release, arch, accel, proof):
 def confirm_signed_retained_sdks(report):
     field = "retained_native_sdk"
     acceptance = report["acceptance"]
-    if field not in report and field not in acceptance and field not in report["qualification"]["checks"]:
+    if (field not in report and field not in acceptance and field not in report["qualification"]["checks"]
+            and "retained_wasi_workers" not in report):
         return
     approved = report.get(field)
     measured = acceptance.get(field)
@@ -165,6 +174,17 @@ def confirm_signed_retained_sdks(report):
         raise ValueError("the signed report lacks the retained native SDK results")
     profiles = {f"{arch}-{accel}": (arch, accel) for arch, accel in NATIVE_ABI_PROFILES.values()}
     try:
+        if "retained_wasi_workers" in report:
+            workers = report["retained_wasi_workers"]
+            if not isinstance(workers, dict) or workers.keys() != approved.keys():
+                raise ValueError("the signed report lacks the retained WASI worker approvals")
+            for abi, worker in workers.items():
+                if (worker["expectation"] not in ("completed", "abi-version-refused")
+                        or type(worker["read_bytes"]) is not int or worker["read_bytes"] < 0
+                        or (worker["read_bytes"] == 0) != (worker["expectation"] == "abi-version-refused")):
+                    raise ValueError(f"the retained {abi} WASI worker has an invalid expected outcome")
+                for arch in ("rv64", "amd64"):
+                    measured_digest(worker, f"retained {abi} {arch} WASI worker digest", "native", arch)
         for abi, release in approved.items():
             proofs = measured[abi]
             if (release["abi_version"] != abi or release["reader_expectation"] not in ("file-grant", "abi-version-refused")

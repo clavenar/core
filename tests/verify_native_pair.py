@@ -16,11 +16,12 @@ from test_qemu_guest_only import QemuShell
 from verify_native_bundle import verify_external_file_grant, verify_external_review
 from boot_bundle import (
     GOAL_CREATE_SUPPORT_FIELDS, NATIVE_READ_GRANT_ELF, PUBLICATION_PROGRAMS, WASM_LAUNCH_LIMIT_FIELDS, WASM_MODULE_LIMIT_FIELDS,
-    boot_bundle, load_publisher_key, verify_wasm_launch_limits, verify_wasm_module_limits,
+    boot_bundle, command_boot_archive, load_publisher_key, verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from boot_images import snapshot
 from machine_artifact import EMPTY_TREE
 from machine_checkpoint import EMPTY_CHECKPOINT
+from machine_goal import WASI_REPLY_LINE, wasi_console_reply
 from qemu_artifacts import build_cargo_example, newc_archive
 from qemu_native import TARGETS
 
@@ -627,6 +628,54 @@ def verify_retained_file_grant(bundle, accel, sdk):
                                    allow_abi_refusal=different_abi)
     return evidence | {"sdk_abi_version": sdk.identity["abi_version"],
                        "sdk_abi_source_sha256": sdk.identity["abi_source_sha256"]}
+
+
+def verify_retained_wasi_worker(bundle, accel, sdk, *, expect_refusal, result_sha256):
+    if sdk.arch != bundle.arch:
+        raise ValueError("the retained WASI worker requires the kernel's architecture")
+    sample = sdk.identity["linear_score"]
+    stdin = sample["input"]
+    payload, command = command_boot_archive(sdk, sdk.directory / sample["name"], sample["sha256"],
+                                            sdk.directory / stdin["name"], stdin["sha256"])
+    worker = command["worker_sha256"]
+    reads = command["bytes"] + command["input"]["bytes"]
+    expected_reads, exit_status = (0, 3) if expect_refusal else (reads, 0)
+    with TemporaryDirectory(prefix="clv-retained-wasi-worker-") as temporary:
+        directory = Path(temporary)
+        kernel = snapshot(bundle.kernel, directory / "kernel.elf", bundle.kernel_sha256)
+        archive = directory / "original.cpio"
+        archive.write_bytes(payload)
+        with closing(QemuShell(arch=bundle.arch, accel=accel, kernel=kernel.path, qemu_args=("-initrd", archive))) as guest:
+            boot = guest.read_prompt("retained WASI worker").splitlines()
+            banner = f"Clavenar kernel booted (v{bundle.identity['version']})".encode()
+            measured = f"User ELF measured program=external sha256={worker}".encode()
+            if banner not in boot or measured not in boot:
+                raise ValueError("the retained WASI worker's boot measurements differ")
+            require(guest, f"goal create --egress offline --agent-sha256 {worker} --read-under /initrd "
+                    f"--read-bytes {reads} --reply-bytes 8", b"goal created")
+            require(guest, "goal grant-file --directory /initrd", b"file granted")
+            require(guest, f"agent run external --wasm-file {command['name']} --module-sha256 {command['sha256']} "
+                    f"--wasi-command --wasi-stdin {command['input']['name']} --stdin-sha256 {stdin['sha256']} "
+                    "--wasi-stdout", b"agent=0x")
+            require(guest, "wait external", f"external exited 0x{exit_status:016x}".encode())
+            output = guest.command("recv external")
+            digest = None
+            if expect_refusal:
+                if b"no message" not in output.splitlines():
+                    raise ValueError("the retained WASI worker replied after refusing the ABI")
+            else:
+                reply = re.search(WASI_REPLY_LINE, output)
+                if reply is None:
+                    raise ValueError("the retained WASI worker did not produce a typed reply")
+                digest = sha256(wasi_console_reply(int(reply["wasi_status"]), reply["wasi_stdout"] or b"")).hexdigest()
+                if digest != result_sha256:
+                    raise ValueError("the retained WASI worker's result differs from the original sample")
+            audit = guest.command("goal audit --reads")
+            if re.findall(rb"(?m)^read_bytes=([0-9]+)\r?$", audit) != [str(expected_reads).encode()]:
+                raise ValueError("the retained WASI worker's read charges differ from its outcome")
+            require(guest, "goal close", b"goal closed")
+    return {"worker_sha256": worker, "module_sha256": sample["sha256"], "input_sha256": stdin["sha256"],
+            "exit_status": exit_status, "read_bytes": expected_reads, "result_sha256": digest}
 
 
 def verify_packaged_publication(bundle, accel, *, sdk=None):
