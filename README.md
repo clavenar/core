@@ -570,6 +570,10 @@ With `--kvm`, the report includes AMD64 KVM alongside the TCG runs.
 [Measure native journal device work](docs/qemu-walkthroughs.md#measure-native-journal-device-work)
 
 For a host with AMD64 KVM, add `--kvm` for direct native execution.
+Add `--native-snapshots` to save and separately restore an offline VM from
+each approved native bundle. The report retains the release, boot inputs,
+QEMU runtime and snapshot digests. With `--kvm`, the snapshot check covers
+RV64 TCG, AMD64 TCG and AMD64 KVM.
 To qualify the packaged Hosted KVM path and its restored output, add
 `--hosted-kvm` and prefix the verifier command with
 `systemd-run --user --wait --pipe --collect --same-dir -p Delegate=yes -p DelegateSubgroup=manager`.

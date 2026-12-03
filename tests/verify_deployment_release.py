@@ -890,6 +890,46 @@ def verify_native_abi(report, options):
     return evidence
 
 
+def verify_native_snapshots(report, options):
+    script = ROOT / "tests/verify_native_snapshot.py"
+    profiles = [("rv64", "tcg", options.rv64_bundle), ("amd64", "tcg", options.amd64_bundle)]
+    if options.kvm:
+        profiles.append(("amd64", "kvm", options.amd64_bundle))
+    results = {}
+    with TemporaryDirectory(prefix="clv-paired-snapshots-") as temporary:
+        for arch, accel, bundle in profiles:
+            name = f"{arch}-{accel}"
+            output = Path(temporary) / name
+            native = report["native"][arch]
+            release = {"manifest_sha256": native["manifest_sha256"], "revision": report["revision"],
+                       "version": report["core_version"]}
+            command = [sys.executable, "-B", script, "--bundle", bundle,
+                       "--bundle-sha256", native["manifest_sha256"], "--output", output]
+            if options.native_publisher_key is not None:
+                command.extend(("--bundle-publisher-key", options.native_publisher_key))
+                release["publisher_key_sha256"] = native["publisher_key_sha256"]
+            environment = os.environ | {"CLV_TEST_ARCH": arch, "CLV_AMD64_ACCEL": accel}
+            saved = run(command, capture_output=True, timeout=45, env=environment)
+            if saved.returncode:
+                raise ValueError(f"{name} release snapshot failed {saved.stderr.decode(errors='replace').strip()}")
+            snapshot = json.loads(saved.stdout)
+            manifest = snapshot["manifest_sha256"]
+            common = {"arch": arch, "accel": accel, "release": release, "manifest_sha256": manifest,
+                      "initrd_sha256": native["initrd_sha256"], "offline_goal_recovered": True}
+            if (snapshot["version"] != 2 or snapshot["kernel_sha256"] != native["kernel_sha256"]
+                    or any(snapshot.get(field) != value for field, value in common.items())):
+                raise ValueError(f"{name} saved snapshot differs from the approved release")
+            restored = run([sys.executable, "-B", script, "--restore", output, "--manifest-sha256", manifest],
+                           capture_output=True, timeout=30, env=environment)
+            if restored.returncode:
+                raise ValueError(f"{name} snapshot restore failed {restored.stderr.decode(errors='replace').strip()}")
+            recovery = json.loads(restored.stdout)
+            if any(recovery.get(field) != value for field, value in common.items()):
+                raise ValueError(f"{name} restored snapshot differs from the approved release")
+            results[name] = {"snapshot": snapshot, "restored": recovery}
+    return results
+
+
 def run_acceptance(report, options):
     from verify_hosted_service import verify_direct, verify_switch
     from verify_hosted_wasm import verify as verify_wasm
@@ -963,6 +1003,8 @@ def run_acceptance(report, options):
         )
     if options.native_recovery:
         acceptance["native_recovery"] = verify_native_recovery(report, options)
+    if options.native_snapshots:
+        acceptance["native_snapshots"] = verify_native_snapshots(report, options)
     if options.previous_native:
         acceptance["native_upgrade"] = verify_native_upgrade(report, options, acceptance.get("native_abi", {}))
     if options.hosted_kvm:
@@ -1030,6 +1072,7 @@ def main():
     parser.add_argument("--verify-qualification", type=Path, help="verify a saved signed paired report without booting guests")
     parser.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the saved report")
     parser.add_argument("--native-recovery", action="store_true", help="qualify both native checkpoint and tree handoffs")
+    parser.add_argument("--native-snapshots", action="store_true", help="verify saved native release VM snapshots")
     parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
@@ -1073,7 +1116,7 @@ def main():
     reviewing = options.verify_qualification is not None
     if reviewing:
         if any((options.bubblewrap, options.qualify_paired, options.qualify_standalone,
-                options.policy_receipt, options.native_network_receipt, options.measure_native_devices,
+                options.policy_receipt, options.native_network_receipt, options.measure_native_devices, options.native_snapshots,
                 options.uefi_code, options.uefi_vars, options.rv64_uboot_firmware, options.rv64_opensbi_firmware)):
             parser.error("--verify-qualification checks the saved report independently of execution and fixture inputs")
         if not (options.revision and options.rv64_sha256 and options.amd64_sha256
@@ -1163,6 +1206,8 @@ def main():
         parser.error("--experiment-resources requires --file-experiment")
     if options.native_recovery and options.bubblewrap is None:
         parser.error("--native-recovery requires deployment execution with --bubblewrap")
+    if options.native_snapshots and options.bubblewrap is None:
+        parser.error("--native-snapshots requires deployment execution with --bubblewrap")
     if options.native_tap is not None and options.bubblewrap is None:
         parser.error("native organizer acceptance requires deployment execution with --bubblewrap")
     if options.hosted_kvm and options.bubblewrap is None:

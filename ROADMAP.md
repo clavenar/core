@@ -322,6 +322,22 @@ Linux host. Offline review checked both sets of bundles and compared
 the signed firmware measurements with the approved digests.
 [Verify the paired qualification](README.md#verify-one-deployment-revision)
 
+## Core 0.10.161 paired qualification
+
+Revision `0ad198b1` passed the QEMU and Linux release gate using signed
+native and Hosted archives. RV64 TCG, AMD64 TCG and AMD64 KVM each passed
+153 policy cases and 222 network cases. The AMD64 TCG MCP discovery and
+AMD64 KVM entropy cases passed on isolated reruns after initial failures.
+
+Both stock models produced the approved output under the pinned QEMU
+executables on direct native boot, U-Boot, optical and USB UEFI, and
+Hosted KVM. The Hosted Wasm worker produced the same scores. All four
+native upgrades from 0.10.158 passed, including the retained SDK checks
+on both same-architecture paths. Hosted switched and rolled back within
+ledger schema 15. The combined signature, six archives and approved
+firmware and WASI emulator digests passed offline verification.
+[Verify the paired qualification](README.md#verify-one-deployment-revision)
+
 ## v0.8 hardening
 
 Core 0.8.1 maps up to four adjacent 2 MiB supervisor regions on RV64
