@@ -43,7 +43,7 @@ def sign_qualification(report, key_path):
     return {"version": 1, "report": report, "signature": signature.decode("ascii")}
 
 
-def verify_qualification(path, publisher_key, identity):
+def verify_qualification(path, publisher_key, identity, *, previous_hosted_pin=None):
     envelope = decode_json(read_limited(path, MAX_QUALIFICATION_BYTES))
     if (not isinstance(envelope, dict) or set(envelope) != {"version", "report", "signature"}
             or type(envelope["version"]) is not int or envelope["version"] != 1):
@@ -56,6 +56,11 @@ def verify_qualification(path, publisher_key, identity):
         raise ValueError("the deployment qualification differs from the approved signer")
     if any(report.get(field) != value for field, value in identity.items()):
         raise ValueError("the signed qualification differs from the approved deployment")
+    if previous_hosted_pin is not None:
+        acceptance = report.get("acceptance")
+        transition = acceptance.get("hosted_upgrade") if isinstance(acceptance, dict) else None
+        if not isinstance(transition, dict) or transition.get("restored_manifest_sha256") != previous_hosted_pin:
+            raise ValueError("the signed Hosted rollback differs from the approved previous release")
     qualification = report.get("qualification")
     checks = qualification.get("checks") if isinstance(qualification, dict) else None
     if (not isinstance(checks, list) or not all(isinstance(check, str) for check in checks)
@@ -1085,8 +1090,8 @@ def main():
         parser.error("--previous-native-publisher-key requires the previous native bundles")
     if options.previous_hosted_publisher_key is not None and options.previous_hosted_bundle is None:
         parser.error("--previous-hosted-publisher-key requires the previous Hosted bundle")
-    if options.previous_hosted_bundle is not None and options.bubblewrap is None:
-        parser.error("Hosted upgrade acceptance requires deployment execution with --bubblewrap")
+    if options.previous_hosted_bundle is not None and options.bubblewrap is None and options.verify_qualification is None:
+        parser.error("the previous Hosted bundle requires --bubblewrap or --verify-qualification")
     if (options.uefi_code is None) != (options.uefi_vars is None):
         parser.error("--uefi-code and --uefi-vars are used together")
     if options.uefi_code is not None and options.bubblewrap is None:
@@ -1117,11 +1122,6 @@ def main():
                                                   if options.native_publisher_key is not None else None),
                                 hosted_publisher=(load_publisher_key(options.hosted_publisher_key)
                                                   if options.hosted_publisher_key is not None else None))
-        if options.verify_qualification is not None:
-            publisher = load_publisher_key(options.qualification_publisher_key)
-            verified = verify_qualification(options.verify_qualification, publisher, report)
-            print(json.dumps(verified, sort_keys=True))
-            return
         if options.previous_native:
             publisher = (load_publisher_key(options.previous_native_publisher_key)
                          if options.previous_native_publisher_key is not None else None)
@@ -1141,6 +1141,12 @@ def main():
                         or host.get("compatible_abi_versions") != previous.get("compatible_abi_versions")
                         or host.get("core_abi_source_sha256") != previous["abi_source_sha256"]):
                     raise ValueError("the previous Hosted and native bundles do not form the same release")
+        if options.verify_qualification is not None:
+            publisher = load_publisher_key(options.qualification_publisher_key)
+            verified = verify_qualification(options.verify_qualification, publisher, report,
+                                            previous_hosted_pin=options.previous_hosted_sha256)
+            print(json.dumps(verified, sort_keys=True))
+            return
         if options.native_network_receipt:
             report["native_network"] = verify_network_receipts(report, options)
         if options.policy_receipt:

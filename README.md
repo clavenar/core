@@ -626,6 +626,9 @@ later, pass `--verify-qualification REPORT` and
 manifest pins, bundle publisher keys and revision. This verifies the signer
 and binds the saved QEMU and Linux results to the approved bundles without
 starting guests.
+Provide the previous native and Hosted bundles and their pins to recheck
+the recorded upgrade and rollback sources. Include the previous publisher
+keys when the qualification recorded their signatures.
 The verifier runs the packaged quantized and floating-point models when
 present and checks both scores on the native targets and Hosted modes.
 
