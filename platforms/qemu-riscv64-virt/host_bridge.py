@@ -991,6 +991,8 @@ def main() -> int:
             parser.error("--wasi-result requires a wasi-command goal")
         if per_run_wasi and definition != WASI_COMMAND_GOAL:
             parser.error("per-run WASI files require a wasi-command goal")
+        if per_run_wasi and "packaged_sample" in goal.receipt:
+            parser.error("a packaged WASI sample uses the module and input from its boot bundle")
         if definition == WASI_COMMAND_GOAL and not (args.standalone and args.bundle_sha256 and not args.native_tap):
             parser.error("wasi-command requires an offline standalone machine and a pinned native bundle")
         if definition in NATIVE_GOALS and not args.native_tap:

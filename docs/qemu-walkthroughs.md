@@ -1442,9 +1442,27 @@ little-endian 16-bit weights followed by 64 signed 16-bit features.
 It captures the wrapping signed 32-bit score in stdout.
 
 From Core, set `bundle` to the extracted native release and `bundle_pin`
-to its approved checksum manifest digest. Core 0.10.125 and later include
-the compiled command and its sample input. Copy the files into a working
-directory.
+to its approved checksum manifest digest. With Core 0.10.132 or later,
+select the sample directly from the measured boot archive.
+
+```sh
+model_dir=$(mktemp -d)
+printf '%s\n' '{"definition":"wasi-command","packaged_sample":"linear_score","schema":1}' > "$model_dir/goal.json"
+goal_pin=$(sha256sum "$model_dir/goal.json" | cut -d' ' -f1)
+python3 -B platforms/qemu-riscv64-virt/host_bridge.py \
+  --standalone --bundle "$bundle" --bundle-sha256 "$bundle_pin" \
+  --lease-ms 12000 --machine-dir "$model_dir/machine" \
+  --goal-spec "$model_dir/goal.json" --goal-sha256 "$goal_pin" --wasi-result \
+  > "$model_dir/reply.bin"
+```
+
+Use `"packaged_sample":"float_score"` and `"fuel":2047` for the
+floating-point sample. The expected scores are `159` and `22.0`.
+The machine record binds the chosen sample and module and stdin digests
+to the stock boot archive.
+
+To supply the sample files as per-run inputs, copy them into a working
+directory. Core 0.10.125 and later include the quantized sample.
 
 ```sh
 model_dir=$(mktemp -d)

@@ -538,7 +538,7 @@ def approved_wasi_uboot(report, options, code, data, publisher):
             "code_sha256": options.rv64_uboot_sha256, "kernel_image_sha256": media["kernel_image_sha256"]}
 
 
-def verify_wasi_command(report, options):
+def verify_wasi_command(report, options, *, packaged_sample=None):
     code = read_approved_command(options.wasi_command, options.module_sha256)
     data = (read_approved_stdin(options.wasi_stdin_file, options.stdin_sha256)
             if options.wasi_stdin_file is not None else None)
@@ -586,7 +586,10 @@ def verify_wasi_command(report, options):
             wasi_goal["fuel"] = options.wasi_fuel
         fuel = wasi_goal.get("fuel", PORTABLE_DEFAULT_FUEL)
         spec = runtime / "goal.json"
-        spec_bytes = json.dumps({"schema": 1, "definition": "wasi-command", **wasi_goal}, sort_keys=True).encode("ascii")
+        native_goal = {"schema": 1, "definition": "wasi-command", **wasi_goal}
+        if packaged_sample is not None:
+            native_goal["packaged_sample"] = packaged_sample
+        spec_bytes = json.dumps(native_goal, sort_keys=True).encode("ascii")
         spec.write_bytes(spec_bytes)
         spec_pin = sha256(spec_bytes).hexdigest()
         stdin_options = []
@@ -610,7 +613,8 @@ def verify_wasi_command(report, options):
                       "--bundle-sha256", expected["manifest_sha256"], "--lease-ms", "12000", "--machine-dir", directory,
                       "--wasi-result", "--goal-spec", spec, "--goal-sha256", spec_pin]
             if firmware is None:
-                launch.extend(["--wasi-command", module, "--module-sha256", options.module_sha256, *stdin_options])
+                if packaged_sample is None:
+                    launch.extend(["--wasi-command", module, "--module-sha256", options.module_sha256, *stdin_options])
             elif arch == "rv64":
                 launch.extend(["--uboot-firmware", options.rv64_uboot_firmware.resolve(),
                                "--uboot-firmware-sha256", options.rv64_uboot_sha256])
@@ -629,7 +633,8 @@ def verify_wasi_command(report, options):
                 raise ValueError(f"the {name} WASI reply differed from the Hosted result")
             record = json.loads((directory / "machine.json").read_bytes())
             guest = record["goal"]
-            initrd = expected["initrd_sha256"] if firmware is not None else record.get("derived_initrd_sha256")
+            stock_archive = firmware is not None or packaged_sample is not None
+            initrd = expected["initrd_sha256"] if stock_archive else record.get("derived_initrd_sha256")
             if name == "amd64_uefi":
                 loader = record.get("firmware", {}).get("efi_loader_sha256")
                 if not isinstance(loader, str) or re.fullmatch(r"[0-9a-f]{64}", loader) is None:
@@ -640,9 +645,11 @@ def verify_wasi_command(report, options):
                     or record["release"]["manifest_sha256"] != expected["manifest_sha256"]
                     or record["kernel_sha256"] != expected["kernel_sha256"]
                     or record["initrd_sha256"] != initrd or record.get("firmware") != firmware
+                    or (stock_archive and "derived_initrd_sha256" in record)
                     or record.get("opensbi_sha256") != opensbi_pin
                     or guest["state"] != "completed" or guest["egress_policy"] != "offline" or guest["spec_sha256"] != spec_pin
                     or guest["module_sha256"] != options.module_sha256 or guest.get("input_sha256") != options.stdin_sha256
+                    or guest.get("packaged_sample") != packaged_sample
                     or guest.get("fuel_limit") != fuel
                     or guest["result_sha256"] != digest or guest["read_bytes"] != len(code) + len(data or b"")):
                 raise ValueError(f"the {name} WASI receipt differs from the approved command or boot inputs")
@@ -659,6 +666,8 @@ def verify_wasi_command(report, options):
                   "result_sha256": digest, "goal_spec_sha256": spec_pin,
                   "hosted": {"worker_sha256": summary["worker_sha256"], "policy_sha256": summary["sandbox_sha256"]},
                   "native": [native_results["rv64"], native_results["amd64"]]}
+        if packaged_sample is not None:
+            result["packaged_sample"] = packaged_sample
         if options.wasi_fuel is not None:
             result["fuel_limit"] = fuel
         if uboot is not None:
@@ -699,7 +708,7 @@ def verify_packaged_linear_score(report, options, *, name="linear_score", expect
         "rv64_opensbi_firmware": None,
         "wasi_uefi": None,
     }))
-    return verify_wasi_command(report, sample)
+    return verify_wasi_command(report, sample, packaged_sample=name)
 
 
 def verify_native_abi(report, options):
