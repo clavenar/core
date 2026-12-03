@@ -40,7 +40,7 @@ from native_release import release_signer
 from release_qualification import (
     NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE, RETAINED_WASI_RESULT_SHA256, archive_approval, compare_native_device_io,
     confirm_native_abi_receipt, confirm_native_device_profile, confirm_retained_sdk_result, confirm_retained_wasi_results,
-    qualification_bytes, qualification_digest, read_signed_qualification,
+    qualification_bytes, qualification_digest, read_signed_qualification, verify_native_qualification,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 
@@ -127,9 +127,12 @@ def confirm_native_abi_measurement(acceptance, field, expected, description):
         raise ValueError(f"the signed native ABI probes differ from {description}")
 
 
-def verify_qualification(report, identity, *, previous_hosted_pin=None):
+def verify_qualification(report, identity, *, previous_hosted_pin=None, previous_qualification=None):
     if any(report.get(field) != value for field, value in identity.items()):
         raise ValueError("the signed qualification differs from the approved deployment")
+    if "previous_qualification" in report and (previous_qualification is None
+                                                or report["previous_qualification"] != previous_qualification):
+        raise ValueError("the signed upgrade requires its approved previous qualification")
     acceptance = report.get("acceptance")
     if not isinstance(acceptance, dict):
         raise ValueError("the signed qualification lacks deployment observations")
@@ -162,7 +165,8 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None):
 
 
 def verify_additional_qualifications(primary, identity, archives, options, *,
-                                     snapshot_archives, coverage_directories, boot_pins, withdrawals=None):
+                                     snapshot_archives, coverage_directories, boot_pins, withdrawals=None,
+                                     previous_qualification=None):
     seen = {qualification_digest(primary)}
     results = []
     for path, key in options.additional_qualification:
@@ -172,7 +176,8 @@ def verify_additional_qualifications(primary, identity, archives, options, *,
         digest = qualification_digest(report)
         if digest in seen:
             raise ValueError("the same deployment qualification was supplied more than once")
-        verify_qualification(report, identity, previous_hosted_pin=options.previous_hosted_sha256)
+        verify_qualification(report, identity, previous_hosted_pin=options.previous_hosted_sha256,
+                             previous_qualification=previous_qualification)
         scoped_pins = boot_pins.get(path, {})
         verify_saved_boot_pins(report, argparse.Namespace(**(vars(options) | scoped_pins)))
         if report["native_device_equivalence"] != primary["native_device_equivalence"]:
@@ -230,19 +235,22 @@ def require_qualification_distributions(primary, additional, required):
     return [{"id": identifier, "version_id": version} for identifier, version in sorted(measured)]
 
 
-def open_deployment_sources(options, sources, *, approved_archives=None):
+def open_deployment_sources(options, sources, *, approved_archives=None, previous_qualification=None):
     archive_receipts = {}
     archive_dir = None
-    if options.qualify_paired or approved_archives is not None:
+    if options.qualify_paired or approved_archives is not None or previous_qualification is not None:
         archive_dir = Path(sources.enter_context(TemporaryDirectory(prefix="clv-release-archives-")))
 
     def open_bundle(label, path, unpack, **kwargs):
         is_directory = path.is_dir()
-        approval = None
-        if approved_archives is not None:
-            if is_directory:
-                raise ValueError(f"the signed {label} archive requires a compressed archive")
-            approval = archive_approval(approved_archives, label)
+        approval = None if approved_archives is None else archive_approval(approved_archives, label)
+        if previous_qualification is not None and label.startswith("previous-"):
+            previous = archive_approval(previous_qualification.get("release_archives"), label.removeprefix("previous-"))
+            if approval not in (None, previous):
+                raise ValueError(f"the signed {label} archive differs from the previous qualification")
+            approval = previous
+        if is_directory and approval is not None:
+            raise ValueError(f"the signed {label} archive requires a compressed archive")
         if archive_dir is not None and not is_directory:
             private = snapshot(path, archive_dir / f"{label}.tar.gz", None if approval is None else approval["sha256"],
                                maximum=MAX_RELEASE_ARCHIVE_BYTES)
@@ -731,13 +739,15 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     return report
 
 
-def previous_native_identity(report, inputs, *, publisher_key=None):
+def previous_native_identity(report, inputs, *, publisher_key=None, qualification=None):
     paired = {}
     identities = set()
     for architecture, directory, pin in inputs:
         if architecture not in report["native"] or architecture in paired:
             raise ValueError("expected one previous bundle for each native architecture")
         bundle = boot_bundle(Path(directory).resolve(), pin, verify_files=True, publisher_key=publisher_key)
+        if qualification is not None:
+            verify_native_qualification(bundle, qualification)
         if bundle.arch != architecture:
             raise ValueError("the previous native bundle has a different architecture")
         identity = bundle.identity
@@ -2203,6 +2213,9 @@ def main():
     parser.add_argument("--previous-native", action="append", nargs=3, metavar=("ARCH", "DIRECTORY", "SHA256"),
                         help="pin one native bundle from the previous paired release")
     parser.add_argument("--previous-native-publisher-key", type=Path, help="verify the previous native release's publisher")
+    parser.add_argument("--previous-qualification", type=Path, help="require the original qualified previous release archives")
+    parser.add_argument("--previous-qualification-publisher-key", type=Path, help="approved Ed25519 key for the previous report")
+    parser.add_argument("--previous-qualification-sha256", type=digest_argument, help="pin the reviewed previous qualification")
     parser.add_argument("--require-abi-continuity", action="store_true",
                         help="preserve the previous release's advertised versions and checked SDK ABI values")
     parser.add_argument("--retained-native-sdk", action="append", nargs=4, metavar=("ABI", "ARCH", "BUNDLE", "SHA256"),
@@ -2365,6 +2378,13 @@ def main():
         parser.error("--previous-hosted-bundle and --previous-hosted-sha256 are used together")
     if options.previous_native_publisher_key is not None and not options.previous_native:
         parser.error("--previous-native-publisher-key requires the previous native bundles")
+    if (options.previous_qualification is None) != (options.previous_qualification_publisher_key is None):
+        parser.error("--previous-qualification and --previous-qualification-publisher-key are used together")
+    if options.previous_qualification_sha256 is not None and options.previous_qualification is None:
+        parser.error("--previous-qualification-sha256 requires --previous-qualification")
+    if options.previous_qualification is not None and not ((options.qualify_paired or reviewing)
+                                                           and options.previous_native and options.previous_hosted_bundle):
+        parser.error("--previous-qualification requires paired qualification or review with all previous bundles")
     if options.require_abi_continuity and not options.previous_native:
         parser.error("--require-abi-continuity requires both previous native bundles")
     if options.previous_hosted_publisher_key is not None and options.previous_hosted_bundle is None:
@@ -2407,12 +2427,20 @@ def main():
         withdrawals = load_withdrawals(options.release_withdrawals, options.release_withdrawals_publisher_key,
                                        expected_sha256=options.release_withdrawals_sha256)
         qualified, qualification_publisher = read_pinned_qualification(options) if reviewing else (None, None)
+        previous_qualification = previous_approval = None
+        if options.previous_qualification is not None:
+            previous_key = load_publisher_key(options.previous_qualification_publisher_key)
+            previous_qualification = read_signed_qualification(options.previous_qualification, previous_key,
+                                                               expected_sha256=options.previous_qualification_sha256)
+            previous_approval = {"report_sha256": qualification_digest(previous_qualification),
+                                 "publisher_key_sha256": sha256(previous_key.encode("ascii")).hexdigest()}
         approved_archives = None
         if options.require_archive_digests:
             approved_archives = qualified.get("release_archives")
             if not isinstance(approved_archives, dict):
                 raise ValueError("the signed report lacks release archive measurements")
-        archives = open_deployment_sources(options, sources, approved_archives=approved_archives)
+        archives = open_deployment_sources(options, sources, approved_archives=approved_archives,
+                                           previous_qualification=previous_qualification)
         report = check_identity(options.hosted_bundle.resolve(), options.manifest_sha256,
                                 options.rv64_bundle.resolve(), options.amd64_bundle.resolve(),
                                 options.revision, options.core_version,
@@ -2432,7 +2460,8 @@ def main():
         if options.previous_native:
             publisher = (load_publisher_key(options.previous_native_publisher_key)
                          if options.previous_native_publisher_key is not None else None)
-            report["previous_native"] = previous_native_identity(report, options.previous_native, publisher_key=publisher)
+            report["previous_native"] = previous_native_identity(report, options.previous_native, publisher_key=publisher,
+                                                                 qualification=previous_qualification)
         continuity = None
         if options.require_abi_continuity:
             continuity = verify_abi_continuity(report, report["previous_native"])
@@ -2458,7 +2487,7 @@ def main():
             publisher = (load_publisher_key(options.previous_hosted_publisher_key)
                          if options.previous_hosted_publisher_key is not None else None)
             previous_hosted = verify_bundle(options.previous_hosted_bundle.resolve(), options.previous_hosted_sha256,
-                                            publisher_key=publisher)
+                                            publisher_key=publisher, qualification=previous_qualification)
             host = previous_hosted["build"]
             if "publisher_key_sha256" in previous_hosted:
                 report["previous_hosted_publisher_key_sha256"] = previous_hosted["publisher_key_sha256"]
@@ -2475,11 +2504,14 @@ def main():
         if options.retained_hosted_migration:
             report.update(retained_hosted_identities(report, options, withdrawals))
         if qualified is not None:
-            verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256)
+            verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256,
+                                 previous_qualification=previous_approval)
             verify_saved_boot_pins(qualified, options)
             coverage = verify_saved_native_coverage(qualified, report, options)
             result = qualified | {"qualification_publisher_key_sha256": qualification_publisher,
                                   "qualification_report_sha256": qualification_digest(qualified)}
+            if previous_approval is not None:
+                result["verified_previous_qualification"] = previous_approval
             if required_abi:
                 result["verified_abi_versions"] = required_abi
             if coverage:
@@ -2498,13 +2530,16 @@ def main():
                 additional = verify_additional_qualifications(qualified, report, archives, options,
                                                               snapshot_archives=snapshot_archives,
                                                               coverage_directories=coverage_directories,
-                                                              boot_pins=boot_pins, withdrawals=withdrawals)
+                                                              boot_pins=boot_pins, withdrawals=withdrawals,
+                                                              previous_qualification=previous_approval)
                 result["additional_qualifications"] = additional
             if options.require_qualification_distribution:
                 result["qualified_distributions"] = require_qualification_distributions(
                     qualified, additional, options.require_qualification_distribution)
             print(json.dumps(result, sort_keys=True))
             return
+        if previous_approval is not None:
+            report["previous_qualification"] = previous_approval
         if continuity is not None:
             report["abi_continuity"] = continuity
         if withdrawals is not None:

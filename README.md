@@ -755,6 +755,12 @@ The candidate also preserves published goal creation layouts, egress
 policies and request capacity from the previous release and retained pairs.
 With the previous Hosted bundle, this check preserves the published Wasm
 interpreter, module and launch capacity across the paired release.
+Supply `--previous-qualification REPORT` and
+`--previous-qualification-publisher-key PUBLIC_KEY` with the previous three
+archives to require the exact downloads from their earlier qualification.
+An optional `--previous-qualification-sha256` pins that report. A newly
+signed upgrade records the previous approval and requires it during offline
+review.
 Offline review evaluates the rule against the supplied approved releases.
 It also checks that the signed native ABI probe, file-grant and publication
 receipts identify the approved kernel and SDK on each execution profile.
