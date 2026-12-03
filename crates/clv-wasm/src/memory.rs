@@ -64,9 +64,19 @@ impl Memory {
     }
 
     pub(crate) fn read(&self, base: u32, offset: u32, bytes: &mut [u8]) -> Result<(), Error> {
-        let start = self.address(base, offset, bytes.len())?;
-        for (address, byte) in (start..).zip(bytes) {
-            *byte = self.byte(address);
+        let mut address = self.address(base, offset, bytes.len())?;
+        let mut remaining = bytes;
+        while !remaining.is_empty() {
+            let offset = address % CHUNK_BYTES;
+            let count = (CHUNK_BYTES - offset).min(remaining.len());
+            let (span, rest) = remaining.split_at_mut(count);
+            if let Some(chunk) = self.chunk_at(address) {
+                span.copy_from_slice(&chunk.bytes[offset..offset + count]);
+            } else {
+                span.fill(0);
+            }
+            address += count;
+            remaining = rest;
         }
         Ok(())
     }
@@ -108,11 +118,13 @@ impl Memory {
     }
 
     fn byte(&self, address: usize) -> u8 {
-        let index = (address / CHUNK_BYTES) as u16;
-        self.chunks
-            .iter()
-            .find(|chunk| chunk.index == index)
+        self.chunk_at(address)
             .map_or(0, |chunk| chunk.bytes[address % CHUNK_BYTES])
+    }
+
+    fn chunk_at(&self, address: usize) -> Option<&Chunk> {
+        let index = (address / CHUNK_BYTES) as u16;
+        self.chunks.iter().find(|chunk| chunk.index == index)
     }
 
     fn write_byte(&mut self, address: usize, byte: u8) -> Result<(), Error> {
@@ -137,5 +149,25 @@ impl Memory {
             chunk.index = UNUSED;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reading_across_a_sparse_gap_preserves_byte_order_and_zeros() {
+        let mut memory = Memory::new(Some(MemoryLimits {
+            initial: 1,
+            maximum: 1,
+        }));
+        memory.write(29, 0, &[1, 2, 3]).unwrap();
+        memory.write(64, 0, &[4, 5, 6]).unwrap();
+        let mut output = [0xff; 38];
+        memory.read(28, 1, &mut output).unwrap();
+        assert_eq!(&output[..3], &[1, 2, 3]);
+        assert_eq!(&output[3..35], &[0; 32]);
+        assert_eq!(&output[35..], &[4, 5, 6]);
     }
 }

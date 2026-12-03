@@ -1064,6 +1064,14 @@ wrapping `i32`. AMD64 uses SSE2 and RV64 uses scalar multiplication.
 Both backends charge five additional units of fuel per pair.
 [SSE2 paired multiplication and addition](https://doc.rust-lang.org/core/arch/x86_64/fn._mm_madd_epi16.html)
 
+On AMD64 Linux, compare the selected backend with the scalar reference
+using the same 64 inputs. The benchmark times arithmetic on resident
+buffers.
+
+```sh
+cargo test --locked --release -p clv-wasm math::tests::measure_dot_backends -- --ignored --nocapture
+```
+
 The interpreter decodes up to 64 instructions and holds up to twelve
 operands. A function can declare up to eight `i32` locals, initialized to zero on
 each run, and access them with `local.get`, `local.set` and `local.tee`.

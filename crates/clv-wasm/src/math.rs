@@ -100,6 +100,41 @@ mod tests {
     use crate::MemoryLimits;
 
     #[test]
+    #[ignore = "compares local CPU timings"]
+    fn measure_dot_backends() {
+        extern crate std;
+        use std::{hint::black_box, time::Instant};
+
+        const REPEATS: usize = 200_000;
+        let left: [u8; MAX_DOT_INPUTS * INPUT_BYTES] =
+            core::array::from_fn(|i| (i * 13 + 19) as u8);
+        let right: [u8; MAX_DOT_INPUTS * INPUT_BYTES] =
+            core::array::from_fn(|i| (i * 53 + 7) as u8);
+        let baseline = scalar_dot(&left, &right);
+        assert_eq!(dot_bytes(&left, &right), baseline);
+        let functions = [scalar_dot as fn(&[u8], &[u8]) -> i32, dot_bytes];
+        let mut samples = [[0; 7]; 2];
+        // Alternate the order so both backends see the same warm cache conditions.
+        for sample in 0..7 {
+            for index in [sample % 2, 1 - sample % 2] {
+                let operation = functions[index];
+                let start = Instant::now();
+                for _ in 0..REPEATS {
+                    black_box(operation(black_box(&left), black_box(&right)));
+                }
+                samples[index][sample] = start.elapsed().as_nanos();
+            }
+        }
+        for (name, samples) in ["scalar", "selected"].into_iter().zip(&mut samples) {
+            samples.sort_unstable();
+            std::println!(
+                "{name} median {:.2} ns per 64-pair dot product",
+                samples[3] as f64 / REPEATS as f64
+            );
+        }
+    }
+
+    #[test]
     fn dot_product_matches_wrapping_scalar_arithmetic() {
         let mut left = [0; MAX_DOT_INPUTS * INPUT_BYTES];
         let mut right = [0; MAX_DOT_INPUTS * INPUT_BYTES];
