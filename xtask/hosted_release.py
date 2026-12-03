@@ -549,30 +549,49 @@ def install_bundle(bundle, prefix, expected, *, activate=False, expected_current
     return release | {"installed": str(destination), "activated": activate}
 
 
-def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=False):
+def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=False,
+                 command=None, command_pin=None, command_args=(), command_stdin=False, publisher_key=None):
     bundle = bundle.resolve()
-    receipt = verify_bundle(bundle, expected)
-    if file_counter and file_words:
-        raise ValueError("select a single stdin measurement")
-    if file_words:
-        asset = "text_words"
-    elif file_counter:
-        asset = "text_bytes"
+    receipt = verify_bundle(bundle, expected, publisher_key=publisher_key)
+    if sum((file_counter, file_words, command is not None)) > 1:
+        raise ValueError("select a single portable workload")
+    if command is not None:
+        if command_pin is None or re.fullmatch(r"[a-f0-9]{64}", command_pin) is None:
+            raise ValueError("a WASI command requires --module-sha256")
+        if command_stdin and receipt["build"].get("portable_command_stdin") != 1:
+            raise ValueError("the packaged worker does not support sealed WASI command input")
+        if len(command_args) > 4 or sum(len(value.encode("utf-8")) + 1 for value in command_args) > 64:
+            raise ValueError("the WASI command accepts up to four arguments in 64 bytes")
+        if any("\0" in value for value in command_args):
+            raise ValueError("WASI command arguments must be NUL-free")
+        module = command.resolve()
+        data = read_limited(module, 512)
+        if not data.startswith(b"\0asm\x01\0\0\0") or sha256(data).hexdigest() != command_pin:
+            raise ValueError("the WASI command differs from its approved module pin")
+        checksum = command_pin
+        arguments = ["--module", "command-stdin" if command_stdin else "command", *command_args]
+        input_limit = {"input_max_bytes": 64} if command_stdin else {}
     else:
-        asset = "text_rank"
-    module = bundle / "assets" / f"{asset}.wasm"
-    checksum = receipt["build"].get(PORTABLE_ASSETS[asset])
-    arguments = (["--module", "run-stdin"] if file_counter or file_words else
-                 ["--fuel", "32", "--module", "run", "4", "1"])
+        if file_words:
+            asset = "text_words"
+        elif file_counter:
+            asset = "text_bytes"
+        else:
+            asset = "text_rank"
+        module = bundle / "assets" / f"{asset}.wasm"
+        checksum = receipt["build"].get(PORTABLE_ASSETS[asset])
+        if checksum is None or digest(module) != checksum:
+            raise ValueError("the bundle lacks the selected measured portable module")
+        arguments = (["--module", "run-stdin"] if file_counter or file_words else
+                     ["--fuel", "32", "--module", "run", "4", "1"])
+        input_limit = {"input_max_bytes": 40} if file_words else {}
     worker = bundle / "bin/clavenar-wasm-worker"
-    if checksum is None or digest(module) != checksum:
-        raise ValueError("the bundle lacks the selected measured portable module")
     if not launcher.is_absolute() or not launcher.is_file():
         raise ValueError("supply the absolute Bubblewrap executable path")
     return {"version": 1, "launcher": str(launcher),
             "worker": {"file": str(worker), "sha256": digest(worker)},
             "module": {"file": str(module), "sha256": checksum},
-            "arguments": arguments, **({"input_max_bytes": 40} if file_words else {})}
+            "arguments": arguments, **input_limit}
 
 
 def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None):
@@ -611,8 +630,12 @@ def run_release_command(args):
     if args.machine_profile is None and any(
             value is not None for value in (args.native_bundle, args.native_sha256, args.native_publisher_key)):
         raise ValueError("native release options require --machine-profile")
-    if args.wasm_profile is None and (args.launcher is not None or args.file_counter or args.file_words):
-        raise ValueError("launcher and stdin measurement options require --wasm-profile")
+    if args.wasm_profile is None and (
+        args.launcher is not None or args.file_counter or args.file_words or args.wasi_command is not None
+    ):
+        raise ValueError("launcher and portable workload options require --wasm-profile")
+    if args.wasi_command is None and (args.module_sha256 is not None or args.wasi_arg or args.wasi_stdin):
+        raise ValueError("module pin, WASI arguments and stdin require --wasi-command")
     installation_action = selecting or args.status or args.install is not None
     if installation_action and args.prefix is None:
         raise ValueError("--prefix is required for installation, status and release selection")
@@ -620,8 +643,8 @@ def run_release_command(args):
         raise ValueError("--prefix only applies to installation, status and release selection")
     publisher = None
     if args.publisher_key is not None and args.signing_key is None:
-        if args.verify is None and not installation_action:
-            raise ValueError("--publisher-key applies to package signing, verification and installation operations")
+        if args.verify is None and args.wasm_profile is None and not installation_action:
+            raise ValueError("--publisher-key requires a package build, verification, installation or Wasm profile")
         publisher = load_publisher_key(args.publisher_key)
 
     pin = args.manifest_sha256
@@ -635,7 +658,9 @@ def run_release_command(args):
         if args.launcher is None or pin is None:
             raise ValueError("--wasm-profile requires --launcher and --manifest-sha256")
         return wasm_profile(args.wasm_profile, pin, args.launcher,
-                            file_counter=args.file_counter, file_words=args.file_words)
+                            file_counter=args.file_counter, file_words=args.file_words,
+                            command=args.wasi_command, command_pin=args.module_sha256,
+                            command_args=args.wasi_arg, command_stdin=args.wasi_stdin, publisher_key=publisher)
     if args.rollback:
         if pin is None or args.current_sha256 is None:
             raise ValueError("--rollback requires --manifest-sha256 and --current-sha256")
@@ -682,14 +707,18 @@ def main():
     action.add_argument("--status", action="store_true", help="verify the selected Hosted release")
     action.add_argument("--install", type=Path, help="install one verified release under a user prefix")
     action.add_argument("--machine-profile", type=Path, help="print a pinned packaged AMD64 Goal Machine profile")
-    action.add_argument("--wasm-profile", type=Path, help="print a pinned sample classifier profile")
+    action.add_argument("--wasm-profile", type=Path, help="print a pinned portable worker profile")
     parser.add_argument("--native-bundle", type=Path)
     parser.add_argument("--native-sha256")
     parser.add_argument("--native-publisher-key", type=Path, help="trusted publisher key for a native bundle")
     parser.add_argument("--launcher", type=Path)
-    stdin_profiles = parser.add_mutually_exclusive_group()
-    stdin_profiles.add_argument("--file-counter", action="store_true", help="count bytes from pinned stdin")
-    stdin_profiles.add_argument("--file-words", action="store_true", help="count words in at most 40 approved stdin bytes")
+    workload = parser.add_mutually_exclusive_group()
+    workload.add_argument("--file-counter", action="store_true", help="count bytes from pinned stdin")
+    workload.add_argument("--file-words", action="store_true", help="count words in at most 40 approved stdin bytes")
+    workload.add_argument("--wasi-command", type=Path, help="use a user-supplied WASI command module")
+    parser.add_argument("--module-sha256", help="pin the exact WASI command module")
+    parser.add_argument("--wasi-arg", action="append", default=[], help="append one explicit WASI command argument")
+    parser.add_argument("--wasi-stdin", action="store_true", help="bind the approved goal input to command stdin")
     parser.add_argument("--prefix", type=Path)
     parser.add_argument("--state", type=Path, help="verify the stopped goal ledger before selecting a package")
     parser.add_argument("--current-sha256", help="pin the installed release being replaced")

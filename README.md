@@ -294,11 +294,22 @@ Both profiles return one unsigned 32-bit little-endian count. The word
 profile accepts at most 40 bytes and treats bytes up to ASCII space as
 separators. [Approve a recovered native file](docs/qemu-walkthroughs.md#run-and-recover-a-native-organizer-publication)
 
-To run a WASI command with sealed stdin, pin the command under `module`
-in the worker profile and set `arguments` to
-`["--module", "command-stdin", "tool-name"]`. Grant up to 64 bytes of input
-before starting the goal. The worker passes that input to `_start` on
-descriptor 0 and captures up to 60 bytes from descriptor 1.
+To run a WASI command, set `module` to its Wasm file and `module_pin`
+to its approved SHA-256. Generate the worker profile with the explicit
+argument vector and optional sealed stdin.
+
+```sh
+python3 -B xtask/hosted_release.py --wasm-profile "$prefix/current" \
+  --manifest-sha256 "$manifest_digest" --launcher "$(command -v bwrap)" \
+  --wasi-command "$module" --module-sha256 "$module_pin" \
+  --wasi-arg tool-name --wasi-stdin > "$wasm_run/worker.json"
+```
+
+For a signed Hosted package, supply the approved public key with
+`--publisher-key PATH`. Start the daemon with the generated profile.
+With `--wasi-stdin`, grant up to 64 bytes of input before starting the
+goal. The worker passes that input to `_start` on descriptor 0 and
+captures up to 60 bytes from descriptor 1.
 [Hosted Wasm worker profiles](#verify-the-hosted-wasm-worker)
 
 #### Run a packaged AMD64 Goal Machine
