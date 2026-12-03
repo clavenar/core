@@ -1195,8 +1195,10 @@ locals start as null.
 An `if` with an `i32` result needs an `else` branch that returns the same
 type. An empty-result `if` can update locals and permits an omitted `else`.
 The interpreter checks both branches. A `block` can return an `i32` or
-leave the operand stack unchanged. The two forms share a limit of four
-nested control constructs.
+leave the operand stack unchanged. A block, loop or conditional can use
+a declared function type with zero parameters and zero or one result.
+Control constructs can nest four levels deep.
+[WebAssembly block type encoding](https://webassembly.github.io/spec/core/binary/instructions.html#binary-blocktype)
 `br` and `br_if` can exit an enclosing block, conditional or function.
 `return` exits the function directly. A taken branch carries the target's
 result and discards its other operands.

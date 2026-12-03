@@ -1478,10 +1478,11 @@ fn parse_sequence(
                 if nesting == MAX_NESTING {
                     return Err(Error::LimitExceeded);
                 }
-                let result_type = match body.byte()? {
-                    0x40 => None,
-                    byte => Some(OperandType::decode(byte)?),
-                };
+                let signature = body.block_signature(&module.signatures[..module.type_count])?;
+                if signature.arity != 0 {
+                    return Err(Error::UnsupportedModule);
+                }
+                let result_type = signature.result;
                 let inner = nesting + 1;
                 if opcode != 0x04 {
                     // This profile has no block parameters. A loop branch goes
@@ -1959,6 +1960,23 @@ impl<'a> Reader<'a> {
         Ok(count)
     }
 
+    fn block_signature(&mut self, signatures: &[Signature]) -> Result<Signature, Error> {
+        match *self.0.first().ok_or(Error::InvalidModule)? {
+            0x40 => {
+                self.byte()?;
+                Ok(Signature::default())
+            }
+            0x41..=0x7f => Ok(Signature {
+                result: Some(OperandType::decode(self.byte()?)?),
+                ..Signature::default()
+            }),
+            _ => signatures
+                .get(self.leb32(true)? as usize)
+                .copied()
+                .ok_or(Error::InvalidModule),
+        }
+    }
+
     fn function_index(&mut self, function_count: usize) -> Result<u8, Error> {
         let index = self.leb32(false)? as usize;
         (index < function_count)
@@ -2292,6 +2310,19 @@ mod tests {
             0x02, 0x7f, 0x02, 0x7e, 0x42, 1, 0x41, 0, 0x0e, 1, 0, 1, 0x0b, 0xa7, 0x0b, 0x0b,
         ]);
         assert_eq!(eval_i32(&incompatible_targets), Err(Error::InvalidModule));
+    }
+
+    #[test]
+    fn control_blocks_can_select_a_declared_type_index() {
+        let types = [2, 0x60, 0, 1, 0x7f, 0x60, 0, 1, 0x7e];
+        let entry = [0, 0x02, 0x81, 0, 0x42, 42, 0x0c, 0, 0x0b, 0xa7, 0x0b];
+        let valid = with_functions(&types, &[0], 0, &[&entry]);
+        assert_eq!(eval_i32(&valid), Ok(42));
+
+        let mut missing_type = entry;
+        missing_type[2] = 0x82;
+        let invalid = with_functions(&types, &[0], 0, &[&missing_type]);
+        assert_eq!(eval_i32(&invalid), Err(Error::InvalidModule));
     }
 
     #[test]
