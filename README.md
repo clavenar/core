@@ -1017,6 +1017,10 @@ The native bundle also includes `abi-probe.elf`, linked against the release's
 SDK. The paired deployment verifier boots it on the matching kernel and
 records its digest after it confirms the running ABI version and supported
 goal creation layouts.
+During a same-architecture upgrade with the same ABI version, the verifier
+also runs the previous release's packaged probe on the candidate kernel.
+Both release manifests and the exact older probe are recorded in the
+upgrade evidence. Changed ABI sources require a new ABI version.
 The bundle includes `lookup.wasm`, `stdout.wasm`, `stream.wasm`,
 `command.wasm` and the local classifier `text_rank.wasm`. The stream example
 reads the bundled `stdin.bin`. The command example exercises an explicit

@@ -120,6 +120,8 @@ def previous_native_identity(report, inputs):
                                 "kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256,
                                 "offline_goal_policy": identity.get("offline_goal_policy"),
                                 "extended_tree": bool(bundle.metadata.get("extended_tree_template"))}
+        if "native_abi_probe" in identity:
+            paired[architecture]["native_abi_probe_sha256"] = identity["native_abi_probe"]["sha256"]
     if paired.keys() != report["native"].keys() or len(identities) != 1:
         raise ValueError("the previous native bundles must come from one paired release")
     (revision, version, abi, abi_source), = identities
@@ -339,6 +341,16 @@ def verify_native_upgrade(report, options):
             raise ValueError("native upgrade evidence has a different accelerator")
         required = {"tree", "checkpoint-resume", "checkpoint-cancel", "managed-publication", "tree-backup",
                     "managed-checkpoint", "interrupted-checkpoint"}
+        old_boot = previous["native"][source]
+        if (source == target and previous["abi_version"] == report["core_abi_version"]
+                and "native_abi_probe_sha256" in old_boot):
+            required.add("retained-sdk-abi")
+            expected = {"architecture": target, "accelerator": accelerator if target == "amd64" else "tcg",
+                        "abi_version": report["core_abi_version"], "abi_source_sha256": report["abi_source_sha256"],
+                        "probe_sha256": old_boot["native_abi_probe_sha256"], "kernel_sha256": current["kernel_sha256"],
+                        "manifest_sha256": current["manifest_sha256"], "sdk_manifest_sha256": old_boot["manifest_sha256"]}
+            if observed.get("retained_sdk_abi_probe") != expected:
+                raise ValueError("the retained SDK ABI probe differs from the approved upgrade")
         if report["native"][target].get("goal_create_layouts") == 1:
             required.add("goal-layout-probe")
             probes = observed["goal_layout_probe"]
@@ -615,7 +627,8 @@ def verify_native_abi(report, options):
         if (measured["probe_sha256"] != approved["native_abi_probe_sha256"]
                 or measured["abi_version"] != report["core_abi_version"]
                 or measured["abi_source_sha256"] != report["abi_source_sha256"]
-                or measured["kernel_sha256"] != approved["kernel_sha256"]):
+                or measured["kernel_sha256"] != approved["kernel_sha256"]
+                or measured["sdk_manifest_sha256"] != approved["manifest_sha256"]):
             raise ValueError(f"the {arch} ABI probe evidence differs from the paired release")
         evidence[arch] = measured
     return evidence

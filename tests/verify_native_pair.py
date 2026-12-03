@@ -521,12 +521,16 @@ def verify_boot(bundle):
         require(guest, "cat /hello.txt", b"Hello from RamFS")
 
 
-def verify_packaged_abi_probe(bundle, accel):
-    probe = bundle.identity["native_abi_probe"]
+def verify_packaged_abi_probe(bundle, accel, *, sdk=None):
+    sdk = bundle if sdk is None else sdk
+    if sdk.arch != bundle.arch or any(sdk.identity[field] != bundle.identity.get(field)
+                                      for field in ("abi_version", "abi_source_sha256")):
+        raise ValueError("the packaged ABI probe requires the kernel's architecture and ABI")
+    probe = sdk.identity["native_abi_probe"]
     with TemporaryDirectory(prefix="clv-abi-") as temporary:
         directory = Path(temporary)
         kernel = snapshot(bundle.kernel, directory / "kernel.elf", bundle.kernel_sha256)
-        executable = snapshot(bundle.directory / probe["name"], directory / probe["name"],
+        executable = snapshot(sdk.directory / probe["name"], directory / probe["name"],
                               probe["sha256"], maximum=128 * 1024)
         with closing(QemuShell(arch=bundle.arch, accel=accel, kernel=kernel.path,
                                qemu_args=("-initrd", executable.path))) as guest:
@@ -541,7 +545,8 @@ def verify_packaged_abi_probe(bundle, accel):
                 raise ValueError(f"the {bundle.arch} packaged ABI probe failed: {status!r}")
     return {"architecture": bundle.arch, "accelerator": accel, "abi_version": bundle.identity["abi_version"],
             "abi_source_sha256": bundle.identity["abi_source_sha256"], "probe_sha256": executable.digest,
-            "kernel_sha256": kernel.digest, "manifest_sha256": bundle.identity["manifest_sha256"]}
+            "kernel_sha256": kernel.digest, "manifest_sha256": bundle.identity["manifest_sha256"],
+            "sdk_manifest_sha256": sdk.identity["manifest_sha256"]}
 
 
 def verify_goal_layout_probe(bundle, root):
@@ -563,6 +568,11 @@ def verify_upgrade(previous, candidate, revision=None):
         raise ValueError("a native upgrade requires distinct release revisions")
     if revision is not None and candidate.metadata["git_revision"] != revision:
         raise ValueError("native upgrade differs from the requested candidate revision")
+    old_contract = previous.metadata.get("abi_source_sha256")
+    new_contract = candidate.metadata.get("abi_source_sha256")
+    same_abi = previous.metadata["abi_version"] == candidate.metadata["abi_version"]
+    if same_abi and old_contract is not None and new_contract is not None and old_contract != new_contract:
+        raise ValueError("native ABI sources changed without an ABI version change")
 
     def identity(bundle):
         return {"architecture": bundle.arch, "revision": bundle.metadata["git_revision"],
@@ -575,6 +585,12 @@ def verify_upgrade(previous, candidate, revision=None):
     for bundle in (previous, candidate):
         verify_boot(bundle)
     report = {}
+    if same_abi and previous.arch == candidate.arch and "native_abi_probe_sha256" in previous.metadata:
+        old_sdk = boot_bundle(previous.directory, previous.manifest_sha256)
+        new_kernel = boot_bundle(candidate.directory, candidate.manifest_sha256)
+        accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if candidate.arch == "amd64" else "tcg"
+        report["retained_sdk_abi_probe"] = verify_packaged_abi_probe(new_kernel, accel, sdk=old_sdk)
+        checks.append("retained-sdk-abi")
     with TemporaryDirectory(prefix="clavenar-upgrade-") as temporary:
         directory = Path(temporary)
         if candidate.metadata.get("goal_create_layouts") == 1:
