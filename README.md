@@ -499,6 +499,13 @@ The report binds the shared Core revision and ABI, the exact executable
 images, and the portable result from all three packages. It also checks
 the recovered Hosted Wasm input and the original publication approval.
 
+Add `--wasi-command FILE --module-sha256 SHA256` to compare your own
+command across the two native guests and the Hosted Linux worker. Use
+`--wasi-arg` for explicit arguments, and `--wasi-stdin-file FILE
+--stdin-sha256 SHA256` for one input shared by all three runs. An optional
+`--wasi-result-sha256` pins the expected status and stdout bytes. The
+report records the matching reply digest and measured boot inputs.
+
 To bind the native policy suite to this release, record a JSON receipt
 for each target from the same clean revision. Pass each receipt as
 `--policy-receipt FILE SHA256` and add `--require-policy-kvm` to require

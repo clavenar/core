@@ -7,13 +7,14 @@ import os
 from pathlib import Path
 from subprocess import run
 import sys
+from tempfile import TemporaryDirectory
 
 from test_clavenard import ROOT
 from boot_images import digest_argument
-from boot_bundle import boot_bundle, load_publisher_key
+from boot_bundle import boot_bundle, load_publisher_key, read_approved_command, read_approved_stdin
 
 sys.path.insert(0, str(ROOT / "xtask"))
-from hosted_release import verify_bundle
+from hosted_release import verify_bundle, wasm_profile
 
 
 def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None, expected_version=None, *,
@@ -401,6 +402,92 @@ def check_standalone_results(report):
             raise ValueError("the standalone organizer did not confirm both publication refusals")
 
 
+def verify_wasi_command(report, options):
+    from test_clavenard import await_outcome, create, require, serve
+    from verify_hosted_wasm import confirm_portable_audit
+
+    code = read_approved_command(options.wasi_command, options.module_sha256)
+    data = (read_approved_stdin(options.wasi_stdin_file, options.stdin_sha256)
+            if options.wasi_stdin_file is not None else None)
+    hosted = options.hosted_bundle.resolve()
+    publisher = load_publisher_key(options.hosted_publisher_key) if options.hosted_publisher_key is not None else None
+    with TemporaryDirectory(prefix="clv-wasi-deployment-") as directory:
+        runtime = Path(directory)
+        module = runtime / "command.wasm"
+        module.write_bytes(code)
+        profile = wasm_profile(hosted, options.manifest_sha256, options.bubblewrap.resolve(),
+                               command=module, command_pin=options.module_sha256, command_args=options.wasi_arg,
+                               command_stdin=data is not None, command_result=True, publisher_key=publisher)
+        config = runtime / "sandbox.json"
+        config.write_text(json.dumps(profile))
+        with serve(runtime, "--sandbox", config, "--state", runtime / "state", daemon=hosted / "bin/clavenard"):
+            goal = create(runtime, "Verify the approved WASI command", egress="offline")
+            if data is not None:
+                grant = require(runtime, "goal-grant-input", "goal-input", id=goal, data_hex=data.hex())["input"]
+                if grant["sha256"] != options.stdin_sha256 or grant["bytes"] != len(data):
+                    raise ValueError("the Hosted grant differs from the approved WASI input")
+            require(runtime, "goal-start", "goal", id=goal)
+            summary = await_outcome(runtime, goal)
+            if (summary["state"] != "succeeded" or summary["exit_code"] != 0 or summary["egress"] != "offline"
+                    or summary["module_sha256"] != options.module_sha256
+                    or summary["worker_sha256"] != profile["worker"]["sha256"]):
+                raise ValueError("the Hosted worker did not confirm the approved WASI command")
+            output = bytes.fromhex(require(runtime, "goal-result", "goal-result", id=goal)["stdout_hex"])
+            digest = sha256(output).hexdigest()
+            if not 4 <= len(output) <= 64 or options.wasi_result_sha256 not in (None, digest):
+                raise ValueError("the Hosted WASI reply differs from its approval or size limit")
+            audit = confirm_portable_audit(runtime, goal, summary)
+            if data is not None and (audit["record"]["input"]["sha256"] != options.stdin_sha256
+                                     or audit["record"]["input"]["state"] != "dispatched"):
+                raise ValueError("the Hosted audit lacks the approved WASI input")
+
+        spec = runtime / "goal.json"
+        spec_bytes = json.dumps({"schema": 1, "definition": "wasi-command", "arguments": options.wasi_arg,
+                                 "expected_result_sha256": digest}, sort_keys=True).encode("ascii")
+        spec.write_bytes(spec_bytes)
+        spec_pin = sha256(spec_bytes).hexdigest()
+        stdin_options = []
+        if data is not None:
+            stdin = runtime / "input.bin"
+            stdin.write_bytes(data)
+            stdin_options = ["--wasi-stdin-file", stdin, "--stdin-sha256", options.stdin_sha256]
+
+        native_results = []
+        for arch, bundle in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle)):
+            expected = report["native"][arch]
+            accelerator = "kvm" if arch == "amd64" and options.kvm else "tcg"
+            directory = runtime / arch
+            launch = [sys.executable, "-B", ROOT / "platforms/qemu-riscv64-virt/host_bridge.py",
+                      "--arch", arch, "--accel", accelerator, "--standalone", "--bundle", bundle.resolve(),
+                      "--bundle-sha256", expected["manifest_sha256"], "--lease-ms", "12000", "--machine-dir", directory,
+                      "--wasi-result", "--goal-spec", spec, "--goal-sha256", spec_pin, "--wasi-command", module,
+                      "--module-sha256", options.module_sha256, *stdin_options]
+            if options.native_publisher_key is not None:
+                launch.extend(["--bundle-publisher-key", options.native_publisher_key.resolve()])
+            result = run(launch, capture_output=True, timeout=16)
+            if result.returncode or result.stdout != output:
+                raise ValueError(f"the {arch} WASI reply differed from the Hosted result")
+            record = json.loads((directory / "machine.json").read_bytes())
+            guest = record["goal"]
+            if (record["state"] != "finished" or record["transport"] != "standalone" or record["broker_session"] is not None
+                    or record["architecture"] != arch or record["accelerator"] != accelerator
+                    or record["release"]["manifest_sha256"] != expected["manifest_sha256"]
+                    or record["kernel_sha256"] != expected["kernel_sha256"]
+                    or record["derived_initrd_sha256"] != record["initrd_sha256"]
+                    or guest["state"] != "completed" or guest["egress_policy"] != "offline" or guest["spec_sha256"] != spec_pin
+                    or guest["module_sha256"] != options.module_sha256 or guest.get("input_sha256") != options.stdin_sha256
+                    or guest["result_sha256"] != digest or guest["read_bytes"] != len(code) + len(data or b"")):
+                raise ValueError(f"the {arch} WASI receipt differs from the approved command or boot inputs")
+            native_results.append({"architecture": arch, "accelerator": accelerator,
+                                   "kernel_sha256": record["kernel_sha256"], "initrd_sha256": record["initrd_sha256"],
+                                   "result_sha256": digest, "guest_cpu_ns": guest["cpu_ns"]})
+        return {"module_sha256": options.module_sha256, "input_sha256": options.stdin_sha256,
+                "arguments": options.wasi_arg, "wasi_status": int.from_bytes(output[:4], "little"),
+                "stdout_bytes": len(output) - 4, "result_sha256": digest, "goal_spec_sha256": spec_pin,
+                "hosted": {"worker_sha256": summary["worker_sha256"], "policy_sha256": summary["sandbox_sha256"]},
+                "native": native_results}
+
+
 def run_acceptance(report, options):
     from verify_hosted_service import verify_direct, verify_switch
     from verify_hosted_wasm import verify as verify_wasm
@@ -450,6 +537,8 @@ def run_acceptance(report, options):
     if installed["manifest_sha256"] != report["hosted_manifest_sha256"]:
         raise ValueError("the installed daemon differs from the approved deployment")
     acceptance = {"portable": portable, "installed": installed}
+    if options.wasi_command is not None:
+        acceptance["wasi_command"] = verify_wasi_command(report, options)
     if options.native_tap is not None:
         from verify_native_tap import verify_pair
 
@@ -525,6 +614,12 @@ def main():
     parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
+    parser.add_argument("--wasi-command", type=Path, help="compare one approved WASI command across the three runtimes")
+    parser.add_argument("--module-sha256", type=digest_argument, help="pin the WASI command module")
+    parser.add_argument("--wasi-arg", action="append", default=[], help="append one explicit WASI command argument")
+    parser.add_argument("--wasi-stdin-file", type=Path, help="supply one sealed input for all three runtimes")
+    parser.add_argument("--stdin-sha256", type=digest_argument, help="pin the sealed WASI input")
+    parser.add_argument("--wasi-result-sha256", type=digest_argument, help="also require an approved binary reply digest")
     parser.add_argument("--previous-native", action="append", nargs=3, metavar=("ARCH", "DIRECTORY", "SHA256"),
                         help="pin one native bundle from the previous paired release")
     parser.add_argument("--previous-hosted-bundle", type=Path, help="verify a systemd upgrade and rollback")
@@ -542,6 +637,14 @@ def main():
     parser.add_argument("--measure-native-devices", action="store_true",
                         help="measure native journal I/O across the approved QEMU targets")
     options = parser.parse_args()
+    if options.wasi_command is not None:
+        if options.bubblewrap is None or options.module_sha256 is None:
+            parser.error("--wasi-command requires --bubblewrap and --module-sha256")
+        if (options.wasi_stdin_file is None) != (options.stdin_sha256 is None):
+            parser.error("--wasi-stdin-file and --stdin-sha256 are used together")
+    elif any((options.module_sha256, options.wasi_arg, options.wasi_stdin_file,
+              options.stdin_sha256, options.wasi_result_sha256)):
+        parser.error("portable command options require --wasi-command")
     if options.require_network_kvm and not options.native_network_receipt:
         parser.error("--require-network-kvm requires --native-network-receipt")
     if options.measure_native_devices and not (options.rv64_sha256 and options.amd64_sha256):
