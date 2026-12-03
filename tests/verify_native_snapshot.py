@@ -43,6 +43,8 @@ MAX_SNAPSHOT_BYTES = 512 << 20
 MAX_MANIFEST_BYTES = 16 << 10
 MAX_OPENSBI_BYTES = 2 << 20
 MAX_QEMU_BYTES = 64 << 20
+MAX_QEMU_MAP_BYTES = 1 << 20
+MAX_QEMU_LIBRARIES = 128
 MAX_OVMF_BYTES = 8 << 20
 MAX_UBOOT_BYTES = 8 << 20
 MAX_SNAPSHOT_ARCHIVE_BYTES = (MAX_KERNEL_BYTES + MAX_SNAPSHOT_BYTES + NATIVE_RELEASE_MAX_FILE_BYTES
@@ -171,7 +173,48 @@ def require_qemu_sandbox(guest):
         raise RuntimeError("The snapshot QEMU process did not add its seccomp filter")
 
 
-def runtime_identity(guest, command, opensbi, boot_args):
+def qemu_library_measurement(pid):
+    with Path(f"/proc/{pid}/maps").open("rb") as stream:
+        mappings = stream.read(MAX_QEMU_MAP_BYTES + 1)
+    if len(mappings) > MAX_QEMU_MAP_BYTES:
+        raise ValueError("The QEMU memory map exceeds its measurement limit")
+    libraries = []
+    seen = set()
+    for line in mappings.splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) != 6 or b"x" not in fields[1] or not fields[5].startswith(b"/"):
+            continue
+        _, _, _, device, inode, filename = fields
+        path = Path(os.fsdecode(filename.removesuffix(b" (deleted)")))
+        if re.search(r"\.so(?:\.|$)", path.name) is None:
+            continue
+        mapping = (device, inode, path)
+        if mapping in seen:
+            continue
+        if len(libraries) >= MAX_QEMU_LIBRARIES or filename.endswith(b" (deleted)"):
+            raise ValueError("The QEMU shared libraries cannot be measured")
+        seen.add(mapping)
+        with open_regular(path) as library:
+            info = os.fstat(library.fileno())
+            measured = (os.major(info.st_dev), os.minor(info.st_dev), info.st_ino)
+            major, minor = device.split(b":", 1)
+            recorded = (int(major, 16), int(minor, 16), int(inode))
+            if measured != recorded or not 0 < info.st_size <= MAX_QEMU_BYTES:
+                raise ValueError(f"The mapped QEMU shared library differs from {path.name}")
+            libraries.append((path.name, file_digest(library, "sha256").hexdigest()))
+    payload = json.dumps(sorted(libraries), separators=(",", ":")).encode("ascii")
+    return {"count": len(libraries), "sha256": sha256(payload).hexdigest()}
+
+
+def approved_qemu_libraries(measurement):
+    if (not isinstance(measurement, dict) or set(measurement) != {"count", "sha256"}
+            or type(measurement["count"]) is not int or not 0 <= measurement["count"] <= MAX_QEMU_LIBRARIES
+            or not isinstance(measurement["sha256"], str) or re.fullmatch(r"[0-9a-f]{64}", measurement["sha256"]) is None):
+        raise ValueError("The snapshot has an invalid QEMU shared library measurement")
+    return measurement
+
+
+def runtime_identity(guest, command, opensbi, boot_args, *, pin_libraries=False):
     executable = Path("/proc") / str(guest.guest.pid) / "exe"
     args = guest.launch_arguments
     arguments = args[1:args.index(boot_args[0] if boot_args else "-kernel")]
@@ -180,11 +223,14 @@ def runtime_identity(guest, command, opensbi, boot_args):
         if arguments[firmware] != str(opensbi):
             raise RuntimeError("QEMU did not start with the verified OpenSBI firmware")
         arguments[firmware] = OPENSBI
-    return {
+    runtime = {
         "qemu_sha256": digest_file(executable),
         "qemu_version": command("query-version"),
         "machine_arguments": arguments,
     }
+    if pin_libraries:
+        runtime["qemu_libraries"] = qemu_library_measurement(guest.guest.pid)
+    return runtime
 
 
 def initrd_options(directory):
@@ -274,7 +320,7 @@ def verify_tree_journal(guest, journal):
 
 
 def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, uefi=None, uboot=None,
-           journal=None, retain_qemu=False, wasi_sample=None, retain_wasi_reply=False):
+           journal=None, retain_qemu=False, wasi_sample=None, retain_wasi_reply=False, pin_qemu_libraries=False):
     guest_kernel = directory / "clavenar-kernel"
     boot = {"version": 1}
     if release is None:
@@ -324,10 +370,10 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
             expect_line(source, "wait external", b"external exited 0x0000000000000000")
             verify_wasi_reply(source, child[1], sample, collect=False)
         with qmp_session(source_monitor) as command:
-            runtime = runtime_identity(source, command, firmware, boot_args)
             require_qemu_sandbox(source)
             command("stop")
             require_paused(command)
+            runtime = runtime_identity(source, command, firmware, boot_args, pin_libraries=pin_qemu_libraries)
             started = monotonic_ns()
             command("migrate", uri=uri)
             wait_for_migration(command)
@@ -402,7 +448,10 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
                           memory_mib=memory, owned=True)) as restored:
         wait_for_monitor(destination_monitor, restored)
         with qmp_session(destination_monitor) as command:
-            if runtime_identity(restored, command, opensbi, boot_args) != runtime:
+            measured = runtime_identity(restored, command, opensbi, boot_args, pin_libraries="qemu_libraries" in runtime)
+            if measured.get("qemu_libraries") != runtime.get("qemu_libraries"):
+                raise RuntimeError("The destination QEMU shared libraries differ from the source")
+            if measured != runtime:
                 raise RuntimeError("The destination QEMU runtime differs from the source")
             require_qemu_sandbox(restored)
             started = monotonic_ns()
@@ -567,6 +616,9 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     if pending_wasi_reply and ("suspended_child" in report or "wasi_sample" not in report):
         raise ValueError("The manifest has inconsistent WASI reply state")
     qemu_pin = approved_qemu_digest(report["runtime"])
+    libraries = None
+    if "qemu_libraries" in report["runtime"]:
+        libraries = approved_qemu_libraries(report["runtime"]["qemu_libraries"])
     emulator = report.get("qemu_executable")
     if "qemu_executable" in report and emulator != machine(arch, accel)[0]:
         raise ValueError("The snapshot has an unexpected QEMU executable name")
@@ -639,6 +691,8 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     checked_copy(bundle / "vm.state", directory / "vm.state",
                  report.get("snapshot_sha256"), size, exact=True)
     result = {"arch": arch, "accel": accel, "manifest_sha256": pin, **boot}
+    if libraries is not None:
+        result["qemu_libraries"] = libraries
     if verify_only:
         return result | {"snapshot_verified": True, "snapshot_sha256": report["snapshot_sha256"],
                          "snapshot_bytes": size, "kernel_sha256": report["kernel_sha256"],
@@ -750,6 +804,9 @@ def restore_qualified(options, directory, withdrawals):
                              withdrawals=withdrawals, verify_only=options.verify_only, console=options.console)
     if any(restored.get(field) != saved.get(field) for field in ("wasi_sample", "wasi_reply_child")):
         raise ValueError("the restored WASI sample differs from the signed snapshot receipt")
+    runtime = saved.get("runtime")
+    if restored.get("qemu_libraries") != (runtime.get("qemu_libraries") if isinstance(runtime, dict) else None):
+        raise ValueError("the restored QEMU libraries differ from the signed snapshot receipt")
     return restored | {"snapshot_profile": options.snapshot_profile, "qualification_sha256": qualification_digest(report),
                        "native_snapshot_archive_sha256": report["native_snapshot_archive"]["sha256"]}
 
@@ -764,6 +821,7 @@ def main():
     parser.add_argument("--wasi-sample", choices=WASI_SNAPSHOT_RESULTS, help="Suspend a packaged WASI sample before saving")
     parser.add_argument("--retain-wasi-reply", action="store_true", help="Save the completed sample with its reply still queued")
     parser.add_argument("--qemu-sha256", type=digest_argument, help="Pin the QEMU executable before saving a snapshot")
+    parser.add_argument("--pin-qemu-libraries", action="store_true", help="Require the same QEMU shared libraries on restore")
     parser.add_argument("--retain-qemu", action="store_true", help="Include the measured QEMU executable in the snapshot")
     parser.add_argument("--opensbi-firmware", type=Path, help="Save an RV64 snapshot using this OpenSBI firmware")
     parser.add_argument("--opensbi-sha256", type=digest_argument, help="Approved SHA-256 digest of the OpenSBI firmware")
@@ -827,7 +885,7 @@ def main():
         parser.error("qualified restore requires --restore, --qualification, its publisher key and a snapshot profile")
     if args.restore is not None and (args.output is not None or args.output_archive is not None
                                      or args.kernel is not None or args.bundle is not None
-                                     or args.qemu_sha256 is not None or args.opensbi_firmware is not None
+                                     or args.qemu_sha256 is not None or args.pin_qemu_libraries or args.opensbi_firmware is not None
                                      or (args.qualification is None and not re.fullmatch(r"[0-9a-f]{64}", args.manifest_sha256 or ""))):
         parser.error("--restore requires a manifest digest or a signed qualification and supplies its own boot inputs")
     try:
@@ -849,7 +907,8 @@ def main():
                                        verify_only=args.verify_only, console=args.console)
             elif args.bundle is None:
                 report = verify(args.kernel or build_kernel(TARGET_DIR), directory,
-                                qemu_sha256=args.qemu_sha256, opensbi=opensbi, retain_qemu=args.retain_qemu)
+                                qemu_sha256=args.qemu_sha256, opensbi=opensbi, retain_qemu=args.retain_qemu,
+                                pin_qemu_libraries=args.pin_qemu_libraries)
             else:
                 publisher = load_publisher_key(args.bundle_publisher_key) if args.bundle_publisher_key else None
                 with native_bundle_directory(args.bundle, expected=args.bundle_sha256) as path:
@@ -865,7 +924,7 @@ def main():
                     report = verify(bundle.kernel, directory, release=bundle,
                                     qemu_sha256=args.qemu_sha256, opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal,
                                     retain_qemu=args.retain_qemu, wasi_sample=args.wasi_sample,
-                                    retain_wasi_reply=args.retain_wasi_reply)
+                                    retain_wasi_reply=args.retain_wasi_reply, pin_qemu_libraries=args.pin_qemu_libraries)
             if withdrawals is not None:
                 report["release_withdrawals_sha256"] = withdrawals.sha256
             if args.output is not None:

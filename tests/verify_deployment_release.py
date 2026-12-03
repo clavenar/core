@@ -15,7 +15,8 @@ from tempfile import TemporaryDirectory
 
 from test_clavenard import ROOT
 from verify_native_snapshot import (
-    measure_snapshot_archive, open_snapshot_collection, packaged_snapshot_sample, saved_native_snapshot, verify_snapshot_sample,
+    approved_qemu_libraries, measure_snapshot_archive, open_snapshot_collection, packaged_snapshot_sample,
+    saved_native_snapshot, verify_snapshot_sample,
 )
 from boot_images import digest_argument, snapshot
 from boot_bundle import (
@@ -319,6 +320,21 @@ def verify_wasi_snapshot_receipts(report, snapshots, *, require_queued=False):
         raise ValueError("the deployment lacks a WASI sample receipt for every snapshot profile")
 
 
+def verify_snapshot_library_receipts(snapshots, *, required=False):
+    if not isinstance(snapshots, dict) or not snapshots:
+        if required:
+            raise ValueError("the deployment lacks snapshots with QEMU library measurements")
+        return
+    for profile, entry in snapshots.items():
+        runtime = saved_native_snapshot(snapshots, profile).get("runtime")
+        restored = entry.get("restored") if isinstance(entry, dict) else None
+        saved = runtime.get("qemu_libraries") if isinstance(runtime, dict) else None
+        recovered = restored.get("qemu_libraries") if isinstance(restored, dict) else None
+        if required or saved is not None or recovered is not None:
+            if saved is None or approved_qemu_libraries(saved) != recovered:
+                raise ValueError(f"the {profile} snapshot lacks matching QEMU library measurements")
+
+
 def verify_saved_boot_pins(report, options):
     qemu_pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
     acceptance = report.get("acceptance")
@@ -327,6 +343,7 @@ def verify_saved_boot_pins(report, options):
         verify_uboot_snapshot_receipt(acceptance)
     snapshots = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
     verify_wasi_snapshot_receipts(report, snapshots, require_queued=options.snapshot_wasi_replies)
+    verify_snapshot_library_receipts(snapshots, required=options.pin_snapshot_qemu_libraries)
     if options.tree_journal_sha256 is not None:
         snapshots = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
         verify_snapshot_tree_receipts(snapshots, options.tree_journal_sha256)
@@ -1298,6 +1315,8 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             qemu_pin = qemu_pins[arch]
             if qemu_pin is not None:
                 command.extend(("--qemu-sha256", qemu_pin))
+            if options.pin_snapshot_qemu_libraries:
+                command.append("--pin-qemu-libraries")
             opensbi_pin = None
             if arch == "rv64" and options.rv64_opensbi_firmware is not None:
                 opensbi_pin = options.rv64_opensbi_sha256
@@ -1360,6 +1379,7 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
     if options.tree_journal is not None:
         verify_snapshot_tree_receipts(results, options.tree_journal_sha256)
     verify_wasi_snapshot_receipts(report, results, require_queued=options.snapshot_wasi_replies)
+    verify_snapshot_library_receipts(results, required=options.pin_snapshot_qemu_libraries)
     return results
 
 
@@ -1665,6 +1685,8 @@ def main():
                         help="retain the checked VM snapshots in one archive or verify it against a signed report")
     parser.add_argument("--snapshot-wasi-replies", action="store_true",
                         help="retain or require completed WASI replies in every native snapshot")
+    parser.add_argument("--pin-snapshot-qemu-libraries", action="store_true",
+                        help="require matching QEMU library measurements for every snapshot")
     parser.add_argument("--tree-journal", type=Path, help="attach an approved read-only native journal to each snapshot")
     parser.add_argument("--tree-journal-sha256", type=digest_argument, help="pin the tree journal used by the snapshots")
     parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
@@ -1730,6 +1752,8 @@ def main():
         options.native_snapshots = True
     if options.snapshot_wasi_replies and not (options.native_snapshots or reviewing):
         parser.error("--snapshot-wasi-replies requires native snapshots or signed review")
+    if options.pin_snapshot_qemu_libraries and not (options.native_snapshots or reviewing):
+        parser.error("--pin-snapshot-qemu-libraries requires native snapshots or signed review")
     if options.require_archive_digests and not reviewing:
         parser.error("--require-archive-digests requires --verify-qualification")
     if options.require_retained_sdk_coverage and not (options.qualify_paired or reviewing):

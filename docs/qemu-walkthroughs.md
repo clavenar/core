@@ -757,6 +757,11 @@ live report includes `qemu_seccomp` after checking the emulator's filters.
 On Linux, QEMU also exits if the snapshot verifier process dies.
 Use `--qemu-sha256` to pin the executable before saving. The restore
 checks the saved executable digest and starts a verified private copy.
+Add `--pin-qemu-libraries` when saving to require matching shared library
+bytes before loading the state. The verifier measures the mapped library
+names and files through Linux procfs. Offline review reports the approved
+library count and digest for a future restore.
+[Linux process memory maps](https://docs.kernel.org/filesystems/proc.html)
 On RV64, use `--opensbi-firmware PATH --opensbi-sha256 SHA256` to boot
 with an approved OpenSBI binary. A retained snapshot includes the firmware.
 Restore verifies and boots that copy.
