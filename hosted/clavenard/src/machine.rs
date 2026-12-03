@@ -24,6 +24,7 @@ const KVM_API_VERSION: libc::c_int = 12;
 const MAX_PROFILE_BYTES: u64 = 4096;
 const MAX_MANIFEST_BYTES: u64 = 16384;
 const WASI_COMMAND: &str = "wasi-command";
+const DEFAULT_WASI_GOAL: &[u8] = br#"{"definition":"wasi-command","schema":1}"#;
 
 const DEFAULT_COUNTS: [u8; 2] = [4, 1];
 
@@ -48,6 +49,7 @@ pub struct MachinePlan {
     wasi_command: bool,
     #[serde(default)]
     wasi_stdin: bool,
+    wasi_goal: Option<WasiGoalLimits>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -69,6 +71,8 @@ pub struct MachineInfo {
     pub module_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_max_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_spec_sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -147,6 +151,66 @@ struct Admission {
     boot: MeasuredBoot,
     launcher: Option<LauncherFiles>,
     wasi: Option<MeasuredWasiCommand>,
+    wasi_spec: Option<Vec<u8>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct WasiGoalLimits {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    arguments: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fuel: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply_bytes: Option<usize>,
+}
+
+impl WasiGoalLimits {
+    fn specification(&self) -> io::Result<Vec<u8>> {
+        if self.arguments.len() > clv_wasm::MAX_COMMAND_ARGUMENTS
+            || self
+                .arguments
+                .iter()
+                .map(|value| value.len() + 1)
+                .sum::<usize>()
+                > clv_wasm::MAX_COMMAND_ARGUMENT_BYTES
+            || self.arguments.iter().any(|value| {
+                let bytes = value.as_bytes();
+                let needs_quotes =
+                    bytes.contains(&b' ') || matches!(bytes.first(), Some(b'\'' | b'"'));
+                bytes.iter().any(|byte| !(b' '..=b'~').contains(byte))
+                    || needs_quotes && bytes.contains(&b'\'') && bytes.contains(&b'"')
+            })
+        {
+            return Err(invalid(
+                "WASI arguments must fit the native shell and the portable argument limit",
+            ));
+        }
+        if self
+            .fuel
+            .is_some_and(|fuel| fuel == 0 || usize::from(fuel) > clv_wasm::MAX_EXECUTION_STEPS)
+            || self
+                .reply_bytes
+                .is_some_and(|bytes| !(4..=4 + clv_wasm::MAX_STDOUT_BYTES).contains(&bytes))
+        {
+            return Err(invalid(
+                "WASI fuel or reply allowance exceeds the portable command limits",
+            ));
+        }
+        #[derive(Serialize)]
+        struct Spec<'a> {
+            definition: &'static str,
+            schema: u8,
+            #[serde(flatten)]
+            limits: &'a WasiGoalLimits,
+        }
+        serde_json::to_vec(&Spec {
+            definition: WASI_COMMAND,
+            schema: 1,
+            limits: self,
+        })
+        .map_err(io::Error::other)
+    }
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -234,7 +298,7 @@ impl MachinePlan {
         }
         if self.wasi_command != (self.version == 4)
             || self.wasi_command && self.counts != DEFAULT_COUNTS
-            || self.wasi_stdin && !self.wasi_command
+            || (self.wasi_stdin || self.wasi_goal.is_some()) && !self.wasi_command
         {
             return Err(invalid("version 4 selects a packaged WASI command profile"));
         }
@@ -295,6 +359,11 @@ impl MachinePlan {
             .wasi_command
             .then(|| MeasuredWasiCommand::read(&self.bundle, &build, &sums))
             .transpose()?;
+        let wasi_spec = self
+            .wasi_goal
+            .as_ref()
+            .map(WasiGoalLimits::specification)
+            .transpose()?;
         let mut policy = Sha256::new();
         if let Some(pin) = &self.launcher_manifest_sha256 {
             if self.wasi_command {
@@ -323,6 +392,10 @@ impl MachinePlan {
         if self.wasi_stdin {
             policy.update(b"\0wasi-stdin\0");
         }
+        if let Some(spec) = &wasi_spec {
+            policy.update(b"\0wasi-goal\0");
+            policy.update(spec);
+        }
         let workload = if self.wasi_command {
             WASI_COMMAND
         } else {
@@ -347,10 +420,14 @@ impl MachinePlan {
                 worker_sha256: build.portable_worker_sha256,
                 module_sha256,
                 input_max_bytes: self.wasi_stdin.then_some(clv_wasm::MAX_STDIN_BYTES),
+                goal_spec_sha256: self
+                    .wasi_command
+                    .then(|| sha256(wasi_spec.as_deref().unwrap_or(DEFAULT_WASI_GOAL))),
             },
             boot,
             launcher,
             wasi,
+            wasi_spec,
         })
     }
 }
@@ -485,13 +562,20 @@ impl Machine {
             boot,
             launcher,
             wasi,
+            wasi_spec,
         } = plan.check()?;
         check_kvm()?;
         let delegation = Delegation::discover(info.limits)?;
         let records = state.join("machines");
         crate::local::ensure_private_directory(&records)?;
         let launcher = launcher
-            .map(|files| files.copy_to(runtime, plan.bundle_publisher_key.as_deref()))
+            .map(|files| {
+                files.copy_to(
+                    runtime,
+                    plan.bundle_publisher_key.as_deref(),
+                    wasi_spec.as_deref(),
+                )
+            })
             .transpose()?;
         Ok(Self {
             plan,
@@ -569,7 +653,7 @@ impl Machine {
                 || goal.input_sha256.as_deref() != input.map(|(pin, _)| pin)
                 || goal.input_bytes != input.map(|(_, bytes)| bytes)
                 || goal.read_bytes != command.bytes + input.map_or(0, |(_, bytes)| bytes)
-                || goal.spec_sha256 != sha256(br#"{"definition":"wasi-command","schema":1}"#)
+                || self.info.goal_spec_sha256.as_deref() != Some(&goal.spec_sha256)
                 || goal.wasi_status != Some(status)
                 || stdout.len() > clv_wasm::MAX_STDOUT_BYTES
                 || goal.stdout_hex.as_deref() != Some(&encode_hex(stdout))
@@ -636,7 +720,25 @@ impl Machine {
             .arg(bridge)
             .args(["--arch", "amd64", "--accel", "kvm", "--standalone"]);
         if self.wasi.is_some() {
-            command.args(["--wasi-result", "--run-goal", WASI_COMMAND]);
+            command.arg("--wasi-result");
+            if self.plan.wasi_goal.is_some() {
+                let launcher = self
+                    .launcher
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing measured launcher"))?;
+                let spec_pin = self
+                    .info
+                    .goal_spec_sha256
+                    .as_deref()
+                    .ok_or_else(|| invalid("missing WASI goal specification pin"))?;
+                command
+                    .arg("--goal-spec")
+                    .arg(launcher.wasi_spec())
+                    .arg("--goal-sha256")
+                    .arg(spec_pin);
+            } else {
+                command.args(["--run-goal", WASI_COMMAND]);
+            }
         } else {
             command
                 .args(["--rank-result", "--run-goal", "local-rank", "--rank-counts"])

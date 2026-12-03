@@ -62,6 +62,7 @@ impl LauncherFiles {
         self,
         runtime: &Path,
         publisher_key: Option<&str>,
+        wasi_spec: Option<&[u8]>,
     ) -> io::Result<LauncherSnapshot> {
         let path = runtime.join(format!(
             ".machine-launcher-{}",
@@ -71,7 +72,8 @@ impl LauncherFiles {
         let snapshot = LauncherSnapshot(path);
         let publisher =
             publisher_key.map(|key| (PUBLISHER_KEY.to_owned(), key.as_bytes().to_vec()));
-        for (name, bytes) in self.0.into_iter().chain(publisher) {
+        let specification = wasi_spec.map(|spec| ("wasi-goal.json".to_owned(), spec.to_vec()));
+        for (name, bytes) in self.0.into_iter().chain(publisher).chain(specification) {
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -92,6 +94,10 @@ impl LauncherSnapshot {
 
     pub(super) fn publisher_key(&self) -> PathBuf {
         self.0.join(PUBLISHER_KEY)
+    }
+
+    pub(super) fn wasi_spec(&self) -> PathBuf {
+        self.0.join("wasi-goal.json")
     }
 }
 
