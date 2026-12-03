@@ -2,7 +2,7 @@ use crate::network::Network;
 use clv_abi::TaskCompletion;
 use core::arch::{asm, global_asm};
 
-use super::{idle, interrupt, timer};
+use super::{fpu, idle, interrupt, timer};
 use crate::console::{write_hex, write_task};
 use crate::drivers::virtio::net::Nic;
 use crate::drivers::virtio::rng::{NetSeeds, Rng};
@@ -22,13 +22,14 @@ global_asm!(
     frame_size = const size_of::<TrapFrame>(),
     sepc_offset = const core::mem::offset_of!(TrapFrame, sepc),
     sstatus_offset = const core::mem::offset_of!(TrapFrame, sstatus),
+    fp_status_mask = const fpu::STATUS_MASK,
+    fp_fcsr_offset = const fpu::FCSR_OFFSET,
     sum_mask = const SSTATUS_SUM,
 );
 
 const USER_ECALL: usize = 8;
-// Clear SUM, FS, VS, SPP, SPIE and SIE for a new user context.
-const USER_STATUS_CLEAR: usize =
-    SSTATUS_SUM | (3 << 13) | (3 << 9) | (1 << 8) | (1 << 5) | (1 << 1);
+// Clear SUM, VS, SPP, SPIE and SIE for a new user context. Boot sets FS.
+const USER_STATUS_CLEAR: usize = SSTATUS_SUM | (3 << 9) | (1 << 8) | (1 << 5) | (1 << 1);
 
 #[derive(Clone, Copy)]
 #[repr(C, align(16))]
@@ -94,11 +95,14 @@ unsafe extern "C" {
     fn enter_user(frame: &TrapFrame) -> !;
 }
 
-fn supervisor_status() -> usize {
+fn initial_user_status(floating_point: bool) -> usize {
     let status: usize;
-    // SAFETY: Kernel code runs in supervisor mode.
-    unsafe { asm!("csrr {status}, sstatus", status = out(reg) status, options(nomem, nostack)) };
-    status
+    // SAFETY: Only the boot hart initializes the user status in supervisor mode.
+    unsafe {
+        asm!("csrrc {status}, sstatus, {fs}", status = out(reg) status,
+             fs = in(reg) fpu::STATUS_MASK, options(nomem, nostack));
+    }
+    (status & !fpu::STATUS_MASK) | if floating_point { fpu::STATUS_CLEAN } else { 0 }
 }
 
 /// # Safety
@@ -112,6 +116,7 @@ pub(crate) unsafe fn start(
     entropy: Option<Rng>,
     net_seeds: NetSeeds,
     unix_time_offset: i64,
+    floating_point: bool,
     after_paging: impl FnOnce(&mut Scheduler, &mut RamFs),
 ) -> ! {
     // Activate the stack guard before constructing the scheduler.
@@ -140,7 +145,8 @@ pub(crate) unsafe fn start(
     supervisor_memory_test::initialize();
     state.network = Network::new(nic, entropy);
     // SAFETY: Only the boot hart starts the scheduler, once per boot.
-    let scheduler = unsafe { Scheduler::new(tasks, supervisor_status(), unix_time_offset) };
+    let scheduler =
+        unsafe { Scheduler::new(tasks, initial_user_status(floating_point), unix_time_offset) };
     let scheduler = state.scheduler.insert(scheduler);
     after_paging(scheduler, &mut state.ramfs);
     uart::set_receive_interrupt(false);

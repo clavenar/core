@@ -13,6 +13,15 @@ pub(crate) unsafe fn is_qemu_virt(blob: *const u8) -> bool {
 }
 
 /// # Safety
+/// The boot hart supplies its complete readable firmware DTB.
+pub(crate) unsafe fn has_double_float(blob: *const u8, hart: usize) -> bool {
+    // SAFETY: Firmware provides the readable DTB.
+    unsafe { firmware_tree(blob) }
+        .and_then(|tree| tree.hart_has_double_float(hart as u64))
+        .unwrap_or(false)
+}
+
+/// # Safety
 /// The pointer must be null or refer to the firmware's readable DTB in physical
 /// memory. The firmware supplies the backing bytes named by the header.
 pub(super) unsafe fn timebase_hz(blob: *const u8) -> Option<NonZeroU32> {

@@ -433,6 +433,31 @@ class GuestOnlyShellTest(unittest.TestCase):
         with self.boot_shell(kernel=kernel):
             self.expect_line("cat /hello.txt", HELLO_TEXT)
 
+    @unittest.skipUnless(ARCH == "rv64", "requires the RV64 floating-point context")
+    def test_rv64_floating_point_state_survives_preemption_and_relaunch(self):
+        with TemporaryDirectory(prefix="clv-rv64-fp-") as temporary:
+            directory = Path(temporary)
+            probe = build_cargo_example(directory, "simd_probe").read_bytes()
+            archive = directory / "float.cpio"
+            archive.write_bytes(newc_archive(((b"external.elf", probe), (b"external2.elf", probe))))
+            with self.boot_shell(qemu_args=("-initrd", archive)) as boot:
+                self.assertIn(b"RV64 floating-point context enabled", boot.splitlines())
+                started = self.shell.command("run external") + self.shell.command("run external2")
+                finished = self.expect_line("wait external", b"external exited 0x0000000000000000")
+                finished += self.expect_line("wait external2", b"external2 exited 0x0000000000000000")
+                trace = (started + finished).splitlines()
+                tasks = [line[-1:] for line in trace if line.startswith(b"floating-point task ")]
+                self.assertEqual(len(tasks), 2, trace)
+                self.assertEqual(len(set(tasks)), 2, trace)
+                first, second = tasks
+                self.assertTrue(any(b"timer switch task " + source + b" -> task " + target in trace
+                                    for source, target in ((first, second), (second, first))), trace)
+                self.shell.command("run external")
+                self.expect_line("wait external", b"external exited 0x0000000000000000")
+        with self.boot_shell(qemu_args=("-cpu", "rv64,d=false")) as boot:
+            self.assertNotIn(b"RV64 floating-point context enabled", boot)
+            self.expect_line("cat /hello.txt", HELLO_TEXT)
+
     def test_boot_and_launch_external_elf(self):
         with TemporaryDirectory(prefix="clavenar-external-") as directory:
             path = Path(directory) / "external.elf"

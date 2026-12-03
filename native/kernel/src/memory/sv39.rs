@@ -130,6 +130,7 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
         &self,
         frames: &mut FrameAllocator<'_>,
         program: usize,
+        task: usize,
         stack_pages: usize,
         data_image: Option<&DataImage<'_>>,
     ) -> Option<AddressSpace> {
@@ -206,6 +207,7 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
             },
             stack_frames,
             private_data,
+            task,
         ))
     }
 }

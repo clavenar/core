@@ -13,9 +13,9 @@ pub(crate) use crate::memory::sv39::activate_root;
 pub(crate) use amd64::paging::{activate_root, smap_enabled};
 
 #[cfg(target_arch = "x86_64")]
-pub(crate) use amd64::{timer::monotonic_nanos, trap::TrapFrame};
+pub(crate) use amd64::{fpu, timer::monotonic_nanos, trap::TrapFrame};
 #[cfg(target_arch = "riscv64")]
-pub(crate) use riscv64::trap::TrapFrame;
+pub(crate) use riscv64::{fpu, trap::TrapFrame};
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn order_device_accesses() {

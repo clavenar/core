@@ -844,6 +844,10 @@ the PLIC register range from firmware. The PLIC enables each interrupt
 in its 32-bit bank using the firmware's source count.
 [VirtIO MMIO binding](https://raw.githubusercontent.com/torvalds/linux/master/Documentation/devicetree/bindings/virtio/mmio.yaml) · [PLIC enable registers](https://docs.riscv.org/reference/plic/v1.0.0/plic-enables.html)
 
+RV64 enables single- and double-precision floating point in user programs
+when firmware advertises a compatible boot hart. The kernel saves a
+private register context per task. [RV64 floating-point state](docs/native-syscall-abi.md#rv64-floating-point-state)
+
 For an unoptimized build with debug symbols, replace `--release` in
 the Cargo command with `--profile dev`. Pass
 `target/riscv64gc-unknown-none-elf/debug/clavenar-kernel` to QEMU's

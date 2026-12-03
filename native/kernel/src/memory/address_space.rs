@@ -5,7 +5,6 @@ use core::ptr::NonNull;
 #[derive(Clone, Copy)]
 pub(crate) struct AddressSpace {
     root: usize,
-    #[cfg(target_arch = "x86_64")]
     task: usize,
     pub(crate) memory: UserMemory,
     stack_frames: NonNull<[Frame]>,
@@ -25,7 +24,7 @@ impl AddressSpace {
         memory: UserMemory,
         stack: &mut [Frame],
         data: Option<(&[Frame], &mut [Frame])>,
-        #[cfg(target_arch = "x86_64")] task: usize,
+        task: usize,
     ) -> Self {
         let data = data.map(|(initial, current)| {
             assert_eq!(initial.len(), current.len());
@@ -36,7 +35,6 @@ impl AddressSpace {
         });
         Self {
             root,
-            #[cfg(target_arch = "x86_64")]
             task,
             memory,
             stack_frames: NonNull::from(stack),
@@ -87,8 +85,7 @@ impl AddressSpace {
     /// The task must be stopped and its stack frames must be writable through
     /// the supervisor identity map.
     pub(crate) unsafe fn clear_user_stack(self) {
-        #[cfg(target_arch = "x86_64")]
-        crate::arch::amd64::fpu::reset(self.task);
+        crate::arch::fpu::reset(self.task);
         // SAFETY: The frames are reserved for this task and the caller ensures
         // exclusive access while clearing it.
         unsafe {
@@ -111,8 +108,7 @@ impl AddressSpace {
     }
 
     pub(crate) fn activate(self) -> bool {
-        #[cfg(target_arch = "x86_64")]
-        crate::arch::amd64::fpu::activate(self.task);
+        crate::arch::fpu::activate(self.task);
         crate::arch::activate_root(self.root)
     }
 }

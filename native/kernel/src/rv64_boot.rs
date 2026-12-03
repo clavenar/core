@@ -1,6 +1,6 @@
 use crate::arch::riscv64::{
-    boot_payload, contains_ram, idle, initialize_timer, is_qemu_virt, select_console, select_plic,
-    select_virtio, stop_before_console, trap, unix_time_offset,
+    boot_payload, contains_ram, has_double_float, idle, initialize_timer, is_qemu_virt,
+    select_console, select_plic, select_virtio, stop_before_console, trap, unix_time_offset,
 };
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES};
 use crate::console::write_hex;
@@ -52,6 +52,11 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
     uart::write(b"timer timebase=");
     write_hex(hz as usize);
     uart::write(b" Hz\r\n");
+    // SAFETY: Only the boot hart reads the firmware's complete DTB here.
+    let floating_point = unsafe { has_double_float(dtb, hart) };
+    if floating_point {
+        uart::write(b"RV64 floating-point context enabled\r\n");
+    }
 
     // SAFETY: OpenSBI passes a readable DTB on the boot hart.
     if !unsafe { contains_ram(dtb, boot_pool_range()) } {
@@ -128,6 +133,7 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
                 .task_address_space(
                     &mut frames,
                     image,
+                    task,
                     programs::task_stack_pages(task),
                     loaded.and_then(|image| image.data.as_ref()),
                 )
@@ -141,7 +147,17 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
         scheduler.attach_host_bridge(bridge.and_then(probe_bridge));
     };
     // SAFETY: The boot hart installed the trap vector and built every task's address space.
-    unsafe { trap::start(tasks, nic, entropy, net_seeds, time_offset, after_paging) }
+    unsafe {
+        trap::start(
+            tasks,
+            nic,
+            entropy,
+            net_seeds,
+            time_offset,
+            floating_point,
+            after_paging,
+        )
+    }
 }
 
 fn load_user_program<'a>(

@@ -285,15 +285,48 @@ impl<'a> DeviceTree<'a> {
     }
 
     fn cpu_interrupt_controller(&self, hart: u64) -> Option<u32> {
+        const SUFFIX: &[u8] = b"/interrupt-controller";
+        let (mut path, end) = self.cpu_path(hart)?;
+        let controller_end = end + SUFFIX.len();
+        path.get_mut(end..controller_end)?.copy_from_slice(SUFFIX);
+        let controller = &path[..controller_end];
+        if !compatible(self.property(controller, b"compatible"), b"riscv,cpu-intc")
+            || self.property(controller, b"interrupt-controller")? != b""
+            || self.word_property(controller, b"#interrupt-cells", None)? != 1
+        {
+            return None;
+        }
+        phandle(self.property(controller, b"phandle")?)
+    }
+
+    /// Identify a boot hart with 64-bit floating-point registers.
+    pub fn hart_has_double_float(&self, hart: u64) -> Option<bool> {
+        let (path, end) = self.cpu_path(hart)?;
+        let cpu = &path[..end];
+        if let Some(extensions) = self.find_property(cpu, b"riscv,isa-extensions")? {
+            return Some(
+                self.property(cpu, b"riscv,isa-base") == Some(b"rv64i\0")
+                    && compatible(Some(extensions), b"f")
+                    && compatible(Some(extensions), b"d")
+                    && !compatible(Some(extensions), b"q"),
+            );
+        }
+        let isa = string_value(self.property(cpu, b"riscv,isa")?)?;
+        Some(
+            isa.strip_prefix(b"rv64imafd")
+                .is_some_and(|suffix| !suffix.starts_with(b"q")),
+        )
+    }
+
+    fn cpu_path(&self, hart: u64) -> Option<([u8; 128], usize)> {
         let address_cells = self.cells(b"cpus", b"#address-cells", None)?;
         let mut in_cpus = false;
-        let mut handle = None;
+        let mut selected = None;
         self.walk(|depth, event| {
             match (depth, event) {
                 (2, Event::Begin(name)) => in_cpus = name == b"cpus",
                 (3, Event::Begin(name)) if in_cpus && name.starts_with(b"cpu@") => {
                     const PREFIX: &[u8] = b"/cpus/";
-                    const SUFFIX: &[u8] = b"/interrupt-controller";
                     let mut path = [0; 128];
                     let end = PREFIX.len() + name.len();
                     path[..PREFIX.len()].copy_from_slice(PREFIX);
@@ -303,18 +336,9 @@ impl<'a> DeviceTree<'a> {
                     if id != hart || !enabled(self.find_property(&path[..end], b"status")?) {
                         return Some(());
                     }
-                    if !reg.is_empty() || self.property(&path[..end], b"device_type")? != b"cpu\0" {
-                        return None;
-                    }
-                    let controller_end = end + SUFFIX.len();
-                    path.get_mut(end..controller_end)?.copy_from_slice(SUFFIX);
-                    let controller = &path[..controller_end];
-                    if !compatible(self.property(controller, b"compatible"), b"riscv,cpu-intc")
-                        || self.property(controller, b"interrupt-controller")? != b""
-                        || self.word_property(controller, b"#interrupt-cells", None)? != 1
-                        || handle
-                            .replace(phandle(self.property(controller, b"phandle")?)?)
-                            .is_some()
+                    if !reg.is_empty()
+                        || self.property(&path[..end], b"device_type")? != b"cpu\0"
+                        || selected.replace((path, end)).is_some()
                     {
                         return None;
                     }
@@ -323,7 +347,7 @@ impl<'a> DeviceTree<'a> {
             }
             Some(())
         })?;
-        handle
+        selected
     }
 
     fn interrupt_parent(&self, mut path: &[u8]) -> Option<u32> {

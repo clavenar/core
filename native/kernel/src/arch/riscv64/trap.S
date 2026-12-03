@@ -21,6 +21,19 @@ supervisor_trap_entry:
     sd t0, {sepc_offset}(sp)
     csrr t0, sstatus
     sd t0, {sstatus_offset}(sp)
+    li t1, {fp_status_mask}
+    and t2, t0, t1
+    beqz t2, .Luser_fp_saved
+    # Save the departing task's complete FLEN=64 state before running Rust.
+    lla t2, riscv64_active_fp
+    ld t2, 0(t2)
+    .irp reg, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    fsd f\reg, (8 * \reg)(t2)
+    .endr
+    frcsr t0
+    sd t0, {fp_fcsr_offset}(t2)
+    csrc sstatus, t1
+.Luser_fp_saved:
 
     mv a0, sp
     csrr a1, scause
@@ -35,6 +48,19 @@ supervisor_trap_entry:
     csrw sepc, t0
     ld t0, {sstatus_offset}(sp)
     csrw sstatus, t0
+    li t1, {fp_status_mask}
+    and t1, t0, t1
+    beqz t1, .Luser_fp_restored
+    # The scheduler selected the incoming context when it activated the address space.
+    lla t2, riscv64_active_fp
+    ld t2, 0(t2)
+    .irp reg, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    fld f\reg, (8 * \reg)(t2)
+    .endr
+    ld t1, {fp_fcsr_offset}(t2)
+    fscsr t1
+    csrw sstatus, t0
+.Luser_fp_restored:
     lla t0, __stack_top
     csrw sscratch, t0
     .irp reg, 1, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31

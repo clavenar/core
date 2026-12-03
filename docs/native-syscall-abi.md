@@ -10,6 +10,7 @@ or the stack.
 [Shared call numbers](../crates/clv-abi/src/lib.rs) · [User-space wrappers](../userspace/libclv/lib.rs)
 
 - [AMD64 calling convention](#amd64-calling-convention)
+- [RV64 floating-point state](#rv64-floating-point-state)
 - [Console and timer calls](#console-and-timer-calls)
 - [RamFS](#ramfs)
 - [Process lifecycle and launch messages](#process-lifecycle-and-launch-messages)
@@ -55,6 +56,16 @@ SMEP and SMAP exposed by the CPU, kernel instruction fetches stay in supervisor
 pages and user buffers are accessible during validated syscall copies.
 A separately linked AMD64 ELF can call `clv::running_abi_version()` to
 compare the running kernel's ABI version with `clv_abi::ABI_VERSION`.
+
+## RV64 floating-point state
+
+When firmware describes a boot hart with F and D and 64-bit floating-point
+registers, user programs can use single- and double-precision instructions.
+Each launch starts with cleared floating-point registers and `fcsr`.
+The kernel preserves the full register state and `fcsr` through syscalls
+and timer preemption. The QEMU check exercises two independent tasks, then
+reuses a task slot and boots a CPU without the D extension.
+[RISC-V floating-point context status](https://docs.riscv.org/reference/isa/priv/machine.html) · [Hart ISA description](https://www.kernel.org/doc/Documentation/devicetree/bindings/riscv/extensions.yaml)
 
 ## Console and timer calls
 
