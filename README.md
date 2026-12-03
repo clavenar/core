@@ -655,6 +655,10 @@ For offline verification against approved firmware, supply the relevant
 measurements for each supplied pin.
 During offline verification, `--rv64-qemu-sha256` and
 `--amd64-qemu-sha256` check the saved WASI emulator measurements.
+Use the signed report when booting a native bundle by adding
+`--qualification REPORT --qualification-publisher-key PUBLIC_KEY` to
+`host_bridge.py --bundle`. The launcher verifies the approved native
+release and records the qualification digest in leased machine records.
 The verifier runs the packaged quantized and floating-point models when
 present and checks both scores on the native targets and Hosted modes.
 Paired qualification runs both models from the AMD64 release archive on

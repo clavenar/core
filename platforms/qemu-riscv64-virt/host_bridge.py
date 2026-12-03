@@ -46,6 +46,7 @@ from ollama_backend import (
     TokenUsage, choose_action,
 )
 from qemu_native import TARGETS, kernel_path, machine, uboot_arguments, uefi_arguments, virtio, worker_console
+from release_qualification import verify_native_qualification
 from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot
 from uefi_media import verify_payloads
 from replay_backend import ReplayJournal, journal_files, load_goal_replay
@@ -618,6 +619,8 @@ def main() -> int:
     lease_options.add_argument("--bundle", type=Path, help="boot a native release bundle")
     lease_options.add_argument("--bundle-sha256", type=digest_argument, help="pin the release SHA256SUMS file")
     lease_options.add_argument("--bundle-publisher-key", type=Path, help="verify the release with this OpenSSH public key")
+    lease_options.add_argument("--qualification", type=Path, help="require a signed paired deployment report before boot")
+    lease_options.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the deployment report")
     definitions = lease_options.add_mutually_exclusive_group()
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
     definitions.add_argument("--run-goal", choices=DEFINITIONS, help="execute a native goal unattended")
@@ -717,6 +720,10 @@ def main() -> int:
         help="host response to exercise (interactive default: search)",
     )
     args = parser.parse_args()
+    if (args.qualification is None) != (args.qualification_publisher_key is None):
+        parser.error("--qualification and --qualification-publisher-key are used together")
+    if args.qualification is not None and args.bundle is None:
+        parser.error("qualification checks require --bundle")
     if bool(args.wasi_command) != bool(args.module_sha256) or bool(args.wasi_stdin_file) != bool(args.stdin_sha256):
         parser.error("per-run WASI files require their corresponding SHA-256 pins")
     per_run_wasi = args.wasi_command is not None or args.wasi_stdin_file is not None
@@ -894,6 +901,7 @@ def main() -> int:
         print(json.dumps(owner_status(args.machine_status), sort_keys=True))
         return 0
     release = None
+    qualification_sha256 = None
     if args.bundle_sha256 and not args.bundle:
         parser.error("--bundle-sha256 requires --bundle")
     if args.bundle_publisher_key is not None and args.bundle is None:
@@ -903,7 +911,12 @@ def main() -> int:
             parser.error("--bundle supplies the kernel, initrd and their digests")
         try:
             publisher = load_publisher_key(args.bundle_publisher_key) if args.bundle_publisher_key else None
-            bundle = boot_bundle(args.bundle, args.bundle_sha256, publisher_key=publisher)
+            bundle = boot_bundle(args.bundle, args.bundle_sha256, verify_files=args.qualification is not None,
+                                 publisher_key=publisher)
+            if args.qualification is not None:
+                qualification_key = load_publisher_key(args.qualification_publisher_key)
+                qualification_sha256 = verify_native_qualification(bundle, args.qualification, qualification_key)
+                args.bundle_sha256 = bundle.identity["manifest_sha256"]
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         release = bundle.identity
@@ -1141,6 +1154,8 @@ def main() -> int:
         if record:
             transport = "native-network" if args.native_tap else "standalone" if args.standalone else "mediated"
             record.update("starting", transport=transport)
+            if qualification_sha256 is not None:
+                record.update("starting", qualification_report_sha256=qualification_sha256)
             if args.qemu_sha256 is not None:
                 record.update("starting", qemu_request_sha256=args.qemu_sha256)
             if args.opensbi_sha256 is not None:

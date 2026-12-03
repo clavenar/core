@@ -22,7 +22,7 @@ from native_release import (
     ROOT, compatible_abi_versions, package_version, portable_module, release_signer, source_revision, write_score_input,
 )
 from release_archive import package_archive, publish_bundle, unpack_release_archive
-from release_qualification import qualification_bytes, read_signed_qualification
+from release_qualification import qualification_digest, read_signed_qualification
 from boot_bundle import (
     APPROVED_WASI_COMMAND, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
     PORTABLE_STDIN_BYTES, RELEASE_SIGNATURE, boot_bundle,
@@ -52,7 +52,7 @@ NATIVE_BRIDGE_FILES = tuple(f"platforms/qemu-riscv64-virt/{name}.py" for name in
     "boot_bundle", "boot_images", "host_bridge", "machine_account",
     "machine_artifact", "machine_checkpoint", "machine_goal", "machine_lease", "machine_record",
     "machine_resources", "machine_checkpoint_backup", "machine_tree_backup", "native_tap", "qemu_artifacts", "qemu_native",
-    "replay_backend", "ssh_signatures", "uboot_media", "uefi_media",
+    "release_qualification", "replay_backend", "ssh_signatures", "uboot_media", "uefi_media",
 ))
 PORTABLE_ASSETS = {
     "linear_score": "linear_score_module_sha256",
@@ -604,7 +604,7 @@ def verify_hosted_qualification(release, qualification):
         approved["hosted_publisher_key_sha256"] = release["publisher_key_sha256"]
     if any(report.get(field) != value for field, value in approved.items()):
         raise ValueError("the signed qualification differs from the approved Hosted release")
-    return sha256(qualification_bytes(report)).hexdigest()
+    return qualification_digest(report)
 
 
 def install_bundle(bundle, prefix, expected, *, activate=False, expected_current=None, state=None,

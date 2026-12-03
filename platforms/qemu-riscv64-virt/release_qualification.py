@@ -1,5 +1,6 @@
 """Read an approved signed QEMU and Linux deployment qualification."""
 
+from hashlib import sha256
 import json
 
 from boot_bundle import read_limited
@@ -18,6 +19,10 @@ PAIRED_CHECKS = {
 
 def qualification_bytes(report):
     return json.dumps(report, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+
+
+def qualification_digest(report):
+    return sha256(qualification_bytes(report)).hexdigest()
 
 
 def read_signed_qualification(path, publisher_key):
@@ -41,3 +46,20 @@ def read_signed_qualification(path, publisher_key):
             or not PAIRED_CHECKS <= set(checks)):
         raise ValueError("the signed report lacks the paired QEMU and Linux qualification")
     return report
+
+
+def verify_native_qualification(bundle, path, publisher_key):
+    report = read_signed_qualification(path, publisher_key)
+    release = bundle.identity
+    expected = {"revision": release["revision"], "core_version": release["version"],
+                "core_abi_version": release.get("abi_version"), "abi_source_sha256": release.get("abi_source_sha256")}
+    pins = {"manifest_sha256": release["manifest_sha256"], "kernel_sha256": bundle.kernel_sha256,
+            "initrd_sha256": bundle.initrd_sha256}
+    if "publisher_key_sha256" in release:
+        pins["publisher_key_sha256"] = release["publisher_key_sha256"]
+    native = report.get("native")
+    candidate = native.get(bundle.arch) if isinstance(native, dict) else None
+    if (any(report.get(field) != value for field, value in expected.items())
+            or not isinstance(candidate, dict) or any(candidate.get(field) != value for field, value in pins.items())):
+        raise ValueError("the signed qualification differs from the approved native release")
+    return qualification_digest(report)
