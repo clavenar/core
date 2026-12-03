@@ -45,7 +45,11 @@ BUNDLE_BOOT_PINS = {"kernel_sha256", "initrd_sha256"}
 WORKER_BOOT_PINS = {"qemu_sha256", "opensbi_sha256"}
 UBOOT_BOOT_PINS = {"uboot_volume_sha256": "image_sha256", "uboot_code_sha256": "code_sha256",
                    "uboot_kernel_image_sha256": "kernel_image_sha256"}
-OPTIONAL_BOOT_PINS = WORKER_BOOT_PINS | UBOOT_BOOT_PINS.keys()
+UEFI_BOOT_PINS = {"uefi_image_sha256": "image_sha256", "uefi_code_sha256": "code_sha256",
+                  "uefi_vars_sha256": "variables_sha256", "uefi_medium": "medium"}
+FIRMWARE_BOOT_PINS = UBOOT_BOOT_PINS.keys() | UEFI_BOOT_PINS.keys()
+OPTIONAL_BOOT_PINS = WORKER_BOOT_PINS | FIRMWARE_BOOT_PINS
+UEFI_MEDIA = ("optical", "usb")
 RETRYABLE_TRIAL_STATES = {"cancelled", "expired", "failed", "interrupted"}
 
 
@@ -87,9 +91,15 @@ class Trial:
             return None
         return {"medium": "uboot-extlinux", **{field: self.boot[pin] for pin, field in UBOOT_BOOT_PINS.items()}}
 
+    @property
+    def uefi(self):
+        if self.boot is None or "uefi_medium" not in self.boot:
+            return None
+        return {field: self.boot[pin] for pin, field in UEFI_BOOT_PINS.items()}
+
     @classmethod
     def from_json(cls, value, *, rank_counts=True, pinned_boot=False, named_executor=False, board_allowed=True,
-                  derived_initrd=False, uboot_allowed=False):
+                  derived_initrd=False, firmware_allowed=False):
         if not isinstance(value, dict):
             raise ValueError("expected a rank trial object")
         fields = {"name", "arch", "accel", "bundle_sha256"}
@@ -120,13 +130,17 @@ class Trial:
         boot = value.get("boot")
         required_boot = BUNDLE_BOOT_PINS | ({"derived_initrd_sha256"} if derived_initrd else set())
         if pinned_boot and (not isinstance(boot, dict) or set(boot) - OPTIONAL_BOOT_PINS != required_boot
-                            or not all(valid_digest(pin) for pin in boot.values())):
+                            or not all(valid_digest(pin) for key, pin in boot.items() if key != "uefi_medium")):
             raise ValueError("a measured trial requires kernel and initrd SHA-256 pins")
         if pinned_boot and "opensbi_sha256" in boot and arch != "rv64":
             raise ValueError("an OpenSBI pin requires an RV64 trial")
         if pinned_boot and (pins := boot.keys() & UBOOT_BOOT_PINS.keys()):
-            if pins != UBOOT_BOOT_PINS.keys() or not uboot_allowed or arch != "rv64" or board is not None:
+            if pins != UBOOT_BOOT_PINS.keys() or not firmware_allowed or arch != "rv64" or board is not None:
                 raise ValueError("all U-Boot pins require an RV64 trial with a packaged WASI command")
+        if pinned_boot and (pins := boot.keys() & UEFI_BOOT_PINS.keys()):
+            if (pins != UEFI_BOOT_PINS.keys() or not firmware_allowed or arch != "amd64"
+                    or boot["uefi_medium"] not in UEFI_MEDIA):
+                raise ValueError("UEFI media and all three pins require an AMD64 packaged WASI trial")
         executor = value.get("executor")
         if named_executor and (not isinstance(executor, str) or not NAME.fullmatch(executor)):
             raise ValueError("invalid rank trial executor name")
@@ -227,7 +241,7 @@ def parse_plan(data):
         raise ValueError("the rank plan module SHA-256 must be lowercase hexadecimal")
     trials = [Trial.from_json(item, rank_counts=not (file_input or wasm_command), pinned_boot=measured,
                               named_executor=named, board_allowed=not file_input, derived_initrd=external,
-                              uboot_allowed=version == 6)
+                              firmware_allowed=version == 6)
               for item in value["trials"]]
     if len({trial.name for trial in trials}) != len(trials):
         raise ValueError("rank trial names must be distinct")
@@ -244,12 +258,13 @@ def parse_plan(data):
         admitted = {}
         firmware = {}
         for trial in trials:
-            base_boot = {name: pin for name, pin in trial.boot.items() if name not in UBOOT_BOOT_PINS}
+            base_boot = {name: pin for name, pin in trial.boot.items() if name not in FIRMWARE_BOOT_PINS}
             inputs = (trial.bundle_sha256, base_boot)
             if admitted.setdefault(trial.arch, inputs) != inputs:
                 raise ValueError("measured trials on one architecture require identical release and base boot pins")
-            if (uboot := trial.uboot) is not None and firmware.setdefault(trial.arch, uboot) != uboot:
-                raise ValueError("U-Boot trials in one plan require identical firmware and volume pins")
+            pins = {name: pin for name, pin in trial.boot.items() if name in FIRMWARE_BOOT_PINS and name != "uefi_medium"}
+            if pins and firmware.setdefault(trial.arch, pins) != pins:
+                raise ValueError("firmware trials on one architecture require identical firmware and image pins")
     return sha256(data).hexdigest(), trials, declared, selected, measured, executor_keys, command
 
 
@@ -300,6 +315,8 @@ def approve(trials, bundles, source=None):
             if (media is None or media["sha256"] != trial.boot["uboot_volume_sha256"]
                     or media["kernel_image_sha256"] != trial.boot["uboot_kernel_image_sha256"]):
                 raise ValueError("the trial U-Boot volume or flat Image differs from its release")
+        if trial.uefi is not None and approved.get("boot_media", {}).get("sha256") != trial.boot["uefi_image_sha256"]:
+            raise ValueError("the trial UEFI image differs from its release")
     if len(modules) != 1:
         raise ValueError("rank trials must use identical portable module bytes")
     module, = modules
@@ -333,6 +350,10 @@ def measure(trial, bundle, module, directory, resources, boot, source, firmware)
         command.extend(["--opensbi-firmware", firmware["opensbi"], "--opensbi-sha256", trial.opensbi_sha256])
     if trial.uboot is not None:
         command.extend(["--uboot-firmware", firmware["uboot"], "--uboot-firmware-sha256", trial.boot["uboot_code_sha256"]])
+    if (uefi := trial.uefi) is not None:
+        command.extend(["--uefi-boot", uefi["medium"], "--uefi-code", firmware["uefi_code"],
+                        "--uefi-vars", firmware["uefi_vars"], "--uefi-code-sha256", uefi["code_sha256"],
+                        "--uefi-vars-sha256", uefi["variables_sha256"]])
     if source is None:
         command.extend(["--run-goal", "local-rank", "--rank-result", "--rank-counts", *map(str, trial.counts)])
     elif "command" in source:
@@ -454,11 +475,19 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
         request = name.removesuffix("_sha256") + "_request_sha256"
         if (receipt.get(request), receipt.get(name)) != (pin, pin):
             raise ValueError(f"rank trial {trial.name} differs from the admitted {name} measurement")
-    uboot = trial.uboot
-    if (receipt.get("firmware_request"), receipt.get("firmware")) != (uboot, uboot):
+    uefi = trial.uefi
+    firmware = trial.uboot or uefi
+    measured_firmware = firmware
+    if uefi is not None:
+        measured_firmware = receipt.get("firmware")
+        loader = measured_firmware.get("efi_loader_sha256") if isinstance(measured_firmware, dict) else None
+        if not valid_digest(loader):
+            raise ValueError(f"rank trial {trial.name} lacks an EFI loader measurement")
+        measured_firmware = uefi | {"efi_loader_sha256": loader}
+        runtime["efi_loader_sha256"] = loader
+    if (receipt.get("firmware_request"), receipt.get("firmware")) != (firmware, measured_firmware):
         raise ValueError(f"rank trial {trial.name} differs from the admitted firmware measurement")
-    if uboot is not None:
-        runtime.update({name: trial.boot[name] for name in UBOOT_BOOT_PINS})
+    runtime.update({name: pin for name, pin in (trial.boot or {}).items() if name in FIRMWARE_BOOT_PINS})
     derived = (trial.boot or {}).get("derived_initrd_sha256")
     if receipt.get("derived_initrd_sha256") != derived:
         raise ValueError(f"trial {trial.name} used a different derived initrd")
@@ -519,7 +548,7 @@ def repeated_measurements(entries):
     boot_media = {}
     for entry in entries:
         platform = (entry["architecture"], entry["accelerator"])
-        medium = "uboot-extlinux" if "uboot_code_sha256" in entry else "direct-elf"
+        medium = entry.get("uefi_medium", "uboot-extlinux" if "uboot_code_sha256" in entry else "direct-elf")
         platforms.setdefault((*platform, medium), []).append(entry)
         boot_media.setdefault(platform, set()).add(medium)
     results = []
@@ -636,7 +665,8 @@ def run_experiment(options, report, trials, bundles, module, boots, source):
             write_record(directory, "wasi-goal.json", source["spec"])
             source = source | {"spec_path": directory / "wasi-goal.json"}
         approved = report.copy()
-        firmware = {"opensbi": options.opensbi_firmware, "uboot": options.uboot_firmware}
+        firmware = {"opensbi": options.opensbi_firmware, "uboot": options.uboot_firmware,
+                    "uefi_code": options.uefi_code, "uefi_vars": options.uefi_vars}
         report.update(execute(trials, bundles, module, directory, options.workers, options.resources,
                               boots, source, firmware, options.retry_trial))
         if report.get("measured_resources") is True:
@@ -831,6 +861,10 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
         if not isinstance(receipt, dict):
             raise ValueError("expected a rank trial receipt object")
         verify_trial_evidence(receipt, trial.boot, boots.get(trial.arch))
+        if receipt.keys() & FIRMWARE_BOOT_PINS != (trial.boot or {}).keys() & FIRMWARE_BOOT_PINS:
+            raise ValueError("the rank report contains unplanned firmware measurements")
+        if trial.uefi is not None and not valid_digest(receipt.get("efi_loader_sha256")):
+            raise ValueError("the UEFI trial is missing its EFI loader measurement")
         if command is not None:
             status, size = receipt["wasi_status"], receipt["reply_bytes"]
             workload_matches = (receipt["goal_spec_sha256"] == source["spec_sha256"]
@@ -1031,6 +1065,8 @@ def main():
     parser.add_argument("--coordinator-key", type=Path, help="verify the adjacent plan signature against this public key")
     parser.add_argument("--opensbi-firmware", type=Path, help="supply the pinned firmware for selected RV64 trials")
     parser.add_argument("--uboot-firmware", type=Path, help="supply the pinned U-Boot ELF for selected RV64 trials")
+    parser.add_argument("--uefi-code", type=Path, help="supply the pinned OVMF code for selected AMD64 trials")
+    parser.add_argument("--uefi-vars", type=Path, help="supply the pinned initial OVMF variables for selected AMD64 trials")
     parser.add_argument("--rv64-bundle", type=Path)
     parser.add_argument("--amd64-bundle", type=Path)
     parser.add_argument("--output", type=Path, help="execute into a new private experiment directory")
@@ -1068,6 +1104,8 @@ def main():
         parser.error("--opensbi-firmware applies to local trial execution")
     if options.uboot_firmware is not None and options.output is None:
         parser.error("--uboot-firmware applies to local trial execution")
+    if bool(options.uefi_code) != bool(options.uefi_vars) or options.uefi_code is not None and options.output is None:
+        parser.error("--uefi-code and --uefi-vars are used together for local trial execution")
     if options.resume and options.output is None:
         parser.error("--resume requires the existing --output directory")
     if options.retry_trial is not None and not options.resume:
@@ -1194,6 +1232,15 @@ def main():
                 contents = read_regular(options.uboot_firmware, 8 * 1024 * 1024)
                 if sha256(contents).hexdigest() != uboot["code_sha256"]:
                     raise ValueError("the U-Boot firmware differs from the signed trial plan")
+            uefi = next((trial.uefi for trial in trials if trial.uefi is not None), None)
+            if bool(uefi) != bool(options.uefi_code):
+                raise ValueError("--uefi-code and --uefi-vars are used exactly when selected AMD64 trials have UEFI pins")
+            if uefi is not None:
+                options.uefi_code = options.uefi_code.resolve()
+                options.uefi_vars = options.uefi_vars.resolve()
+                for path, key in [(options.uefi_code, "code_sha256"), (options.uefi_vars, "variables_sha256")]:
+                    if sha256(read_regular(path, 8 * 1024 * 1024)).hexdigest() != uefi[key]:
+                        raise ValueError(f"the OVMF {key} differs from the signed trial plan")
         boots = {}
         if options.verify_report is not None and declared is not None and not bundles:
             module = declared

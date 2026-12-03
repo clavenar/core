@@ -410,8 +410,16 @@ the worker. The signed packages retain the confirmed firmware and volume
 measurements.
 You can compare that boot with a direct ELF trial using the same bundle,
 QEMU and OpenSBI pins. Give the direct trial just those base boot pins.
-In a mixed plan, the repeated measurements identify the boot medium for
-each RV64 timing range.
+
+For AMD64 UEFI trials, use the bundle built with `--uefi-media`. Set
+`uefi_medium` to `optical` or `usb` in the trial's `boot` object and set
+`uefi_image_sha256`, `uefi_code_sha256` and `uefi_vars_sha256` to the
+release image and OVMF digests. Pass `--uefi-code PATH --uefi-vars PATH`
+when executing the selected shard. The runner checks both files before
+launch and retains the measured EFI loader digest in the signed package.
+Direct, optical and USB trials can share the same AMD64 bundle. When a
+plan uses several boot media for a platform, each timing range identifies
+its boot medium.
 
 Plan version 7 runs an external module with a stock bundle that contains
 the measured `portable-worker.elf`. Keep the version 6 command and add
