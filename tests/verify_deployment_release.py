@@ -1,8 +1,8 @@
 """Check that the Hosted and two native release bundles share one Core build."""
 
 import argparse
-from contextlib import ExitStack
-from hashlib import sha256
+from contextlib import ExitStack, nullcontext
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
@@ -19,14 +19,16 @@ from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_SCORE_INPUTS, boot_bundle, load_publisher_key, portable_fuel_limit,
     native_bundle_directory, portable_module_limit, read_approved_command, read_approved_stdin, read_limited,
 )
-from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
+from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES, unpack_release_archive
 from host_json import decode_json
 from machine_goal import packaged_wasi_command
+from machine_record import sync_directory
 from ssh_signatures import sign as sign_ssh
 
 sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import hosted_bundle_directory, machine_profile, verify_bundle, wasm_profile
 from native_release import release_signer
+from release_archive import package_archive
 from release_qualification import QUALIFICATION_NAMESPACE, qualification_bytes, read_signed_qualification
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 
@@ -1078,7 +1080,7 @@ def verify_native_abi(report, options):
     return evidence
 
 
-def verify_native_snapshots(report, options):
+def verify_native_snapshots(report, options, snapshot_directory=None):
     script = ROOT / "tests/verify_native_snapshot.py"
     bundles = {"rv64": options.rv64_bundle, "amd64": options.amd64_bundle}
     qemu_pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
@@ -1087,7 +1089,9 @@ def verify_native_snapshots(report, options):
         profiles.extend((arch, accel, medium) for arch, accel in native_qemu_profiles(options.kvm) if arch == "amd64"
                         for medium in ("optical", "usb"))
     results = {}
-    with TemporaryDirectory(prefix="clv-paired-snapshots-") as temporary:
+    work = (TemporaryDirectory(prefix="clv-paired-snapshots-") if snapshot_directory is None
+            else nullcontext(snapshot_directory))
+    with work as temporary:
         for arch, accel, medium in profiles:
             name = "-".join(filter(None, (arch, accel, medium)))
             output = Path(temporary) / f"{name}.tar.gz"
@@ -1142,6 +1146,54 @@ def verify_native_snapshots(report, options):
     return results
 
 
+def measure_snapshot_archive(path):
+    with path.open("rb") as archive:
+        return {"sha256": file_digest(archive, "sha256").hexdigest(), "bytes": os.fstat(archive.fileno()).st_size}
+
+
+def verify_snapshot_archive(report, path):
+    from verify_native_snapshot import MAX_SNAPSHOT_ARCHIVE_BYTES
+
+    acceptance = report.get("acceptance")
+    receipts = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
+    approval = report.get("native_snapshot_archive")
+    if not isinstance(approval, dict) or not isinstance(receipts, dict) or not 1 <= len(receipts) <= 7:
+        raise ValueError("the signed report lacks the retained native snapshot archive")
+    measurements = {}
+    for profile in receipts:
+        saved = saved_native_snapshot(receipts, profile)
+        size = saved.get("archive_bytes")
+        digest = saved.get("archive_sha256")
+        if (re.fullmatch(r"rv64-tcg|amd64-(tcg|kvm)(-(optical|usb))?", profile) is None
+                or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                or type(size) is not int or not 0 < size <= MAX_SNAPSHOT_ARCHIVE_BYTES):
+            raise ValueError("the signed native snapshot receipt has an invalid archive measurement")
+        measurements[f"{profile}.tar.gz"] = {"sha256": digest, "bytes": size}
+    total = sum(item["bytes"] for item in measurements.values())
+    # Allow for tar headers and gzip framing around already compressed files.
+    maximum = total + total // 100 + (1 << 20)
+    archive_pin = approval.get("sha256")
+    size = approval.get("bytes")
+    if (not isinstance(archive_pin, str) or re.fullmatch(r"[0-9a-f]{64}", archive_pin) is None
+            or type(size) is not int or not 0 < size <= maximum):
+        raise ValueError("the signed native snapshot archive has an invalid measurement")
+    with TemporaryDirectory(prefix="clv-retained-snapshots-") as work:
+        directory = Path(work)
+        private = snapshot(path, directory / "native-snapshots.tar.gz", archive_pin, maximum=maximum)
+        if private.path.stat().st_size != size:
+            raise ValueError("the retained native snapshot archive differs from its signed size")
+        expanded = directory / "expanded"
+        expanded.mkdir()
+        largest = max(item["bytes"] for item in measurements.values())
+        snapshots = unpack_release_archive(private.path, expanded, maximum_file_bytes=largest,
+                                           flat=True, maximum_archive_bytes=maximum)
+        if snapshots.name != "snapshots" or {item.name for item in snapshots.iterdir()} != measurements.keys():
+            raise ValueError("the retained native snapshot archive has unexpected entries")
+        for name, measurement in measurements.items():
+            if measure_snapshot_archive(snapshots / name) != measurement:
+                raise ValueError(f"the retained {name} differs from its signed snapshot receipt")
+
+
 def confirm_retained_sdk_result(report, release, arch, accel, proof):
     candidate = report["native"][arch]
     sdk = release["native"][arch]
@@ -1182,7 +1234,7 @@ def verify_retained_native_sdks(report, options):
     return results
 
 
-def run_acceptance(report, options):
+def run_acceptance(report, options, snapshot_directory=None):
     from verify_hosted_service import verify_direct, verify_switch
     from verify_hosted_wasm import verify as verify_wasm
     hosted = options.hosted_bundle.resolve()
@@ -1256,7 +1308,7 @@ def run_acceptance(report, options):
     if options.native_recovery:
         acceptance["native_recovery"] = verify_native_recovery(report, options)
     if options.native_snapshots:
-        acceptance["native_snapshots"] = verify_native_snapshots(report, options)
+        acceptance["native_snapshots"] = verify_native_snapshots(report, options, snapshot_directory)
     if options.retained_native_sdk:
         acceptance["retained_native_sdk"] = verify_retained_native_sdks(report, options)
     if options.previous_native:
@@ -1330,6 +1382,8 @@ def main():
     parser.add_argument("--require-archive-digests", action="store_true", help="match each supplied archive to its signed download digest")
     parser.add_argument("--native-recovery", action="store_true", help="qualify both native checkpoint and tree handoffs")
     parser.add_argument("--native-snapshots", action="store_true", help="verify saved native release VM snapshots")
+    parser.add_argument("--native-snapshot-archive", type=Path,
+                        help="retain the checked VM snapshots in one archive or verify it against a signed report")
     parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
@@ -1375,6 +1429,10 @@ def main():
     if (options.verify_qualification is None) != (options.qualification_publisher_key is None):
         parser.error("--verify-qualification and --qualification-publisher-key are used together")
     reviewing = options.verify_qualification is not None
+    if options.native_snapshot_archive is not None and not reviewing:
+        if options.native_snapshot_archive.exists() or options.native_snapshot_archive.is_symlink():
+            parser.error("--native-snapshot-archive requires a new output file")
+        options.native_snapshots = True
     if options.require_archive_digests and not reviewing:
         parser.error("--require-archive-digests requires --verify-qualification")
     if reviewing:
@@ -1531,6 +1589,8 @@ def main():
         if qualified is not None:
             verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256)
             verify_saved_boot_pins(qualified, options)
+            if options.native_snapshot_archive is not None:
+                verify_snapshot_archive(qualified, options.native_snapshot_archive)
             print(json.dumps(qualified, sort_keys=True))
             return
         if withdrawals is not None:
@@ -1553,8 +1613,14 @@ def main():
         if options.measure_native_devices:
             report["native_device_io"] = measure_native_devices(report, options)
             report["native_device_equivalence"] = compare_native_device_io(report["native_device_io"])
+        snapshot_directory = packed_snapshots = None
+        if options.native_snapshot_archive is not None:
+            work = sources.enter_context(TemporaryDirectory(prefix=".clv-snapshots-", dir=options.native_snapshot_archive.parent))
+            snapshot_directory = Path(work) / "snapshots"
+            snapshot_directory.mkdir(mode=0o700)
+            packed_snapshots = Path(work) / "native-snapshots.tar.gz"
         if options.bubblewrap is not None:
-            report["acceptance"] = run_acceptance(report, options)
+            report["acceptance"] = run_acceptance(report, options, snapshot_directory)
         if options.qualify_standalone:
             check_standalone_results(report)
             report["qualification"] = {
@@ -1567,9 +1633,23 @@ def main():
                 report["qualification"]["verification_host"] = qualification_host()
                 report["qualification"]["checks"].extend(("native_device_io", "native_network", "native_policy"))
                 report["qualification"]["checks"].sort()
+        if packed_snapshots is not None:
+            package_archive(snapshot_directory, packed_snapshots, {entry.name: entry for entry in snapshot_directory.iterdir()})
+            packed_snapshots.chmod(0o600)
+            report["native_snapshot_archive"] = measure_snapshot_archive(packed_snapshots)
         if options.sign_qualification is not None:
             report = sign_qualification(report, options.sign_qualification)
-        print(json.dumps(report, sort_keys=True))
+        payload = json.dumps(report, sort_keys=True)
+        if packed_snapshots is not None:
+            with packed_snapshots.open("rb") as archive:
+                os.fsync(archive.fileno())
+            os.link(packed_snapshots, options.native_snapshot_archive)
+            try:
+                sync_directory(options.native_snapshot_archive.parent)
+            except OSError:
+                options.native_snapshot_archive.unlink()
+                raise
+        print(payload)
     except (OSError, ValueError, TypeError, RecursionError) as error:
         parser.error(str(error))
     finally:

@@ -27,7 +27,7 @@ TARGET_DIR = ROOT / "target"
 HOST_BRIDGE = ROOT / "platforms" / "qemu-riscv64-virt" / "host_bridge.py"
 sys.path.insert(0, str(HOST_BRIDGE.parent))
 from qemu_native import TARGETS, dump_virt_dtb, machine, virtio
-from boot_bundle import PORTABLE_MODULE_BYTES
+from boot_bundle import PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES
 
 ARCH = os.getenv("CLV_TEST_ARCH", "rv64")
 ACCEL = os.getenv("CLV_AMD64_ACCEL", "tcg") if ARCH == "amd64" else "tcg"
@@ -726,10 +726,11 @@ class GuestOnlyShellTest(unittest.TestCase):
         with TemporaryDirectory(prefix="clavenar-wasm-stdin-") as directory:
             module = build_wasm_fixture(Path(directory), "stdin").read_bytes()
             archive = Path(directory) / "wasm.cpio"
+            oversized_stdin = PORTABLE_STDIN_BYTES + 1
             # Boot assets can exceed the 256-byte cap on writable RamFS files.
             archive.write_bytes(newc_archive((
                 (b"wasm/stdin.wasm", module), (b"wasm/input.bin", b"ABCD"),
-                (b"wasm/full.bin", b"A" * 512), (b"wasm/large.bin", b"A" * 513),
+                (b"wasm/full.bin", b"A" * PORTABLE_STDIN_BYTES), (b"wasm/large.bin", b"A" * oversized_stdin),
             )))
             size = len(module)
             cases = (
@@ -737,8 +738,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                 ("--wasi-stdin input.bin 0", size + 4, 0, b"Wasm result 69", size + 4),
                 ("--wasi-stdin input.bin 0", size + 3, 1, b"cannot read Wasm stdin", size),
                 ("--wasi-stdin ../outside.bin 0", size + 4, 1, b"cannot read Wasm stdin", size),
-                ("--wasi-stdin full.bin 0", size + 512, 0, b"Wasm result 69", size + 512),
-                ("--wasi-stdin large.bin 0", size + 513, 1, b"cannot read Wasm stdin", size + 513),
+                ("--wasi-stdin full.bin 0", size + PORTABLE_STDIN_BYTES, 0, b"Wasm result 69", size + PORTABLE_STDIN_BYTES),
+                ("--wasi-stdin large.bin 0", size + oversized_stdin, 1, b"cannot read Wasm stdin", size + oversized_stdin),
             )
             with self.boot_shell(qemu_args=("-initrd", str(archive))):
                 self.shell.command("write --hex /outside.bin 41424344")

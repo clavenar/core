@@ -583,6 +583,10 @@ the measured firmware with that snapshot and uses it for the separate restore.
 With pinned OVMF code and variable files, the verifier also saves and
 restores AMD64 optical and USB UEFI guests. It compares their firmware
 measurements with the separate UEFI boot check before signing the report.
+Use `--native-snapshot-archive FILE` to keep all checked snapshots in one
+private archive. The report records its digest and byte length. Pass the
+same archive with `--verify-qualification` to verify its exact bytes and
+each snapshot's signed measurement offline.
 To qualify the packaged Hosted KVM path and its restored output, add
 `--hosted-kvm` and prefix the verifier command with
 `systemd-run --user --wait --pipe --collect --same-dir -p Delegate=yes -p DelegateSubgroup=manager`.
