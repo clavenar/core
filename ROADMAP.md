@@ -338,6 +338,24 @@ ledger schema 15. The combined signature, six archives and approved
 firmware and WASI emulator digests passed offline verification.
 [Verify the paired qualification](README.md#verify-one-deployment-revision)
 
+## Reference deployment profiles
+
+The paired release gate exercises these profiles on an AMD64 Debian 13
+host with QEMU 10.0.13. It records the verification host and can sign exact
+download measurements for the current and previous release archives.
+Physical boards and independent qualification on additional hosts remain open.
+
+| Deployment | Reference path | Operations covered |
+| --- | --- | --- |
+| Native RV64 | QEMU `virt` with TCG and OpenSBI | Direct ELF boot, U-Boot media, native policy and network checks, journal recovery. |
+| Native AMD64 | QEMU PC with TCG or KVM | Direct ELF boot, native policy and network checks, cross-architecture recovery. The signed model runs also exercise UEFI optical and USB media under KVM. |
+| Virtual | Offline QEMU lease and recovery on the native reference machines | Boot and review an approved leased goal. Save and restore an offline guest with its measured kernel and emulator. An RV64 snapshot can retain approved OpenSBI firmware. |
+| Hosted Linux | AMD64 Linux with systemd, cgroup v2 and Bubblewrap | Install and verify the service, run a native Linux or Wasm worker, recover state, upgrade and roll back. Access to `/dev/kvm` enables the optional AMD64 Goal Machine. |
+
+[Verify downloads](README.md#verify-one-deployment-revision) ·
+[Install Hosted](README.md#install-the-hosted-linux-bundle) ·
+[Restore an offline VM](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot)
+
 ## v0.8 hardening
 
 Core 0.8.1 maps up to four adjacent 2 MiB supervisor regions on RV64

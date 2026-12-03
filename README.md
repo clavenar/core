@@ -654,6 +654,11 @@ manifest digests from the signed qualification before opening the bundles.
 Any supplied manifest digest must also agree with the signed report. The
 check binds the saved QEMU and Linux results to the approved bundles
 without starting guests.
+Paired qualification of `.tar.gz` inputs also records their compressed
+byte counts and SHA-256 digests. Add `--require-archive-digests` during
+offline review to require exact downloads for all supplied bundles. The
+signed qualification records the operating system, kernel and machine
+architecture of the verifier host.
 Provide the previous native and Hosted bundles and their pins to recheck
 the recorded upgrade and rollback sources. Include the previous publisher
 keys when the qualification recorded their signatures.

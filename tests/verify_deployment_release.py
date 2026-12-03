@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from platform import freedesktop_os_release
 import re
 from struct import pack
 from subprocess import run
@@ -18,6 +19,7 @@ from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_SCORE_INPUTS, boot_bundle, load_publisher_key, portable_fuel_limit,
     native_bundle_directory, portable_module_limit, read_approved_command, read_approved_stdin, read_limited,
 )
+from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
 from machine_goal import packaged_wasi_command
 from ssh_signatures import sign as sign_ssh
@@ -65,6 +67,61 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None):
         transition = acceptance.get("hosted_upgrade") if isinstance(acceptance, dict) else None
         if not isinstance(transition, dict) or transition.get("restored_manifest_sha256") != previous_hosted_pin:
             raise ValueError("the signed Hosted rollback differs from the approved previous release")
+
+
+def open_deployment_sources(options, sources, *, approved_archives=None):
+    archive_receipts = {}
+    archive_dir = None
+    if options.qualify_paired or approved_archives is not None:
+        archive_dir = Path(sources.enter_context(TemporaryDirectory(prefix="clv-release-archives-")))
+
+    def open_bundle(label, path, unpack, **kwargs):
+        is_directory = path.is_dir()
+        approval = None
+        if approved_archives is not None:
+            approval = approved_archives.get(label)
+            if not isinstance(approval, dict) or is_directory:
+                raise ValueError(f"the signed {label} archive requires a recorded digest and a compressed archive")
+            pin = approval.get("sha256")
+            size = approval.get("bytes")
+            if (not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None
+                    or type(size) is not int or not 0 < size <= MAX_RELEASE_ARCHIVE_BYTES):
+                raise ValueError(f"the signed {label} archive measurement is invalid")
+        if archive_dir is not None and not is_directory:
+            private = snapshot(path, archive_dir / f"{label}.tar.gz", None if approval is None else approval["sha256"],
+                               maximum=MAX_RELEASE_ARCHIVE_BYTES)
+            path = private.path
+            measured = {"sha256": private.digest, "bytes": path.stat().st_size}
+            if approval is not None and approval != measured:
+                raise ValueError(f"the {label} archive differs from the signed measurement")
+            archive_receipts[label] = measured
+        return sources.enter_context(unpack(path, **kwargs))
+
+    options.rv64_bundle = open_bundle("rv64", options.rv64_bundle, native_bundle_directory, expected=options.rv64_sha256)
+    options.amd64_bundle = open_bundle("amd64", options.amd64_bundle, native_bundle_directory, expected=options.amd64_sha256)
+    options.hosted_bundle = open_bundle("hosted", options.hosted_bundle, hosted_bundle_directory)
+    if options.previous_native:
+        previous = []
+        for arch, bundle, pin in options.previous_native:
+            if arch not in ("rv64", "amd64"):
+                raise ValueError("expected rv64 or amd64 for a previous native release")
+            path = open_bundle(f"previous-{arch}", Path(bundle), native_bundle_directory, expected=pin)
+            previous.append((arch, path, pin))
+        options.previous_native = previous
+    if options.previous_hosted_bundle is not None:
+        options.previous_hosted_bundle = open_bundle("previous-hosted", options.previous_hosted_bundle, hosted_bundle_directory)
+    return archive_receipts
+
+
+def qualification_host():
+    kernel = os.uname()
+    result = {"system": kernel.sysname, "kernel_release": kernel.release, "architecture": kernel.machine}
+    try:
+        release = freedesktop_os_release()
+    except OSError:
+        return result
+    result["distribution"] = {key.lower(): release[key] for key in ("ID", "VERSION_ID") if key in release}
+    return result
 
 
 def native_snapshot_profiles(kvm):
@@ -1128,6 +1185,7 @@ def main():
     parser.add_argument("--sign-qualification", type=Path, help="sign the completed paired report with this Ed25519 key")
     parser.add_argument("--verify-qualification", type=Path, help="verify a saved signed paired report without booting guests")
     parser.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the saved report")
+    parser.add_argument("--require-archive-digests", action="store_true", help="match each supplied archive to its signed download digest")
     parser.add_argument("--native-recovery", action="store_true", help="qualify both native checkpoint and tree handoffs")
     parser.add_argument("--native-snapshots", action="store_true", help="verify saved native release VM snapshots")
     parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
@@ -1171,6 +1229,8 @@ def main():
     if (options.verify_qualification is None) != (options.qualification_publisher_key is None):
         parser.error("--verify-qualification and --qualification-publisher-key are used together")
     reviewing = options.verify_qualification is not None
+    if options.require_archive_digests and not reviewing:
+        parser.error("--require-archive-digests requires --verify-qualification")
     if reviewing:
         if any((options.bubblewrap, options.qualify_paired, options.qualify_standalone,
                 options.policy_receipt, options.native_network_receipt, options.measure_native_devices, options.native_snapshots,
@@ -1275,18 +1335,12 @@ def main():
     sources = ExitStack()
     try:
         qualified = read_pinned_qualification(options) if reviewing else None
-        options.rv64_bundle = sources.enter_context(native_bundle_directory(options.rv64_bundle,
-                                                                            expected=options.rv64_sha256))
-        options.amd64_bundle = sources.enter_context(native_bundle_directory(options.amd64_bundle,
-                                                                             expected=options.amd64_sha256))
-        options.hosted_bundle = sources.enter_context(hosted_bundle_directory(options.hosted_bundle))
-        if options.previous_native:
-            options.previous_native = [
-                (arch, sources.enter_context(native_bundle_directory(Path(bundle), expected=pin)), pin)
-                for arch, bundle, pin in options.previous_native
-            ]
-        if options.previous_hosted_bundle is not None:
-            options.previous_hosted_bundle = sources.enter_context(hosted_bundle_directory(options.previous_hosted_bundle))
+        approved_archives = None
+        if options.require_archive_digests:
+            approved_archives = qualified.get("release_archives")
+            if not isinstance(approved_archives, dict):
+                raise ValueError("the signed report lacks release archive measurements")
+        archives = open_deployment_sources(options, sources, approved_archives=approved_archives)
         report = check_identity(options.hosted_bundle.resolve(), options.manifest_sha256,
                                 options.rv64_bundle.resolve(), options.amd64_bundle.resolve(),
                                 options.revision, options.core_version,
@@ -1320,6 +1374,8 @@ def main():
             verify_saved_boot_pins(qualified, options)
             print(json.dumps(qualified, sort_keys=True))
             return
+        if archives:
+            report["release_archives"] = archives
         if options.native_network_receipt:
             report["native_network"] = verify_network_receipts(report, options)
         if options.policy_receipt:
@@ -1347,6 +1403,7 @@ def main():
             }
             if options.qualify_paired:
                 report["qualification"]["profile"] = "paired-qemu-linux"
+                report["qualification"]["verification_host"] = qualification_host()
                 report["qualification"]["checks"].extend(("native_device_io", "native_network", "native_policy"))
                 report["qualification"]["checks"].sort()
         if options.sign_qualification is not None:

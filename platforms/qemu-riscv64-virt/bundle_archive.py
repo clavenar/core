@@ -8,6 +8,9 @@ import stat
 import tarfile
 
 
+MAX_RELEASE_ARCHIVE_BYTES = 128 * 1024 * 1024
+
+
 class BoundedArchiveStream:
     def __init__(self, source, maximum):
         self.source = source
@@ -23,15 +26,14 @@ class BoundedArchiveStream:
 
 
 def unpack_release_archive(archive, directory, *, maximum_file_bytes, flat):
-    maximum_archive_bytes = 128 * 1024 * 1024
     bundle_directory = None
     try:
         with os.fdopen(os.open(archive, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
             info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > maximum_archive_bytes:
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_RELEASE_ARCHIVE_BYTES:
                 raise ValueError("expected a bounded regular release archive")
             with GzipFile(fileobj=source, mode="rb") as expanded:
-                stream = BoundedArchiveStream(expanded, maximum_archive_bytes)
+                stream = BoundedArchiveStream(expanded, MAX_RELEASE_ARCHIVE_BYTES)
                 with tarfile.open(fileobj=stream, mode="r|") as tar:
                     for index, member in enumerate(tar, 1):
                         parts = member.name.split("/")
