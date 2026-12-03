@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from hashlib import sha256
 import json
 from pathlib import Path
-import re
 from subprocess import check_output
 from tempfile import TemporaryDirectory
 from time import monotonic_ns
@@ -16,18 +15,13 @@ from qemu_monitor import block_stats, qmp_session
 from boot_images import digest_argument
 from machine_artifact import EMPTY_TREE, SECTOR_BYTES
 from qemu_native import machine
+from release_qualification import BLOCK_TRANSPORT, COUNTERS, require_passive, require_persisted
 
 FAILED_IO_COUNTERS = tuple(
     f"{kind}_{operation}_operations"
     for kind in ("failed", "invalid")
     for operation in ("rd", "wr", "flush")
 )
-
-COUNTERS = (
-    "rd_bytes", "wr_bytes", "rd_operations", "wr_operations", "flush_operations",
-    "rd_total_time_ns", "wr_total_time_ns", "flush_total_time_ns",
-)
-BLOCK_TRANSPORT = {"rv64": "virtio-mmio", "amd64": "virtio-pci"}
 
 
 @contextmanager
@@ -55,58 +49,6 @@ def measure(qmp, activity):
     if elapsed <= 0 or any(value < 0 for value in delta.values()):
         raise ValueError("the native block statistics moved backwards")
     return {"host_elapsed_ns": elapsed, **delta}
-
-
-def require_persisted(metrics, activity):
-    if (metrics["wr_operations"] < 1 or metrics["flush_operations"] < 1
-            or metrics["wr_bytes"] < SECTOR_BYTES or metrics["wr_bytes"] % SECTOR_BYTES):
-        raise ValueError(f"{activity} did not confirm aligned journal writes and a flush")
-
-
-def require_passive(metrics, activity):
-    if metrics["wr_operations"] or metrics["wr_bytes"] or metrics["flush_operations"]:
-        raise ValueError(f"{activity} changed the journal or requested a flush")
-
-
-def require_counters(metrics, activity, *, elapsed=True):
-    if (not isinstance(metrics, dict) or any(type(metrics.get(key)) is not int or metrics[key] < 0 for key in COUNTERS)
-            or elapsed and (type(metrics.get("host_elapsed_ns")) is not int or metrics["host_elapsed_ns"] <= 0)):
-        raise ValueError(f"{activity} has invalid native journal counters")
-
-
-def confirm_journal_metrics(sample):
-    try:
-        checkpoint = sample["checkpoint"]
-        cancelled = sample["cancelled_checkpoint"]
-        for kind in ("compact", "extended"):
-            publication = sample["publication"][kind]
-            for phase in ("stage_review", "readonly_boot_io", "lookup"):
-                activity = f"{kind} publication {phase}"
-                require_counters(publication[phase], activity, elapsed=phase != "readonly_boot_io")
-                require_passive(publication[phase], activity)
-            recovery = publication["readonly_boot_io"]
-            if not recovery["rd_operations"] or recovery["rd_bytes"] < SECTOR_BYTES:
-                raise ValueError(f"the {kind} recovery did not read the journal")
-            require_counters(publication["commit"], f"{kind} publication commit")
-            require_persisted(publication["commit"], f"{kind} publication commit")
-            require_journal_digest(publication)
-        for phase in ("pause", "resume"):
-            require_counters(checkpoint[phase], f"checkpoint {phase}")
-            require_persisted(checkpoint[phase], f"checkpoint {phase}")
-        require_counters(checkpoint["replay"], "checkpoint replay")
-        require_passive(checkpoint["replay"], "checkpoint replay")
-        require_counters(cancelled["cancel"], "checkpoint cancellation")
-        require_persisted(cancelled["cancel"], "checkpoint cancellation")
-        require_journal_digest(checkpoint)
-        require_journal_digest(cancelled)
-    except (KeyError, TypeError) as error:
-        raise ValueError("the native journal measurement lacks required observations") from error
-
-
-def require_journal_digest(observation):
-    pin = observation.get("journal_sha256")
-    if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
-        raise ValueError("the native journal measurement lacks a journal digest")
 
 
 def measure_publication(package, disk, accelerator, *, extended=False):

@@ -8,6 +8,7 @@ from boot_bundle import read_limited
 from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
+from machine_artifact import SECTOR_BYTES
 from ssh_signatures import MAX_SIGNATURE_BYTES, verify as verify_ssh
 
 
@@ -18,6 +19,13 @@ PAIRED_CHECKS = {
     "amd64_uefi", "hosted_kvm", "hosted_upgrade", "installed", "native_abi", "native_device_io",
     "native_network", "native_organizer", "native_policy", "native_recovery", "native_upgrade", "portable",
 }
+
+COUNTERS = (
+    "rd_bytes", "wr_bytes", "rd_operations", "wr_operations", "flush_operations",
+    "rd_total_time_ns", "wr_total_time_ns", "flush_total_time_ns",
+)
+BLOCK_TRANSPORT = {"rv64": "virtio-mmio", "amd64": "virtio-pci"}
+NATIVE_DEVICE_PROFILES = {("rv64", "tcg"), ("amd64", "tcg"), ("amd64", "kvm")}
 
 
 def qualification_bytes(report):
@@ -52,7 +60,116 @@ def decode_signed_qualification(data, publisher_key):
             or qualification.get("core_version") != report.get("core_version")
             or not PAIRED_CHECKS <= set(checks)):
         raise ValueError("the signed report lacks the paired QEMU and Linux qualification")
+    confirm_signed_native_device_io(report)
     return report
+
+
+def confirm_native_device_profile(release, sample, arch, accel):
+    boot = release["native"][arch]
+    expected = {
+        "schema": 1, "architecture": arch, "accelerator": accel, "block_transport": BLOCK_TRANSPORT[arch],
+        "clock": "host_monotonic_ns", "block_cache": "writeback",
+        "bundle_sha256": boot["manifest_sha256"], "revision": release["revision"],
+        "core_version": release["core_version"], "abi_version": release["core_abi_version"],
+        "abi_source_sha256": release["abi_source_sha256"], "kernel_sha256": boot["kernel_sha256"],
+        "initrd_sha256": boot["initrd_sha256"],
+    }
+    if (any(sample.get(field) != value for field, value in expected.items())
+            or type(sample["schema"]) is not int
+            or not isinstance(sample.get("qemu_version"), str) or not sample["qemu_version"]):
+        raise ValueError(f"the {arch}-{accel} journal measurement differs from the approved deployment")
+    confirm_journal_metrics(sample)
+
+
+def confirm_signed_native_device_io(report):
+    samples = report.get("native_device_io")
+    required = NATIVE_DEVICE_PROFILES
+    if not isinstance(samples, list) or len(samples) != len(required):
+        raise ValueError("the signed report lacks the three native journal measurements")
+    try:
+        profiles = {(entry["architecture"], entry["accelerator"]): entry for entry in samples}
+    except (KeyError, TypeError) as error:
+        raise ValueError("the signed report has malformed native journal profiles") from error
+    if profiles.keys() != required:
+        raise ValueError("the signed report lacks the three native journal profiles")
+    try:
+        for (arch, accel), sample in profiles.items():
+            confirm_native_device_profile(report, sample, arch, accel)
+    except (KeyError, TypeError) as error:
+        raise ValueError("the signed report has malformed native journal identities") from error
+    approved = qualification_bytes(report.get("native_device_equivalence"))
+    if approved != qualification_bytes(compare_native_device_io(samples)):
+        raise ValueError("the signed native journal summary differs from its profile measurements")
+
+
+def compare_native_device_io(samples):
+    def commit_work(sample):
+        phases = {
+            "compact_commit": sample["publication"]["compact"]["commit"],
+            "extended_commit": sample["publication"]["extended"]["commit"],
+            "checkpoint_pause": sample["checkpoint"]["pause"],
+            "checkpoint_resume": sample["checkpoint"]["resume"],
+            "checkpoint_cancel": sample["cancelled_checkpoint"]["cancel"],
+        }
+        return {name: {key: metrics[key] for key in ("wr_bytes", "wr_operations", "flush_operations")}
+                for name, metrics in phases.items()}
+
+    expected = commit_work(samples[0])
+    if any(commit_work(sample) != expected for sample in samples[1:]):
+        raise ValueError("the QEMU profiles disagreed on journal write and flush counts")
+    return expected
+
+
+def require_persisted(metrics, activity):
+    if (metrics["wr_operations"] < 1 or metrics["flush_operations"] < 1
+            or metrics["wr_bytes"] < SECTOR_BYTES or metrics["wr_bytes"] % SECTOR_BYTES):
+        raise ValueError(f"{activity} did not confirm aligned journal writes and a flush")
+
+
+def require_passive(metrics, activity):
+    if metrics["wr_operations"] or metrics["wr_bytes"] or metrics["flush_operations"]:
+        raise ValueError(f"{activity} changed the journal or requested a flush")
+
+
+def require_counters(metrics, activity, *, elapsed=True):
+    if (not isinstance(metrics, dict) or any(type(metrics.get(key)) is not int or metrics[key] < 0 for key in COUNTERS)
+            or elapsed and (type(metrics.get("host_elapsed_ns")) is not int or metrics["host_elapsed_ns"] <= 0)):
+        raise ValueError(f"{activity} has invalid native journal counters")
+
+
+def confirm_journal_metrics(sample):
+    try:
+        checkpoint = sample["checkpoint"]
+        cancelled = sample["cancelled_checkpoint"]
+        for kind in ("compact", "extended"):
+            publication = sample["publication"][kind]
+            for phase in ("stage_review", "readonly_boot_io", "lookup"):
+                activity = f"{kind} publication {phase}"
+                require_counters(publication[phase], activity, elapsed=phase != "readonly_boot_io")
+                require_passive(publication[phase], activity)
+            recovery = publication["readonly_boot_io"]
+            if not recovery["rd_operations"] or recovery["rd_bytes"] < SECTOR_BYTES:
+                raise ValueError(f"the {kind} recovery did not read the journal")
+            require_counters(publication["commit"], f"{kind} publication commit")
+            require_persisted(publication["commit"], f"{kind} publication commit")
+            require_journal_digest(publication)
+        for phase in ("pause", "resume"):
+            require_counters(checkpoint[phase], f"checkpoint {phase}")
+            require_persisted(checkpoint[phase], f"checkpoint {phase}")
+        require_counters(checkpoint["replay"], "checkpoint replay")
+        require_passive(checkpoint["replay"], "checkpoint replay")
+        require_counters(cancelled["cancel"], "checkpoint cancellation")
+        require_persisted(cancelled["cancel"], "checkpoint cancellation")
+        require_journal_digest(checkpoint)
+        require_journal_digest(cancelled)
+    except (KeyError, TypeError) as error:
+        raise ValueError("the native journal measurement lacks required observations") from error
+
+
+def require_journal_digest(observation):
+    pin = observation.get("journal_sha256")
+    if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
+        raise ValueError("the native journal measurement lacks a journal digest")
 
 
 def verify_native_qualification(bundle, report):

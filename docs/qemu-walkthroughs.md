@@ -8649,4 +8649,5 @@ and AMD64 TCG samples in one release report. With `--kvm`, it also includes
 the AMD64 KVM sample. Offline review of a signed qualification checks all
 three samples against the approved release and recomputes the shared write
 and flush counts. It also checks that read-only recovery recorded zero
-journal writes and flushes.
+journal writes and flushes. Native boot, Virtual restore and Hosted release
+operations apply the same checks when they use a signed qualification.
