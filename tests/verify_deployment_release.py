@@ -2150,6 +2150,7 @@ def main():
     parser.add_argument("--hosted-publisher-key", type=Path, help="trusted publisher key for the Hosted bundle")
     parser.add_argument("--require-reproducible", action="store_true", help="require independent rebuild evidence from all three packages")
     parser.add_argument("--revision")
+    parser.add_argument("--cargo-lock-sha256", type=digest_argument, help="pin the workspace Cargo.lock from the approved source revision")
     parser.add_argument("--policy-receipt", metavar=("FILE", "SHA256"), nargs=2, action="append",
                         help="bind qualified native policy evidence to this deployment")
     parser.add_argument("--require-policy-kvm", action="store_true", help="require an AMD64 KVM policy receipt")
@@ -2413,6 +2414,8 @@ def main():
                                                   if options.native_publisher_key is not None else None),
                                 hosted_publisher=(load_publisher_key(options.hosted_publisher_key)
                                                   if options.hosted_publisher_key is not None else None))
+        if options.cargo_lock_sha256 is not None and report.get("cargo_lock_sha256") != options.cargo_lock_sha256:
+            raise ValueError("the packaged workspace Cargo.lock differs from the approved source")
         if withdrawals is not None:
             withdrawals.check(report["hosted_manifest_sha256"])
             for native in report["native"].values():
@@ -2455,7 +2458,8 @@ def main():
                 if (host["git_revision"] != previous["revision"] or host["core_kernel_version"] != previous["core_version"]
                         or host.get("core_abi_version") != previous["abi_version"]
                         or host.get("compatible_abi_versions") != previous.get("compatible_abi_versions")
-                        or host.get("core_abi_source_sha256") != previous["abi_source_sha256"]):
+                        or host.get("core_abi_source_sha256") != previous["abi_source_sha256"]
+                        or previous_hosted.get("cargo_lock_sha256") != previous.get("cargo_lock_sha256")):
                     raise ValueError("the previous Hosted and native bundles do not form the same release")
             if continuity is not None:
                 continuity.update(preserve_wasm_limits(report, host))

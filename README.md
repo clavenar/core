@@ -524,8 +524,10 @@ archives. The verifier stages those packages while it checks their
 manifests, publisher signatures and deployment evidence.
 Each bundle includes the workspace `Cargo.lock` used by the locked Cargo
 build. The paired verifier checks that the file is identical across the
-three bundles and records its SHA-256 in the deployment report. The native
-SDK archive carries its own lockfile for building the SDK examples.
+three bundles and records its SHA-256 in the deployment report. The official
+workflow derives `--cargo-lock-sha256` from the exact selected Git revision.
+An offline reviewer can supply the same pin. The native SDK archive carries
+its own lockfile for building the SDK examples.
 
 ```sh
 python3 -B tests/verify_deployment_release.py \

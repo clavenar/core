@@ -263,10 +263,11 @@ jobs:
           git worktree add --detach "$previous_source" "$PREVIOUS_REVISION"
           current_bundles=$(build_pair "$PWD")
           previous_bundles=$(build_pair "$previous_source")
+          cargo_lock=$(git show "$GITHUB_SHA:Cargo.lock" | sha256sum | cut -d ' ' -f 1)
           mapfile -t current <<< "$current_bundles"
           mapfile -t previous <<< "$previous_bundles"
           releases=(
-            --revision "$GITHUB_SHA"
+            --revision "$GITHUB_SHA" --cargo-lock-sha256 "$cargo_lock"
             --rv64-bundle "${current[0]}.tar.gz" --rv64-sha256 "$(pin "${current[0]}/SHA256SUMS")"
             --amd64-bundle "${current[1]}.tar.gz" --amd64-sha256 "$(pin "${current[1]}/SHA256SUMS")"
             --hosted-bundle "${current[2]}.tar.gz" --manifest-sha256 "$(pin "${current[2]}/SHA256SUMS")"
