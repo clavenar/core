@@ -752,6 +752,8 @@ suspended child and egress policy. The child then resumes and exits.
 The report includes the kernel and snapshot digests, snapshot size and
 host elapsed time for each transfer. It also measures the running QEMU
 executable and checks the machine settings of both processes.
+Use `--qemu-sha256` to pin the executable before saving. The restore
+checks the saved executable digest and starts a verified private copy.
 Use `--output PATH` to retain the verified kernel, state and manifest
 in a new private directory. The report prints the retained manifest's
 SHA-256 digest. The experiment removes its temporary files at exit.

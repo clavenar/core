@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
-from shutil import copyfile, copyfileobj
+from shutil import copyfile, copyfileobj, which
 from stat import S_ISREG
 import sys
 from tempfile import TemporaryDirectory
@@ -16,7 +16,8 @@ from time import monotonic, monotonic_ns, sleep
 from qemu_monitor import qmp_session
 from test_qemu_guest_only import ACCEL, ARCH, ROOT, TARGET_DIR, QemuShell, build_kernel
 from boot_bundle import NATIVE_RELEASE_MAX_FILE_BYTES, boot_bundle, load_publisher_key
-from boot_images import digest_argument
+from boot_images import digest_argument, snapshot as copy_boot_input
+from qemu_native import machine
 
 sys.path.insert(0, str(ROOT / "xtask"))
 from native_release import native_bundle_directory
@@ -86,7 +87,22 @@ def initrd_options(directory):
     return ("-initrd", initrd) if initrd.is_file() else ()
 
 
-def verify(kernel, directory, *, release=None):
+def measured_qemu(directory, expected):
+    if not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
+        raise ValueError("The snapshot requires a measured QEMU executable SHA-256")
+    emulator = machine(ARCH, ACCEL)[0]
+    local = directory / emulator
+    if local.is_file():
+        if digest_file(local) != expected:
+            raise ValueError("The staged QEMU executable differs from the snapshot")
+        return local
+    source = which(emulator)
+    if source is None:
+        raise ValueError(f"Could not locate {emulator} for the snapshot")
+    return copy_boot_input(Path(source), local, expected, maximum=64 << 20, executable=True).path
+
+
+def verify(kernel, directory, *, release=None, qemu_sha256=None):
     guest_kernel = directory / "clavenar-kernel"
     boot = {"version": 1}
     if release is None:
@@ -104,7 +120,8 @@ def verify(kernel, directory, *, release=None):
     uri = f"file:{snapshot}"
 
     options = (*qmp_options(source_monitor), *initrd_options(directory))
-    with closing(QemuShell(kernel=guest_kernel, qemu_args=options)) as source:
+    emulator = measured_qemu(directory, qemu_sha256) if qemu_sha256 is not None else None
+    with closing(QemuShell(kernel=guest_kernel, qemu_args=options, qemu_executable=emulator)) as source:
         source.read_prompt("boot the snapshot source")
         source.command(f"write /snapshot-marker {MARKER.decode('ascii')}")
         expect_line(source, "cat /snapshot-marker", MARKER)
@@ -145,7 +162,8 @@ def verify(kernel, directory, *, release=None):
 def verify_restore(directory, runtime, child):
     destination_monitor = directory / "destination.qmp"
     options = (*qmp_options(destination_monitor), *initrd_options(directory), "-incoming", "defer", "-S")
-    with closing(QemuShell(kernel=directory / "clavenar-kernel", qemu_args=options)) as restored:
+    emulator = measured_qemu(directory, runtime.get("qemu_sha256"))
+    with closing(QemuShell(kernel=directory / "clavenar-kernel", qemu_args=options, qemu_executable=emulator)) as restored:
         wait_for_monitor(destination_monitor, restored)
         with qmp_session(destination_monitor) as command:
             if runtime_identity(restored, command) != runtime:
@@ -275,6 +293,7 @@ def main():
     source.add_argument("--bundle", type=Path, help="Native release directory or archive")
     parser.add_argument("--bundle-sha256", type=digest_argument, help="Approved SHA-256 digest of the release manifest")
     parser.add_argument("--bundle-publisher-key", type=Path, help="Approved publisher key for the native release")
+    parser.add_argument("--qemu-sha256", type=digest_argument, help="Pin the QEMU executable before saving a snapshot")
     parser.add_argument("--output", type=Path, help="New directory for the verified state and manifest")
     parser.add_argument("--restore", type=Path, help="Verify and restore a retained offline snapshot")
     parser.add_argument("--manifest-sha256", help="Approved SHA-256 digest of snapshot.json")
@@ -284,22 +303,23 @@ def main():
     if (args.bundle is None) != (args.bundle_sha256 is None) or (args.bundle_publisher_key is not None and args.bundle is None):
         parser.error("release snapshots require --bundle and --bundle-sha256")
     if args.restore is not None and (args.output is not None or args.kernel is not None or args.bundle is not None
+                                     or args.qemu_sha256 is not None
                                      or not re.fullmatch(r"[0-9a-f]{64}", args.manifest_sha256 or "")):
-        parser.error("--restore requires --manifest-sha256 and supplies its own kernel")
+        parser.error("--restore requires --manifest-sha256 and supplies the kernel and QEMU pins")
     try:
         with TemporaryDirectory(prefix="clavenar-vm-snapshot-") as work:
             directory = Path(work)
             if args.restore is not None:
                 report = restore(args.restore, args.manifest_sha256, directory)
             elif args.bundle is None:
-                report = verify(args.kernel or build_kernel(TARGET_DIR), directory)
+                report = verify(args.kernel or build_kernel(TARGET_DIR), directory, qemu_sha256=args.qemu_sha256)
             else:
                 publisher = load_publisher_key(args.bundle_publisher_key) if args.bundle_publisher_key else None
                 with native_bundle_directory(args.bundle, expected=args.bundle_sha256) as path:
                     bundle = boot_bundle(path, args.bundle_sha256, verify_files=True, publisher_key=publisher)
                     if bundle.arch != ARCH:
                         raise ValueError("The release architecture differs from this invocation")
-                    report = verify(bundle.kernel, directory, release=bundle)
+                    report = verify(bundle.kernel, directory, release=bundle, qemu_sha256=args.qemu_sha256)
             if args.output is not None:
                 report["manifest_sha256"] = retain(directory, args.output, report)
     except (OSError, RuntimeError, ValueError, TypeError) as error:
