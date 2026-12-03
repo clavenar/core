@@ -529,6 +529,10 @@ command across the two native guests and the Hosted Linux worker. Use
 report records the matching reply digest and measured boot inputs.
 With `--hosted-kvm`, the daemon runs the same command in its delegated
 AMD64 Goal Machine and the report includes its matching receipt.
+Supply `--rv64-qemu-sha256` or `--amd64-qemu-sha256` to pin the emulator
+for the corresponding WASI runs. The AMD64 pin also applies to the Hosted
+KVM run when enabled. The report records the measured executable in each
+pinned WASI receipt.
 An RV64 release built with `--uboot-media` can also run the command
 from its boot volume. Package the approved WASI module and input in that
 release. Add `--rv64-uboot-firmware PATH --rv64-uboot-sha256 SHA256` to the

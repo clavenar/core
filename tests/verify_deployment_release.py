@@ -612,7 +612,7 @@ def check_standalone_results(report):
             raise ValueError("the standalone organizer did not confirm both publication refusals")
 
 
-def run_hosted_wasi(runtime, daemon, backend, profile, module_pin, data, input_pin):
+def run_hosted_wasi(runtime, daemon, backend, profile, module_pin, data, input_pin, *, qemu_pin=None):
     from test_clavenard import await_outcome, create, require, serve
     from verify_hosted_wasm import confirm_portable_audit
 
@@ -639,6 +639,14 @@ def run_hosted_wasi(runtime, daemon, backend, profile, module_pin, data, input_p
         if data is not None and (audit["record"]["input"]["sha256"] != input_pin
                                  or audit["record"]["input"]["state"] != "dispatched"):
             raise ValueError("the Hosted audit lacks the approved WASI input")
+        if qemu_pin is not None:
+            path = runtime / "state" / "machines" / goal / "machine.json"
+            record = decode_json(read_limited(path, 64 * 1024))
+            machine = summary["machine"]
+            if (record.get("machine_id") != machine["machine_id"]
+                    or record.get("qemu_sha256") != qemu_pin):
+                raise ValueError("the Hosted Goal Machine differs from the approved QEMU executable")
+            summary["machine"] = machine | {"qemu_sha256": qemu_pin}
         return summary, output
 
 
@@ -678,6 +686,8 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
     publisher = load_publisher_key(options.hosted_publisher_key) if options.hosted_publisher_key is not None else None
     native_publisher = (load_publisher_key(options.native_publisher_key)
                         if options.native_publisher_key is not None else None)
+    qemu_pins = {"rv64": getattr(options, "rv64_qemu_sha256", None),
+                 "amd64": getattr(options, "amd64_qemu_sha256", None)}
     uboot = (approved_wasi_uboot(report, options, code, data, native_publisher, sample=packaged_sample)
              if options.rv64_uboot_firmware is not None else None)
     uefi_modes = ()
@@ -748,6 +758,9 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
                       "--arch", arch, "--accel", accelerator, "--standalone", "--bundle", bundle.resolve(),
                       "--bundle-sha256", expected["manifest_sha256"], "--lease-ms", "12000", "--machine-dir", directory,
                       "--wasi-result", "--goal-spec", spec, "--goal-sha256", spec_pin]
+            qemu_pin = qemu_pins[arch]
+            if qemu_pin is not None:
+                launch.extend(["--qemu-sha256", qemu_pin])
             if firmware is None:
                 if packaged_sample is None:
                     launch.extend(["--wasi-command", module, "--module-sha256", options.module_sha256, *stdin_options])
@@ -783,6 +796,7 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
                     or record["initrd_sha256"] != initrd or record.get("firmware") != firmware
                     or (stock_archive and "derived_initrd_sha256" in record)
                     or record.get("opensbi_sha256") != opensbi_pin
+                    or record.get("qemu_sha256") != qemu_pin
                     or guest["state"] != "completed" or guest["egress_policy"] != "offline" or guest["spec_sha256"] != spec_pin
                     or guest["module_sha256"] != options.module_sha256 or guest.get("input_sha256") != options.stdin_sha256
                     or guest.get("packaged_sample") != packaged_sample
@@ -796,6 +810,8 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
                 measurement["firmware"] = firmware
             if opensbi_pin is not None:
                 measurement["opensbi_sha256"] = opensbi_pin
+            if qemu_pin is not None:
+                measurement["qemu_sha256"] = qemu_pin
             native_results[name] = measurement
         result = {"module_sha256": options.module_sha256, "input_sha256": options.stdin_sha256,
                   "arguments": options.wasi_arg, "wasi_status": status, "stdout_bytes": len(output) - 4,
@@ -821,9 +837,10 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
                                       publisher_key=native_publisher, wasi_stdin=sealed_input is not None,
                                       wasi_module=None if stock_sample else module,
                                       module_pin=None if stock_sample else options.module_sha256,
-                                      wasi_goal=kvm_goal)
+                                      wasi_goal=kvm_goal, qemu_pin=qemu_pins["amd64"])
             machine, kvm_output = run_hosted_wasi(runtime / "hosted-kvm", daemon, "--machine", profile,
-                                                   options.module_sha256, sealed_input, options.stdin_sha256)
+                                                   options.module_sha256, sealed_input, options.stdin_sha256,
+                                                   qemu_pin=qemu_pins["amd64"])
             receipt = machine["machine"]
             if (kvm_output != output or receipt["wasi_status"] != status or receipt["output_sha256"] != digest
                     or receipt["kernel_sha256"] != expected["kernel_sha256"]
@@ -1038,6 +1055,8 @@ def main():
     parser.add_argument("--wasi-stdin-file", type=Path, help="supply one sealed input for all three runtimes")
     parser.add_argument("--stdin-sha256", type=digest_argument, help="pin the sealed WASI input")
     parser.add_argument("--wasi-result-sha256", type=digest_argument, help="also require an approved binary reply digest")
+    parser.add_argument("--rv64-qemu-sha256", type=digest_argument, help="pin QEMU for the RV64 WASI runs")
+    parser.add_argument("--amd64-qemu-sha256", type=digest_argument, help="pin QEMU for AMD64 and Hosted KVM WASI runs")
     parser.add_argument("--rv64-uboot-firmware", type=Path, help="also execute the packaged WASI command on RV64 U-Boot media")
     parser.add_argument("--rv64-uboot-sha256", type=digest_argument, help="pin the U-Boot firmware used for the WASI check")
     parser.add_argument("--rv64-opensbi-firmware", type=Path, help="use this OpenSBI binary for the RV64 WASI checks")
@@ -1118,6 +1137,9 @@ def main():
         parser.error("--rv64-opensbi-firmware and --rv64-opensbi-sha256 are used together")
     if options.rv64_opensbi_firmware is not None and not (options.wasi_command or options.qualify_paired):
         parser.error("the RV64 OpenSBI pin requires --wasi-command or --qualify-paired")
+    if (options.rv64_qemu_sha256 is not None or options.amd64_qemu_sha256 is not None) and not (
+            options.wasi_command or options.qualify_paired):
+        parser.error("QEMU pins require --wasi-command or --qualify-paired")
     if options.wasi_uefi and not (options.wasi_command and options.uefi_code and options.uefi_vars
                                  and options.uefi_code_sha256 and options.uefi_vars_sha256):
         parser.error("--wasi-uefi requires the WASI command and pinned OVMF code and variable files")
@@ -1220,9 +1242,10 @@ def main():
         if options.qualify_paired and not (report.get("native_sdk_sha256") and report["wasi_stream_sha256"]):
             raise ValueError("paired qualification requires the packaged native SDK and portable stdio fixture")
         if (options.qualify_paired and options.wasi_command is None
-                and (options.rv64_uboot_firmware is not None or options.rv64_opensbi_firmware is not None)
+                and any((options.rv64_uboot_firmware, options.rv64_opensbi_firmware,
+                         options.rv64_qemu_sha256, options.amd64_qemu_sha256))
                 and not any(name in report for name in PORTABLE_SCORE_INPUTS)):
-            raise ValueError("the deployment lacks a packaged WASI sample for the RV64 firmware check")
+            raise ValueError("the deployment lacks a packaged WASI sample for the firmware or QEMU check")
         if options.measure_native_devices:
             report["native_device_io"] = measure_native_devices(report, options)
             report["native_device_equivalence"] = compare_native_device_io(report["native_device_io"])
