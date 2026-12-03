@@ -618,13 +618,15 @@ impl Module {
         for _ in 0..elements.count(MAX_ELEMENT_SEGMENTS)? {
             let encoding = elements.leb32(false)?;
             match encoding {
-                0 => {}
-                2 if elements.leb32(false)? == 0 => {}
-                2 => return Err(Error::InvalidModule),
+                0 | 4 => {}
+                2 | 6 if elements.leb32(false)? == 0 => {}
+                2 | 6 => return Err(Error::InvalidModule),
                 _ => return Err(Error::UnsupportedModule),
             }
             let start = elements.integer_expression(I32)? as u32 as usize;
-            if encoding == 2 && elements.byte()? != 0 {
+            let expressions = encoding & 4 != 0;
+            let element_type = if expressions { 0x70 } else { 0 };
+            if encoding & 2 != 0 && elements.byte()? != element_type {
                 return Err(Error::UnsupportedModule);
             }
             let length = elements.count(MAX_TABLE_ELEMENTS)?;
@@ -634,11 +636,23 @@ impl Module {
                 .get_mut(start..end)
                 .ok_or(Error::Trap)?;
             for slot in slots {
-                let index = elements.leb32(false)? as usize;
-                if index >= self.function_count {
+                let index = if expressions {
+                    let index = match elements.byte()? {
+                        0xd2 => Some(elements.leb32(false)?),
+                        0xd0 if elements.byte()? == 0x70 => None,
+                        _ => return Err(Error::UnsupportedModule),
+                    };
+                    if elements.byte()? != 0x0b {
+                        return Err(Error::InvalidModule);
+                    }
+                    index
+                } else {
+                    Some(elements.leb32(false)?)
+                };
+                if index.is_some_and(|index| index as usize >= self.function_count) {
                     return Err(Error::InvalidModule);
                 }
-                *slot = Some(index as u8);
+                *slot = index.map(|index| index as u8);
             }
         }
         Ok(())
@@ -2017,6 +2031,18 @@ mod tests {
         for index in [1, 2, 3, -1] {
             assert_eq!(compiled.run_i32_with_args(&[index]), Err(Error::Trap));
         }
+        bytes[after_exports + 9] = 3;
+        assert_eq!(eval_i32_with_args(&bytes, &[0]), Err(Error::InvalidModule));
+
+        // An explicit-table segment overwrites one live slot with a null reference.
+        let expressions = [
+            9, 22, 2, 4, 0x41, 0, 0x0b, 2, 0xd2, 1, 0x0b, 0xd2, 1, 0x0b, 6, 0, 0x41, 1, 0x0b, 0x70,
+            1, 0xd0, 0x70, 0x0b,
+        ];
+        bytes.splice(after_exports..after_exports + 10, expressions);
+        let compiled = Module::parse(&bytes).unwrap();
+        assert_eq!(compiled.run_i32_with_args(&[0]), Ok(42));
+        assert_eq!(compiled.run_i32_with_args(&[1]), Err(Error::Trap));
         bytes[after_exports + 9] = 3;
         assert_eq!(eval_i32_with_args(&bytes, &[0]), Err(Error::InvalidModule));
     }

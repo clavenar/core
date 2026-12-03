@@ -307,7 +307,8 @@ def compare_native_stream(runtime, bundle, architecture, accelerator, manifest, 
             assert b"agent=0x" in guest.command(f"{launch} --fuel {fuel}")
 
         start(96)
-        assert b"external exited 0x0000000000000000" in guest.command("wait external").splitlines()
+        completion = guest.command("wait external")
+        assert b"external exited 0x0000000000000000" in completion.splitlines(), completion
         reply = guest.command("recv external").splitlines()
         assert b"Wasm result 0" in reply and b'Wasm stdout "AB\\n"' in reply, reply
         assert b"goal closed" in guest.command("goal close").splitlines()

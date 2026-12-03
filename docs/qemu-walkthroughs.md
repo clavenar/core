@@ -1080,8 +1080,11 @@ cargo test --locked --release -p clv-wasm math::tests::measure_dot_backends -- -
 ```
 
 The interpreter decodes up to 128 instructions and holds up to twelve
-operands. A function can declare up to eight `i32` locals, initialized to zero on
-each run, and access them with `local.get`, `local.set` and `local.tee`.
+operands. Active element segments can initialize the sixteen-slot function
+table with function indices or `ref.func` and `ref.null` expressions.
+An indirect call to a null slot traps. A function can declare up to eight
+`i32` locals, initialized to zero on each run, and access them with
+`local.get`, `local.set` and `local.tee`.
 An `if` with an `i32` result needs an `else` branch that returns the same
 type. An empty-result `if` can update locals and permits an omitted `else`.
 The interpreter checks both branches. A `block` can return an `i32` or
