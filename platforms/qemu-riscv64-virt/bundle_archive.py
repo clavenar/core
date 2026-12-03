@@ -25,15 +25,16 @@ class BoundedArchiveStream:
         return data
 
 
-def unpack_release_archive(archive, directory, *, maximum_file_bytes, flat):
+def unpack_release_archive(archive, directory, *, maximum_file_bytes, flat,
+                           maximum_archive_bytes=MAX_RELEASE_ARCHIVE_BYTES):
     bundle_directory = None
     try:
         with os.fdopen(os.open(archive, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
             info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_RELEASE_ARCHIVE_BYTES:
+            if not stat.S_ISREG(info.st_mode) or info.st_size > maximum_archive_bytes:
                 raise ValueError("expected a bounded regular release archive")
             with GzipFile(fileobj=source, mode="rb") as expanded:
-                stream = BoundedArchiveStream(expanded, MAX_RELEASE_ARCHIVE_BYTES)
+                stream = BoundedArchiveStream(expanded, maximum_archive_bytes)
                 with tarfile.open(fileobj=stream, mode="r|") as tar:
                     for index, member in enumerate(tar, 1):
                         parts = member.name.split("/")

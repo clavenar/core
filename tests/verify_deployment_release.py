@@ -1046,12 +1046,12 @@ def verify_native_snapshots(report, options):
     with TemporaryDirectory(prefix="clv-paired-snapshots-") as temporary:
         for arch, accel in native_qemu_profiles(options.kvm):
             name = f"{arch}-{accel}"
-            output = Path(temporary) / name
+            output = Path(temporary) / f"{name}.tar.gz"
             native = report["native"][arch]
             release = {"manifest_sha256": native["manifest_sha256"], "revision": report["revision"],
                        "version": report["core_version"]}
             command = [sys.executable, "-B", script, "--bundle", bundles[arch],
-                       "--bundle-sha256", native["manifest_sha256"], "--output", output]
+                       "--bundle-sha256", native["manifest_sha256"], "--output-archive", output]
             if options.native_publisher_key is not None:
                 command.extend(("--bundle-publisher-key", options.native_publisher_key))
                 release["publisher_key_sha256"] = native["publisher_key_sha256"]
@@ -1068,8 +1068,10 @@ def verify_native_snapshots(report, options):
                 raise ValueError(f"{name} release snapshot failed {saved.stderr.decode(errors='replace').strip()}")
             snapshot = json.loads(saved.stdout)
             manifest = snapshot["manifest_sha256"]
+            archive_pin = snapshot["archive_sha256"]
             common = {"arch": arch, "accel": accel, "release": release, "manifest_sha256": manifest,
-                      "initrd_sha256": native["initrd_sha256"], "offline_goal_recovered": True}
+                      "initrd_sha256": native["initrd_sha256"], "offline_goal_recovered": True,
+                      "archive_sha256": archive_pin, "archive_bytes": snapshot["archive_bytes"]}
             if opensbi_pin is not None:
                 common["opensbi_sha256"] = opensbi_pin
             if (snapshot["version"] != 2 or snapshot["kernel_sha256"] != native["kernel_sha256"]
@@ -1077,7 +1079,8 @@ def verify_native_snapshots(report, options):
                 raise ValueError(f"{name} saved snapshot differs from the approved release")
             if qemu_pin is not None and snapshot["runtime"]["qemu_sha256"] != qemu_pin:
                 raise ValueError(f"{name} saved snapshot differs from the approved QEMU executable")
-            restored = run([sys.executable, "-B", script, "--restore", output, "--manifest-sha256", manifest],
+            restored = run([sys.executable, "-B", script, "--restore", output, "--manifest-sha256", manifest,
+                            "--archive-sha256", archive_pin],
                            capture_output=True, timeout=30, env=environment)
             if restored.returncode:
                 raise ValueError(f"{name} snapshot restore failed {restored.stderr.decode(errors='replace').strip()}")

@@ -14,16 +14,23 @@ from tempfile import TemporaryDirectory
 from time import monotonic, monotonic_ns, sleep
 
 from qemu_monitor import qmp_session
-from test_qemu_guest_only import ACCEL, ARCH, TARGET_DIR, QemuShell, build_kernel
+from test_qemu_guest_only import ACCEL, ARCH, ROOT, TARGET_DIR, QemuShell, build_kernel
 from boot_bundle import NATIVE_RELEASE_MAX_FILE_BYTES, boot_bundle, load_publisher_key, native_bundle_directory
 from boot_images import digest_argument, snapshot as copy_boot_input
+from bundle_archive import unpack_release_archive
+from machine_record import sync_directory
 from qemu_native import machine
+
+sys.path.insert(0, str(ROOT / "xtask"))
+from release_archive import package_archive
 
 MARKER = b"private RamFS marker before full-machine save"
 MAX_KERNEL_BYTES = 64 << 20
 MAX_SNAPSHOT_BYTES = 512 << 20
 MAX_MANIFEST_BYTES = 16 << 10
 MAX_OPENSBI_BYTES = 2 << 20
+MAX_SNAPSHOT_ARCHIVE_BYTES = (MAX_KERNEL_BYTES + MAX_SNAPSHOT_BYTES + NATIVE_RELEASE_MAX_FILE_BYTES
+                              + MAX_OPENSBI_BYTES + MAX_MANIFEST_BYTES + (1 << 20))
 INITRD = "portable.cpio"
 OPENSBI = "opensbi.bin"
 
@@ -193,6 +200,15 @@ def verify_restore(directory, runtime, child, *, opensbi=None):
     return restored_ns
 
 
+def snapshot_files(report):
+    files = {"clavenar-kernel": report.get("kernel_sha256"), "vm.state": report.get("snapshot_sha256")}
+    if report["version"] == 2:
+        files[INITRD] = report.get("initrd_sha256")
+    if "opensbi_sha256" in report:
+        files[OPENSBI] = report["opensbi_sha256"]
+    return files
+
+
 def retain(directory, destination, report):
     if (directory / "clavenar-kernel").stat().st_size > MAX_KERNEL_BYTES:
         raise ValueError("The kernel exceeds the snapshot package size limit")
@@ -201,15 +217,7 @@ def retain(directory, destination, report):
     destination.mkdir(mode=0o700)
     created = []
     try:
-        files = [
-            ("clavenar-kernel", report["kernel_sha256"]),
-            ("vm.state", report["snapshot_sha256"]),
-        ]
-        if "initrd_sha256" in report:
-            files.append((INITRD, report["initrd_sha256"]))
-        if "opensbi_sha256" in report:
-            files.append((OPENSBI, report["opensbi_sha256"]))
-        for name, digest in files:
+        for name, digest in snapshot_files(report).items():
             target = destination / name
             with (directory / name).open("rb") as source, target.open("xb") as output:
                 created.append(target)
@@ -231,17 +239,33 @@ def retain(directory, destination, report):
             output.flush()
             os.fsync(output.fileno())
         for path in (destination, destination.parent):
-            descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
+            sync_directory(path)
         return digest_file(manifest)
     except BaseException:
         for path in reversed(created):
             path.unlink()
         destination.rmdir()
         raise
+
+
+def retain_archive(directory, destination, report):
+    with TemporaryDirectory(prefix=".clavenar-snapshot-", dir=destination.parent) as work:
+        retained = Path(work) / "snapshot"
+        manifest_pin = retain(directory, retained, report)
+        compressed = Path(work) / "snapshot.tar.gz"
+        package_archive(retained, compressed, {path.name: path for path in retained.iterdir()})
+        compressed.chmod(0o600)
+        with compressed.open("rb") as archive:
+            archive_pin = file_digest(archive, "sha256").hexdigest()
+            os.fsync(archive.fileno())
+        size = compressed.stat().st_size
+        os.link(compressed, destination)
+        try:
+            sync_directory(destination.parent)
+        except OSError:
+            destination.unlink()
+            raise
+    return {"manifest_sha256": manifest_pin, "archive_sha256": archive_pin, "archive_bytes": size}
 
 
 def open_regular(path):
@@ -264,7 +288,7 @@ def checked_copy(source, target, digest, limit, *, exact=False):
         raise ValueError(f"{source.name} differs from its manifest")
 
 
-def restore(bundle, pin, directory):
+def restore(bundle, pin, directory, *, archived=False):
     with open_regular(bundle / "snapshot.json") as source:
         payload = source.read(MAX_MANIFEST_BYTES + 1)
     if len(payload) > MAX_MANIFEST_BYTES or sha256(payload).hexdigest() != pin:
@@ -274,6 +298,10 @@ def restore(bundle, pin, directory):
         raise ValueError("Unsupported snapshot manifest version")
     if report.get("arch") != ARCH or report.get("accel") != ACCEL:
         raise ValueError("The snapshot architecture or accelerator differs from this invocation")
+    if archived:
+        expected = snapshot_files(report).keys() | {"snapshot.json"}
+        if {path.name for path in bundle.iterdir()} != expected:
+            raise ValueError("The snapshot archive entries differ from the approved manifest")
     child = report.get("suspended_child")
     size = report.get("snapshot_bytes")
     if (report.get("offline_goal_recovered") is not True
@@ -304,6 +332,20 @@ def restore(bundle, pin, directory):
             "restore_ns": restored_ns, "offline_goal_recovered": True}
 
 
+def restore_input(source, pin, directory, archive_pin):
+    if source.is_dir():
+        if archive_pin is not None:
+            raise ValueError("--archive-sha256 requires a compressed snapshot")
+        return restore(source, pin, directory)
+    packed = copy_boot_input(source, directory / "snapshot.tar.gz", archive_pin, maximum=MAX_SNAPSHOT_ARCHIVE_BYTES)
+    expanded = directory / "archive"
+    expanded.mkdir()
+    bundle = unpack_release_archive(packed.path, expanded, maximum_file_bytes=MAX_SNAPSHOT_BYTES, flat=True,
+                                    maximum_archive_bytes=MAX_SNAPSHOT_ARCHIVE_BYTES)
+    restored = restore(bundle, pin, directory, archived=True)
+    return restored | {"archive_sha256": packed.digest, "archive_bytes": packed.path.stat().st_size}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
@@ -314,9 +356,12 @@ def main():
     parser.add_argument("--qemu-sha256", type=digest_argument, help="Pin the QEMU executable before saving a snapshot")
     parser.add_argument("--opensbi-firmware", type=Path, help="Save an RV64 snapshot using this OpenSBI firmware")
     parser.add_argument("--opensbi-sha256", type=digest_argument, help="Approved SHA-256 digest of the OpenSBI firmware")
-    parser.add_argument("--output", type=Path, help="New directory for the verified state and manifest")
-    parser.add_argument("--restore", type=Path, help="Verify and restore a retained offline snapshot")
+    destination = parser.add_mutually_exclusive_group()
+    destination.add_argument("--output", type=Path, help="New directory for the verified state and manifest")
+    destination.add_argument("--output-archive", type=Path, help="New private compressed archive for the verified snapshot")
+    parser.add_argument("--restore", type=Path, help="Verify and restore a retained snapshot directory or archive")
     parser.add_argument("--manifest-sha256", help="Approved SHA-256 digest of snapshot.json")
+    parser.add_argument("--archive-sha256", type=digest_argument, help="Approved SHA-256 digest of the compressed snapshot")
     args = parser.parse_args()
     if args.restore is None and args.manifest_sha256 is not None:
         parser.error("--manifest-sha256 requires --restore")
@@ -326,7 +371,10 @@ def main():
         parser.error("--opensbi-firmware and --opensbi-sha256 are used together")
     if args.opensbi_firmware is not None and ARCH != "rv64":
         parser.error("OpenSBI firmware requires an RV64 snapshot")
-    if args.restore is not None and (args.output is not None or args.kernel is not None or args.bundle is not None
+    if args.archive_sha256 is not None and args.restore is None:
+        parser.error("--archive-sha256 requires --restore")
+    if args.restore is not None and (args.output is not None or args.output_archive is not None
+                                     or args.kernel is not None or args.bundle is not None
                                      or args.qemu_sha256 is not None or args.opensbi_firmware is not None
                                      or not re.fullmatch(r"[0-9a-f]{64}", args.manifest_sha256 or "")):
         parser.error("--restore requires --manifest-sha256 and supplies the kernel and QEMU pins")
@@ -338,7 +386,7 @@ def main():
                 opensbi = copy_boot_input(args.opensbi_firmware, directory / OPENSBI, args.opensbi_sha256,
                                           maximum=MAX_OPENSBI_BYTES)
             if args.restore is not None:
-                report = restore(args.restore, args.manifest_sha256, directory)
+                report = restore_input(args.restore, args.manifest_sha256, directory, args.archive_sha256)
             elif args.bundle is None:
                 report = verify(args.kernel or build_kernel(TARGET_DIR), directory,
                                 qemu_sha256=args.qemu_sha256, opensbi=opensbi)
@@ -352,6 +400,8 @@ def main():
                                     qemu_sha256=args.qemu_sha256, opensbi=opensbi)
             if args.output is not None:
                 report["manifest_sha256"] = retain(directory, args.output, report)
+            if args.output_archive is not None:
+                report.update(retain_archive(directory, args.output_archive, report))
     except (OSError, RuntimeError, ValueError, TypeError) as error:
         parser.exit(1, f"{error}\n")
     print(json.dumps(report, sort_keys=True))

@@ -760,6 +760,8 @@ Restore verifies and boots that copy.
 Use `--output PATH` to retain the verified kernel, state and manifest
 in a new private directory. The report prints the retained manifest's
 SHA-256 digest. The experiment removes its temporary files at exit.
+Use `--output-archive PATH` to write a private compressed snapshot for
+transfer. The report includes both its manifest and archive digests.
 [QEMU file migration](https://www.qemu.org/docs/master/devel/migration/main.html#transports)
 
 To snapshot a packaged release, pass `--bundle PATH --bundle-sha256 SHA256`.
@@ -780,6 +782,9 @@ The verifier checks the supplied digest, copies and measures the saved
 kernel and VM state, and compares the new QEMU process with the measured
 runtime before loading the state. It then verifies and resumes the saved
 offline child.
+Pass the compressed snapshot to `--restore` to recover an archive.
+Add `--archive-sha256` with the recorded archive digest to approve the
+exact compressed bytes before extraction.
 
 ## Run a disposable goal from a release
 
