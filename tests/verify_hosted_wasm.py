@@ -10,7 +10,7 @@ from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
 
-from test_clavenard import BUILD, DAEMON, ROOT, await_outcome, build_daemon, create, require, serve
+from test_clavenard import BUILD, DAEMON, ROOT, await_outcome, build_daemon, call, create, require, serve
 from hosted_package import add_package_arguments, checked_package
 from qemu_artifacts import build_wasm_fixture, build_wasm_module
 from boot_bundle import (
@@ -29,7 +29,7 @@ def build_runner():
 
 
 def execute(runtime, launcher, worker, module, arguments, state, output, exit_code, *,
-            pinned=False, stdin=None, daemon=DAEMON, archive=False, handoff=None, egress=None):
+            pinned=False, stdin=None, daemon=DAEMON, archive=False, handoff=None, egress=None, oversized_stdin=False):
     profile = runtime / "profile.json"
     worker_sha256 = sha256(worker.read_bytes()).hexdigest()
     config = {
@@ -53,9 +53,15 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
         goal = create(runtime, **({"egress": egress} if egress else {}))
         payload = stdin if pinned else module
         if payload is not None:
-            grant = require(runtime, "goal-grant-input", "goal-input", id=goal,
-                            data_hex=payload.hex())["input"]
-            assert grant["sha256"] == sha256(payload).hexdigest()
+            grant = call(runtime, "goal-grant-input", id=goal, data_hex=payload.hex())
+            if oversized_stdin and grant["kind"] == "error":
+                assert grant == {"kind": "error", "code": "invalid-request",
+                                 "message": f"expected up to {len(payload) - 1} input bytes as lowercase hexadecimal"}, grant
+                absent = require(runtime, "goal-input-status", "error", id=goal)
+                assert absent["code"] == "not-found", absent
+                return None
+            assert grant["kind"] == "goal-input", grant
+            assert grant["input"]["sha256"] == sha256(payload).hexdigest()
         require(runtime, "goal-start", "goal", id=goal)
         summary = await_outcome(runtime, goal)
         assert summary["state"] == state and summary["exit_code"] == exit_code, summary
@@ -393,7 +399,8 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
             mode = ["--module", "command-stdin"]
             launch(command_input, mode, "succeeded", b"AB\n", 0, pinned=True, stdin=b"AB\n", egress="offline")
             launch(command_input, mode, "failed", b"", 1, pinned=True)
-            launch(command_input, mode, "failed", b"", 1, pinned=True, stdin=b"A" * (stdin_limit + 1))
+            launch(command_input, mode, "failed", b"", 1, pinned=True,
+                   stdin=b"A" * (stdin_limit + 1), oversized_stdin=True)
             launch(command_input, ["command-stdin"], "failed", b"", 1)
         handoff = partial(confirm_wasm_handoff, runtime, launcher, worker, daemon,
                           preserve_archive=preserve_archive) if handoff_supported else None
@@ -403,9 +410,11 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
         launch(stdin, ["--module", "run-stdin", "0"],
                 "succeeded", (69).to_bytes(4, "little"), 0, pinned=True, stdin=b"ABCD")
         launch(stdin, ["--module", "run-stdin", "0"],
+                "succeeded", (69).to_bytes(4, "little"), 0, pinned=True, stdin=b"A" * stdin_limit)
+        launch(stdin, ["--module", "run-stdin", "0"],
                 "failed", b"", 1, pinned=True)
         launch(stdin, ["--module", "run-stdin", "0"],
-                "failed", b"", 1, pinned=True, stdin=b"A" * (stdin_limit + 1))
+                "failed", b"", 1, pinned=True, stdin=b"A" * (stdin_limit + 1), oversized_stdin=True)
         hosted = {"module_sha256": sha256(module).hexdigest(), "result": 9}
         if hosted_bundle is None or "portable_stream_sha256" in metadata:
             stream_source = (hosted_bundle / "assets/stream.wasm" if hosted_bundle else
@@ -419,7 +428,8 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
             launch(stream, ["--fuel", "96", *mode], "succeeded", output, 0,
                    pinned=True, stdin=payload, egress="offline")
             launch(stream, mode, "failed", b"", 1, pinned=True)
-            launch(stream, mode, "failed", b"", 1, pinned=True, stdin=b"A" * (stdin_limit + 1))
+            launch(stream, mode, "failed", b"", 1, pinned=True,
+                   stdin=b"A" * (stdin_limit + 1), oversized_stdin=True)
             launch(stream, ["--fuel", "1", *mode], "failed", b"", 2, pinned=True, stdin=payload)
             launch(stream, ["--module", "run-stdin"], "failed", b"", 1, pinned=True, stdin=payload)
             hosted["wasi_stream"] = {"egress": "offline", "module_sha256": sha256(stream).hexdigest(),

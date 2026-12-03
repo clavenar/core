@@ -502,7 +502,7 @@ impl MachinePlan {
                 "expected AMD64 native release with a measured portable worker",
             ));
         }
-        if ![legacy_stdin_limit(), 256, 512, clv_wasm::MAX_STDIN_BYTES]
+        if ![legacy_stdin_limit(), 256, 512, 1_024, clv_wasm::MAX_STDIN_BYTES]
             .contains(&build.portable_stdin_max_bytes)
         {
             return Err(invalid("unrecognized native portable stdin size limit"));

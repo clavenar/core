@@ -183,7 +183,7 @@ fn native_cpu_feature_registers_stay_stable() {
 fn native_wasm_limits_registers_stay_stable() {
     use clv_abi::wasm::WasmLimits;
 
-    let registers = [0x434c_5657, 4_096, 1_024, 0x1fff_0400];
+    let registers = [0x434c_5657, 4_096, 2_048, 0x1fff_0400];
     assert_eq!(WasmLimits::CURRENT.registers(), registers);
     assert_eq!(
         WasmLimits::from_registers(registers),
