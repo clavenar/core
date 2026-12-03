@@ -311,6 +311,11 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
     return destination
 
 
+def release_signer(private_key, publisher_key):
+    public = publisher_key or private_key.with_name(private_key.name + ".pub")
+    return private_key.resolve(), load_publisher_key(public)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", choices=TARGETS, default="rv64", help="native architecture")
@@ -339,9 +344,8 @@ def main():
     if args.signing_key is not None:
         if args.bundle_dir is None:
             parser.error("--signing-key requires --bundle-dir")
-        public = args.publisher_key or args.signing_key.with_name(args.signing_key.name + ".pub")
         try:
-            signer = args.signing_key.resolve(), load_publisher_key(public)
+            signer = release_signer(args.signing_key, args.publisher_key)
         except (OSError, ValueError) as error:
             parser.exit(1, f"{error}\n")
     elif args.publisher_key is not None:

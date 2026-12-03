@@ -20,14 +20,16 @@ import tarfile
 from tempfile import TemporaryDirectory
 import tomllib
 
-from native_release import ROOT, package_version, portable_module, source_revision
-from boot_bundle import boot_bundle
-from boot_bundle import read_limited
+from native_release import ROOT, package_version, portable_module, release_signer, source_revision
+from boot_bundle import RELEASE_SIGNATURE, boot_bundle, load_publisher_key, read_limited
 from machine_record import sync_directory
 from qemu_artifacts import native_abi_sha256, native_network_cases_sha256, native_policy_cases, policy_cases_sha256
+from ssh_signatures import MAX_SIGNATURE_BYTES, sign as sign_ssh, verify as verify_ssh
 
 
 TARGET = "x86_64-unknown-linux-gnu"
+HOSTED_SIGNATURE_NAMESPACE = "hosted-release-v1@clavenar.com"
+HOSTED_SIGNER = "clavenar-hosted-release"
 BROKER_FILES = (
     "hosted/broker_effect.py",
     "platforms/qemu-riscv64-virt/bridge_protocol.py",
@@ -81,15 +83,22 @@ def launcher_measurements(checksums):
                    if str(Path(name).parent) == LAUNCHER_DIRECTORY and name.endswith(".py")).encode("ascii")
 
 
-def verify_bundle(directory, expected=None):
+def verify_bundle(directory, expected=None, *, publisher_key=None):
     files = package_files(directory)
     manifest_path = files.pop("SHA256SUMS", None)
+    signature_path = files.pop(RELEASE_SIGNATURE, None)
     if manifest_path is None:
         raise ValueError("missing Hosted checksum manifest")
     manifest = read_limited(manifest_path, 16384)
     manifest_sha256 = sha256(manifest).hexdigest()
     if expected is not None and manifest_sha256 != expected:
         raise ValueError("Hosted checksum manifest SHA-256 differs")
+    if publisher_key is not None:
+        if signature_path is None:
+            raise ValueError("missing Hosted release signature")
+        signature = read_limited(signature_path, MAX_SIGNATURE_BYTES)
+        if not verify_ssh(manifest, signature, HOSTED_SIGNER, publisher_key, HOSTED_SIGNATURE_NAMESPACE):
+            raise ValueError("the Hosted release signature differs from the approved publisher key")
     admitted = {}
     for line in manifest.decode("ascii").splitlines():
         match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9_./-]+)", line)
@@ -165,7 +174,10 @@ def verify_bundle(directory, expected=None):
     if "ledger_schema" in metadata and (type(metadata["ledger_schema"]) is not int
                                         or not 1 <= metadata["ledger_schema"] <= 2**31 - 1):
         raise ValueError("invalid Hosted ledger schema capability")
-    return {"manifest_sha256": manifest_sha256, "files": len(files), "build": metadata}
+    receipt = {"manifest_sha256": manifest_sha256, "files": len(files), "build": metadata}
+    if publisher_key is not None:
+        receipt["publisher_key_sha256"] = sha256(publisher_key.encode("ascii")).hexdigest()
+    return receipt
 
 
 def build(target):
@@ -206,8 +218,10 @@ def write_manifest(directory):
     paths = sorted(path for path in directory.rglob("*") if path.is_file())
     data = "".join(f"{digest(path)}  {path.relative_to(directory).as_posix()}\n" for path in paths)
     manifest = directory / "SHA256SUMS"
-    manifest.write_text(data, encoding="ascii")
+    payload = data.encode("ascii")
+    manifest.write_bytes(payload)
     manifest.chmod(0o644)
+    return payload
 
 
 def package_archive(directory, archive):
@@ -223,7 +237,7 @@ def package_archive(directory, archive):
                         tar.addfile(entry, source)
 
 
-def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=False):
+def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=False, signer=None):
     hosted_version = package_version("hosted/clavenard/Cargo.toml")
     kernel_version = package_version("native/kernel/Cargo.toml")
     name = f"clavenar-hosted-{hosted_version}-core-{kernel_version}-linux-amd64"
@@ -285,7 +299,13 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
         build_info = directory / "build.json"
         build_info.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
         build_info.chmod(0o644)
-        write_manifest(directory)
+        manifest = write_manifest(directory)
+        if signer is not None:
+            private_key, publisher_key = signer
+            signature = directory / RELEASE_SIGNATURE
+            signature.write_bytes(sign_ssh(manifest, private_key, HOSTED_SIGNATURE_NAMESPACE))
+            signature.chmod(0o644)
+            verify_bundle(directory, publisher_key=publisher_key)
         if archive:
             packed = Path(staging) / archive_path.name
             package_archive(directory, packed)
@@ -569,6 +589,10 @@ def run_release_command(args):
         raise ValueError("--state and --current-sha256 require a release selection")
     if args.bundle_dir is None and (args.archive or args.verify_reproducible):
         raise ValueError("--archive and --verify-reproducible require --bundle-dir")
+    if args.signing_key is not None and args.bundle_dir is None:
+        raise ValueError("--signing-key requires --bundle-dir")
+    if args.publisher_key is not None and args.signing_key is None and args.verify is None:
+        raise ValueError("--publisher-key requires --signing-key or --verify")
     if args.machine_profile is None and (args.native_bundle is not None or args.native_sha256 is not None):
         raise ValueError("--native-bundle and --native-sha256 require --machine-profile")
     if args.wasm_profile is None and (args.launcher is not None or args.file_counter or args.file_words):
@@ -605,7 +629,8 @@ def run_release_command(args):
         return install_bundle(args.install, args.prefix, pin, activate=args.activate,
                               expected_current=args.current_sha256, state=args.state)
     if args.verify is not None:
-        return verify_bundle(args.verify, pin)
+        publisher = load_publisher_key(args.publisher_key) if args.publisher_key is not None else None
+        return verify_bundle(args.verify, pin, publisher_key=publisher)
 
     if pin is not None:
         raise ValueError("--manifest-sha256 applies to verification, installation and profile generation")
@@ -613,11 +638,12 @@ def run_release_command(args):
         raise ValueError("build the Hosted prototype on AMD64 Linux")
     bundle_dir = args.bundle_dir.resolve()
     revision = source_revision(bundle_dir)
+    signer = release_signer(args.signing_key, args.publisher_key) if args.signing_key is not None else None
     binaries = build(args.target_dir.resolve())
     if args.verify_reproducible:
         check_rebuild(binaries)
     return assemble(bundle_dir, revision, binaries, archive=args.archive,
-                    rebuild_verified=args.verify_reproducible)
+                    rebuild_verified=args.verify_reproducible, signer=signer)
 
 
 def main():
@@ -642,6 +668,8 @@ def main():
     parser.add_argument("--state", type=Path, help="verify the stopped goal ledger before selecting a package")
     parser.add_argument("--current-sha256", help="pin the installed release being replaced")
     parser.add_argument("--manifest-sha256")
+    parser.add_argument("--signing-key", type=Path, help="OpenSSH Ed25519 key for a Hosted bundle")
+    parser.add_argument("--publisher-key", type=Path, help="trusted OpenSSH Ed25519 public key")
     parser.add_argument("--archive", action="store_true", help="also emit a deterministic tar.gz")
     parser.add_argument("--verify-reproducible", action="store_true", help="compare two independent binary builds")
     parser.add_argument("--activate", action="store_true", help="select the verified installation as current")

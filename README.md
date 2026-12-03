@@ -169,6 +169,16 @@ bundle=$(python3 -B xtask/hosted_release.py --bundle-dir "$out" \
 python3 -B xtask/hosted_release.py --verify "$bundle"
 ```
 
+Add `--signing-key "$publisher_private_key"` to the build to sign the
+Hosted checksum manifest with an OpenSSH Ed25519 key. The extracted
+bundle and the archive both carry the detached signature. Use the
+publisher's approved public key to verify it.
+
+```sh
+python3 -B xtask/hosted_release.py --verify "$bundle" \
+  --publisher-key "$publisher_public_key"
+```
+
 Set `manifest_digest` to the approved SHA-256 of the bundle's
 `SHA256SUMS`. For a bundle you just built, run
 `manifest_digest=$(sha256sum "$bundle/SHA256SUMS" | cut -d ' ' -f 1)`.
