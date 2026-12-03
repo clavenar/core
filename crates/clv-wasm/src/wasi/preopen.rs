@@ -1,8 +1,9 @@
 use crate::{Error, Fuel, Memory};
 
 use super::{
-    BADF, Descriptor, FAULT, FD_FILESTAT_GET, FILETYPE_REGULAR_FILE, INVAL, NOTCAPABLE,
-    STDIN_RIGHTS, SUCCESS, SealedInput, implied_rights, write_descriptor_result, write_filestat,
+    BADF, Descriptor, FAULT, FD_FILESTAT_GET, FDFLAG_NONBLOCK, FILETYPE_REGULAR_FILE, INVAL,
+    NOTCAPABLE, STDIN_RIGHTS, SUCCESS, SealedInput, implied_rights, write_descriptor_result,
+    write_filestat,
 };
 
 pub(super) const DIRECTORY_FD: i32 = 3;
@@ -121,7 +122,7 @@ impl<'a> Preopen<'a> {
         }
         let rights = implied_rights(rights as u64);
         if flags != 0
-            || fd_flags != 0
+            || fd_flags & !i64::from(FDFLAG_NONBLOCK) != 0
             || lookup & !SYMLINK_FOLLOW != 0
             || rights & !self.descriptor.inheriting != 0
             || inheriting != 0
@@ -143,11 +144,13 @@ impl<'a> Preopen<'a> {
         let fd = FIRST_INPUT_FD + index as i32;
         let status = write_descriptor_result(result as i32, &fd.to_le_bytes(), memory, fuel)?;
         if status == SUCCESS {
+            let mut descriptor = Descriptor::new(rights);
+            descriptor.flags = fd_flags as u16;
             *slot = Some(SealedInput {
                 fd,
                 bytes: self.bytes,
                 position: 0,
-                descriptor: Descriptor::new(rights),
+                descriptor,
             });
         }
         Ok(status)

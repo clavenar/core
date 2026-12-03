@@ -36,7 +36,7 @@ const MAX_NESTING: usize = 8;
 const MAX_TYPES: usize = 12;
 const MAX_FUNCTIONS: usize = 16;
 const _: () = assert!(MAX_FUNCTIONS <= u16::BITS as usize);
-const MAX_IMPORTS: usize = 9;
+const MAX_IMPORTS: usize = 12;
 const MAX_CALL_FRAMES: usize = 4;
 const MAX_TABLE_ELEMENTS: usize = 16;
 const MAX_ELEMENT_SEGMENTS: usize = 4;

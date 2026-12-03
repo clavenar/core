@@ -24,13 +24,18 @@ const FILETYPE_REGULAR_FILE: u8 = 4;
 const FD_DATASYNC: u64 = 1 << 0;
 const FD_READ: u64 = 1 << 1;
 const FD_SEEK: u64 = 1 << 2;
+const FD_SET_FLAGS: u64 = 1 << 3;
 const FD_SYNC: u64 = 1 << 4;
 const FD_TELL: u64 = 1 << 5;
 const FD_WRITE: u64 = 1 << 6;
+const FD_ADVISE: u64 = 1 << 7;
 const FD_FILESTAT_GET: u64 = 1 << 21;
 const FD_POLL: u64 = 1 << 27;
-const STDIN_RIGHTS: u64 = FD_READ | FD_SEEK | FD_TELL | FD_FILESTAT_GET | FD_POLL;
-const STDOUT_RIGHTS: u64 = FD_WRITE | FD_SYNC | FD_DATASYNC | FD_POLL;
+const FDFLAG_NONBLOCK: i32 = 1 << 2;
+const FDFLAGS_MASK: i32 = 0x1f;
+const STDIN_RIGHTS: u64 =
+    FD_READ | FD_SEEK | FD_TELL | FD_FILESTAT_GET | FD_POLL | FD_SET_FLAGS | FD_ADVISE;
+const STDOUT_RIGHTS: u64 = FD_WRITE | FD_SYNC | FD_DATASYNC | FD_POLL | FD_SET_FLAGS;
 
 const SUCCESS: i32 = 0;
 const BADF: i32 = 8;
@@ -53,7 +58,9 @@ pub(crate) enum Import {
     Write,
     Close,
     Stat,
+    SetFlags,
     SetRights,
+    Advise,
     Poll,
     FileStat,
     Tell,
@@ -80,7 +87,9 @@ impl Import {
             b"fd_write" => Self::Write,
             b"fd_close" => Self::Close,
             b"fd_fdstat_get" => Self::Stat,
+            b"fd_fdstat_set_flags" => Self::SetFlags,
             b"fd_fdstat_set_rights" => Self::SetRights,
+            b"fd_advise" => Self::Advise,
             b"poll_oneoff" => Self::Poll,
             b"fd_filestat_get" => Self::FileStat,
             b"fd_tell" => Self::Tell,
@@ -107,11 +116,13 @@ impl Import {
             Self::Pread | Self::ReadDirectory => (&[I32, I32, I32, I64, I32], Some(I32)),
             Self::PathFileStat => (&[I32; 5], Some(I32)),
             Self::Seek => (&[I32, I64, I32, I32], Some(I32)),
+            Self::Advise => (&[I32, I64, I64, I32], Some(I32)),
             Self::SetRights => (&[I32, I64, I64], Some(I32)),
             Self::PrestatName => (&[I32; 3], Some(I32)),
             Self::PathOpen => (&[I32, I32, I32, I32, I32, I64, I64, I32, I32], Some(I32)),
             Self::Close | Self::Sync | Self::DataSync => (&[I32], Some(I32)),
             Self::Stat
+            | Self::SetFlags
             | Self::FileStat
             | Self::Tell
             | Self::Prestat
@@ -126,7 +137,13 @@ impl Import {
     pub(crate) fn requires_memory(self) -> bool {
         !matches!(
             self,
-            Self::Close | Self::SetRights | Self::Sync | Self::DataSync | Self::Exit
+            Self::Close
+                | Self::SetFlags
+                | Self::SetRights
+                | Self::Advise
+                | Self::Sync
+                | Self::DataSync
+                | Self::Exit
         )
     }
 
@@ -150,7 +167,9 @@ impl Import {
             Self::Write if bindings.stdout => required.stdout = true,
             Self::Close
             | Self::Stat
+            | Self::SetFlags
             | Self::SetRights
+            | Self::Advise
             | Self::Poll
             | Self::FileStat
             | Self::Tell
@@ -217,6 +236,8 @@ impl Import {
                     .write(memory, fuel, args)?
             }
             Self::Close => close(fd, stdin.as_mut(), stdout.as_mut(), preopen.as_mut()),
+            Self::SetFlags => descriptor_mut(fd, stdin.as_mut(), stdout.as_mut(), preopen.as_mut())
+                .map_or(BADF, |descriptor| descriptor.set_flags(arguments[1])),
             Self::SetRights => {
                 descriptor_mut(fd, stdin.as_mut(), stdout.as_mut(), preopen.as_mut())
                     .map_or(BADF, |descriptor| {
@@ -241,6 +262,10 @@ impl Import {
                 memory,
                 fuel,
             )?,
+            Self::Advise => descriptor_mut(fd, stdin.as_mut(), stdout.as_mut(), preopen.as_mut())
+                .map_or(BADF, |descriptor| {
+                    descriptor.advise(operands[1] as u64, operands[2] as u64, arguments[3])
+                }),
             Self::FileStat if fd == DIRECTORY_FD => match preopen.as_ref() {
                 Some(directory) => directory.filestat(arguments[1], memory, fuel)?,
                 None => BADF,
@@ -396,6 +421,7 @@ impl<'a> ArgumentList<'a> {
 struct Descriptor {
     rights: u64,
     inheriting: u64,
+    flags: u16,
     closed: bool,
 }
 
@@ -404,6 +430,7 @@ impl Descriptor {
         Self {
             rights,
             inheriting: 0,
+            flags: 0,
             closed: false,
         }
     }
@@ -430,6 +457,33 @@ impl Descriptor {
         }
         self.rights = rights;
         self.inheriting = inheriting;
+        SUCCESS
+    }
+
+    fn set_flags(&mut self, flags: i32) -> i32 {
+        let status = self.status(FD_SET_FLAGS);
+        if status != SUCCESS {
+            return status;
+        }
+        if flags & !FDFLAGS_MASK != 0 {
+            return INVAL;
+        }
+        if flags & !FDFLAG_NONBLOCK != 0 {
+            return NOTSUP;
+        }
+        self.flags = flags as u16;
+        SUCCESS
+    }
+
+    fn advise(&self, offset: u64, length: u64, advice: i32) -> i32 {
+        let status = self.status(FD_ADVISE);
+        if status != SUCCESS {
+            return status;
+        }
+        if !(0..=5).contains(&advice) || offset.checked_add(length).is_none() {
+            return INVAL;
+        }
+        // The entire sealed input is already resident in memory.
         SUCCESS
     }
 }
@@ -516,6 +570,7 @@ fn fdstat(
     };
     let mut stat = [0; FDSTAT_BYTES];
     stat[0] = file_type;
+    stat[2..4].copy_from_slice(&descriptor.flags.to_le_bytes());
     stat[8..16].copy_from_slice(&descriptor.rights.to_le_bytes());
     stat[16..24].copy_from_slice(&descriptor.inheriting.to_le_bytes());
     write_descriptor_result(result, &stat, memory, fuel)
@@ -833,6 +888,13 @@ mod tests {
         }));
         let mut fuel = Fuel::new(24).unwrap();
         let mut input = SealedInput::new(b"A").unwrap();
+        assert_eq!(input.descriptor.set_flags(FDFLAG_NONBLOCK), SUCCESS);
+        assert_eq!(input.descriptor.set_flags(1), NOTSUP);
+        assert_eq!(input.descriptor.set_flags(32), INVAL);
+        assert_eq!(input.descriptor.advise(0, 0, 1), SUCCESS);
+        assert_eq!(input.descriptor.advise(0, 0, 6), INVAL);
+        assert_eq!(input.descriptor.advise(u64::MAX, 1, 0), INVAL);
+        assert_eq!(input.position, 0);
         assert_eq!(
             fdstat([0, -1], Some(&input), None, None, &mut memory, &mut fuel),
             Ok(FAULT)
@@ -850,8 +912,12 @@ mod tests {
         memory.read(8, 0, &mut observed).unwrap();
         let mut expected = [0; FDSTAT_BYTES];
         expected[0] = FILETYPE_REGULAR_FILE;
+        expected[2..4].copy_from_slice(&(FDFLAG_NONBLOCK as u16).to_le_bytes());
         expected[8..16].copy_from_slice(&STDIN_RIGHTS.to_le_bytes());
         assert_eq!(observed, expected);
+        assert_eq!(input.descriptor.attenuate(FD_READ, 0), SUCCESS);
+        assert_eq!(input.descriptor.set_flags(0), NOTCAPABLE);
+        assert_eq!(input.descriptor.advise(0, 0, 0), NOTCAPABLE);
         assert_eq!(close(0, Some(&mut input), None, None), SUCCESS);
         assert_eq!(
             fdstat([0, 8], Some(&input), None, None, &mut memory, &mut fuel),

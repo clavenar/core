@@ -19,8 +19,6 @@ pub(crate) const NETD_IMAGE_MAX_BYTES: usize = netd_image_max_bytes(cfg!(target_
 
 pub(crate) const fn program_image_max_bytes(program: Program) -> usize {
     match program {
-        // Hello includes the portable interpreter and the built-in agent workflows.
-        Program::Hello => 72 * 1024,
         Program::Echo => 16 * 1024,
         Program::Grep => 32 * 1024,
         _ => USER_IMAGE_MAX_BYTES,

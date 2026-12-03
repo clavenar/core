@@ -1002,7 +1002,7 @@ read/execute segment at `0x00400000`. An external ELF may also supply a
 separate read/write segment. The first instruction at the entry
 must be 16-bit aligned and entirely present in the file-backed segment.
 The build and loader use the same image limits. The RV64 shell gets 108 KiB,
-`hello` 72 KiB, `echo` 16 KiB, `grep` 32 KiB and TLS-enabled `netd` 208 KiB.
+`hello` 80 KiB, `echo` 16 KiB, `grep` 32 KiB and TLS-enabled `netd` 208 KiB.
 The standard mapped limit is 80 KiB. [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 When linking directly with `userspace/user.ld`, pass the applicable
@@ -1382,6 +1382,11 @@ entry and `path_filestat_get` to read the file type and sealed length.
 Commands without a bound input receive an empty preopen table.
 `fd_prestat_get` and `fd_prestat_dir_name` return `BADF` without copying
 anything into linear memory.
+`fd_fdstat_set_flags` allows the nonblocking flag on granted input and
+output descriptors, and `fd_fdstat_get` reports the descriptor's flags.
+`fd_advise` accepts standard file access hints for granted sealed inputs.
+Input bytes are already resident, so advice leaves the read position intact.
+Modules can use up to 12 imports within the 16-function limit.
 Pass `--wasi-command` after the module or path in `agent run`. This mode
 uses repeatable `--wasi-arg <literal>` options for its argument vector.
 For example, append `--wasi-command --wasi-arg 'demo tool' --wasi-arg ''`
