@@ -408,6 +408,10 @@ Image digests in each trial's `boot` object under `uboot_volume_sha256`,
 with the approved `--uboot-media` and pass `--uboot-firmware PATH` on
 the worker. The signed packages retain the confirmed firmware and volume
 measurements.
+You can compare that boot with a direct ELF trial using the same bundle,
+QEMU and OpenSBI pins. Give the direct trial just those base boot pins.
+In a mixed plan, the repeated measurements identify the boot medium for
+each RV64 timing range.
 
 Plan version 7 runs an external module with a stock bundle that contains
 the measured `portable-worker.elf`. Keep the version 6 command and add

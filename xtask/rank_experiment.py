@@ -242,10 +242,14 @@ def parse_plan(data):
             raise ValueError("a signed plan requires one distinct Ed25519 public key per executor")
     if measured:
         admitted = {}
+        firmware = {}
         for trial in trials:
-            inputs = (trial.bundle_sha256, trial.boot)
+            base_boot = {name: pin for name, pin in trial.boot.items() if name not in UBOOT_BOOT_PINS}
+            inputs = (trial.bundle_sha256, base_boot)
             if admitted.setdefault(trial.arch, inputs) != inputs:
-                raise ValueError("measured trials on one architecture require identical boot pins")
+                raise ValueError("measured trials on one architecture require identical release and base boot pins")
+            if (uboot := trial.uboot) is not None and firmware.setdefault(trial.arch, uboot) != uboot:
+                raise ValueError("U-Boot trials in one plan require identical firmware and volume pins")
     return sha256(data).hexdigest(), trials, declared, selected, measured, executor_keys, command
 
 
@@ -512,19 +516,25 @@ def compare(results):
 
 def repeated_measurements(entries):
     platforms = {}
+    boot_media = {}
     for entry in entries:
-        key = (entry["architecture"], entry["accelerator"])
-        platforms.setdefault(key, []).append(entry)
+        platform = (entry["architecture"], entry["accelerator"])
+        medium = "uboot-extlinux" if "uboot_code_sha256" in entry else "direct-elf"
+        platforms.setdefault((*platform, medium), []).append(entry)
+        boot_media.setdefault(platform, set()).add(medium)
     results = []
-    for (arch, accel), trials in platforms.items():
+    for (arch, accel, medium), trials in platforms.items():
         if len(trials) < 2:
             continue
         guest = [trial["guest_cpu_ns"] for trial in trials]
         lease = [trial["lease_elapsed_ns"] for trial in trials]
         host = [trial["host_usage"]["cpu_usec"] for trial in trials]
-        results.append({"architecture": arch, "accelerator": accel, "trials": [trial["name"] for trial in trials],
-                        "guest_cpu_ns": [min(guest), max(guest)], "lease_elapsed_ns": [min(lease), max(lease)],
-                        "host_cpu_usec": [min(host), max(host)]})
+        result = {"architecture": arch, "accelerator": accel, "trials": [trial["name"] for trial in trials],
+                  "guest_cpu_ns": [min(guest), max(guest)], "lease_elapsed_ns": [min(lease), max(lease)],
+                  "host_cpu_usec": [min(host), max(host)]}
+        if len(boot_media[arch, accel]) > 1:
+            result["boot_medium"] = medium
+        results.append(result)
     return results
 
 
