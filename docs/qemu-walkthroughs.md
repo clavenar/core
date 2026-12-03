@@ -1131,7 +1131,7 @@ and traps if it needs more than four active frames.
 A module can declare up to four integer globals with constant initial
 values. Calls share the globals within an evaluation. Each new evaluation
 restores the initial values, and validation disallows writes to immutable globals.
-A module can declare one memory32 with a limit of one 64 KiB page.
+A module can declare one memory32 with up to four logical 64 KiB pages.
 `memory.size` returns the current page count. `memory.grow` returns the
 previous count on success and -1 when growth would exceed the limit.
 `i32` loads and stores check the effective byte range and allow unaligned

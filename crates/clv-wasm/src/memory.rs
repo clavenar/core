@@ -1,9 +1,11 @@
-use crate::{Error, MemoryLimits};
+use crate::{Error, MAX_MEMORY_PAGES, MemoryLimits};
 
 const PAGE_BYTES: u32 = 65_536;
 const CHUNK_BYTES: usize = 32;
 const MAX_CHUNKS: usize = 32;
 const UNUSED: u16 = u16::MAX;
+const _: () =
+    assert!(MAX_MEMORY_PAGES as usize * PAGE_BYTES as usize / CHUNK_BYTES <= UNUSED as usize);
 
 #[derive(Clone, Copy)]
 struct Chunk {
@@ -57,7 +59,7 @@ impl Memory {
     fn address(&self, base: u32, offset: u32, length: usize) -> Result<usize, Error> {
         let start = base.checked_add(offset).ok_or(Error::Trap)?;
         let end = u64::from(start) + length as u64;
-        if end > u64::from(self.pages * PAGE_BYTES) {
+        if end > u64::from(self.pages) * u64::from(PAGE_BYTES) {
             return Err(Error::Trap);
         }
         Ok(start as usize)

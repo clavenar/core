@@ -36,7 +36,7 @@ const MAX_CALL_FRAMES: usize = 4;
 const MAX_TABLE_ELEMENTS: usize = 16;
 const MAX_ELEMENT_SEGMENTS: usize = 4;
 const MAX_GLOBALS: usize = 4;
-const MAX_MEMORY_PAGES: u32 = 1;
+const MAX_MEMORY_PAGES: u32 = 4;
 const MAX_DATA_SEGMENTS: usize = 4;
 const MAX_EXPORTS: usize = 8;
 
@@ -2916,12 +2916,21 @@ mod tests {
         assert_eq!(eval_i32(&bytes), Ok(-1));
         bytes[23] = 1;
         assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
-        bytes[24] = 2;
+        bytes[24] = 4;
+        assert_eq!(eval_i32(&bytes), Ok(3));
+        bytes[24] = 5;
         assert_eq!(eval_i32(&bytes), Err(Error::LimitExceeded));
         assert_eq!(
             eval_i32(&module(&[0x3f, 0, 0x0b])),
             Err(Error::InvalidModule)
         );
+
+        let crossed_page = with_memory(&[
+            0x41, 1, 0x40, 0, 0x1a, // grow an implicitly bounded memory
+            0x41, 0xff, 0xff, 3, 0x41, 42, 0x36, 0, 0, // store across the first page end
+            0x41, 0xff, 0xff, 3, 0x28, 0, 0, 0x0b,
+        ]);
+        assert_eq!(eval_i32(&crossed_page), Ok(42));
     }
 
     fn with_memory(instructions: &[u8]) -> Vec<u8> {
