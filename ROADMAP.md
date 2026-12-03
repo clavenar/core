@@ -363,18 +363,42 @@ reference profile.
 [Verify the paired qualification](README.md#verify-one-deployment-revision) ·
 [Restore an offline VM](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot)
 
+## Core 0.10.188 paired qualification
+
+Revision `6a89078f` ships ABI 0.0.221. On one AMD64 Debian 13 host,
+RV64 TCG, AMD64 TCG and AMD64 KVM each passed 153 policy cases and 222
+network cases. Offline review checked the exact compressed digests of
+the three 0.10.188 releases, their three 0.10.187 predecessors and twelve
+retained native SDK archives. The signed report includes OpenSBI, U-Boot,
+OVMF and QEMU measurements.
+
+All four native upgrade directions and the Hosted service switch and
+rollback passed. The retained 0.0.216–0.0.220 SDK readers each charged
+18 read bytes and 18 reply bytes on every native profile. The original
+0.0.215 reader refused the newer ABI before reading. The 0.0.217–0.0.220
+stagers and reviewers passed on all three profiles.
+
+The paired run saved and restored seven Virtual snapshots. The signed
+report binds each snapshot and their combined archive. AMD64 optical and
+USB restore also passed under TCG on the Core 0.10.189 GitHub runner.
+Core 0.10.192 verifies read-only compact and extended RamFS journals
+while restoring a suspended offline guest.
+[Verify the paired qualification](README.md#verify-one-deployment-revision) ·
+[AMD64 CI run](https://github.com/clavenar/core/actions/runs/47105354128) ·
+[Restore an offline VM](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot)
+
 ## Reference deployment profiles
 
 The paired release gate exercises these profiles on an AMD64 Debian 13
 host with QEMU 10.0.13. It records the verification host and can sign exact
 download measurements for the current and previous release archives.
-Physical boards and independent qualification on additional hosts remain open.
+Full paired qualification on additional hosts and physical board validation remain open.
 
 | Deployment | Reference path | Operations covered |
 | --- | --- | --- |
 | Native RV64 | QEMU `virt` with TCG and OpenSBI | Direct ELF boot, U-Boot media, native policy and network checks, journal recovery. |
 | Native AMD64 | QEMU PC with TCG or KVM | Direct ELF boot, native policy and network checks, cross-architecture recovery. The signed model runs also exercise UEFI optical and USB media under KVM. |
-| Virtual | Offline QEMU lease and recovery on the native reference machines | Boot and review an approved leased goal. Save and restore an offline guest with its measured kernel and emulator. An RV64 snapshot can retain approved OpenSBI firmware. |
+| Virtual | Offline QEMU lease and recovery on the native reference machines | Boot and review an approved leased goal. Restore offline guests with the measured kernel and emulator. Retain RV64 OpenSBI or AMD64 UEFI boot files and an approved read-only RamFS journal. |
 | Hosted Linux | AMD64 Linux with systemd, cgroup v2 and Bubblewrap | Install and verify the service, run a native Linux or Wasm worker, recover state, upgrade and roll back. Access to `/dev/kvm` enables the optional AMD64 Goal Machine. |
 
 [Verify downloads](README.md#verify-one-deployment-revision) ·
