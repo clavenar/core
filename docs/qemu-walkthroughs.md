@@ -1541,6 +1541,11 @@ and adds each pair in order. Decode the status and score with
 `unpack("<If", ...)`. Compute fresh module and input digests before launching
 the goal.
 
+Core 0.10.153 also accepts 32 weights followed by two 32-value feature
+vectors. Pack the three vectors as 96 little-endian `f32` values, set
+`"fuel":2047` in the goal specification and decode the two scores with
+`unpack("<Iff", ...)`.
+
 The 32-term model fits the default fuel allowance. For 64 terms, create a
 goal specification with an explicit allowance.
 

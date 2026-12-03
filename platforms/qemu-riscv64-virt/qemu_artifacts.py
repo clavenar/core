@@ -61,6 +61,10 @@ def build_wasm_fixture(directory, name):
 
 def build_wasm_module(directory, name, source, *, root=ROOT, cfg=()):
     module = directory / f"{name}.wasm"
+    source = Path(source)
+    # Keep compiler-generated file names stable in an extracted SDK.
+    if source.is_relative_to(root):
+        source = source.relative_to(root)
     compiler_cfg = [value for flag in cfg for value in ("--cfg", flag)]
     run([
         "rustc", "--edition", "2024", "--target", "wasm32-unknown-unknown", "--crate-type", "cdylib",

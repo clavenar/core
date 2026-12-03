@@ -2,7 +2,8 @@
 //!
 //! The default build uses 64 little-endian i16 weights and up to three
 //! vectors of 64 i16 features each.
-//! The `float_model` build accepts 32 or 64 little-endian f32 values per vector.
+//! The `float_model` build accepts one or two vectors of 32 little-endian
+//! f32 values, or one vector of 64 values.
 //! Add `float_dot` to use the interpreter's bounded floating-point dot product.
 //! Stdout carries one four-byte score per feature vector.
 
@@ -11,6 +12,8 @@
 use core::mem::MaybeUninit;
 
 const BASE_INPUT_BYTES: usize = 256;
+#[cfg(float_model)]
+const FLOAT_BATCH_INPUT_BYTES: usize = 3 * (BASE_INPUT_BYTES / 2);
 const QUANTIZED_VECTOR_BYTES: usize = 64 * size_of::<i16>();
 const MAX_QUANTIZED_VECTORS: usize = 3;
 const INPUT_CAPACITY: usize = if cfg!(float_model) {
@@ -19,7 +22,7 @@ const INPUT_CAPACITY: usize = if cfg!(float_model) {
     (1 + MAX_QUANTIZED_VECTORS) * QUANTIZED_VECTOR_BYTES
 };
 const OUTPUT_CAPACITY: usize = if cfg!(float_model) {
-    4
+    8
 } else {
     MAX_QUANTIZED_VECTORS * 4
 };
@@ -116,11 +119,18 @@ fn scores(input: &[u8], output: &mut [u8; OUTPUT_CAPACITY]) -> Option<usize> {
 
 #[cfg(float_model)]
 fn scores(input: &[u8], output: &mut [u8; OUTPUT_CAPACITY]) -> Option<usize> {
-    if !matches!(input.len(), BASE_INPUT_BYTES | INPUT_CAPACITY) {
-        return None;
+    let vector_bytes = match input.len() {
+        BASE_INPUT_BYTES | FLOAT_BATCH_INPUT_BYTES => BASE_INPUT_BYTES / 2,
+        INPUT_CAPACITY => BASE_INPUT_BYTES,
+        _ => return None,
+    };
+    let (weights, features) = input.split_at_checked(vector_bytes)?;
+    let (first, second) = features.split_at_checked(vector_bytes)?;
+    output[..4].copy_from_slice(&score(weights, first));
+    if second.is_empty() {
+        return Some(4);
     }
-    let (weights, features) = input.split_at(input.len() / 2);
-    *output = score(weights, features);
+    output[4..].copy_from_slice(&score(weights, second));
     Some(output.len())
 }
 
