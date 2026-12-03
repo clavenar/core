@@ -38,7 +38,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard --ledger-schema
        clavenard backup STATE_DIRECTORY NEW_BACKUP_DIRECTORY [--publish-dir DIRECTORY | --preserve-archive HASH]
        clavenard extract-publication BACKUP GOAL_ID NEW_FILE --sha256 HASH --review-sha256 HASH
-       clavenard verify-backup DIRECTORY --sha256 HASH
+       clavenard verify-backup DIRECTORY [--check-migration] --sha256 HASH
        clavenard restore DIRECTORY NEW_STATE_DIRECTORY --sha256 HASH
        clavenard inspect-machine PROFILE
        clavenard verify-audit FILE [--sha256 HASH]
@@ -639,10 +639,16 @@ fn run() -> io::Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         Some("verify-backup") => {
+            let mut args = args.peekable();
+            let check_migration = args.next_if(|flag| flag == "--check-migration").is_some();
             let expected = parse_snapshot_pin(args)?;
             let source = std::env::current_dir()?.join(runtime);
-            let receipt = backup::verify(&source, &expected)?;
-            println!("{}", serde_json::to_string(&receipt)?);
+            let receipt = if check_migration {
+                serde_json::to_string(&backup::verify_migration(&source, &expected)?)?
+            } else {
+                serde_json::to_string(&backup::verify(&source, &expected)?)?
+            };
+            println!("{receipt}");
             return Ok(ExitCode::SUCCESS);
         }
         Some("inspect-machine") if args.next().is_none() => {

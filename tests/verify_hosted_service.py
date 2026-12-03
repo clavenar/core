@@ -230,6 +230,8 @@ def verify_switch(bundle, pin, previous, previous_pin, *, publisher_key=None, pr
             assert selected["current"]["manifest_sha256"] == pin
             assert selected["previous_manifest_sha256"] == previous_pin
             assert selected.get("state_backup_manifest_sha256") == snapshot_pin
+            if backup_options and candidate.get("backup_migration") == 1:
+                assert selected.get("state_backup_migrated_schema") == next_schema
             assert sha256(ledger.read_bytes()).digest() == frozen
         current = installation_command("--status", "--prefix", prefix, "--manifest-sha256", pin,
                                        publisher_key=publisher_key)
@@ -304,6 +306,8 @@ def verify_switch(bundle, pin, previous, previous_pin, *, publisher_key=None, pr
                 result[f"{action}_publisher_key_sha256"] = package["publisher_key_sha256"]
         if backup_options:
             result["state_backup_manifest_sha256"] = snapshot_pin
+            if candidate.get("backup_migration") == 1:
+                result["state_backup_migrated_schema"] = next_schema
         if migration:
             selected = installation_command("--select-installed", "--prefix", prefix,
                                             "--manifest-sha256", pin, "--current-sha256", previous_pin,

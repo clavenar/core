@@ -683,7 +683,7 @@ impl Store {
     }
 }
 
-fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
+pub(crate) fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     let identity: u32 = connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if (identity, version) == (APPLICATION_ID, SCHEMA_VERSION) {

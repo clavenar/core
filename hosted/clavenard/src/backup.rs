@@ -5,8 +5,8 @@ use crate::local::{lock_directory, verify_runtime};
 use crate::protocol::valid_sha256;
 use crate::publication::{self, FileIdentity, Publication, PublicationRoot, PublicationState};
 use crate::sandbox::read_regular;
-use crate::store::{APPLICATION_ID, SCHEMA_VERSION};
-use rusqlite::{Connection, OpenFlags};
+use crate::store::{self, APPLICATION_ID, SCHEMA_VERSION};
+use rusqlite::{Connection, MAIN_DB, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::ffi::CString;
@@ -114,6 +114,13 @@ struct Recovery {
 pub struct Receipt {
     manifest_sha256: String,
     backup: Backup,
+}
+
+#[derive(Serialize)]
+pub struct MigrationReceipt {
+    #[serde(flatten)]
+    receipt: Receipt,
+    migrated_schema: u32,
 }
 
 pub enum PublicationSelection<'a> {
@@ -243,6 +250,31 @@ fn published_ids(database: &Connection) -> io::Result<Vec<GoalId>> {
 
 pub fn verify(source: &Path, expected: &str) -> io::Result<Receipt> {
     Ok(read_verified(source, expected)?.receipt)
+}
+
+pub fn verify_migration(source: &Path, expected: &str) -> io::Result<MigrationReceipt> {
+    let checked = read_verified(source, expected)?;
+    let mut database = Connection::open_in_memory().map_err(io::Error::other)?;
+    database
+        .deserialize_read_exact(
+            MAIN_DB,
+            checked.database.as_slice(),
+            checked.database.len(),
+            false,
+        )
+        .map_err(io::Error::other)?;
+    database
+        .pragma_update(None, "foreign_keys", true)
+        .map_err(io::Error::other)?;
+    store::initialize(&mut database).map_err(io::Error::other)?;
+    check_integrity(&database)?;
+    let migrated_schema = database
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(io::Error::other)?;
+    Ok(MigrationReceipt {
+        receipt: checked.receipt,
+        migrated_schema,
+    })
 }
 
 pub fn restore(source: &Path, destination: &Path, expected: &str) -> io::Result<Receipt> {
@@ -494,20 +526,10 @@ fn describe(path: &Path, bytes: &[u8]) -> io::Result<(Backup, Connection)> {
     let schema: u32 = database
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(io::Error::other)?;
-    let integrity: String = database
-        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
-        .map_err(io::Error::other)?;
-    if application != APPLICATION_ID || !(1..=SCHEMA_VERSION).contains(&schema) || integrity != "ok"
-    {
+    if application != APPLICATION_ID || !(1..=SCHEMA_VERSION).contains(&schema) {
         return Err(invalid("invalid or unsupported Hosted ledger"));
     }
-    let orphaned = database
-        .prepare("PRAGMA foreign_key_check")
-        .and_then(|mut statement| statement.exists([]))
-        .map_err(io::Error::other)?;
-    if orphaned {
-        return Err(invalid("the Hosted ledger has orphaned records"));
-    }
+    check_integrity(&database)?;
     let measurement = Backup {
         version: 1,
         schema,
@@ -518,6 +540,23 @@ fn describe(path: &Path, bytes: &[u8]) -> io::Result<(Backup, Connection)> {
         publications: Vec::new(),
     };
     Ok((measurement, database))
+}
+
+fn check_integrity(database: &Connection) -> io::Result<()> {
+    let integrity: String = database
+        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+        .map_err(io::Error::other)?;
+    if integrity != "ok" {
+        return Err(invalid("invalid or unsupported Hosted ledger"));
+    }
+    let orphaned = database
+        .prepare("PRAGMA foreign_key_check")
+        .and_then(|mut statement| statement.exists([]))
+        .map_err(io::Error::other)?;
+    if orphaned {
+        return Err(invalid("the Hosted ledger has orphaned records"));
+    }
+    Ok(())
 }
 
 fn write_directory(directory: &Path, files: &[(&str, &[u8])]) -> io::Result<()> {

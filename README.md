@@ -262,6 +262,8 @@ and checks the ledger schema against the selected package's
 The optional backup arguments verify the approved backup with the selected
 daemon and compare its ledger digest with the stopped state before the
 selection changes. The receipt includes the verified backup manifest digest.
+Packages with migration rehearsal apply their schema upgrade to an in-memory
+copy of the approved backup and report the resulting schema in the receipt.
 
 ```sh
 systemctl --user stop clavenard.service

@@ -260,6 +260,9 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
     if "ledger_schema" in metadata and (type(metadata["ledger_schema"]) is not int
                                         or not 1 <= metadata["ledger_schema"] <= 2**31 - 1):
         raise ValueError("invalid Hosted ledger schema capability")
+    if "backup_migration" in metadata and (type(metadata["backup_migration"]) is not int
+                                            or metadata["backup_migration"] != 1 or "ledger_schema" not in metadata):
+        raise ValueError("invalid Hosted backup migration capability")
     receipt = {"manifest_sha256": manifest_sha256, "files": len(files), "build": metadata}
     if publisher_key is not None:
         receipt["publisher_key_sha256"] = sha256(publisher_key.encode("ascii")).hexdigest()
@@ -338,6 +341,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "core_kernel_version": kernel_version, "git_revision": revision,
                 "rust_toolchain": toolchain, "daemon_version": version,
                 "ledger_schema": schema,
+                "backup_migration": 1,
                 "publication_backup": 3,
                 "publication_input": 1,
                 "portable_command_stdin": 1,
@@ -543,11 +547,17 @@ def installed_release(releases, pin, *, publisher_key=None, qualification=None, 
     return receipt | {"installed": str(directory)}
 
 
-def selection_report(release, previous, backup=None):
-    report = {"current": release, "previous_manifest_sha256": previous}
-    if backup is not None:
-        report["state_backup_manifest_sha256"] = backup[1]
+def backup_approval_report(release, backup):
+    if backup is None:
+        return {}
+    report = {"state_backup_manifest_sha256": backup[1]}
+    if release["build"].get("backup_migration") == 1:
+        report["state_backup_migrated_schema"] = release["build"]["ledger_schema"]
     return report
+
+
+def selection_report(release, previous, backup=None):
+    return {"current": release, "previous_manifest_sha256": previous} | backup_approval_report(release, backup)
 
 
 def verify_selection(current, expected):
@@ -567,12 +577,14 @@ def installation_status(prefix, expected=None, *, publisher_key=None, qualificat
         return selection_report(release, previous)
 
 
-def verify_state_backup(daemon, ledger, approval):
+def verify_state_backup(daemon, ledger, approval, migration_schema):
     if ledger is None:
         raise ValueError("a state backup approval requires the stopped Hosted ledger")
     directory, expected = approval
+    migration = ("--check-migration",) if migration_schema is not None else ()
     try:
-        verified = run([daemon, "verify-backup", directory, "--sha256", expected], capture_output=True, timeout=15)
+        verified = run([daemon, "verify-backup", directory, *migration, "--sha256", expected],
+                       capture_output=True, timeout=15)
     except TimeoutExpired as error:
         raise ValueError("the selected Hosted daemon timed out verifying the state backup") from error
     if verified.returncode:
@@ -583,13 +595,18 @@ def verify_state_backup(daemon, ledger, approval):
         digest = file_digest(source, "sha256").hexdigest()
     if not isinstance(metadata, dict) or receipt.get("manifest_sha256") != expected or metadata.get("database_sha256") != digest:
         raise ValueError("the approved state backup differs from the stopped Hosted ledger")
+    if migration_schema is not None and receipt.get("migrated_schema") != migration_schema:
+        raise ValueError("the backup migration did not produce the selected Hosted ledger schema")
 
 
 def activate_release(prefix, release, current, previous, state, backup=None):
     chosen = release["manifest_sha256"]
-    with check_ledger(state, release["build"].get("ledger_schema")) as ledger:
+    build = release["build"]
+    schema = build.get("ledger_schema")
+    with check_ledger(state, schema) as ledger:
         if backup is not None:
-            verify_state_backup(prefix / "releases" / chosen / "bin/clavenard", ledger, backup)
+            migration_schema = schema if build.get("backup_migration") == 1 else None
+            verify_state_backup(prefix / "releases" / chosen / "bin/clavenard", ledger, backup, migration_schema)
         if chosen == current:
             return previous
         write_selection(prefix, chosen, current)
@@ -677,8 +694,7 @@ def install_bundle(bundle, prefix, expected, *, activate=False, expected_current
                 sync_directory(releases)
         if activate:
             release["previous_manifest_sha256"] = activate_release(prefix, release, current, previous, state, backup)
-            if backup is not None:
-                release["state_backup_manifest_sha256"] = backup[1]
+            release.update(backup_approval_report(release, backup))
     return release | {"installed": str(destination), "activated": activate}
 
 
