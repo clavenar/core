@@ -2,7 +2,7 @@
 
 import argparse
 from contextlib import ExitStack, nullcontext
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
@@ -43,6 +43,7 @@ WASM_LIMIT_QUERIES = {
     "wasm_interpreter_limits": ("--limits", verify_interpreter_limits, "Wasm interpreter limits"),
     "wasm_module_limits": ("--module-limits", verify_wasm_module_limits, "Wasm module limits"),
 }
+RETAINED_WASI_RESULT_SHA256 = sha256(pack("<Ii", 0, 159)).hexdigest()
 
 
 def sign_qualification(report, key_path):
@@ -104,6 +105,10 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None):
             for arch, accel in native_qemu_profiles(kvm=True):
                 proof = profiles.get(f"{arch}-{accel}") if isinstance(profiles, dict) else None
                 confirm_retained_sdk_result(report, release, arch, accel, proof)
+    if "retained_wasi" in identity:
+        acceptance = report.get("acceptance")
+        results = acceptance.get("retained_wasi") if isinstance(acceptance, dict) else None
+        confirm_retained_wasi_results(report, results)
     if "retained_hosted_migration" in identity:
         acceptance = report.get("acceptance")
         transition = acceptance.get("retained_hosted_migration") if isinstance(acceptance, dict) else None
@@ -304,6 +309,9 @@ def verify_saved_boot_pins(report, options):
 
     samples = [acceptance[name] for name in ("wasi_command", *PORTABLE_SCORE_INPUTS)
                if isinstance(acceptance.get(name), dict)]
+    retained_wasi = acceptance.get("retained_wasi")
+    if isinstance(retained_wasi, dict):
+        samples.extend(sample for sample in retained_wasi.values() if isinstance(sample, dict))
     direct = [run for sample in samples if isinstance(sample.get("native"), list)
               for run in sample["native"] if isinstance(run, dict)]
     uboot = [sample["rv64_uboot"] for sample in samples if isinstance(sample.get("rv64_uboot"), dict)]
@@ -549,6 +557,22 @@ def retained_native_identity(report, inputs, *, publisher_key=None, expected_ref
         release["reader_expectation"] = "abi-version-refused" if abi in expected_refusals else "file-grant"
         releases[abi] = release
     return releases
+
+
+def retained_wasi_inputs(inputs):
+    identities = {}
+    sources = {}
+    for abi, arch, directory, pin in inputs:
+        bundle = boot_bundle(directory, pin)
+        sample = bundle.identity.get("linear_score")
+        if sample is None:
+            raise ValueError(f"the retained {abi} {arch} bundle lacks its measured WASI sample")
+        stdin = sample["input"]
+        identity = {"module_sha256": sample["sha256"], "input_sha256": stdin["sha256"]}
+        if identities.setdefault(abi, identity) != identity:
+            raise ValueError(f"the retained {abi} WASI samples differ between architectures")
+        sources[abi] = bundle.directory / sample["name"], bundle.directory / stdin["name"]
+    return identities, sources
 
 
 def verify_policy_receipts(report, options):
@@ -1309,6 +1333,57 @@ def verify_retained_native_sdks(report, options):
     return results
 
 
+def confirm_retained_wasi_results(report, results):
+    approved = report["retained_wasi"]
+    if not isinstance(results, dict) or results.keys() != approved.keys():
+        raise ValueError("the signed report lacks the retained WASI results")
+    for abi, sample in approved.items():
+        proof = results[abi]
+        expected = sample | {"arguments": [], "wasi_status": 0, "stdout_bytes": 4,
+                             "result_sha256": RETAINED_WASI_RESULT_SHA256}
+        if (not isinstance(proof, dict) or type(proof.get("wasi_status")) is not int
+                or any(proof.get(field) != value for field, value in expected.items())
+                or "packaged_sample" in proof):
+            raise ValueError(f"the retained {abi} WASI result differs from the approved original sample")
+        native = proof.get("native")
+        if not isinstance(native, list) or len(native) != 2:
+            raise ValueError(f"the retained {abi} WASI result requires two native runs")
+        for run, (arch, accel) in zip(native, (("rv64", "tcg"), ("amd64", "kvm")), strict=True):
+            measured = {"architecture": arch, "accelerator": accel, "kernel_sha256": report["native"][arch]["kernel_sha256"],
+                        "result_sha256": RETAINED_WASI_RESULT_SHA256}
+            if not isinstance(run, dict) or any(run.get(field) != value for field, value in measured.items()):
+                raise ValueError(f"the retained {abi} WASI result differs from the approved {arch} kernel")
+        hosted = proof.get("hosted")
+        if not isinstance(hosted, dict) or hosted.get("worker_sha256") != report["retained_wasi_worker_sha256"]:
+            raise ValueError(f"the retained {abi} WASI result differs from the approved Hosted Wasm worker")
+        machine = proof.get("hosted_kvm")
+        amd64 = report["native"]["amd64"]
+        measured = {"kernel_sha256": amd64["kernel_sha256"], "bundle_sha256": amd64["manifest_sha256"],
+                    "launcher_manifest_sha256": report["launcher_manifest_sha256"], "wasi_status": 0,
+                    "output_sha256": RETAINED_WASI_RESULT_SHA256}
+        if not isinstance(machine, dict) or any(machine.get(field) != value for field, value in measured.items()):
+            raise ValueError(f"the retained {abi} WASI result differs from the approved Hosted KVM deployment")
+
+
+def verify_retained_wasi(report, options):
+    measured = {}
+    results = {}
+    for abi, pins in report["retained_wasi"].items():
+        key = pins["module_sha256"], pins["input_sha256"]
+        if key not in measured:
+            module, stdin = options.retained_wasi_sources[abi]
+            sample = argparse.Namespace(**(vars(options) | {
+                "wasi_command": module, "module_sha256": pins["module_sha256"],
+                "wasi_stdin_file": stdin, "stdin_sha256": pins["input_sha256"],
+                "wasi_result_sha256": RETAINED_WASI_RESULT_SHA256, "wasi_arg": [], "wasi_fuel": None,
+                "wasi_uefi": None, "rv64_uboot_firmware": None,
+            }))
+            measured[key] = verify_wasi_command(report, sample)
+        results[abi] = measured[key]
+    confirm_retained_wasi_results(report, results)
+    return results
+
+
 def retained_hosted_identity(report, options, withdrawals):
     path, pin = options.retained_hosted_migration
     key_path = options.retained_hosted_migration_publisher_key
@@ -1444,6 +1519,8 @@ def run_acceptance(report, options, snapshot_directory=None):
         acceptance["native_snapshots"] = verify_native_snapshots(report, options, snapshot_directory)
     if options.retained_native_sdk:
         acceptance["retained_native_sdk"] = verify_retained_native_sdks(report, options)
+    if options.require_retained_wasi:
+        acceptance["retained_wasi"] = verify_retained_wasi(report, options)
     if options.previous_native:
         acceptance["native_upgrade"] = verify_native_upgrade(report, options, acceptance.get("native_abi", {}))
     if options.hosted_kvm:
@@ -1541,6 +1618,8 @@ def main():
                         help="verify original SDK programs for an advertised compatible native ABI")
     parser.add_argument("--require-retained-sdk-coverage", action="store_true",
                         help="require both SDK archives for every advertised compatible native ABI")
+    parser.add_argument("--require-retained-wasi", action="store_true",
+                        help="require execution evidence for the original WASI sample in every retained SDK pair")
     parser.add_argument("--expect-retained-sdk-refusal", action="append", default=[], metavar="ABI",
                         help="expect the retained SDK reader to refuse a newer ABI before reading")
     parser.add_argument("--previous-hosted-bundle", type=Path, help="verify a systemd upgrade and rollback")
@@ -1578,6 +1657,8 @@ def main():
         parser.error("--require-archive-digests requires --verify-qualification")
     if options.require_retained_sdk_coverage and not (options.qualify_paired or reviewing):
         parser.error("--require-retained-sdk-coverage requires --qualify-paired or --verify-qualification")
+    if options.require_retained_wasi and (not (options.qualify_paired or reviewing) or not options.retained_native_sdk):
+        parser.error("--require-retained-wasi requires retained native SDKs and paired qualification or signed review")
     if reviewing:
         if any((options.bubblewrap, options.qualify_paired, options.qualify_standalone,
                 options.policy_receipt, options.native_network_receipt, options.measure_native_devices, options.native_snapshots,
@@ -1724,6 +1805,10 @@ def main():
                                                 expected_refusals=options.expect_retained_sdk_refusal)
             if retained:
                 report["retained_native_sdk"] = retained
+        if options.require_retained_wasi:
+            report["retained_wasi"], options.retained_wasi_sources = retained_wasi_inputs(options.retained_native_sdk)
+            with (options.hosted_bundle / "bin/clavenar-wasm-worker").open("rb") as worker:
+                report["retained_wasi_worker_sha256"] = file_digest(worker, "sha256").hexdigest()
         if options.previous_hosted_bundle is not None:
             publisher = (load_publisher_key(options.previous_hosted_publisher_key)
                          if options.previous_hosted_publisher_key is not None else None)
