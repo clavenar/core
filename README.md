@@ -185,8 +185,10 @@ the `manifest_sha256` used by the install command.
 Add `--qualification REPORT --qualification-publisher-key PUBLIC_KEY`
 to `--install` to require a signed paired deployment report. The installer
 checks the report against the exact Hosted package before staging it.
-The install receipt records `qualification_report_sha256`, the digest of
-the report content covered by the signature.
+The same options apply to `--verify`, `--status`, `--select-installed` and
+`--rollback`. Supply the report for the release being verified or selected.
+The receipt records `qualification_report_sha256`, the digest of the
+report content covered by the signature.
 
 Set `manifest_digest` to the approved SHA-256 of the bundle's
 `SHA256SUMS`. For a bundle you just built, run

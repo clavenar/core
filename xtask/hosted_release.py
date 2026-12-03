@@ -103,7 +103,7 @@ def launcher_measurements(checksums):
                    if str(Path(name).parent) == LAUNCHER_DIRECTORY and name.endswith(".py")).encode("ascii")
 
 
-def verify_bundle(directory, expected=None, *, publisher_key=None):
+def verify_bundle(directory, expected=None, *, publisher_key=None, qualification=None):
     files = package_files(directory)
     manifest_path = files.pop("SHA256SUMS", None)
     signature_path = files.pop(RELEASE_SIGNATURE, None)
@@ -248,6 +248,8 @@ def verify_bundle(directory, expected=None, *, publisher_key=None):
     receipt = {"manifest_sha256": manifest_sha256, "files": len(files), "build": metadata}
     if publisher_key is not None:
         receipt["publisher_key_sha256"] = sha256(publisher_key.encode("ascii")).hexdigest()
+    if qualification is not None:
+        receipt["qualification_report_sha256"] = verify_hosted_qualification(receipt, qualification)
     return receipt
 
 
@@ -513,12 +515,13 @@ def write_selection(prefix, chosen, previous):
         sync_directory(prefix)
 
 
-def installed_release(releases, pin, *, publisher_key=None):
+def installed_release(releases, pin, *, publisher_key=None, qualification=None):
     if not isinstance(pin, str) or not re.fullmatch(r"[a-f0-9]{64}", pin):
         raise ValueError("expected an installed Hosted release manifest SHA-256")
     directory = releases / pin
     owner_directory(directory)
-    return verify_bundle(directory, pin, publisher_key=publisher_key) | {"installed": str(directory)}
+    receipt = verify_bundle(directory, pin, publisher_key=publisher_key, qualification=qualification)
+    return receipt | {"installed": str(directory)}
 
 
 def selection_report(release, previous):
@@ -530,11 +533,15 @@ def verify_selection(current, expected):
         raise ValueError("the current Hosted release differs from the expected manifest")
 
 
-def installation_status(prefix, expected=None, *, publisher_key=None):
+def installation_status(prefix, expected=None, *, publisher_key=None, qualification=None):
     with installation(prefix) as (prefix, releases):
         current, previous = read_selection(prefix)
         verify_selection(current, expected)
-        release = installed_release(releases, current, publisher_key=publisher_key) if current else None
+        if current is None:
+            if qualification is not None:
+                raise ValueError("the Hosted prefix has no selected release to qualify")
+            return selection_report(None, previous)
+        release = installed_release(releases, current, publisher_key=publisher_key, qualification=qualification)
         return selection_report(release, previous)
 
 
@@ -547,22 +554,22 @@ def activate_release(prefix, release, current, previous, state):
     return current
 
 
-def select_installed(prefix, expected, *, expected_current=None, state=None, publisher_key=None):
+def select_installed(prefix, expected, *, expected_current=None, state=None, publisher_key=None, qualification=None):
     with installation(prefix) as (prefix, releases):
-        release = installed_release(releases, expected, publisher_key=publisher_key)
+        release = installed_release(releases, expected, publisher_key=publisher_key, qualification=qualification)
         current, previous = read_selection(prefix)
         verify_selection(current, expected_current)
         previous = activate_release(prefix, release, current, previous, state)
         return selection_report(release, previous)
 
 
-def rollback_installation(prefix, expected, expected_current, *, state=None, publisher_key=None):
+def rollback_installation(prefix, expected, expected_current, *, state=None, publisher_key=None, qualification=None):
     with installation(prefix) as (prefix, releases):
         current, previous = read_selection(prefix)
         verify_selection(current, expected_current)
         if previous is None or previous != expected:
             raise ValueError("the previous Hosted release differs from the requested rollback manifest")
-        release = installed_release(releases, expected, publisher_key=publisher_key)
+        release = installed_release(releases, expected, publisher_key=publisher_key, qualification=qualification)
         previous = activate_release(prefix, release, current, previous, state)
         return selection_report(release, previous)
 
@@ -605,9 +612,7 @@ def install_bundle(bundle, prefix, expected, *, activate=False, expected_current
     bundle = bundle.resolve()
     if prefix.resolve().is_relative_to(bundle):
         raise ValueError("the installation prefix must be outside the input bundle")
-    release = verify_bundle(bundle, expected, publisher_key=publisher_key)
-    if qualification is not None:
-        release["qualification_report_sha256"] = verify_hosted_qualification(release, qualification)
+    release = verify_bundle(bundle, expected, publisher_key=publisher_key, qualification=qualification)
     pin = release["manifest_sha256"]
     with installation(prefix, create=True) as (prefix, releases):
         if activate:
@@ -776,8 +781,6 @@ def run_release_command(args):
         raise ValueError("--signing-key requires --bundle-dir")
     if (args.qualification is None) != (args.qualification_publisher_key is None):
         raise ValueError("--qualification and --qualification-publisher-key are used together")
-    if args.qualification is not None and args.install is None:
-        raise ValueError("qualification checks require --install")
     if args.machine_profile is None and any(
             value is not None for value in (args.native_bundle, args.native_sha256, args.native_publisher_key,
                                             args.qemu_sha256)):
@@ -805,6 +808,11 @@ def run_release_command(args):
     if args.wasi_stdin and args.wasi_command is None and not packaged_command:
         raise ValueError("--wasi-stdin requires a WASI command")
     installation_action = selecting or args.status or args.install is not None
+    qualification = None
+    if args.qualification is not None:
+        if not (installation_action or args.verify is not None):
+            raise ValueError("qualification checks require verification, installation or release selection")
+        qualification = args.qualification, load_publisher_key(args.qualification_publisher_key)
     if installation_action and args.prefix is None:
         raise ValueError("--prefix is required for installation, status and release selection")
     if not installation_action and args.prefix is not None:
@@ -841,27 +849,24 @@ def run_release_command(args):
         if pin is None or args.current_sha256 is None:
             raise ValueError("--rollback requires --manifest-sha256 and --current-sha256")
         return rollback_installation(args.prefix, pin, args.current_sha256, state=args.state,
-                                     publisher_key=publisher)
+                                     publisher_key=publisher, qualification=qualification)
     if args.select_installed:
         if pin is None:
             raise ValueError("--select-installed requires --manifest-sha256")
         return select_installed(args.prefix, pin, expected_current=args.current_sha256, state=args.state,
-                                publisher_key=publisher)
+                                publisher_key=publisher, qualification=qualification)
     if args.status:
-        return installation_status(args.prefix, pin, publisher_key=publisher)
+        return installation_status(args.prefix, pin, publisher_key=publisher, qualification=qualification)
     if args.install is not None:
         if pin is None:
             raise ValueError("--install requires --manifest-sha256")
-        qualification = None
-        if args.qualification is not None:
-            qualification = args.qualification, load_publisher_key(args.qualification_publisher_key)
         with hosted_bundle_directory(args.install) as bundle:
             return install_bundle(bundle, args.prefix, pin, activate=args.activate,
                                   expected_current=args.current_sha256, state=args.state,
                                   publisher_key=publisher, qualification=qualification)
     if args.verify is not None:
         with hosted_bundle_directory(args.verify) as bundle:
-            return verify_bundle(bundle, pin, publisher_key=publisher)
+            return verify_bundle(bundle, pin, publisher_key=publisher, qualification=qualification)
 
     if pin is not None:
         raise ValueError("--manifest-sha256 applies to verification, installation and profile generation")
@@ -914,7 +919,7 @@ def main():
     parser.add_argument("--manifest-sha256")
     parser.add_argument("--signing-key", type=Path, help="OpenSSH Ed25519 key for a Hosted bundle")
     parser.add_argument("--publisher-key", type=Path, help="trusted OpenSSH Ed25519 public key")
-    parser.add_argument("--qualification", type=Path, help="require a signed paired deployment report before installation")
+    parser.add_argument("--qualification", type=Path, help="require a signed paired deployment report for the target release")
     parser.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the deployment report")
     parser.add_argument("--archive", action="store_true", help="also emit a deterministic tar.gz")
     parser.add_argument("--verify-reproducible", action="store_true", help="compare two independent binary builds")
