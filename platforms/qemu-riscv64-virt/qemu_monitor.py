@@ -1,4 +1,4 @@
-"""A local QMP connection for native QEMU acceptance checks."""
+"""Talk to the monitor of a native QEMU guest."""
 
 from contextlib import contextmanager
 import json

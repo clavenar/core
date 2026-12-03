@@ -17,8 +17,8 @@ import termios
 from time import monotonic, monotonic_ns, sleep
 import tty
 
+from test_qemu_guest_only import ACCEL, ARCH, ROOT, TARGET_DIR, build_kernel
 from qemu_monitor import qmp_session
-from test_qemu_guest_only import ACCEL, ARCH, PROMPT, ROOT, TARGET_DIR, QemuShell, build_kernel
 from boot_bundle import (
     APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, NATIVE_RELEASE_MAX_FILE_BYTES,
     PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES,
@@ -33,6 +33,7 @@ from machine_goal import (
 )
 from machine_record import sync_directory
 from qemu_native import QEMU_SANDBOX_ARGS, machine, uboot_arguments, uefi_arguments
+from qemu_shell import PROMPT, QemuShell
 from release_qualification import qualification_digest, read_signed_qualification
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot_payloads

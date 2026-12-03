@@ -9,8 +9,8 @@ from subprocess import check_output
 from tempfile import TemporaryDirectory
 from time import monotonic_ns
 
-from qemu_monitor import block_stats, qmp_session
 from verify_native_pair import pause_search, release, require, review_file_creation
+from qemu_monitor import block_stats, qmp_session
 
 from boot_images import digest_argument
 from machine_artifact import EMPTY_TREE, SECTOR_BYTES

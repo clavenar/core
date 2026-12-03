@@ -1,6 +1,6 @@
 """Exercise native guest-only boundaries, goal monitors and durable recovery in QEMU."""
 
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, contextmanager
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
@@ -12,7 +12,7 @@ from signal import SIGKILL
 import socket
 import sqlite3
 from struct import pack, pack_into, unpack, unpack_from
-from subprocess import PIPE, STDOUT, Popen, TimeoutExpired, run
+from subprocess import run
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET_DIR = ROOT / "target"
 HOST_BRIDGE = ROOT / "platforms" / "qemu-riscv64-virt" / "host_bridge.py"
 sys.path.insert(0, str(HOST_BRIDGE.parent))
-from qemu_native import TARGETS, dump_virt_dtb, machine, virtio
+from qemu_native import TARGETS, dump_virt_dtb, virtio
 from boot_bundle import PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES
 
 ARCH = os.getenv("CLV_TEST_ARCH", "rv64")
@@ -36,17 +36,15 @@ KERNEL = TARGET_DIR / TARGET / "release" / "clavenar-kernel"
 
 import bridge_protocol as bridge
 import host_bridge
-from machine_lease import owned_command
 from native_policy import CASES as NATIVE_POLICY_CASES, source_identity, write_report
 from network_fixture import check_ethernet_echo
 from qemu_monitor import block_stats, qmp_session
+from qemu_shell import PROMPT, SHELL_TIMEOUT, QemuShell
 from ollama_backend import read_decision
 from qemu_artifacts import build_cargo_example as compile_example, build_wasm_fixture, newc_archive
 
 BROKER_REQUESTS_SQL = "SELECT state, max_units, used_units FROM requests"
 CHECKPOINT_REQUESTS_SQL = "SELECT session_id, request_id, state, max_units, used_units, reply FROM requests"
-PROMPT = b"\x1b[32mclsh> \x1b[0m"
-SHELL_TIMEOUT = 12
 
 PROTECTED_PATH = "/notes.txt"
 PROTECTED_TEXT = b"Hello from the guest-only check"
@@ -221,109 +219,6 @@ def ollama_plan_fixture(actions):
         finally:
             server.shutdown()
             thread.join()
-
-
-class QemuShell:
-    def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=None,
-                 boot_args=(), qemu_args=(), pass_fds=(), env=None, arch=ARCH, accel=None,
-                 qemu_executable=None, opensbi=None, memory_mib=128, owned=False):
-        if accel is None:
-            accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg"
-        kernel = kernel or TARGET_DIR / TARGETS[arch] / "release" / "clavenar-kernel"
-        self.pending = bytearray()
-        self.broker_pending = bytearray()
-        self.with_broker = bool(broker_args)
-        if self.with_broker:
-            if qemu_executable is not None or opensbi is not None or boot_args:
-                raise ValueError("use broker arguments to select QEMU or firmware for a brokered launch")
-            args = [sys.executable, "-B", HOST_BRIDGE, "--arch", arch, "--accel", accel, *broker_args]
-        else:
-            platform = machine(arch, accel, opensbi=opensbi)
-            if qemu_executable is not None:
-                platform[0] = qemu_executable
-            args = [
-                *platform, "-smp", "1", "-m", f"{memory_mib}M",
-                "-display", "none", "-monitor", "none",
-                "-serial", "stdio", "-nic", "none", *(boot_args or ("-kernel", kernel)),
-                *qemu_args,
-            ]
-            if journal is not None:
-                filename = str(journal).replace(",", ",,")
-                mode = "on" if read_only else "off"
-                args.extend([
-                    "-drive", f"file={filename},format=raw,if=none,id=journal,cache=writeback,readonly={mode}",
-                    "-device", virtio(arch, "blk", "drive=journal"),
-                ])
-        self.launch_arguments = args
-        self.guest = Popen(
-            owned_command(args) if owned else args,
-            cwd=ROOT,
-            stdin=PIPE,
-            stdout=PIPE,
-            stderr=PIPE if self.with_broker else STDOUT,
-            pass_fds=pass_fds,
-            start_new_session=True, env=env,
-        )
-
-    def read_prompt(self, action):
-        return self.read_until(PROMPT, action)
-
-    def read_until(self, marker, action, *, broker=False):
-        target = self.guest.stderr if broker else self.guest.stdout
-        streams = {self.guest.stdout: self.pending}
-        if self.guest.stderr is not None:
-            streams[self.guest.stderr] = self.broker_pending
-        pending = streams[target]
-        deadline = monotonic() + SHELL_TIMEOUT
-        while (end := pending.find(marker)) < 0:
-            remaining = deadline - monotonic()
-            if remaining <= 0 or target not in streams:
-                raise AssertionError(
-                    f"Missing {marker!r} after {action}\n"
-                    f"Console output {bytes(self.pending)!r}\n"
-                    f"Broker output {bytes(self.broker_pending)!r}"
-                )
-            for stream in select(streams, [], [], remaining)[0]:
-                chunk = os.read(stream.fileno(), 4096)
-                if chunk:
-                    streams[stream].extend(chunk)
-                else:
-                    del streams[stream]
-
-        # Preserve any output that followed the marker in this read.
-        output = bytes(pending[:end])
-        del pending[:end + len(marker)]
-        return output
-
-    def send(self, data):
-        self.guest.stdin.write(data)
-        self.guest.stdin.flush()
-
-    def command(self, command):
-        self.send(command.encode("ascii") + b"\n")
-        return self.read_prompt(repr(command))
-
-    def stop_abruptly(self):
-        # QEMU inherits the session owned by this test's broker.
-        os.killpg(self.guest.pid, SIGKILL)
-        return self.guest.wait(timeout=5)
-
-    def close(self):
-        # Ctrl+a, x lets the broker finish and reap its QEMU process.
-        exit_input = b"\x01x" if self.with_broker and self.guest.poll() is None else None
-        try:
-            if not self.with_broker:
-                self.guest.terminate()
-            self.guest.communicate(input=exit_input, timeout=5)
-        except TimeoutExpired:
-            with suppress(ProcessLookupError):
-                os.killpg(self.guest.pid, SIGKILL)
-            self.guest.communicate(timeout=5)
-        finally:
-            self.guest.stdin.close()
-            self.guest.stdout.close()
-            if self.guest.stderr is not None:
-                self.guest.stderr.close()
 
 
 class OllamaPlannerTest(unittest.TestCase):
