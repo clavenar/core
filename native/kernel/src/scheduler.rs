@@ -494,9 +494,9 @@ impl Scheduler {
             .chain(self.checkpoint_disk.iter().map(|journal| &journal.disk))
     }
 
-    pub(crate) fn journal_save_deadline(&self) -> Option<u64> {
+    pub(crate) fn journal_save_wakeup(&self) -> Option<u64> {
         self.journal_disks()
-            .filter_map(JournalDisk::save_deadline)
+            .filter_map(JournalDisk::save_wakeup)
             .min()
     }
 

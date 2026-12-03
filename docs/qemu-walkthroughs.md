@@ -3077,6 +3077,9 @@ queue memory. The QEMU suite attaches an unformatted disk before a
 durable journal, commits a rename batch and recovers it after reboot.
 Boot can attach one rename journal and one agent checkpoint journal,
 each with its own VirtIO queue and interrupt.
+Runtime journal writes also recheck the completion queue every 175 ms while
+an append is pending. A recheck can recover a missed interrupt within the
+original write and flush deadline.
 If boot finds a supported durable journal header, it leaves marker and
 scratch journal disks untouched. With only a scratch disk attached, its
 normal flush and recovery walkthrough still applies.
@@ -7568,9 +7571,9 @@ python3 -B -m unittest discover -s tests -v -k durable_commit
 ```
 
 The fixture throttles the journal's second write while the shell waits in
-`goal commit`. QEMU sees zero user-mode syscalls and no timer re-arms in a
-quiet 100 ms interval. `netd` then answers an Ethernet echo while the
-second write is still pending.
+`goal commit`. In a quiet 100 ms interval QEMU sees zero user-mode syscalls
+and at most one scheduled completion recheck. `netd` then answers an
+Ethernet echo while the second write is still pending.
 
 The fixture releases the write after the goal deadline has passed. The
 accepted commit settles under its storage deadline. After the flush,

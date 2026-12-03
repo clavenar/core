@@ -21,6 +21,8 @@ const DMA_SLOTS: usize = JOURNAL_TYPES + 1;
 const REQUEST_QUEUE: u32 = 0;
 const IO_TIMEOUT_NS: u64 = 500_000_000;
 const RENAME_JOURNAL_TIMEOUT_NS: u64 = 2_000_000_000;
+// Even one checkpoint sector needs time for a write and a flush.
+const JOURNAL_POLL_INTERVAL_NS: u64 = 175_000_000;
 const SECTOR_BYTES: usize = 512;
 const READ: u32 = 0;
 const WRITE: u32 = 1;
@@ -270,6 +272,7 @@ impl JournalDevice {
                 kind: self.kind,
                 journal,
                 append: None,
+                next_poll_ns: 0,
                 retirement: None,
                 revision_exhausted: false,
             },
@@ -284,6 +287,7 @@ pub(crate) struct JournalDisk {
     kind: JournalKind,
     journal: Journal,
     append: Option<Append>,
+    next_poll_ns: u64,
     retirement: Option<Retirement>,
     revision_exhausted: bool,
 }
@@ -404,6 +408,7 @@ impl JournalDisk {
         match self.journal.begin_append(&mut self.block, payload) {
             Ok(append) => {
                 self.append = Some(append);
+                self.schedule_poll(monotonic_nanos());
                 Ok(())
             }
             Err(_) => {
@@ -413,8 +418,14 @@ impl JournalDisk {
         }
     }
 
-    pub(crate) fn save_deadline(&self) -> Option<u64> {
-        self.append.as_ref().map(|_| self.block.deadline)
+    fn schedule_poll(&mut self, now: u64) {
+        self.next_poll_ns = now
+            .saturating_add(JOURNAL_POLL_INTERVAL_NS)
+            .min(self.block.deadline);
+    }
+
+    pub(crate) fn save_wakeup(&self) -> Option<u64> {
+        self.append.as_ref().map(|_| self.next_poll_ns)
     }
 
     pub(crate) fn poll_save(
@@ -424,10 +435,13 @@ impl JournalDisk {
         let Some(append) = &mut self.append else {
             return Poll::Pending;
         };
-        if !check_queue && monotonic_nanos() < self.block.deadline {
+        let now = monotonic_nanos();
+        if !check_queue && now < self.next_poll_ns {
             return Poll::Pending;
         }
         let Poll::Ready(outcome) = self.journal.poll_append(&mut self.block, append) else {
+            // A used entry can arrive without a deliverable interrupt.
+            self.schedule_poll(now);
             return Poll::Pending;
         };
         self.append = None;

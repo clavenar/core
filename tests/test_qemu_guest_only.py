@@ -3629,6 +3629,17 @@ class GuestOnlyShellTest(unittest.TestCase):
                 with qmp_session(path) as qmp:
                     yield peer, qmp, guest
 
+    def expect_journal_wait_idle(self, trace):
+        sleep(0.025)  # Let the shell park and the scheduler arm the storage timer.
+        with trace.open("rb") as interrupts:
+            start = interrupts.seek(0, os.SEEK_END)
+            sleep(0.1)
+            sample = interrupts.read(trace.stat().st_size - start)
+        self.assertNotIn(b"desc=user_ecall", sample)
+        # A 100 ms sample can include one scheduled VirtIO completion recheck.
+        self.assertLessEqual(sample.count(b"desc=m_timer"), 1, sample)
+        self.assertLessEqual(sample.count(b"desc=supervisor_ecall"), 1, sample)
+
     def stage_durable_pair(self, *, timeout_ms=None):
         self.shell.command("write /draft-a.txt alpha")
         self.shell.command("write /draft-b.txt beta")
@@ -4218,14 +4229,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 check_ethernet_echo(peer)
                 created_at = self.stage_durable_pair(timeout_ms=350)
                 self.start_slow_durable_commit(qmp)
-                sleep(0.025)  # Give the scheduler time to arm the storage deadline.
-                with trace.open("rb") as interrupts:
-                    start = interrupts.seek(0, os.SEEK_END)
-                    sleep(0.1)
-                    sample = interrupts.read(trace.stat().st_size - start)
-                self.assertNotIn(b"desc=user_ecall", sample)
-                self.assertNotIn(b"desc=m_timer", sample)
-                self.assertNotIn(b"desc=supervisor_ecall", sample)
+                self.expect_journal_wait_idle(trace)
                 check_ethernet_echo(peer)
                 self.assertEqual(self.journal_stats(qmp)["wr_operations"], 1)
                 self.assertEqual(self.journal_stats(qmp)["flush_operations"], 0)
@@ -6015,14 +6019,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         while trace.read_bytes().count(b"virtio_blk_handle_write") < submitted_writes:
             self.assertLess(monotonic(), deadline, "The guest did not submit the checkpoint write")
             sleep(0.001)
-        sleep(0.025)  # Let the shell park and the scheduler arm the storage deadline.
-        with trace.open("rb") as interrupts:
-            start = interrupts.seek(0, os.SEEK_END)
-            sleep(0.1)
-            sample = interrupts.read(trace.stat().st_size - start)
-        self.assertNotIn(b"desc=user_ecall", sample)
-        self.assertNotIn(b"desc=m_timer", sample)
-        self.assertNotIn(b"desc=supervisor_ecall", sample)
+        self.expect_journal_wait_idle(trace)
         check_ethernet_echo(peer)
         stats = self.journal_stats(qmp)
         completed_writes = submitted_writes - 1

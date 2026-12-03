@@ -24,7 +24,7 @@ pub(crate) fn next_deadline(scheduler: &Scheduler, network: &Network) -> Option<
         .chain(scheduler.netd_startup_deadline())
         .chain(scheduler.https_service_deadline())
         .chain(scheduler.host_reply_deadline())
-        .chain(scheduler.journal_save_deadline())
+        .chain(scheduler.journal_save_wakeup())
         .chain(scheduler.denial_watch_deadline())
         .chain(scheduler.external_review_deadline_ns())
         .chain(network.nic.as_ref().and_then(Nic::deadline))
