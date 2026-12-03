@@ -753,6 +753,8 @@ selected enums used in messages, registers and durable records. These
 comparisons use each supplied retained SDK pair as well.
 The WASI continuity check also preserves the request flags, audit markers
 and fixed audit field positions in the retained SDKs.
+The host bridge check preserves the frame header size and protocol tags
+and compares those tags against the packaged Hosted launcher.
 The candidate also preserves published goal creation layouts, egress
 policies and request capacity from the previous release and retained pairs.
 With the previous Hosted bundle, this check preserves the published Wasm

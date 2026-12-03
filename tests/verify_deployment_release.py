@@ -1,6 +1,7 @@
 """Check that the Hosted and two native release bundles share one Core build."""
 
 import argparse
+import ast
 from contextlib import ExitStack, nullcontext
 from hashlib import file_digest, sha256
 from io import BytesIO
@@ -35,7 +36,7 @@ from native_policy import verification_host
 from ssh_signatures import sign as sign_ssh
 
 sys.path.insert(0, str(ROOT / "xtask"))
-from hosted_release import hosted_bundle_directory, machine_profile, verify_bundle, verify_interpreter_limits, wasm_profile
+from hosted_release import LAUNCHER_DIRECTORY, hosted_bundle_directory, machine_profile, verify_bundle, verify_interpreter_limits, wasm_profile
 from native_release import release_signer
 from release_qualification import (
     NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE, RETAINED_WASI_RESULT_SHA256, archive_approval, compare_native_device_io,
@@ -81,12 +82,22 @@ ABI_ENUM_REFERENCES = rb"WAIT_EXITED|WAIT_FAULTED|WAIT_CANCELLED|SYSCALL_ERROR"
 ABI_WASI_FIELDS = (rb"CAPTURE_STDOUT|PIN_MODULE|BIND_STDIN|PIN_STDIN|COMMAND_ENTRY|AUDIT_COMMAND|"
                    rb"LAUNCH_AUDIT_WORDS|VERIFIED_BYTES|QUEUED|PROTECTED|COLLECTED")
 ABI_WASI_RANGES = rb"MODULE_DIGEST|RESULT_DIGEST"
+ABI_BRIDGE_TAGS = (
+    "VERSION", "PLAN_REQUEST", "PLAN_REPLY", "TOOL_REQUEST", "TOOL_REPLY", "CHECKPOINT_REPLY", "SEARCH_FIXTURE",
+    "COMBINED_PLAN", "COMBINED_TOOL", "CHECKPOINT_SEARCH", "CHECKPOINT_LOOKUP", "ORGANIZER_PLAN",
+    "ORGANIZER_MCP_PLAN", "ORGANIZER_MCP_TOOL", "TOOL_OK", "TOOL_INVALID_REPLY", "TOOL_UNAVAILABLE",
+    "OUTCOME_UNKNOWN", "BUDGET_EXHAUSTED", "SEARCH_GREETING", "SKIP", "MODEL_UNAVAILABLE",
+)
+ABI_BRIDGE_FIELDS = "|".join((*ABI_BRIDGE_TAGS, "HEADER_BYTES")).encode("ascii")
+HOSTED_BRIDGE_ALIASES = {"SEARCH_FIXTURE": "MCP_SEARCH", "TOOL_INVALID_REPLY": "INVALID_REPLY",
+                         "TOOL_UNAVAILABLE": "SERVICE_UNAVAILABLE", "MODEL_UNAVAILABLE": "SERVICE_UNAVAILABLE"}
 ABI_MEASUREMENTS = {
     "syscall_numbers": ("calls", "syscall numbers"),
     "operation_selectors": ("selectors", "operation selectors"),
     "wire_enum_values": ("variants", "ABI enum values or representations"),
     "program_selectors": ("programs", "native launch selectors"),
     "wasi_wire_fields": ("fields", "WASI launch and audit encodings"),
+    "bridge_wire_fields": ("fields", "host bridge frame encodings"),
 }
 WASM_LIMIT_QUERIES = {
     "wasm_interpreter_limits": ("--limits", verify_interpreter_limits, "Wasm interpreter limits"),
@@ -968,28 +979,60 @@ def program_selectors(data):
     return selectors
 
 
-def wasi_wire_fields(data):
-    declaration = rb"(?m)^[ \t]*(?:pub[ \t]+)?const[ \t]+"
-    names = re.findall(declaration + rb"(" + ABI_WASI_FIELDS + rb"|" + ABI_WASI_RANGES + rb")\b", data)
-    numeric = (declaration + rb"(" + ABI_WASI_FIELDS + rb")\s*:\s*(u8|u16|usize)\s*=\s*(" + ABI_WORD + rb")\s*;")
+def numeric_wire_fields(data, pattern):
+    declaration = rb"(?m)^[ \t]*(?:pub[ \t]+)?const[ \t]+(" + pattern + rb")\b"
+    names = re.findall(declaration, data)
+    numeric = declaration + rb"\s*:\s*(u8|u16|usize)\s*=\s*(" + ABI_WORD + rb")\s*;"
     fields = {}
     for name, representation, expression in re.findall(numeric, data):
         value = abi_word(expression)
         bits = 64 if representation == b"usize" else int(representation[1:])
         if not 0 <= value < 1 << bits:
-            raise ValueError(f"the native SDK WASI field {name.decode('ascii')} is outside its wire width")
+            raise ValueError(f"the native SDK field {name.decode('ascii')} is outside its wire width")
         fields[name.decode("ascii")] = (representation, value)
+    if len(fields) != len(names):
+        raise ValueError("the native SDK has duplicate or unrecognized numeric wire fields")
+    return fields
+
+
+def wasi_wire_fields(data):
+    fields = numeric_wire_fields(data, ABI_WASI_FIELDS)
+    declaration = rb"(?m)^[ \t]*(?:pub[ \t]+)?const[ \t]+(" + ABI_WASI_RANGES + rb")\b"
+    names = re.findall(declaration, data)
+    ranges = {}
     for name, start, end in re.findall(
-        declaration + rb"(" + ABI_WASI_RANGES + rb")\s*:\s*core::ops::Range<usize>\s*=\s*"
-        + rb"([0-9]+)\s*\.\.\s*([0-9]+)\s*;", data
+        declaration + rb"\s*:\s*core::ops::Range<usize>\s*=\s*([0-9]+)\s*\.\.\s*([0-9]+)\s*;", data
     ):
         first, last = int(start), int(end)
         if first >= last:
             raise ValueError(f"the native SDK WASI range {name.decode('ascii')} is empty")
-        fields[name.decode("ascii")] = ("range", first, last)
-    if len(fields) != len(names):
-        raise ValueError("the native SDK has duplicate or unrecognized WASI wire fields")
-    return fields
+        ranges[name.decode("ascii")] = ("range", first, last)
+    if len(ranges) != len(names):
+        raise ValueError("the native SDK has duplicate or unrecognized WASI audit ranges")
+    return fields | ranges
+
+
+def verify_hosted_bridge_tags(source, fields):
+    expected = {name: (HOSTED_BRIDGE_ALIASES.get(name, name), fields[name][1]) for name in ABI_BRIDGE_TAGS if name in fields}
+    hosted_tags = {tag for tag, _ in expected.values()}
+    try:
+        declarations = ast.parse(read_limited(source, 64 * 1024)).body
+    except SyntaxError as error:
+        raise ValueError("the packaged Hosted bridge protocol is invalid Python") from error
+    observed = {}
+    for declaration in declarations:
+        if not isinstance(declaration, ast.Assign) or len(declaration.targets) != 1:
+            continue
+        target, = declaration.targets
+        if not isinstance(target, ast.Name) or target.id not in hosted_tags:
+            continue
+        value = declaration.value
+        if target.id in observed or not isinstance(value, ast.Constant) or type(value.value) is not int:
+            raise ValueError(f"the packaged Hosted bridge has an invalid tag for {target.id}")
+        observed[target.id] = value.value
+    if changed := sorted(name for name, (tag, value) in expected.items() if observed.get(tag) != value):
+        raise ValueError(f"the packaged Hosted bridge changes native wire tags: {', '.join(changed)}")
+    return {"matching_tags": len(expected)}
 
 
 def sdk_abi_contract(bundle, expected):
@@ -1002,7 +1045,8 @@ def sdk_abi_contract(bundle, expected):
                  for selector, value in register_constants(data, ABI_REGISTER_SELECTORS[name]).items()}
     return {"syscall_numbers": numbers, "operation_selectors": selectors, "wire_enum_values": wire_enum_values(sources),
             "program_selectors": program_selectors(sources.get("program.rs", b"")),
-            "wasi_wire_fields": wasi_wire_fields(sources.get("wasm.rs", b""))}
+            "wasi_wire_fields": wasi_wire_fields(sources.get("wasm.rs", b"")),
+            "bridge_wire_fields": numeric_wire_fields(sources.get("bridge.rs", b""), ABI_BRIDGE_FIELDS)}
 
 
 def paired_sdk_contract(inputs):
@@ -1034,6 +1078,9 @@ def verify_sdk_continuity(report, options):
         raise ValueError("the candidate lacks the native SDK needed to compare ABI values")
     candidate = sdk_abi_contract(options.rv64_bundle, report["native_sdk_sha256"])
     result = {}
+    if candidate["bridge_wire_fields"] and report.get("launcher_manifest_sha256") is not None:
+        bridge = options.hosted_bundle / LAUNCHER_DIRECTORY / "bridge_protocol.py"
+        result["hosted_bridge"] = verify_hosted_bridge_tags(bridge, candidate["bridge_wire_fields"])
     for field, (unit, description) in ABI_MEASUREMENTS.items():
         current = candidate[field]
         counts = {}
