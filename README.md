@@ -708,6 +708,11 @@ and expected reader outcomes.
 Add `--require-retained-sdk-coverage` to paired qualification or offline
 review to require both retained SDK archives for every compatible ABI
 listed in the candidate's manifests.
+During offline review, repeat `--additional-qualification REPORT PUBLIC_KEY`
+to verify further signed reports for the same deployment. Each report must
+match the approved release and any supplied emulator, firmware and archive
+pins. The result includes each verified report digest, signing key fingerprint
+and recorded verification environment.
 For offline verification against approved firmware, supply the relevant
 `--uefi-code-sha256`, `--uefi-vars-sha256`, `--rv64-uboot-sha256` or
 `--rv64-opensbi-sha256` digests. The saved report must contain matching

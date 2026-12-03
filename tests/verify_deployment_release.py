@@ -31,7 +31,9 @@ sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import hosted_bundle_directory, machine_profile, verify_bundle, verify_interpreter_limits, wasm_profile
 from native_release import release_signer
 from release_archive import package_archive
-from release_qualification import QUALIFICATION_NAMESPACE, archive_approval, qualification_bytes, read_signed_qualification
+from release_qualification import (
+    QUALIFICATION_NAMESPACE, archive_approval, qualification_bytes, qualification_digest, read_signed_qualification,
+)
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 
 
@@ -69,7 +71,7 @@ def read_pinned_qualification(options):
         if getattr(options, option) not in (None, pin):
             raise ValueError(f"the signed {label} checksum manifest differs from its approval")
         setattr(options, option, pin)
-    return report | {"qualification_publisher_key_sha256": sha256(publisher.encode("ascii")).hexdigest()}
+    return report, sha256(publisher.encode("ascii")).hexdigest()
 
 
 def verify_qualification(report, identity, *, previous_hosted_pin=None):
@@ -106,6 +108,33 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None):
         acceptance = report.get("acceptance")
         transition = acceptance.get("retained_hosted_migration") if isinstance(acceptance, dict) else None
         confirm_retained_hosted_migration(report, transition)
+
+
+def verify_additional_qualifications(primary, identity, archives, options):
+    seen = {qualification_digest(primary)}
+    results = []
+    for path, key in options.additional_qualification:
+        publisher = load_publisher_key(key)
+        report = read_signed_qualification(path, publisher)
+        digest = qualification_digest(report)
+        if digest in seen:
+            raise ValueError("the same deployment qualification was supplied more than once")
+        verify_qualification(report, identity, previous_hosted_pin=options.previous_hosted_sha256)
+        verify_saved_boot_pins(report, options)
+        if options.require_archive_digests:
+            approved = report.get("release_archives")
+            for label, measured in archives.items():
+                if archive_approval(approved, label) != measured:
+                    raise ValueError(f"the additional qualification differs from the measured {label} archive")
+        host = report["qualification"].get("verification_host")
+        if (not isinstance(host, dict)
+                or any(not isinstance(host.get(field), str) or not host[field]
+                       for field in ("system", "architecture", "kernel_release"))):
+            raise ValueError("the additional qualification lacks a verification host record")
+        seen.add(digest)
+        results.append({"report_sha256": digest, "verification_host": host,
+                        "publisher_key_sha256": sha256(publisher.encode("ascii")).hexdigest()})
+    return results
 
 
 def open_deployment_sources(options, sources, *, approved_archives=None):
@@ -1478,6 +1507,8 @@ def main():
     parser.add_argument("--sign-qualification", type=Path, help="sign the completed paired report with this Ed25519 key")
     parser.add_argument("--verify-qualification", type=Path, help="verify a saved signed paired report without booting guests")
     parser.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the saved report")
+    parser.add_argument("--additional-qualification", action="append", type=Path, nargs=2, metavar=("REPORT", "PUBLIC_KEY"),
+                        help="verify another signed qualification for the same deployment")
     add_withdrawal_options(parser)
     parser.add_argument("--require-archive-digests", action="store_true", help="match each supplied archive to its signed download digest")
     parser.add_argument("--native-recovery", action="store_true", help="qualify both native checkpoint and tree handoffs")
@@ -1537,6 +1568,8 @@ def main():
     if (options.verify_qualification is None) != (options.qualification_publisher_key is None):
         parser.error("--verify-qualification and --qualification-publisher-key are used together")
     reviewing = options.verify_qualification is not None
+    if options.additional_qualification and not reviewing:
+        parser.error("--additional-qualification requires --verify-qualification")
     if options.native_snapshot_archive is not None and not reviewing:
         if options.native_snapshot_archive.exists() or options.native_snapshot_archive.is_symlink():
             parser.error("--native-snapshot-archive requires a new output file")
@@ -1661,7 +1694,7 @@ def main():
     sources = ExitStack()
     try:
         withdrawals = load_withdrawals(options.release_withdrawals, options.release_withdrawals_publisher_key)
-        qualified = read_pinned_qualification(options) if reviewing else None
+        qualified, qualification_publisher = read_pinned_qualification(options) if reviewing else (None, None)
         approved_archives = None
         if options.require_archive_digests:
             approved_archives = qualified.get("release_archives")
@@ -1714,7 +1747,10 @@ def main():
             if options.native_snapshot_archive is not None:
                 with TemporaryDirectory(prefix="clv-retained-snapshots-") as work:
                     open_snapshot_collection(qualified, options.native_snapshot_archive, Path(work))
-            print(json.dumps(qualified, sort_keys=True))
+            result = qualified | {"qualification_publisher_key_sha256": qualification_publisher}
+            if options.additional_qualification:
+                result["additional_qualifications"] = verify_additional_qualifications(qualified, report, archives, options)
+            print(json.dumps(result, sort_keys=True))
             return
         if withdrawals is not None:
             report["release_withdrawals_sha256"] = withdrawals.sha256
