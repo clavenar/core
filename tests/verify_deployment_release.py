@@ -67,6 +67,16 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None):
         transition = acceptance.get("hosted_upgrade") if isinstance(acceptance, dict) else None
         if not isinstance(transition, dict) or transition.get("restored_manifest_sha256") != previous_hosted_pin:
             raise ValueError("the signed Hosted rollback differs from the approved previous release")
+    if "retained_native_sdk" in identity:
+        acceptance = report.get("acceptance")
+        measured = acceptance.get("retained_native_sdk") if isinstance(acceptance, dict) else None
+        if not isinstance(measured, dict) or measured.keys() != identity["retained_native_sdk"].keys():
+            raise ValueError("the signed report lacks the retained native SDK results")
+        for abi, release in identity["retained_native_sdk"].items():
+            profiles = measured[abi]
+            for arch, accel in native_qemu_profiles(kvm=True):
+                proof = profiles.get(f"{arch}-{accel}") if isinstance(profiles, dict) else None
+                confirm_retained_sdk_result(report, release, arch, accel, proof)
 
 
 def open_deployment_sources(options, sources, *, approved_archives=None):
@@ -110,6 +120,19 @@ def open_deployment_sources(options, sources, *, approved_archives=None):
         options.previous_native = previous
     if options.previous_hosted_bundle is not None:
         options.previous_hosted_bundle = open_bundle("previous-hosted", options.previous_hosted_bundle, hosted_bundle_directory)
+    if options.retained_native_sdk:
+        retained = []
+        targets = set()
+        for abi, arch, bundle, pin in options.retained_native_sdk:
+            if arch not in ("rv64", "amd64") or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", abi) is None:
+                raise ValueError("a retained SDK requires an ABI version and a native architecture")
+            if (abi, arch) in targets:
+                raise ValueError(f"duplicate retained SDK for {abi} {arch}")
+            targets.add((abi, arch))
+            label = f"sdk-{abi}-{arch}"
+            path = open_bundle(label, Path(bundle), native_bundle_directory, expected=pin)
+            retained.append((abi, arch, path, pin))
+        options.retained_native_sdk = retained
     return archive_receipts
 
 
@@ -124,7 +147,7 @@ def qualification_host():
     return result
 
 
-def native_snapshot_profiles(kvm):
+def native_qemu_profiles(kvm):
     profiles = [("rv64", "tcg"), ("amd64", "tcg")]
     if kvm:
         profiles.append(("amd64", "kvm"))
@@ -170,7 +193,7 @@ def verify_saved_boot_pins(report, options):
             runs.append(snapshot_run)
         if not runs or any(run.get("opensbi_sha256") != options.rv64_opensbi_sha256 for run in runs):
             raise ValueError("the signed RV64 OpenSBI firmware differs from its approval")
-    for arch, accel in native_snapshot_profiles(kvm=True):
+    for arch, accel in native_qemu_profiles(kvm=True):
         pin = qemu_pins[arch]
         if not has_snapshots or pin is None:
             continue
@@ -365,6 +388,26 @@ def previous_native_identity(report, inputs, *, publisher_key=None):
     if compatible is not None:
         previous["compatible_abi_versions"] = list(compatible)
     return previous
+
+
+def retained_native_identity(report, inputs, *, publisher_key=None, expected_refusals=()):
+    groups = {abi: [] for abi in report.get("compatible_abi_versions", ())}
+    if not set(expected_refusals) <= groups.keys():
+        raise ValueError("an expected SDK refusal must name an advertised compatible ABI")
+    for abi, arch, bundle, pin in inputs:
+        if abi not in groups:
+            raise ValueError(f"ABI {abi} is outside the candidate's advertised compatibility list")
+        groups[abi].append((arch, bundle, pin))
+    releases = {}
+    for abi, group in groups.items():
+        if len(group) != 2:
+            raise ValueError(f"ABI {abi} requires one retained RV64 SDK and one retained AMD64 SDK")
+        release = previous_native_identity(report, group, publisher_key=publisher_key)
+        if release["abi_version"] != abi or any("native_read_grant_sha256" not in entry for entry in release["native"].values()):
+            raise ValueError(f"the retained {abi} bundles must match the ABI and contain measured readers")
+        release["reader_expectation"] = "abi-version-refused" if abi in expected_refusals else "file-grant"
+        releases[abi] = release
+    return releases
 
 
 def verify_policy_receipts(report, options):
@@ -1000,7 +1043,7 @@ def verify_native_snapshots(report, options):
     qemu_pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
     results = {}
     with TemporaryDirectory(prefix="clv-paired-snapshots-") as temporary:
-        for arch, accel in native_snapshot_profiles(options.kvm):
+        for arch, accel in native_qemu_profiles(options.kvm):
             name = f"{arch}-{accel}"
             output = Path(temporary) / name
             native = report["native"][arch]
@@ -1041,6 +1084,46 @@ def verify_native_snapshots(report, options):
             if any(recovery.get(field) != value for field, value in common.items()):
                 raise ValueError(f"{name} restored snapshot differs from the approved release")
             results[name] = {"snapshot": snapshot, "restored": recovery}
+    return results
+
+
+def confirm_retained_sdk_result(report, release, arch, accel, proof):
+    candidate = report["native"][arch]
+    sdk = release["native"][arch]
+    read_grant = {"sha256": sdk["native_read_grant_sha256"]}
+    if release["reader_expectation"] == "abi-version-refused":
+        read_grant["abi_version_refused"] = True
+    else:
+        read_grant.update(read_bytes=18, reply_bytes=18)
+    boot = {"architecture": arch, "accelerator": accel, "kernel_sha256": candidate["kernel_sha256"],
+            "manifest_sha256": candidate["manifest_sha256"], "sdk_manifest_sha256": sdk["manifest_sha256"],
+            "sdk_abi_version": release["abi_version"]}
+    expected = boot | {"abi_version": report["core_abi_version"], "abi_source_sha256": report["abi_source_sha256"],
+                       "sdk_abi_source_sha256": release["abi_source_sha256"], "read_grant": read_grant}
+    if "publication_programs" in sdk:
+        expected["publication"] = boot | {"programs": sdk["publication_programs"]}
+    if not isinstance(proof, dict) or any(proof.get(field) != value for field, value in expected.items()):
+        raise ValueError(f"the retained {release['abi_version']} SDK differs from its approval on {arch} {accel}")
+
+
+def verify_retained_native_sdks(report, options):
+    from verify_native_pair import verify_packaged_publication, verify_retained_file_grant
+
+    candidates = {"rv64": boot_bundle(options.rv64_bundle, report["native"]["rv64"]["manifest_sha256"]),
+                  "amd64": boot_bundle(options.amd64_bundle, report["native"]["amd64"]["manifest_sha256"])}
+    retained = {(abi, arch): boot_bundle(bundle, pin) for abi, arch, bundle, pin in options.retained_native_sdk}
+    results = {}
+    for abi, release in report["retained_native_sdk"].items():
+        exercised = {}
+        for arch, accel in native_qemu_profiles(options.kvm):
+            sdk = retained[abi, arch]
+            candidate = candidates[arch]
+            proof = verify_retained_file_grant(candidate, accel, sdk)
+            if "publication_programs" in sdk.identity:
+                proof["publication"] = verify_packaged_publication(candidate, accel, sdk=sdk)
+            confirm_retained_sdk_result(report, release, arch, accel, proof)
+            exercised[f"{arch}-{accel}"] = proof
+        results[abi] = exercised
     return results
 
 
@@ -1119,6 +1202,8 @@ def run_acceptance(report, options):
         acceptance["native_recovery"] = verify_native_recovery(report, options)
     if options.native_snapshots:
         acceptance["native_snapshots"] = verify_native_snapshots(report, options)
+    if options.retained_native_sdk:
+        acceptance["retained_native_sdk"] = verify_retained_native_sdks(report, options)
     if options.previous_native:
         acceptance["native_upgrade"] = verify_native_upgrade(report, options, acceptance.get("native_abi", {}))
     if options.hosted_kvm:
@@ -1208,6 +1293,10 @@ def main():
     parser.add_argument("--previous-native", action="append", nargs=3, metavar=("ARCH", "DIRECTORY", "SHA256"),
                         help="pin one native bundle from the previous paired release")
     parser.add_argument("--previous-native-publisher-key", type=Path, help="verify the previous native release's publisher")
+    parser.add_argument("--retained-native-sdk", action="append", nargs=4, metavar=("ABI", "ARCH", "BUNDLE", "SHA256"),
+                        help="verify original SDK programs for an advertised compatible native ABI")
+    parser.add_argument("--expect-retained-sdk-refusal", action="append", default=[], metavar="ABI",
+                        help="expect the retained SDK reader to refuse a newer ABI before reading")
     parser.add_argument("--previous-hosted-bundle", type=Path, help="verify a systemd upgrade and rollback")
     parser.add_argument("--previous-hosted-sha256", help="pin the previous Hosted checksum manifest")
     parser.add_argument("--previous-hosted-publisher-key", type=Path, help="verify the previous Hosted release's publisher")
@@ -1309,6 +1398,10 @@ def main():
         parser.error("--previous-hosted-publisher-key requires the previous Hosted bundle")
     if options.previous_hosted_bundle is not None and options.bubblewrap is None and options.verify_qualification is None:
         parser.error("the previous Hosted bundle requires --bubblewrap or --verify-qualification")
+    if options.retained_native_sdk and options.bubblewrap is None and not reviewing:
+        parser.error("retained SDK checks require --bubblewrap or --verify-qualification")
+    if options.expect_retained_sdk_refusal and not options.retained_native_sdk:
+        parser.error("--expect-retained-sdk-refusal requires --retained-native-sdk")
     if (options.uefi_code is None) != (options.uefi_vars is None):
         parser.error("--uefi-code and --uefi-vars are used together")
     if options.uefi_code is not None and options.bubblewrap is None:
@@ -1354,6 +1447,10 @@ def main():
             publisher = (load_publisher_key(options.previous_native_publisher_key)
                          if options.previous_native_publisher_key is not None else None)
             report["previous_native"] = previous_native_identity(report, options.previous_native, publisher_key=publisher)
+        if options.retained_native_sdk:
+            publisher = load_publisher_key(options.native_publisher_key) if options.native_publisher_key is not None else None
+            report["retained_native_sdk"] = retained_native_identity(report, options.retained_native_sdk, publisher_key=publisher,
+                                                                     expected_refusals=options.expect_retained_sdk_refusal)
         if options.previous_hosted_bundle is not None:
             publisher = (load_publisher_key(options.previous_hosted_publisher_key)
                          if options.previous_hosted_publisher_key is not None else None)

@@ -662,6 +662,14 @@ architecture of the verifier host.
 Provide the previous native and Hosted bundles and their pins to recheck
 the recorded upgrade and rollback sources. Include the previous publisher
 keys when the qualification recorded their signatures.
+Use `--retained-native-sdk ABI ARCH BUNDLE SHA256` for both architectures
+of each ABI version the candidate advertises as compatible. The verifier
+runs the original SDK readers and any packaged publication programs on the
+candidate, including AMD64 KVM with `--kvm`. Specify
+`--expect-retained-sdk-refusal ABI` for an original reader that requires an
+exact ABI version. The report records its early refusal. Supply the same
+inputs during offline review to verify the retained SDK release identities
+and expected reader outcomes.
 For offline verification against approved firmware, supply the relevant
 `--uefi-code-sha256`, `--uefi-vars-sha256`, `--rv64-uboot-sha256` or
 `--rv64-opensbi-sha256` digests. The saved report must contain matching

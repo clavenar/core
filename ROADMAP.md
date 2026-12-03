@@ -338,6 +338,13 @@ ledger schema 15. The combined signature, six archives and approved
 firmware and WASI emulator digests passed offline verification.
 [Verify the paired qualification](README.md#verify-one-deployment-revision)
 
+The 0.10.175 verifier reruns the original readers for ABI 0.0.215 through
+0.0.218 on the 0.10.161 kernels. The 0.0.215 reader requires an exact ABI
+version and exits before reading. The 0.0.216–0.0.218 readers each use 18
+read bytes and 18 reply bytes on RV64 TCG, AMD64 TCG and AMD64 KVM. The
+0.0.217 and 0.0.218 stagers and reviewers pass on the same profiles.
+The signed report retains the original SDK identities and reader outcomes.
+
 ## Reference deployment profiles
 
 The paired release gate exercises these profiles on an AMD64 Debian 13
