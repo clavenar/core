@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 from test_qemu_guest_only import QemuShell
 from boot_bundle import boot_bundle
+from boot_images import snapshot
 from machine_artifact import EMPTY_TREE
 from machine_checkpoint import EMPTY_CHECKPOINT
 from qemu_artifacts import build_cargo_example, newc_archive
@@ -518,6 +519,29 @@ def verify_boot(bundle):
         banner = f"Clavenar kernel booted (v{bundle.metadata['kernel_version']})".encode()
         assert banner in guest.read_prompt("release boot").splitlines()
         require(guest, "cat /hello.txt", b"Hello from RamFS")
+
+
+def verify_packaged_abi_probe(bundle, accel):
+    probe = bundle.identity["native_abi_probe"]
+    with TemporaryDirectory(prefix="clv-abi-") as temporary:
+        directory = Path(temporary)
+        kernel = snapshot(bundle.kernel, directory / "kernel.elf", bundle.kernel_sha256)
+        executable = snapshot(bundle.directory / probe["name"], directory / probe["name"],
+                              probe["sha256"], maximum=128 * 1024)
+        with closing(QemuShell(arch=bundle.arch, accel=accel, kernel=kernel.path,
+                               qemu_args=("-initrd", executable.path))) as guest:
+            banner = f"Clavenar kernel booted (v{bundle.identity['version']})"
+            measurement = f"User ELF measured program=external sha256={executable.digest}"
+            boot = guest.read_prompt("packaged ABI probe").splitlines()
+            if banner.encode() not in boot or measurement.encode() not in boot:
+                raise ValueError(f"the {bundle.arch} packaged ABI probe boot measurements differ")
+            guest.command("run external")
+            status = guest.command("wait external")
+            if b"external exited 0x0000000000000000" not in status.splitlines():
+                raise ValueError(f"the {bundle.arch} packaged ABI probe failed: {status!r}")
+    return {"architecture": bundle.arch, "accelerator": accel, "abi_version": bundle.identity["abi_version"],
+            "abi_source_sha256": bundle.identity["abi_source_sha256"], "probe_sha256": executable.digest,
+            "kernel_sha256": kernel.digest, "manifest_sha256": bundle.identity["manifest_sha256"]}
 
 
 def verify_goal_layout_probe(bundle, root):

@@ -22,7 +22,8 @@ sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
 from boot_bundle import (
-    APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, PORTABLE_WORKER_ELF,
+    APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, NATIVE_ABI_PROBE_ELF,
+    PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, PORTABLE_WORKER_ELF,
     RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key,
     read_approved_command, read_approved_stdin,
 )
@@ -195,7 +196,11 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         stream_input_pin = sha256(stream_input).hexdigest()
         (output / metadata["wasi_stream_input"]).write_bytes(stream_input)
         metadata["wasi_stream_input_sha256"] = stream_input_pin
-        workers = bundled_workers(Path(staging) / "cargo", arch, network is not None)
+        cargo = Path(staging) / "cargo"
+        abi_probe = build_cargo_example(cargo, "abi_probe", target=TARGETS[arch]).read_bytes()
+        (output / NATIVE_ABI_PROBE_ELF).write_bytes(abi_probe)
+        metadata["native_abi_probe_sha256"] = sha256(abi_probe).hexdigest()
+        workers = bundled_workers(cargo, arch, network is not None)
         portable_worker = workers[b"external.elf"]
         worker_pin = sha256(portable_worker).hexdigest()
         (output / PORTABLE_WORKER_ELF).write_bytes(portable_worker)
@@ -231,7 +236,11 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                 repeated_counter = portable_module(Path(rebuild_dir), "text_bytes")
                 if repeated_counter.read_bytes() != file_counter.read_bytes():
                     raise SystemExit("The portable file counter differs from an independent release build.")
-                rebuilt_workers = bundled_workers(Path(rebuild_dir) / "cargo", arch, network is not None)
+                rebuilt_cargo = Path(rebuild_dir) / "cargo"
+                rebuilt_probe = build_cargo_example(rebuilt_cargo, "abi_probe", target=TARGETS[arch])
+                if rebuilt_probe.read_bytes() != abi_probe:
+                    raise SystemExit("The packaged ABI probe differs from an independent release build.")
+                rebuilt_workers = bundled_workers(rebuilt_cargo, arch, network is not None)
                 if workers != rebuilt_workers:
                     raise SystemExit("The packaged workers differ from an independent release build.")
                 if archive != newc_archive((*rebuilt_workers.items(), *rebuilt_assets, *input_assets)):

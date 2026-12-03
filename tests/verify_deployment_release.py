@@ -77,6 +77,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             identity["wasi_stream_input_sha256"] = release["wasi_stream"]["input"]["sha256"]
         if "goal_create_layouts" in release:
             identity["goal_create_layouts"] = release["goal_create_layouts"]
+        if "native_abi_probe" in release:
+            identity["native_abi_probe_sha256"] = release["native_abi_probe"]["sha256"]
         if "native_network" in release:
             identity["network"] = release["native_network"]
         if "native_organizer" in release:
@@ -84,6 +86,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         identities[native.arch] = identity
     if stream is not None and len({item["wasi_stream_input_sha256"] for item in identities.values()}) != 1:
         raise ValueError("the native releases have different sealed stdio inputs")
+    if len({"native_abi_probe_sha256" in item for item in identities.values()}) != 1:
+        raise ValueError("both native releases must publish their ABI probes together")
     launcher_manifest = build.get("launcher_manifest_sha256")
     publication_backup = build.get("publication_backup")
     report = {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],
@@ -599,6 +603,24 @@ def verify_wasi_command(report, options):
         return result
 
 
+def verify_native_abi(report, options):
+    from verify_native_pair import verify_packaged_abi_probe
+
+    evidence = {}
+    for arch, directory in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle)):
+        approved = report["native"][arch]
+        bundle = boot_bundle(directory, approved["manifest_sha256"])
+        accel = "kvm" if arch == "amd64" and options.kvm else "tcg"
+        measured = verify_packaged_abi_probe(bundle, accel)
+        if (measured["probe_sha256"] != approved["native_abi_probe_sha256"]
+                or measured["abi_version"] != report["core_abi_version"]
+                or measured["abi_source_sha256"] != report["abi_source_sha256"]
+                or measured["kernel_sha256"] != approved["kernel_sha256"]):
+            raise ValueError(f"the {arch} ABI probe evidence differs from the paired release")
+        evidence[arch] = measured
+    return evidence
+
+
 def run_acceptance(report, options):
     from verify_hosted_service import verify_direct, verify_switch
     from verify_hosted_wasm import verify as verify_wasm
@@ -648,6 +670,8 @@ def run_acceptance(report, options):
     if installed["manifest_sha256"] != report["hosted_manifest_sha256"]:
         raise ValueError("the installed daemon differs from the approved deployment")
     acceptance = {"portable": portable, "installed": installed}
+    if "native_abi_probe_sha256" in report["native"]["rv64"]:
+        acceptance["native_abi"] = verify_native_abi(report, options)
     if options.wasi_command is not None:
         acceptance["wasi_command"] = verify_wasi_command(report, options)
     if options.native_tap is not None:

@@ -1013,6 +1013,10 @@ In the printed bundle directory, follow `BOOT.txt` to check the SHA-256
 checksums and start QEMU. The packager checks that the checkout is clean
 and still at its starting revision before publishing the directory.
 `build.json` records that revision, the kernel and ABI versions, target and Rust toolchain.
+The native bundle also includes `abi-probe.elf`, linked against the release's
+SDK. The paired deployment verifier boots it on the matching kernel and
+records its digest after it confirms the running ABI version and supported
+goal creation layouts.
 The bundle includes `lookup.wasm`, `stdout.wasm`, `stream.wasm`,
 `command.wasm` and the local classifier `text_rank.wasm`. The stream example
 reads the bundled `stdin.bin`. The command example exercises an explicit

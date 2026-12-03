@@ -22,6 +22,7 @@ PORTABLE_STDIN_BYTES = 256
 APPROVED_WASI_COMMAND = "approved-command"
 APPROVED_WASI_INPUT = "approved-input.bin"
 PORTABLE_WORKER_ELF = "portable-worker.elf"
+NATIVE_ABI_PROBE_ELF = "abi-probe.elf"
 RV64_BOOT_VOLUME = "clavenar-riscv64-uboot.img"
 
 
@@ -273,6 +274,12 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
             if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
                 raise ValueError(f"invalid native {field} measurement")
             release[field] = pin
+    if NATIVE_ABI_PROBE_ELF in sums or "native_abi_probe_sha256" in metadata:
+        probe = sums.get(NATIVE_ABI_PROBE_ELF)
+        if (probe is None or probe != metadata.get("native_abi_probe_sha256")
+                or not {"abi_version", "abi_source_sha256"} <= release.keys()):
+            raise ValueError("the native ABI probe differs from its release metadata")
+        release["native_abi_probe"] = {"name": NATIVE_ABI_PROBE_ELF, "sha256": probe}
     if "goal_create_layouts" in metadata:
         capability = metadata["goal_create_layouts"]
         if type(capability) is not int or capability != 1:
