@@ -22,8 +22,8 @@ sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
 from boot_bundle import (
-    APPROVED_WASI_COMMAND, PORTABLE_MODULE_BYTES, RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE,
-    boot_bundle, load_publisher_key, read_limited,
+    APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES,
+    RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key, read_limited,
 )
 from ssh_signatures import sign as sign_ssh
 from rv64_image import build_rv64_image, build_uboot_media
@@ -112,7 +112,7 @@ def bundled_workers(directory, arch, organizer):
 
 
 def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_media=False, uboot_media=False,
-           signer=None, approved_command=None):
+           signer=None, approved_command=None, approved_input=None):
     version = package_version("native/kernel/Cargo.toml")
     suffix = "-tls" if network is not None else ""
     label = "riscv64" if arch == "rv64" else arch
@@ -203,6 +203,11 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
             metadata["approved_wasi_command"] = name
             metadata["approved_wasi_command_sha256"] = sha256(approved_command).hexdigest()
             input_assets.append((f"wasm/{name}".encode("ascii"), approved_command))
+        if approved_input is not None:
+            (output / APPROVED_WASI_INPUT).write_bytes(approved_input)
+            metadata["approved_wasi_input"] = APPROVED_WASI_INPUT
+            metadata["approved_wasi_input_sha256"] = sha256(approved_input).hexdigest()
+            input_assets.append((f"wasm/{APPROVED_WASI_INPUT}".encode("ascii"), approved_input))
         assets = [(f"wasm/{path.name}".encode("ascii"), path.read_bytes()) for path in modules.values()]
         archive = newc_archive((*workers.items(), *assets, *input_assets))
         initrd = output / metadata["portable_initrd"]
@@ -313,13 +318,19 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
             "Expect agent checkpoint journal ready. Keep search-work.img for a later boot.\n"
         )
         if approved_command is not None:
+            reads = len(approved_command)
+            stdin_options = ""
+            if approved_input is not None:
+                reads += len(approved_input)
+                stdin_options = (f" --wasi-stdin {APPROVED_WASI_INPUT} "
+                                 f"--stdin-sha256 {metadata['approved_wasi_input_sha256']}")
             instructions += (
                 "\nRun the approved WASI command in an offline goal.\n"
                 f"goal create --egress offline --agent-sha256 {worker_pin} --read-under /initrd "
-                f"--read-bytes {len(approved_command)} --reply-bytes 64\n"
+                f"--read-bytes {reads} --reply-bytes 64\n"
                 "goal grant-file --directory /initrd\n"
                 f"agent run external --wasm-file {metadata['approved_wasi_command']} "
-                f"--module-sha256 {metadata['approved_wasi_command_sha256']} --wasi-command --wasi-stdout\n"
+                f"--module-sha256 {metadata['approved_wasi_command_sha256']} --wasi-command --wasi-stdout{stdin_options}\n"
                 "wait external\nrecv external\ngoal close\n"
             )
         if uefi_media:
@@ -373,6 +384,8 @@ def main():
     parser.add_argument("--uboot-media", action="store_true", help="include a FAT boot volume for RV64 U-Boot")
     parser.add_argument("--wasi-command", type=Path, help="include a user-supplied WASI command module")
     parser.add_argument("--module-sha256", help="required SHA-256 of the WASI command module")
+    parser.add_argument("--wasi-stdin-file", type=Path, help="include sealed stdin for the WASI command")
+    parser.add_argument("--stdin-sha256", help="required SHA-256 of the sealed stdin file")
     parser.add_argument("--verify-reproducible", action="store_true",
                         help="independently rebuild the ELF and bundled workers, Wasm modules and boot media")
     parser.add_argument("--signing-key", type=Path, help="OpenSSH Ed25519 key for a boot bundle")
@@ -383,7 +396,8 @@ def main():
         if (args.publisher_key is None or args.bundle_dir is not None or args.signing_key is not None
                 or args.target_dir is not None or args.network_profile is not None
                 or args.uefi_media or args.uboot_media or args.verify_reproducible
-                or args.wasi_command is not None or args.module_sha256 is not None):
+                or any(item is not None for item in (args.wasi_command, args.module_sha256,
+                                                    args.wasi_stdin_file, args.stdin_sha256))):
             parser.error("--verify-bundle requires --publisher-key and takes no build options")
         try:
             verified = boot_bundle(args.verify_bundle, publisher_key=load_publisher_key(args.publisher_key))
@@ -417,6 +431,16 @@ def main():
                 raise ValueError("the WASI command must be a WebAssembly binary module")
         except (OSError, ValueError) as error:
             parser.exit(1, f"{error}\n")
+    approved_input = None
+    if args.wasi_stdin_file is not None or args.stdin_sha256 is not None:
+        if approved_command is None or args.wasi_stdin_file is None or args.stdin_sha256 is None:
+            parser.error("--wasi-stdin-file requires --wasi-command and --stdin-sha256")
+        try:
+            approved_input = read_limited(args.wasi_stdin_file, PORTABLE_STDIN_BYTES)
+            if sha256(approved_input).hexdigest() != args.stdin_sha256:
+                raise ValueError("the WASI stdin SHA-256 differs from its approval")
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"{error}\n")
     revision = source_revision() if args.bundle_dir else None
     profile = args.network_profile.absolute() if args.network_profile is not None else None
     network = network_inputs(profile) if profile is not None else None
@@ -433,7 +457,8 @@ def main():
         if args.bundle_dir:
             image = bundle(image, args.bundle_dir.resolve(), revision, network,
                            args.verify_reproducible, args.arch, uefi_media=args.uefi_media,
-                           uboot_media=args.uboot_media, signer=signer, approved_command=approved_command)
+                           uboot_media=args.uboot_media, signer=signer,
+                           approved_command=approved_command, approved_input=approved_input)
     print(image)
 
 

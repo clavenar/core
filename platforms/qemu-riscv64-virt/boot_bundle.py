@@ -17,7 +17,9 @@ RELEASE_SIGNATURE = "SHA256SUMS.sig"
 RELEASE_SIGNATURE_NAMESPACE = "native-release-v1@clavenar.com"
 RELEASE_SIGNER = "clavenar-native-release"
 PORTABLE_MODULE_BYTES = 1024
+PORTABLE_STDIN_BYTES = 64
 APPROVED_WASI_COMMAND = "approved-command"
+APPROVED_WASI_INPUT = "approved-input.bin"
 RV64_BOOT_VOLUME = "clavenar-riscv64-uboot.img"
 
 
@@ -151,6 +153,14 @@ def portable_module(directory, metadata, sums, identifier, limit, *, field=None)
     return {"name": name, "sha256": digest, "bytes": len(module)}
 
 
+def portable_input(directory, metadata, sums, name, field):
+    data = read_limited(directory / name, PORTABLE_STDIN_BYTES)
+    digest = sha256(data).hexdigest()
+    if metadata.get(field) != name or digest != sums.get(name) or digest != metadata.get(f"{field}_sha256"):
+        raise ValueError(f"{name} differs from its portable input measurement")
+    return {"name": name, "sha256": digest, "bytes": len(data)}
+
+
 def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=None):
     """Resolve pinned boot inputs and retain the metadata that passed verification."""
     if verify_files or publisher_key is not None:
@@ -278,19 +288,18 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
             release[identifier] = module
     command = portable_module(directory, metadata, sums, APPROVED_WASI_COMMAND, module_limit,
                               field="approved_wasi_command")
+    if (APPROVED_WASI_INPUT in sums or "approved_wasi_input" in metadata
+            or "approved_wasi_input_sha256" in metadata):
+        if command is None:
+            raise ValueError("a packaged WASI input requires an approved command")
+        command["input"] = portable_input(directory, metadata, sums, APPROVED_WASI_INPUT, "approved_wasi_input")
     if command is not None:
         if "local_rank" not in release:
             raise ValueError("a packaged WASI command requires a measured portable worker")
         release["approved_wasi_command"] = command | {"worker_sha256": release["local_rank"]["worker_sha256"]}
     stream = portable_module(directory, metadata, sums, "stream", module_limit, field="wasi_stream_fixture")
     if stream is not None:
-        name = "stdin.bin"
-        data = read_limited(directory / name, 64)
-        pin = sha256(data).hexdigest()
-        if (metadata.get("wasi_stream_input") != name or pin != sums.get(name)
-                or pin != metadata.get("wasi_stream_input_sha256")):
-            raise ValueError("the stdin fixture differs from its portable release measurement")
-        stream["input"] = {"name": name, "sha256": pin, "bytes": len(data)}
+        stream["input"] = portable_input(directory, metadata, sums, "stdin.bin", "wasi_stream_input")
         release["wasi_stream"] = stream
     return BootBundle(
         directory=directory,

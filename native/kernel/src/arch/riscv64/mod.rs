@@ -9,9 +9,9 @@ pub(crate) mod trap;
 
 use core::arch::{asm, global_asm};
 
-// Unoptimized scheduler initialization needs additional stack space.
+// Unoptimized boot keeps additional copies of the initramfs assets and scheduler state.
 const SUPERVISOR_STACK_BYTES: usize = if cfg!(debug_assertions) {
-    192 * 1024
+    224 * 1024
 } else {
     160 * 1024
 };

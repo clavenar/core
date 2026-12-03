@@ -19,8 +19,8 @@ pub(crate) const HELLO_FILE_CONTENTS: &[u8] = b"Hello from RamFS\r\n";
 const GUEST_ONLY_FILE_NAME: &[u8] = b"guest-only.txt";
 const INITRD_DIRECTORY_NAME: &[u8] = b"initrd";
 const INITRD_FILE_MAX_BYTES: usize = clv_abi::wasm::MAX_MODULE_BYTES;
-// Stock bundle assets plus an optional user-supplied WASI command.
-pub(crate) const INITRD_FILE_COUNT: usize = 8;
+// Stock bundle assets plus an optional WASI command and its sealed input.
+pub(crate) const INITRD_FILE_COUNT: usize = 9;
 
 pub(crate) struct InitrdAssets([Option<InitrdFile>; INITRD_FILE_COUNT]);
 

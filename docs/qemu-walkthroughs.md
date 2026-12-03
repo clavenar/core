@@ -858,14 +858,14 @@ The boot pool reserves eight shared page-table frames, three private table
 frames per task, nine task stacks, up to seven images and private writable
 pages for both external tasks. Boot uses a leaf table for each 2 MiB region
 that the supervisor image occupies.
-The standard build reserves 186 frames of 4 KiB each, `http-probe` alone
-reserves 188, and any build with `tls-probe` reserves 242.
+The frame pool size is computed from the current image sizes, stack layouts
+and enabled network features.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs)
 
 The pool, kernel, RV64 supervisor stack and its 4 KiB guard fit within up to
 four contiguous 2 MiB regions. Each leaf maps 4 KiB pages with the permissions
 of its kernel section. The release build reserves a 160 KiB stack.
-The unoptimized build reserves 192 KiB for scheduler initialization.
+The unoptimized build reserves 224 KiB for initramfs and scheduler initialization.
 Once Sv39 is active, the shared supervisor page table leaves the page
 below the stack unmapped.
 

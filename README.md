@@ -1000,6 +1000,12 @@ filled in. Append `--wasi-arg` for each explicit command argument when needed.
 With `--verify-reproducible`, the two archive builds use the same measured
 module input.
 
+Add `--wasi-stdin-file "$input_file" --stdin-sha256 "$approved_input_sha256"`
+to bundle up to 64 bytes as `approved-input.bin`. The file is included in
+the bundle and its boot archive. Both the commands in `BOOT.txt` and the
+managed launcher bind those bytes as read-only stdin and charge them to
+the goal's read budget.
+
 Run the approved command as a standalone Goal Machine with no guest NIC.
 
 ```sh

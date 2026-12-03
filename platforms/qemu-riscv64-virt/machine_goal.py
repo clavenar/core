@@ -630,6 +630,16 @@ def wasi_command_steps(spec, release):
         options.append(" --wasi-arg " + literal.replace("{", "{{").replace("}", "}}"))
 
     pin, length, worker = command["sha256"], command["bytes"], command["worker_sha256"]
+    measurement = {"module_sha256": pin, "module_bytes": length, "expected_worker_sha256": worker,
+                   "agent_program": "external", "fuel_limit": fuel, "reply_limit": reply_limit}
+    reads = length
+    stdin_audit = b""
+    if stdin := command.get("input"):
+        stdin_pin, stdin_bytes = stdin["sha256"], stdin["bytes"]
+        reads += stdin_bytes
+        measurement.update(input_sha256=stdin_pin, input_bytes=stdin_bytes)
+        options.append(f" --wasi-stdin {stdin['name']} --stdin-sha256 {stdin_pin}")
+        stdin_audit = f" stdin=bound expected_stdin_sha256={stdin_pin} verified_stdin_bytes={stdin_bytes}".encode("ascii")
     # ConsoleLine::quoted uses Rust byte escaping, including non-UTF-8 stdout.
     stdout = rb"(?P<wasi_stdout>(?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\(?:[nrt\\'\"]|x[0-9a-f]{2})){1,60})"
     result = rb"(?m)^WASI exit status (?P<wasi_status>[0-9]{1,10})\r?$(?:\nWasm stdout \"" + stdout + rb"\"\r?$)?"
@@ -638,11 +648,11 @@ def wasi_command_steps(spec, release):
         + f"source=file args={len(arguments)} fuel={fuel} stdout=enabled expected_sha256={pin} ".encode("ascii")
         + rb"reply=wasi-exit reply_bytes=(?P<reply_bytes>[0-9]+) queued=yes collected=yes completion=exited "
         + f"verified_module_bytes={length} ".encode("ascii")
-        + rb"result_sha256=(?P<result_sha256>[0-9a-f]{64}) entry=command\r?$"
+        + rb"result_sha256=(?P<result_sha256>[0-9a-f]{64}) entry=command" + stdin_audit + rb"\r?$"
     )
     return (
         (None, b"Clavenar kernel booted"),
-        (f"goal create --agent-sha256 {worker} --read-under /initrd --read-bytes {length} --reply-bytes {reply_limit}", CREATED),
+        (f"goal create --agent-sha256 {worker} --read-under /initrd --read-bytes {reads} --reply-bytes {reply_limit}", CREATED),
         ("goal grant-file --directory /initrd", b"file granted"),
         (f"agent run external --wasm-file {command['name']} --module-sha256 {pin} --fuel {fuel} "
          "--wasi-command --wasi-stdout" + "".join(options), LAUNCHED),
@@ -652,8 +662,7 @@ def wasi_command_steps(spec, release):
         ("goal budget --cpu-ns", rb"(?m)^cpu_ns=(?P<cpu_ns>[1-9][0-9]*) "),
         ("goal close", b"goal closed"),
         ("goal audit --last-closed --wasm", audit),
-    ), {"module_sha256": pin, "module_bytes": length, "expected_worker_sha256": worker,
-        "agent_program": "external", "fuel_limit": fuel, "reply_limit": reply_limit}
+    ), measurement
 
 
 def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=None, bundle=None, *,
