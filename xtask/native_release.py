@@ -20,6 +20,7 @@ from amd64_media import build_uefi_media
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
+from bundle_archive import package_archive
 from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
 from boot_bundle import (
@@ -31,7 +32,7 @@ from boot_bundle import (
 )
 from ssh_signatures import sign as sign_ssh
 from native_sdk import build_score_module, build_sdk
-from release_archive import package_archive, publish_bundle
+from release_archive import publish_bundle
 from rv64_image import build_rv64_image, build_uboot_media
 from qemu_native import TARGETS, machine, virtio
 from qemu_artifacts import (

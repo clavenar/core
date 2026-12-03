@@ -21,8 +21,8 @@ import tomllib
 from native_release import (
     ROOT, compatible_abi_versions, package_version, portable_module, release_signer, source_revision, write_score_input,
 )
-from bundle_archive import unpack_release_archive
-from release_archive import package_archive, publish_bundle
+from bundle_archive import package_archive, unpack_release_archive
+from release_archive import publish_bundle
 from release_qualification import (
     MAX_QUALIFICATION_BYTES, decode_signed_qualification, qualification_digest,
     qualified_qemu_digest, read_signed_qualification, stage_qualified_archive, verify_native_qualification,

@@ -14,7 +14,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from test_clavenard import ROOT
-from verify_native_snapshot import (
+from machine_snapshot import (
     approved_qemu_libraries, measure_snapshot_archive, open_snapshot_collection, packaged_snapshot_sample,
     saved_native_snapshot, verify_snapshot_sample, verify_snapshot_wasi_reply,
 )
@@ -25,7 +25,7 @@ from boot_bundle import (
     native_bundle_directory, portable_launch_limits, read_approved_command, read_approved_stdin, read_limited,
     verify_wasm_launch_limits, verify_wasm_module_limits,
 )
-from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
+from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES, package_archive
 from host_json import decode_json
 from machine_goal import packaged_wasi_command
 from machine_record import sync_directory
@@ -34,7 +34,6 @@ from ssh_signatures import sign as sign_ssh
 sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import hosted_bundle_directory, machine_profile, verify_bundle, verify_interpreter_limits, wasm_profile
 from native_release import release_signer
-from release_archive import package_archive
 from release_qualification import (
     QUALIFICATION_NAMESPACE, archive_approval, qualification_bytes, qualification_digest, read_signed_qualification,
 )

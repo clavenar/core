@@ -1,4 +1,4 @@
-"""Extract bounded release archives into a caller-owned private directory."""
+"""Pack measured release files and extract bounded archives."""
 
 from gzip import GzipFile
 import os
@@ -65,3 +65,16 @@ def unpack_release_archive(archive, directory, *, maximum_file_bytes, flat,
     if bundle_directory is None:
         raise ValueError("the release archive is empty")
     return bundle_directory
+
+
+def package_archive(directory, archive, files):
+    with archive.open("xb") as output:
+        with GzipFile(fileobj=output, filename="", mode="wb", mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as tar:
+                for name, path in sorted(files.items()):
+                    entry = tarfile.TarInfo(f"{directory.name}/{name}")
+                    with path.open("rb") as source:
+                        info = os.fstat(source.fileno())
+                        entry.size = info.st_size
+                        entry.mode = stat.S_IMODE(info.st_mode)
+                        tar.addfile(entry, source)
