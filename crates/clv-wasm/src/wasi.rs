@@ -1,4 +1,8 @@
 mod poll;
+mod preopen;
+
+pub(crate) use preopen::Preopen;
+use preopen::{DIRECTORY_FD, INPUT_FD};
 
 use crate::memory::Memory;
 use crate::{
@@ -58,6 +62,7 @@ pub(crate) enum Import {
     DataSync,
     Prestat,
     PrestatName,
+    PathOpen,
     ArgSizes,
     Args,
     EnvSizes,
@@ -82,6 +87,7 @@ impl Import {
             b"fd_datasync" => Self::DataSync,
             b"fd_prestat_get" => Self::Prestat,
             b"fd_prestat_dir_name" => Self::PrestatName,
+            b"path_open" => Self::PathOpen,
             b"args_sizes_get" => Self::ArgSizes,
             b"args_get" => Self::Args,
             b"environ_sizes_get" => Self::EnvSizes,
@@ -98,6 +104,7 @@ impl Import {
             Self::Seek => (&[I32, I64, I32, I32], Some(I32)),
             Self::SetRights => (&[I32, I64, I64], Some(I32)),
             Self::PrestatName => (&[I32; 3], Some(I32)),
+            Self::PathOpen => (&[I32, I32, I32, I32, I32, I64, I64, I32, I32], Some(I32)),
             Self::Close | Self::Sync | Self::DataSync => (&[I32], Some(I32)),
             Self::Stat
             | Self::FileStat
@@ -146,6 +153,7 @@ impl Import {
             | Self::Env
             | Self::Prestat
             | Self::PrestatName
+            | Self::PathOpen
                 if entry == EntryKind::Command => {}
             _ => return Err(Error::UnsupportedModule),
         }
@@ -162,6 +170,7 @@ impl Import {
             fuel,
             stdin,
             stdout,
+            preopen,
             command_arguments,
             ..
         } = execution;
@@ -171,19 +180,20 @@ impl Import {
             *word = operand as i32;
         }
         let arguments = &words[..operands.len()];
+        let fd = words[0];
         let result = match self {
             Self::Read | Self::Pread => {
                 let offset = (self == Self::Pread).then(|| operands[3] as u64);
                 let args = [
-                    arguments[0],
+                    fd,
                     arguments[1],
                     arguments[2],
                     arguments[arguments.len() - 1],
                 ];
-                stdin
-                    .as_mut()
-                    .ok_or(Error::MissingStdin)?
-                    .read(memory, fuel, args, offset)?
+                match input_descriptor(fd, stdin.as_mut(), preopen.as_mut()) {
+                    Some(input) => input.read(memory, fuel, args, offset)?,
+                    None => BADF,
+                }
             }
             Self::Write => {
                 let args = arguments.try_into().expect("validated fd_write signature");
@@ -192,15 +202,18 @@ impl Import {
                     .ok_or(Error::MissingStdout)?
                     .write(memory, fuel, args)?
             }
-            Self::Close => close(arguments[0], stdin.as_mut(), stdout.as_mut()),
-            Self::SetRights => descriptor_mut(arguments[0], stdin.as_mut(), stdout.as_mut())
-                .map_or(BADF, |descriptor| {
-                    descriptor.attenuate(operands[1] as u64, operands[2] as u64)
-                }),
+            Self::Close => close(fd, stdin.as_mut(), stdout.as_mut(), preopen.as_mut()),
+            Self::SetRights => {
+                descriptor_mut(fd, stdin.as_mut(), stdout.as_mut(), preopen.as_mut())
+                    .map_or(BADF, |descriptor| {
+                        descriptor.attenuate(operands[1] as u64, operands[2] as u64)
+                    })
+            }
             Self::Stat => fdstat(
                 [arguments[0], arguments[1]],
                 stdin.as_ref(),
                 stdout.as_ref(),
+                preopen.as_ref(),
                 memory,
                 fuel,
             )?,
@@ -210,19 +223,24 @@ impl Import {
                     .expect("validated poll_oneoff signature"),
                 stdin.as_ref(),
                 stdout.as_ref(),
+                preopen
+                    .as_ref()
+                    .and_then(|directory| directory.input.as_ref()),
                 memory,
                 fuel,
             )?,
-            Self::Tell | Self::Seek | Self::FileStat => match stdin.as_mut() {
-                Some(input) if arguments[0] == STDIN_FD => match self {
-                    Self::Tell => input.tell(arguments[1], memory, fuel)?,
-                    Self::Seek => {
-                        input.seek(operands[1], arguments[2], arguments[3], memory, fuel)?
-                    }
-                    _ => input.filestat(arguments[1], memory, fuel)?,
-                },
-                _ => BADF,
-            },
+            Self::Tell | Self::Seek | Self::FileStat => {
+                match input_descriptor(fd, stdin.as_mut(), preopen.as_mut()) {
+                    Some(input) => match self {
+                        Self::Tell => input.tell(arguments[1], memory, fuel)?,
+                        Self::Seek => {
+                            input.seek(operands[1], arguments[2], arguments[3], memory, fuel)?
+                        }
+                        _ => input.filestat(arguments[1], memory, fuel)?,
+                    },
+                    _ => BADF,
+                }
+            }
             Self::Sync | Self::DataSync => {
                 let right = if self == Self::Sync {
                     FD_SYNC
@@ -231,8 +249,20 @@ impl Import {
                 };
                 sync_stdout(arguments[0], stdout.as_ref(), right)
             }
-            // WASI commands only inherit explicitly bound stdio.
-            Self::Prestat | Self::PrestatName => BADF,
+            Self::Prestat | Self::PrestatName | Self::PathOpen => match preopen.as_mut() {
+                Some(directory) => match self {
+                    Self::Prestat => directory.prestat(fd, arguments[1], memory, fuel)?,
+                    Self::PrestatName => {
+                        directory.prestat_name(fd, arguments[1], arguments[2], memory, fuel)?
+                    }
+                    _ => directory.open(
+                        operands.try_into().expect("validated path_open signature"),
+                        memory,
+                        fuel,
+                    )?,
+                },
+                None => BADF,
+            },
             Self::ArgSizes | Self::EnvSizes => {
                 let sizes = if self == Self::ArgSizes {
                     command_arguments.sizes()
@@ -332,6 +362,7 @@ impl<'a> ArgumentList<'a> {
 
 struct Descriptor {
     rights: u64,
+    inheriting: u64,
     closed: bool,
 }
 
@@ -339,6 +370,7 @@ impl Descriptor {
     fn new(rights: u64) -> Self {
         Self {
             rights,
+            inheriting: 0,
             closed: false,
         }
     }
@@ -353,42 +385,72 @@ impl Descriptor {
         }
     }
 
-    fn attenuate(&mut self, mut rights: u64, inheriting: u64) -> i32 {
-        // WASI seek includes the right to query the current position.
-        if rights & FD_SEEK != 0 {
-            rights |= FD_TELL;
-        }
+    fn attenuate(&mut self, rights: u64, inheriting: u64) -> i32 {
+        let rights = implied_rights(rights);
+        let inheriting = implied_rights(inheriting);
         let status = self.status(rights);
         if status != SUCCESS {
             return status;
         }
-        if inheriting != 0 {
+        if inheriting & !self.inheriting != 0 {
             return NOTCAPABLE;
         }
         self.rights = rights;
+        self.inheriting = inheriting;
         SUCCESS
+    }
+}
+
+fn implied_rights(rights: u64) -> u64 {
+    // WASI seek includes the right to query the current position.
+    if rights & FD_SEEK != 0 {
+        rights | FD_TELL
+    } else {
+        rights
     }
 }
 
 fn descriptor_mut<'a>(
     fd: i32,
-    stdin: Option<&'a mut Stdin<'_>>,
+    stdin: Option<&'a mut SealedInput<'_>>,
     stdout: Option<&'a mut Stdout>,
+    preopen: Option<&'a mut Preopen<'_>>,
 ) -> Option<&'a mut Descriptor> {
     match fd {
         STDIN_FD => stdin.map(|input| &mut input.descriptor),
         STDOUT_FD => stdout.map(|output| &mut output.descriptor),
+        DIRECTORY_FD => preopen.map(|directory| &mut directory.descriptor),
+        INPUT_FD => preopen
+            .and_then(|directory| directory.input.as_mut())
+            .map(|input| &mut input.descriptor),
         _ => None,
     }
 }
 
-fn close(fd: i32, stdin: Option<&mut Stdin<'_>>, stdout: Option<&mut Stdout>) -> i32 {
-    if descriptor_mut(fd, stdin, stdout)
+fn close(
+    fd: i32,
+    stdin: Option<&mut SealedInput<'_>>,
+    stdout: Option<&mut Stdout>,
+    preopen: Option<&mut Preopen<'_>>,
+) -> i32 {
+    if descriptor_mut(fd, stdin, stdout, preopen)
         .is_some_and(|descriptor| !core::mem::replace(&mut descriptor.closed, true))
     {
         SUCCESS
     } else {
         BADF
+    }
+}
+
+fn input_descriptor<'a, 'bytes>(
+    fd: i32,
+    stdin: Option<&'a mut SealedInput<'bytes>>,
+    preopen: Option<&'a mut Preopen<'bytes>>,
+) -> Option<&'a mut SealedInput<'bytes>> {
+    match fd {
+        STDIN_FD => stdin,
+        INPUT_FD => preopen?.input.as_mut(),
+        _ => None,
     }
 }
 
@@ -401,24 +463,31 @@ fn sync_stdout(fd: i32, stdout: Option<&Stdout>, required: u64) -> i32 {
 
 fn fdstat(
     [fd, result]: [i32; 2],
-    stdin: Option<&Stdin<'_>>,
+    stdin: Option<&SealedInput<'_>>,
     stdout: Option<&Stdout>,
+    preopen: Option<&Preopen<'_>>,
     memory: &mut Memory,
     fuel: &mut Fuel,
 ) -> Result<i32, Error> {
     let descriptor = match fd {
         STDIN_FD => stdin.map(|input| (FILETYPE_REGULAR_FILE, &input.descriptor)),
         STDOUT_FD => stdout.map(|output| (0, &output.descriptor)),
+        DIRECTORY_FD => {
+            preopen.map(|directory| (preopen::FILETYPE_DIRECTORY, &directory.descriptor))
+        }
+        INPUT_FD => preopen
+            .and_then(|directory| directory.input.as_ref())
+            .map(|input| (FILETYPE_REGULAR_FILE, &input.descriptor)),
         _ => None,
     };
     let Some((file_type, descriptor)) = descriptor.filter(|(_, descriptor)| !descriptor.closed)
     else {
         return Ok(BADF);
     };
-    // Both streams have zero flags and no inheriting rights.
     let mut stat = [0; FDSTAT_BYTES];
     stat[0] = file_type;
     stat[8..16].copy_from_slice(&descriptor.rights.to_le_bytes());
+    stat[16..24].copy_from_slice(&descriptor.inheriting.to_le_bytes());
     write_descriptor_result(result, &stat, memory, fuel)
 }
 
@@ -471,18 +540,20 @@ fn read_iovecs(
     Ok((descriptors, count))
 }
 
-pub(crate) struct Stdin<'a> {
+pub(crate) struct SealedInput<'a> {
+    fd: i32,
     bytes: &'a [u8],
     position: u64,
     descriptor: Descriptor,
 }
 
-impl<'a> Stdin<'a> {
+impl<'a> SealedInput<'a> {
     pub(crate) fn new(bytes: &'a [u8]) -> Result<Self, Error> {
         if bytes.len() > MAX_STDIN_BYTES {
             return Err(Error::LimitExceeded);
         }
         Ok(Self {
+            fd: STDIN_FD,
             bytes,
             position: 0,
             descriptor: Descriptor::new(STDIN_RIGHTS),
@@ -549,7 +620,7 @@ impl<'a> Stdin<'a> {
         [fd, iovecs, count, result]: [i32; 4],
         offset: Option<u64>,
     ) -> Result<i32, Error> {
-        if fd != STDIN_FD {
+        if fd != self.fd {
             return Ok(BADF);
         }
         let required = if offset.is_some() {
@@ -715,17 +786,17 @@ mod tests {
             maximum: 1,
         }));
         let mut fuel = Fuel::new(24).unwrap();
-        let mut input = Stdin::new(b"A").unwrap();
+        let mut input = SealedInput::new(b"A").unwrap();
         assert_eq!(
-            fdstat([0, -1], Some(&input), None, &mut memory, &mut fuel),
+            fdstat([0, -1], Some(&input), None, None, &mut memory, &mut fuel),
             Ok(FAULT)
         );
         assert_eq!(
-            fdstat([1, 8], Some(&input), None, &mut memory, &mut fuel),
+            fdstat([1, 8], Some(&input), None, None, &mut memory, &mut fuel),
             Ok(BADF)
         );
         assert_eq!(
-            fdstat([0, 8], Some(&input), None, &mut memory, &mut fuel),
+            fdstat([0, 8], Some(&input), None, None, &mut memory, &mut fuel),
             Ok(SUCCESS)
         );
         assert_eq!(fuel.remaining(), 0);
@@ -735,9 +806,9 @@ mod tests {
         expected[0] = FILETYPE_REGULAR_FILE;
         expected[8..16].copy_from_slice(&STDIN_RIGHTS.to_le_bytes());
         assert_eq!(observed, expected);
-        assert_eq!(close(0, Some(&mut input), None), SUCCESS);
+        assert_eq!(close(0, Some(&mut input), None, None), SUCCESS);
         assert_eq!(
-            fdstat([0, 8], Some(&input), None, &mut memory, &mut fuel),
+            fdstat([0, 8], Some(&input), None, None, &mut memory, &mut fuel),
             Ok(BADF)
         );
     }
@@ -779,7 +850,7 @@ mod tests {
             maximum: 1,
         }));
         let mut fuel = Fuel::new(32).unwrap();
-        let mut input = Stdin::new(b"AB").unwrap();
+        let mut input = SealedInput::new(b"AB").unwrap();
         assert_eq!(input.descriptor.attenuate(FD_SEEK, 0), SUCCESS);
         assert_eq!(input.descriptor.rights, FD_SEEK | FD_TELL);
         assert_eq!(input.descriptor.attenuate(FD_TELL, 0), SUCCESS);
@@ -793,13 +864,13 @@ mod tests {
         assert_eq!(input.seek(1, 0, 0, &mut memory, &mut fuel), Ok(NOTCAPABLE));
         assert_eq!(input.seek(0, 1, 0, &mut memory, &mut fuel), Ok(SUCCESS));
         assert_eq!(
-            fdstat([0, 8], Some(&input), None, &mut memory, &mut fuel),
+            fdstat([0, 8], Some(&input), None, None, &mut memory, &mut fuel),
             Ok(SUCCESS)
         );
         let mut rights = [0; 8];
         memory.read(16, 0, &mut rights).unwrap();
         assert_eq!(u64::from_le_bytes(rights), FD_TELL);
-        assert_eq!(close(0, Some(&mut input), None), SUCCESS);
+        assert_eq!(close(0, Some(&mut input), None, None), SUCCESS);
         assert_eq!(input.descriptor.attenuate(0, 0), BADF);
 
         let mut stdout = Stdout::new(16);
@@ -820,7 +891,7 @@ mod tests {
             initial: 1,
             maximum: 1,
         }));
-        let mut input = Stdin::new(b"ABCD").unwrap();
+        let mut input = SealedInput::new(b"ABCD").unwrap();
         let mut fuel = Fuel::new(32).unwrap();
         memory.write(0, 0, &[16, 0, 0, 0, 1, 0, 0, 0]).unwrap();
         assert_eq!(
@@ -864,7 +935,7 @@ mod tests {
         memory.write(0, 0, &[16, 0, 0, 0, 1, 0, 0, 0]).unwrap();
         memory.write(16, 0, b"A").unwrap();
         let mut fuel = Fuel::new(2).unwrap();
-        let mut stdin = Stdin::new(b"B").unwrap();
+        let mut stdin = SealedInput::new(b"B").unwrap();
         let mut stdout = Stdout::new(2);
         assert_eq!(
             stdout.write(&mut memory, &mut fuel, [1, 0, 1, 32]),
@@ -873,11 +944,11 @@ mod tests {
         assert_eq!(sync_stdout(1, Some(&stdout), FD_SYNC), SUCCESS);
         assert_eq!(sync_stdout(0, Some(&stdout), FD_SYNC), BADF);
         assert_eq!(sync_stdout(1, None, FD_SYNC), BADF);
-        assert_eq!(close(1, Some(&mut stdin), Some(&mut stdout)), SUCCESS);
+        assert_eq!(close(1, Some(&mut stdin), Some(&mut stdout), None), SUCCESS);
         assert_eq!(sync_stdout(1, Some(&stdout), FD_SYNC), BADF);
-        assert_eq!(close(1, Some(&mut stdin), Some(&mut stdout)), BADF);
-        assert_eq!(close(2, Some(&mut stdin), Some(&mut stdout)), BADF);
-        assert_eq!(close(0, None, Some(&mut stdout)), BADF);
+        assert_eq!(close(1, Some(&mut stdin), Some(&mut stdout), None), BADF);
+        assert_eq!(close(2, Some(&mut stdin), Some(&mut stdout), None), BADF);
+        assert_eq!(close(0, None, Some(&mut stdout), None), BADF);
         assert_eq!(
             stdout.write(&mut memory, &mut fuel, [1, 0, 1, 32]),
             Ok(BADF)
@@ -886,7 +957,7 @@ mod tests {
             stdin.read(&mut memory, &mut fuel, [0, 0, 1, 32], None),
             Ok(SUCCESS)
         );
-        assert_eq!(close(0, Some(&mut stdin), Some(&mut stdout)), SUCCESS);
+        assert_eq!(close(0, Some(&mut stdin), Some(&mut stdout), None), SUCCESS);
         assert_eq!(
             stdin.read(&mut memory, &mut fuel, [0, 0, 1, 32], None),
             Ok(BADF)
@@ -906,7 +977,7 @@ mod tests {
                 .unwrap();
         }
         let mut fuel = Fuel::new(4).unwrap();
-        let mut stdin = Stdin::new(b"ABCD").unwrap();
+        let mut stdin = SealedInput::new(b"ABCD").unwrap();
         assert_eq!(
             stdin.read(&mut memory, &mut fuel, [1, 0, 2, 32], None),
             Ok(BADF)

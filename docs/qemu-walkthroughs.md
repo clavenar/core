@@ -1057,7 +1057,7 @@ between two `i32` values using a third operand as the condition.
 Signed and unsigned division and remainder follow Wasm integer rules.
 Division by zero and signed division overflow return `Wasm execution
 trapped` with a zero-byte reply.
-The interpreter decodes up to 64 instructions and holds up to eight
+The interpreter decodes up to 64 instructions and holds up to twelve
 operands. A function can declare up to eight `i32` locals, initialized to zero on
 each run, and access them with `local.get`, `local.set` and `local.tee`.
 An `if` with an `i32` result needs an `else` branch that returns the same
@@ -1148,7 +1148,12 @@ units. Copying arguments charges four units per pointer and one per string
 byte, including each NUL terminator.
 `environ_sizes_get` and `environ_get` expose an empty environment in
 command mode. Shell and host environment variables remain outside the
-WASI process. Commands receive an empty preopened directory table.
+WASI process. A command that imports `path_open` and receives sealed
+stdin can discover one preopened directory named `.` on descriptor 3.
+Open the relative name `input` for read-only access to the same bytes,
+with a file position independent of descriptor 0. Only one file
+descriptor can be open at a time. Commands without a bound input
+receive an empty preopen table.
 `fd_prestat_get` and `fd_prestat_dir_name` return `BADF` without copying
 anything into linear memory.
 Pass `--wasi-command` after the module or path in `agent run`. This mode

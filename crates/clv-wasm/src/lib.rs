@@ -14,15 +14,15 @@ pub use wasi::{
     MAX_COMMAND_ARGUMENT_BYTES, MAX_COMMAND_ARGUMENTS, MAX_STDIN_BYTES, MAX_STDOUT_BYTES,
     WasiBindings,
 };
-use wasi::{Stdin, Stdout};
+use wasi::{SealedInput, Stdout};
 
 pub const MAX_MODULE_BYTES: usize = 512;
 pub const MAX_PARAMETERS: usize = 4;
 pub const MAX_EXECUTION_STEPS: usize = 1_024;
-// WASI fd_pread has five parameters. The caller-facing run ABI stays at four.
-const MAX_FUNCTION_PARAMETERS: usize = 5;
+// WASI path_open has nine parameters. The caller-facing run ABI stays at four.
+const MAX_FUNCTION_PARAMETERS: usize = 9;
 const MAX_INSTRUCTIONS: usize = 64;
-const MAX_OPERANDS: usize = 8;
+const MAX_OPERANDS: usize = 12;
 const MAX_LOCALS: usize = 8;
 const MAX_NESTING: usize = 4;
 const MAX_TYPES: usize = 6;
@@ -96,6 +96,7 @@ pub struct Module {
     table: Option<Table>,
     required_streams: WasiBindings,
     bindings: WasiBindings,
+    preopens_input: bool,
     entry: usize,
     entry_kind: EntryKind,
     initializer: Option<u8>,
@@ -213,7 +214,8 @@ struct Execution<'a> {
     globals: [i64; MAX_GLOBALS],
     memory: Memory,
     stdout: Option<Stdout>,
-    stdin: Option<Stdin<'a>>,
+    stdin: Option<SealedInput<'a>>,
+    preopen: Option<wasi::Preopen<'a>>,
     command_arguments: wasi::ArgumentList<'a>,
     dropped_data: u8,
 }
@@ -374,6 +376,7 @@ impl Module {
         let mut imported = 0;
         let mut required_streams = WasiBindings::default();
         let mut requires_memory = false;
+        let mut preopens_input = false;
         if let Some(mut imports) = module.optional_section(2)? {
             imported = imports.count(MAX_IMPORTS)?;
             for index in 0..imported {
@@ -401,6 +404,7 @@ impl Module {
                     return Err(Error::InvalidModule);
                 }
                 requires_memory |= import.requires_memory();
+                preopens_input |= import == wasi::Import::PathOpen;
                 functions_by_index[index] = Function {
                     signature,
                     kind,
@@ -423,6 +427,7 @@ impl Module {
             table: None,
             required_streams,
             bindings,
+            preopens_input,
             entry: 0,
             entry_kind,
             initializer: None,
@@ -746,8 +751,11 @@ impl Module {
                 .map(|bytes| Stdout::new(bytes.len())),
             stdin: stdin
                 .filter(|_| self.bindings.stdin)
-                .map(Stdin::new)
+                .map(SealedInput::new)
                 .transpose()?,
+            preopen: stdin
+                .filter(|_| self.bindings.stdin && self.preopens_input)
+                .map(wasi::Preopen::new),
             command_arguments,
             dropped_data: 0,
         };

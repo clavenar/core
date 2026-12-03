@@ -1,6 +1,6 @@
 use super::{
-    BADF, FAULT, FD_POLL, FD_READ, FD_WRITE, INVAL, NOSPC, NOTSUP, STDIN_FD, STDOUT_FD, SUCCESS,
-    Stdin, Stdout,
+    BADF, FAULT, FD_POLL, FD_READ, FD_WRITE, INPUT_FD, INVAL, NOSPC, NOTSUP, STDIN_FD, STDOUT_FD,
+    SUCCESS, SealedInput, Stdout,
 };
 use crate::{Error, Fuel, Memory};
 
@@ -13,8 +13,9 @@ const WRITE: u8 = 2;
 
 pub(super) fn poll_oneoff(
     [subscriptions, events, count, result]: [i32; 4],
-    stdin: Option<&Stdin<'_>>,
+    stdin: Option<&SealedInput<'_>>,
     stdout: Option<&Stdout>,
+    file: Option<&SealedInput<'_>>,
     memory: &mut Memory,
     fuel: &mut Fuel,
 ) -> Result<i32, Error> {
@@ -48,7 +49,7 @@ pub(super) fn poll_oneoff(
             READ | WRITE => {
                 let fd =
                     i32::from_le_bytes(subscription[16..20].try_into().expect("subscription fd"));
-                stream_event(fd, kind, stdin, stdout)
+                stream_event(fd, kind, stdin, stdout, file)
             }
             _ => return Ok(INVAL),
         };
@@ -66,11 +67,12 @@ pub(super) fn poll_oneoff(
 fn stream_event(
     fd: i32,
     kind: u8,
-    stdin: Option<&Stdin<'_>>,
+    stdin: Option<&SealedInput<'_>>,
     stdout: Option<&Stdout>,
+    file: Option<&SealedInput<'_>>,
 ) -> (i32, u64) {
     let stream = match fd {
-        STDIN_FD => stdin.map(|input| {
+        STDIN_FD | INPUT_FD => (if fd == STDIN_FD { stdin } else { file }).map(|input| {
             (
                 &input.descriptor,
                 (input.bytes.len() as u64).saturating_sub(input.position),
@@ -106,7 +108,7 @@ mod tests {
             initial: 1,
             maximum: 1,
         }));
-        let mut input = Stdin::new(b"ABC").unwrap();
+        let mut input = SealedInput::new(b"ABC").unwrap();
         input.position = 2;
         let output = Stdout::new(6);
         let mut subscription = [0; SUBSCRIPTION_BYTES];
@@ -127,6 +129,7 @@ mod tests {
                 args,
                 Some(&input),
                 Some(&output),
+                None,
                 &mut memory,
                 &mut short_fuel
             ),
@@ -138,7 +141,14 @@ mod tests {
 
         let mut fuel = Fuel::new(164).unwrap();
         assert_eq!(
-            poll_oneoff(args, Some(&input), Some(&output), &mut memory, &mut fuel),
+            poll_oneoff(
+                args,
+                Some(&input),
+                Some(&output),
+                None,
+                &mut memory,
+                &mut fuel
+            ),
             Ok(SUCCESS),
         );
         memory.read(128, 0, &mut event).unwrap();
@@ -150,10 +160,10 @@ mod tests {
 
         assert_eq!(input.descriptor.attenuate(FD_READ, 0), SUCCESS);
         assert_eq!(
-            stream_event(STDIN_FD, READ, Some(&input), None),
+            stream_event(STDIN_FD, READ, Some(&input), None, None),
             (NOTCAPABLE, 0)
         );
-        assert_eq!(stream_event(STDOUT_FD, WRITE, None, None), (BADF, 0));
+        assert_eq!(stream_event(STDOUT_FD, WRITE, None, None, None), (BADF, 0));
     }
 
     #[test]
@@ -164,15 +174,15 @@ mod tests {
         }));
         let mut fuel = Fuel::new(84).unwrap();
         assert_eq!(
-            poll_oneoff([0, 64, 0, 96], None, None, &mut memory, &mut fuel),
+            poll_oneoff([0, 64, 0, 96], None, None, None, &mut memory, &mut fuel),
             Ok(INVAL)
         );
         assert_eq!(
-            poll_oneoff([0, -1, 1, 96], None, None, &mut memory, &mut fuel),
+            poll_oneoff([0, -1, 1, 96], None, None, None, &mut memory, &mut fuel),
             Ok(FAULT)
         );
         assert_eq!(
-            poll_oneoff([0, 64, 1, 96], None, None, &mut memory, &mut fuel),
+            poll_oneoff([0, 64, 1, 96], None, None, None, &mut memory, &mut fuel),
             Ok(SUCCESS)
         );
         let mut event = [0; EVENT_BYTES];
