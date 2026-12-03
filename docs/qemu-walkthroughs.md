@@ -885,6 +885,12 @@ The receipt's `wasi_result` includes the file's SHA-256 and length. A retry
 can reuse an existing file with the same bytes. A different file at that
 path causes the export to fail.
 
+Combine `--verify-only` and `--export-wasi-result "$reply_file"` with the
+signed qualification command above to export the reply on a machine
+without QEMU. The verifier measures the retained snapshot files and
+checks the reply from the signed record of an earlier guest recovery.
+The JSON receipt reports `wasi_reply_source` as `qualification`.
+
 Run the restore command from an interactive terminal with `--console`
 to inspect the restored guest. After the same artifact and runtime checks,
 `agent status` shows the restored goal state. Use `agent resume` for a

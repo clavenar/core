@@ -935,6 +935,19 @@ def verify_snapshot_collection(report, source, directory, *, withdrawals=None):
     return profiles
 
 
+def qualified_snapshot_reply(report, profile, snapshot):
+    receipt = report["acceptance"]["native_snapshots"][profile].get("restored")
+    fields = ("arch", "accel", "manifest_sha256", "archive_sha256", "release", "qemu_libraries",
+              "wasi_sample", "wasi_reply_child")
+    if (not isinstance(receipt, dict) or receipt.get("offline_goal_recovered") is not True
+            or receipt.get("qemu_seccomp") is not True or "wasi_reply" not in receipt
+            or any(receipt.get(field) != snapshot.get(field) for field in fields)):
+        raise ValueError("the signed qualification lacks a recovered WASI reply for this snapshot")
+    reply = receipt["wasi_reply"]
+    verify_snapshot_wasi_reply(snapshot["wasi_sample"], reply)
+    return reply
+
+
 def restore_qualified(options, directory, withdrawals, *, require_wasi_reply):
     publisher = load_publisher_key(options.qualification_publisher_key)
     report = read_signed_qualification(options.qualification, publisher)
@@ -942,6 +955,9 @@ def restore_qualified(options, directory, withdrawals, *, require_wasi_reply):
     restored = restore_snapshot_profile(report, snapshots, directory, options.snapshot_profile,
                                         withdrawals=withdrawals, verify_only=options.verify_only,
                                         console=options.console, require_wasi_reply=require_wasi_reply)
+    if options.verify_only and require_wasi_reply:
+        restored["wasi_reply"] = qualified_snapshot_reply(report, options.snapshot_profile, restored)
+        restored["wasi_reply_source"] = "qualification"
     return restored | {"snapshot_profile": options.snapshot_profile, "qualification_sha256": qualification_digest(report),
                        "native_snapshot_archive_sha256": report["native_snapshot_archive"]["sha256"]}
 
@@ -985,7 +1001,7 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     operation.add_argument("--verify-only", action="store_true", help="Check the approved snapshot files offline")
     operation.add_argument("--console", action="store_true", help="Inspect the restored guest in a terminal")
     operation.add_argument("--wasi-result", action="store_true", help="Write the recovered typed WASI reply to stdout")
-    operation.add_argument("--export-wasi-result", type=Path, help="Save the recovered typed WASI reply to a private file")
+    parser.add_argument("--export-wasi-result", type=Path, help="Save the verified typed WASI reply to a private file")
     parser.add_argument("--manifest-sha256", help="Approved SHA-256 digest of snapshot.json")
     parser.add_argument("--archive-sha256", type=digest_argument, help="Approved SHA-256 digest of the compressed snapshot")
     parser.add_argument("--qualification", type=Path, help="Signed paired report approving the retained snapshot archive")
@@ -1003,6 +1019,10 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
         parser.error("--wasi-result requires --restore")
     if args.export_wasi_result is not None and args.restore is None:
         parser.error("--export-wasi-result requires --restore")
+    if args.export_wasi_result is not None and (args.console or args.wasi_result):
+        parser.error("--export-wasi-result cannot be used with --console or --wasi-result")
+    if args.export_wasi_result is not None and args.verify_only and args.qualification is None:
+        parser.error("offline WASI result export requires --qualification")
     require_wasi_reply = args.wasi_result or args.export_wasi_result is not None
     if args.console and (args.restore is None or not sys.stdin.isatty() or not sys.stdout.isatty()):
         parser.error("--console requires --restore and an interactive terminal")
