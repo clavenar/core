@@ -475,6 +475,9 @@ recovery receipts. The deployment verifier checks the same revision and
 case rosters in the RV64 TCG, AMD64 TCG and AMD64 KVM job receipts.
 It also runs the reviewed native organizer against an isolated TLS peer
 on Linux TAP and checks that each producer invokes the tool once.
+The workflow builds the preceding Core revision, checks native
+interoperability and Hosted upgrade and rollback, and verifies the
+signed qualification against both sets of compressed archives offline.
 [Paired deployment checks](.github/workflows/deployment.yml)
 
 | Deployment | Reference path | Operations covered |

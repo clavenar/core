@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deployment-${{ github.ref }}
+  group: deployment-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -42,15 +42,31 @@ jobs:
           EMULATOR: ${{ matrix.emulator }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends acl opensbi "$EMULATOR"
+          sudo apt-get install -y --no-install-recommends opensbi "$EMULATOR"
           if [[ "$CLV_AMD64_ACCEL" == kvm ]]; then
-            sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+            sudo usermod -aG kvm "$(id -un)"
+            sudo udevadm settle
+            sudo chgrp kvm /dev/kvm
+            sudo chmod g+rw /dev/kvm
           fi
           rustup show
       - name: Verify the native policy and network rosters
         run: |
           output="$RUNNER_TEMP/native-coverage"
           mkdir -p "$output"
+          native() {
+            if [[ "$CLV_AMD64_ACCEL" == kvm ]]; then
+              # Start the tests with the group assigned after the runner shell started.
+              sudo -n --user="$(id -un)" \
+                --preserve-env=CLV_TEST_ARCH,CLV_AMD64_ACCEL,CLV_NATIVE_POLICY_REPORT,CLV_MCP_FIXTURE_PORT,CARGO_BUILD_JOBS,TMPDIR \
+                env PATH="$PATH" "$@"
+            else
+              "$@"
+            fi
+          }
+          if [[ "$CLV_AMD64_ACCEL" == kvm ]]; then
+            native python3 -Bc 'import os; os.close(os.open("/dev/kvm", os.O_RDWR))'
+          fi
           python3 -m pip --disable-pip-version-check install --target "$RUNNER_TEMP/mcp-deps" 'mcp==1.26.0'
           PYTHONPATH="$RUNNER_TEMP/mcp-deps" python3 -B platforms/qemu-riscv64-virt/mcp_fixture.py \
             > "$output/mcp-fixture.log" 2>&1 &
@@ -72,9 +88,9 @@ jobs:
               raise SystemExit("The loopback MCP fixture did not start")
           PY
           CLV_NATIVE_POLICY_REPORT="$output/policy.json" \
-            python3 -B tests/test_qemu_guest_only.py --native-policy
+            native python3 -B tests/test_qemu_guest_only.py --native-policy
           while read -r mode; do
-            python3 -B tests/verify_native_network.py "$mode" --receipt "$output/network-$mode.json"
+            native python3 -B tests/verify_native_network.py "$mode" --receipt "$output/network-$mode.json"
           done < <(awk 'NF {print $1}' tests/native_network_cases.txt | sort -u)
       - name: Retain the native test receipts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -87,7 +103,7 @@ jobs:
   recovery:
     needs: native
     runs-on: ubuntu-26.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       CARGO_BUILD_JOBS: "2"
       TMPDIR: /var/tmp
@@ -95,6 +111,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Fetch receipts for this workflow revision
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -104,12 +121,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            acl bubblewrap dnsmasq-base grub-common grub-efi-amd64-bin iproute2 mtools opensbi \
+            bubblewrap dnsmasq-base grub-common grub-efi-amd64-bin iproute2 mtools opensbi \
             ovmf-generic qemu-system-riscv qemu-system-x86 u-boot-qemu xorriso
           sudo usermod -aG kvm "$(id -un)"
-          sudo systemctl restart "user@$(id -u).service"
           sudo udevadm settle
-          sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+          sudo chgrp kvm /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sudo systemctl restart "user@$(id -u).service"
           rustup show
           python3 -m pip --disable-pip-version-check install --target "$RUNNER_TEMP/mcp-deps" 'mcp==1.26.0'
       - name: Confirm KVM access in the delegated service
@@ -124,7 +142,7 @@ jobs:
           {"execute":"quit"}
           QMP
           then
-            getfacl /dev/kvm
+            ls -l /dev/kvm
             systemd-run --user --pipe --wait --collect id
             cat "$qmp"
             exit 1
@@ -168,8 +186,11 @@ jobs:
           fixture="$RUNNER_TEMP/deployment-network"
           mkdir -p "$output"
           publisher="$RUNNER_TEMP/deployment-publisher"
+          qualifier="$RUNNER_TEMP/deployment-qualifier"
           ssh-keygen -q -t ed25519 -N '' -f "$publisher"
+          ssh-keygen -q -t ed25519 -N '' -f "$qualifier"
           cp "$publisher.pub" "$output/publisher.pub"
+          cp "$qualifier.pub" "$output/qualifier.pub"
 
           pin() { sha256sum "$1" | cut -d ' ' -f 1; }
           bundle() {
@@ -178,9 +199,30 @@ jobs:
               --signing-key "$publisher" --verify-reproducible) || return
             printf '%s\n' "${built%%$'\n'*}"
           }
-          rv=$(bundle xtask/native_release.py --arch rv64 --uboot-media --network-profile "$fixture/network.toml")
-          amd=$(bundle xtask/native_release.py --arch amd64 --uefi-media --network-profile "$fixture/network.toml")
-          hosted=$(bundle xtask/hosted_release.py)
+          build_pair() (
+            cd "$1" || return
+            bundle xtask/native_release.py --arch rv64 --uboot-media --network-profile "$fixture/network.toml" || return
+            bundle xtask/native_release.py --arch amd64 --uefi-media --network-profile "$fixture/network.toml" || return
+            bundle xtask/hosted_release.py
+          )
+          previous_source="$RUNNER_TEMP/previous-source"
+          git worktree add --detach "$previous_source" "$GITHUB_SHA^"
+          current_bundles=$(build_pair "$PWD")
+          previous_bundles=$(build_pair "$previous_source")
+          mapfile -t current <<< "$current_bundles"
+          mapfile -t previous <<< "$previous_bundles"
+          releases=(
+            --revision "$GITHUB_SHA"
+            --rv64-bundle "${current[0]}.tar.gz" --rv64-sha256 "$(pin "${current[0]}/SHA256SUMS")"
+            --amd64-bundle "${current[1]}.tar.gz" --amd64-sha256 "$(pin "${current[1]}/SHA256SUMS")"
+            --hosted-bundle "${current[2]}.tar.gz" --manifest-sha256 "$(pin "${current[2]}/SHA256SUMS")"
+            --native-publisher-key "$output/publisher.pub" --hosted-publisher-key "$output/publisher.pub"
+            --previous-native rv64 "${previous[0]}.tar.gz" "$(pin "${previous[0]}/SHA256SUMS")"
+            --previous-native amd64 "${previous[1]}.tar.gz" "$(pin "${previous[1]}/SHA256SUMS")"
+            --previous-hosted-bundle "${previous[2]}.tar.gz" --previous-hosted-sha256 "$(pin "${previous[2]}/SHA256SUMS")"
+            --previous-native-publisher-key "$output/publisher.pub" --previous-hosted-publisher-key "$output/publisher.pub"
+            --require-abi-continuity
+          )
 
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
@@ -188,6 +230,14 @@ jobs:
           vars=/usr/share/OVMF/OVMF_VARS_4M.fd
           opensbi=/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin
           uboot=/usr/lib/u-boot/qemu-riscv64_smode/uboot.elf
+          snapshots=(
+            --rv64-qemu-sha256 "$(pin "$(command -v qemu-system-riscv64)")"
+            --amd64-qemu-sha256 "$(pin "$(command -v qemu-system-x86_64)")"
+            --uefi-code-sha256 "$(pin "$code")" --uefi-vars-sha256 "$(pin "$vars")"
+            --rv64-opensbi-sha256 "$(pin "$opensbi")" --rv64-uboot-sha256 "$(pin "$uboot")"
+            --native-snapshot-archive "$output/native-snapshots.tar.gz"
+            --snapshot-wasi-replies --pin-snapshot-qemu-libraries
+          )
           receipts=()
           for profile in rv64-tcg amd64-tcg amd64-kvm; do
             mapfile -t attempts < <(find "$RUNNER_TEMP/native-evidence" -mindepth 1 -maxdepth 1 \
@@ -254,22 +304,14 @@ jobs:
             setpriv --reuid "$runner_uid" --regid "$runner_gid" --init-groups \
             env PATH="$PATH" TMPDIR="$TMPDIR" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" CARGO_NET_OFFLINE=true \
             DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
-            python3 -Bu tests/verify_deployment_release.py --revision "$GITHUB_SHA" --qualify-standalone \
-            --rv64-bundle "$rv.tar.gz" --rv64-sha256 "$(pin "$rv/SHA256SUMS")" \
-            --amd64-bundle "$amd.tar.gz" --amd64-sha256 "$(pin "$amd/SHA256SUMS")" \
-            --hosted-bundle "$hosted.tar.gz" --manifest-sha256 "$(pin "$hosted/SHA256SUMS")" \
-            --native-publisher-key "$output/publisher.pub" --hosted-publisher-key "$output/publisher.pub" \
-            --require-policy-kvm --require-network-kvm "${receipts[@]}" \
-            --bubblewrap /usr/bin/bwrap --native-tap clvtest0 --kvm --hosted-kvm --managed-uefi \
-            --rv64-qemu-sha256 "$(pin "$(command -v qemu-system-riscv64)")" \
-            --amd64-qemu-sha256 "$(pin "$(command -v qemu-system-x86_64)")" \
-            --uefi-code "$code" --uefi-code-sha256 "$(pin "$code")" \
-            --uefi-vars "$vars" --uefi-vars-sha256 "$(pin "$vars")" \
-            --rv64-opensbi-firmware "$opensbi" --rv64-opensbi-sha256 "$(pin "$opensbi")" \
-            --rv64-uboot-firmware "$uboot" --rv64-uboot-sha256 "$(pin "$uboot")" \
-            --native-snapshot-archive "$output/native-snapshots.tar.gz" \
-            --snapshot-wasi-replies --pin-snapshot-qemu-libraries > "$output/deployment.json"
+            python3 -Bu tests/verify_deployment_release.py --qualify-paired "${releases[@]}" "${receipts[@]}" "${snapshots[@]}" \
+            --bubblewrap /usr/bin/bwrap --native-tap clvtest0 --uefi-code "$code" --uefi-vars "$vars" \
+            --rv64-opensbi-firmware "$opensbi" --rv64-uboot-firmware "$uboot" \
+            --sign-qualification "$qualifier" > "$output/deployment-signed.json"
           test "$(grep -c '^tools/call text.search$' "$output/https.log")" -eq 2
+          python3 -Bu tests/verify_deployment_release.py "${releases[@]}" "${snapshots[@]}" --require-archive-digests \
+            --verify-qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
+            > "$output/deployment.json"
 
           python3 -B - "$output" <<'PY'
           import json
@@ -284,14 +326,9 @@ jobs:
               "rv64-tcg", "rv64-tcg-uboot", "amd64-tcg", "amd64-kvm",
               "amd64-tcg-optical", "amd64-tcg-usb", "amd64-kvm-optical", "amd64-kvm-usb",
           }
-          system = os.uname()
-          distribution = os.freedesktop_os_release()
-          host = {
-              "system": system.sysname, "kernel_release": system.release,
-              "architecture": system.machine,
-              "distribution": distribution["ID"], "version": distribution["VERSION_ID"],
-          }
-          (output / "host.json").write_text(json.dumps(host, sort_keys=True) + "\n")
+          assert report["qualification"]["profile"] == "paired-qemu-linux"
+          assert len(report["acceptance"]["native_upgrade"]) == 4
+          assert report["qualification"]["verification_host"]["distribution"] == {"id": "ubuntu", "version_id": "26.04"}
           PY
       - name: Retain the verified deployment and snapshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -302,5 +339,6 @@ jobs:
             ${{ runner.temp }}/deployment/*.json
             ${{ runner.temp }}/deployment/*.log
             ${{ runner.temp }}/deployment/publisher.pub
+            ${{ runner.temp }}/deployment/qualifier.pub
           retention-days: 7
           if-no-files-found: error
