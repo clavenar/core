@@ -1126,8 +1126,11 @@ The interpreter decodes up to 128 instructions and holds up to twelve
 operands. Active element segments can initialize the sixteen-slot function
 table with function indices or `ref.func` and `ref.null` expressions.
 `table.init` and `table.copy` cost one fuel unit per entry plus the
-instruction charge. `table.copy` supports overlapping slices, and
-`table.size` returns the number of slots. `elem.drop` removes the passive
+instruction charge. `table.copy` supports overlapping slices.
+`table.grow` returns the previous size or `-1` if growth would exceed the
+declared or runtime limit of sixteen slots. `table.fill` assigns one
+reference to a range of slots. Both charge one extra fuel unit per slot
+written. `table.size` returns the current size. `elem.drop` removes the passive
 source for the current run. `table.get` and `table.set` read and write
 `funcref` values. An out-of-range index or an indirect call to a null
 slot traps. `ref.null func` creates a null reference and `ref.is_null`

@@ -232,6 +232,7 @@ struct Execution<'a> {
 struct Table {
     entries: [Option<u8>; MAX_TABLE_ELEMENTS],
     length: usize,
+    maximum: usize,
 }
 
 impl Table {
@@ -244,12 +245,18 @@ impl Table {
             return Err(Error::UnsupportedModule);
         }
         let length = section.count(MAX_TABLE_ELEMENTS)?;
-        if flags == 1 && section.count(MAX_TABLE_ELEMENTS)? < length {
+        let maximum = if flags == 1 {
+            section.count(MAX_TABLE_ELEMENTS)?
+        } else {
+            MAX_TABLE_ELEMENTS
+        };
+        if maximum < length {
             return Err(Error::InvalidModule);
         }
         Ok(Self {
             entries: [None; MAX_TABLE_ELEMENTS],
             length,
+            maximum,
         })
     }
 
@@ -285,6 +292,24 @@ impl Table {
         self.entries.copy_within(source, destination);
         Ok(())
     }
+
+    fn grow(&mut self, value: Option<u8>, count: usize, fuel: &mut Fuel) -> Result<i64, Error> {
+        let previous = self.length;
+        let Some(next) = previous
+            .checked_add(count)
+            .filter(|&next| next <= self.maximum)
+        else {
+            return Ok(-1);
+        };
+        fuel.charge(count)?;
+        self.entries[previous..next].fill(value);
+        self.length = next;
+        Ok(previous as i64)
+    }
+}
+
+fn reference_index(reference: i64) -> Option<u8> {
+    (reference != 0).then(|| (reference - 1) as u8)
 }
 
 #[derive(Clone, Copy)]
@@ -393,7 +418,9 @@ enum Instruction {
     TableInit(u8),
     ElementDrop(u8),
     TableCopy,
+    TableGrow,
     TableSize,
+    TableFill,
     TableGet,
     TableSet,
     RefIsNull,
@@ -1056,6 +1083,27 @@ impl Module {
                         .length as i64;
                     depth += 1;
                 }
+                Instruction::TableGrow => {
+                    depth -= 1;
+                    let count = operands[depth] as u32 as usize;
+                    let top = &mut operands[depth - 1];
+                    let value = reference_index(*top);
+                    *top = execution
+                        .table
+                        .as_mut()
+                        .expect("validated table.grow")
+                        .grow(value, count, execution.fuel)?;
+                }
+                Instruction::TableFill => {
+                    depth -= 3;
+                    let start = operands[depth] as u32 as usize;
+                    let value = reference_index(operands[depth + 1]);
+                    let count = operands[depth + 2] as u32 as usize;
+                    let table = execution.table.as_mut().expect("validated table.fill");
+                    let slots = table.slots(start, count)?;
+                    execution.fuel.charge(count)?;
+                    slots.fill(value);
+                }
                 Instruction::TableGet => {
                     let top = &mut operands[depth - 1];
                     let index = execution
@@ -1069,12 +1117,12 @@ impl Module {
                 Instruction::TableSet => {
                     depth -= 2;
                     let index = operands[depth] as u32 as usize;
-                    let reference = operands[depth + 1];
+                    let value = reference_index(operands[depth + 1]);
                     execution
                         .table
                         .as_mut()
                         .expect("validated table.set")
-                        .slots(index, 1)?[0] = (reference != 0).then(|| (reference - 1) as u8);
+                        .slots(index, 1)?[0] = value;
                 }
                 Instruction::RefIsNull => {
                     let top = &mut operands[depth - 1];
@@ -1685,17 +1733,21 @@ fn parse_sequence(
                             )
                         }
                     }
-                    14 | 16 => {
+                    14..=17 => {
                         if module.table.is_none() || body.leb32(false)? != 0 {
                             return Err(Error::InvalidModule);
                         }
-                        if bulk == 14 {
-                            if body.leb32(false)? != 0 {
-                                return Err(Error::InvalidModule);
+                        match bulk {
+                            14 => {
+                                if body.leb32(false)? != 0 {
+                                    return Err(Error::InvalidModule);
+                                }
+                                (Instruction::TableCopy, &[I32, I32, I32], None)
                             }
-                            (Instruction::TableCopy, &[I32, I32, I32], None)
-                        } else {
-                            (Instruction::TableSize, &[], Some(I32))
+                            15 => (Instruction::TableGrow, &[FuncRef, I32], Some(I32)),
+                            16 => (Instruction::TableSize, &[], Some(I32)),
+                            17 => (Instruction::TableFill, &[I32, FuncRef, I32], None),
+                            _ => unreachable!("decoded table instruction"),
                         }
                     }
                     _ => return Err(Error::UnsupportedModule),
@@ -2319,6 +2371,7 @@ mod tests {
     fn table_copy_preserves_overlap_and_charges_before_mutation() {
         let mut table = Table {
             length: 3,
+            maximum: 3,
             entries: [None; MAX_TABLE_ELEMENTS],
         };
         table.entries[0] = Some(1);
@@ -2335,6 +2388,41 @@ mod tests {
         assert_eq!(table.copy(1, 0, 2, &mut fuel), Ok(()));
         assert_eq!(&table.entries[..3], &[Some(1), Some(1), None]);
         assert_eq!(fuel.remaining(), 0);
+    }
+
+    #[test]
+    fn table_grow_and_fill_preserve_the_limit_and_meter_written_slots() {
+        let types = [1, 0x60, 0, 1, 0x7f];
+        let helper = [0, 0x41, 42, 0x0b];
+        let entry = [
+            0, 0x41, 0, 0x25, 0, 0x41, 2, 0xfc, 15, 0, // grow to three slots
+            0x41, 2, 0x11, 0, 0, 0x6a, // call the last slot
+            0x41, 0, 0xd0, 0x70, 0x41, 2, 0xfc, 17, 0, // clear the first two slots
+            0x41, 1, 0x25, 0, 0xd1, 0x6a, // add a null check
+            0xd0, 0x70, 0x41, 1, 0xfc, 15, 0, 0x6a, // growth beyond the limit returns -1
+            0xfc, 16, 0, 0x6a, 0x0b,
+        ];
+        let mut bytes = with_functions(&types, &[0, 0], 0, &[&entry, &helper]);
+        bytes.splice(20..20, [4, 5, 1, 0x70, 1, 1, 3]);
+        bytes.splice(36..36, [9, 7, 1, 0, 0x41, 0, 0x0b, 1, 1]);
+        let parsed = Module::parse(&bytes).unwrap();
+        assert_eq!(
+            parsed.run_i32_metered(&[], &mut Fuel::new(26).unwrap()),
+            Ok(46)
+        );
+        assert_eq!(
+            parsed.run_i32_metered(&[], &mut Fuel::new(25).unwrap()),
+            Err(Error::FuelExhausted)
+        );
+        assert_eq!(parsed.run_i32(), Ok(46));
+
+        let mut table = parsed.table.unwrap();
+        assert_eq!(
+            table.grow(Some(1), 2, &mut Fuel::new(1).unwrap()),
+            Err(Error::FuelExhausted)
+        );
+        assert_eq!(table.length, 1);
+        assert_eq!(table.entries[1], None);
     }
 
     #[test]
