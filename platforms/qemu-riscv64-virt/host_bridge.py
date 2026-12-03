@@ -46,7 +46,7 @@ from ollama_backend import (
     TokenUsage, choose_action,
 )
 from qemu_native import TARGETS, kernel_path, machine, uboot_arguments, uefi_arguments, virtio, worker_console
-from release_qualification import read_signed_qualification, verify_native_qualification
+from release_qualification import read_signed_qualification, stage_qualified_archive, verify_native_qualification
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot
 from uefi_media import verify_payloads
@@ -622,6 +622,7 @@ def main() -> int:
     lease_options.add_argument("--bundle-publisher-key", type=Path, help="verify the release with this OpenSSH public key")
     lease_options.add_argument("--qualification", type=Path, help="require a signed paired deployment report before boot")
     lease_options.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the deployment report")
+    lease_options.add_argument("--require-archive-digest", action="store_true", help="match the compressed release to its signed measurement")
     add_withdrawal_options(lease_options)
     definitions = lease_options.add_mutually_exclusive_group()
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
@@ -731,6 +732,8 @@ def run_command(parser, lease_options, args, boot_sources):
         parser.error("--qualification and --qualification-publisher-key are used together")
     if args.qualification is not None and args.bundle is None:
         parser.error("qualification checks require --bundle")
+    if args.require_archive_digest and args.qualification is None:
+        parser.error("--require-archive-digest requires --qualification")
     if ((args.release_withdrawals is not None or args.release_withdrawals_publisher_key is not None)
             and args.bundle is None):
         parser.error("release withdrawal checks require --bundle")
@@ -913,6 +916,8 @@ def run_command(parser, lease_options, args, boot_sources):
         return 0
     release = None
     qualification_sha256 = None
+    qualified_archive = None
+    archive_arch = None
     withdrawals = None
     if args.bundle_sha256 and not args.bundle:
         parser.error("--bundle-sha256 requires --bundle")
@@ -928,9 +933,17 @@ def run_command(parser, lease_options, args, boot_sources):
             if args.qualification is not None:
                 qualification_key = load_publisher_key(args.qualification_publisher_key)
                 qualified = read_signed_qualification(args.qualification, qualification_key)
-            directory = boot_sources.enter_context(native_bundle_directory(args.bundle, expected=args.bundle_sha256))
+            source = args.bundle
+            if args.require_archive_digest:
+                work = Path(boot_sources.enter_context(TemporaryDirectory(prefix="clv-native-archive-")))
+                labels = (args.arch,) if args.arch is not None else ("rv64", "amd64")
+                source, archive_arch, qualified_archive = stage_qualified_archive(source, work / "release.tar.gz",
+                                                                                qualified, labels)
+            directory = boot_sources.enter_context(native_bundle_directory(source, expected=args.bundle_sha256))
             bundle = boot_bundle(directory, args.bundle_sha256, publisher_key=publisher,
                                  verify_files=directory != args.bundle or qualified is not None or withdrawals is not None)
+            if archive_arch is not None and bundle.arch != archive_arch:
+                raise ValueError("the signed archive is listed under a different native architecture")
             args.bundle = directory
             if withdrawals is not None:
                 withdrawals.check(bundle.identity["manifest_sha256"])
@@ -1176,6 +1189,8 @@ def run_command(parser, lease_options, args, boot_sources):
             record.update("starting", transport=transport)
             if qualification_sha256 is not None:
                 record.update("starting", qualification_report_sha256=qualification_sha256)
+            if qualified_archive is not None:
+                record.update("starting", qualified_archive=qualified_archive)
             if withdrawals is not None:
                 record.update("starting", release_withdrawals_sha256=withdrawals.sha256)
             if args.qemu_sha256 is not None:

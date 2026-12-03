@@ -1,7 +1,7 @@
 """Build a versioned Hosted Linux bundle from a clean Core checkout."""
 
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from fcntl import LOCK_EX, LOCK_NB, flock
 from hashlib import file_digest, sha256
 import json
@@ -25,7 +25,7 @@ from bundle_archive import unpack_release_archive
 from release_archive import package_archive, publish_bundle
 from release_qualification import (
     MAX_QUALIFICATION_BYTES, decode_signed_qualification, qualification_digest,
-    read_signed_qualification, verify_native_qualification,
+    read_signed_qualification, stage_qualified_archive, verify_native_qualification,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 from boot_bundle import (
@@ -851,6 +851,18 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
     return profile
 
 
+@contextmanager
+def open_hosted_release(path, qualification, require_archive):
+    receipt = {}
+    with ExitStack() as sources:
+        if require_archive:
+            work = Path(sources.enter_context(TemporaryDirectory(prefix="clv-hosted-archive-")))
+            path, _, measurement = stage_qualified_archive(path, work / "release.tar.gz", qualification, ("hosted",))
+            receipt["qualified_archive"] = measurement
+        bundle = sources.enter_context(hosted_bundle_directory(path))
+        yield bundle, receipt
+
+
 def run_release_command(args):
     if args.activate and args.install is None:
         raise ValueError("--activate requires --install")
@@ -869,6 +881,8 @@ def run_release_command(args):
         raise ValueError("--signing-key requires --bundle-dir")
     if (args.qualification is None) != (args.qualification_publisher_key is None):
         raise ValueError("--qualification and --qualification-publisher-key are used together")
+    if args.require_archive_digest and (args.qualification is None or (args.install is None and args.verify is None)):
+        raise ValueError("--require-archive-digest requires --qualification with --install or --verify")
     if args.machine_profile is None and any(
             value is not None for value in (args.native_bundle, args.native_sha256, args.native_publisher_key,
                                             args.qemu_sha256, args.native_qualification, args.native_qualification_publisher_key)):
@@ -964,12 +978,13 @@ def run_release_command(args):
     if args.install is not None:
         if pin is None:
             raise ValueError("--install requires --manifest-sha256")
-        with hosted_bundle_directory(args.install) as bundle:
-            return install_bundle(bundle, args.prefix, pin, activate=args.activate,
-                                  expected_current=args.current_sha256, state=args.state, backup=backup, **approval)
+        with open_hosted_release(args.install, qualification, args.require_archive_digest) as (bundle, archive):
+            result = install_bundle(bundle, args.prefix, pin, activate=args.activate,
+                                    expected_current=args.current_sha256, state=args.state, backup=backup, **approval)
+            return result | archive
     if args.verify is not None:
-        with hosted_bundle_directory(args.verify) as bundle:
-            return verify_bundle(bundle, pin, **approval)
+        with open_hosted_release(args.verify, qualification, args.require_archive_digest) as (bundle, archive):
+            return verify_bundle(bundle, pin, **approval) | archive
 
     if pin is not None:
         raise ValueError("--manifest-sha256 applies to verification, installation and profile generation")
@@ -1028,6 +1043,7 @@ def main():
     parser.add_argument("--publisher-key", type=Path, help="trusted OpenSSH Ed25519 public key")
     parser.add_argument("--qualification", type=Path, help="require a signed paired deployment report for the target release")
     parser.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the deployment report")
+    parser.add_argument("--require-archive-digest", action="store_true", help="match the compressed release to its signed measurement")
     add_withdrawal_options(parser)
     parser.add_argument("--archive", action="store_true", help="also emit a deterministic tar.gz")
     parser.add_argument("--verify-reproducible", action="store_true", help="compare two independent binary builds")

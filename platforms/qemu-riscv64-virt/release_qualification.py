@@ -2,8 +2,11 @@
 
 from hashlib import sha256
 import json
+import re
 
 from boot_bundle import read_limited
+from boot_images import snapshot
+from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
 from ssh_signatures import MAX_SIGNATURE_BYTES, verify as verify_ssh
 
@@ -66,3 +69,31 @@ def verify_native_qualification(bundle, report):
             or not isinstance(candidate, dict) or any(candidate.get(field) != value for field, value in pins.items())):
         raise ValueError("the signed qualification differs from the approved native release")
     return qualification_digest(report)
+
+
+def archive_approval(archives, label):
+    approval = archives.get(label) if isinstance(archives, dict) else None
+    if not isinstance(approval, dict):
+        raise ValueError(f"the signed {label} archive requires a recorded digest")
+    pin, size = approval.get("sha256"), approval.get("bytes")
+    if (set(approval) != {"sha256", "bytes"} or not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None
+            or type(size) is not int or not 0 < size <= MAX_RELEASE_ARCHIVE_BYTES):
+        raise ValueError(f"the signed {label} archive measurement is invalid")
+    return approval
+
+
+def stage_qualified_archive(source, destination, report, labels):
+    if source.is_dir():
+        raise ValueError("a signed archive measurement requires a compressed release archive")
+    archives = report.get("release_archives")
+    if not isinstance(archives, dict):
+        raise ValueError("the signed report lacks release archive measurements")
+    approved = {label: archive_approval(archives, label) for label in labels if label in archives}
+    if not approved:
+        raise ValueError("the signed report lacks the requested release archive measurement")
+    private = snapshot(source, destination, None, maximum=MAX_RELEASE_ARCHIVE_BYTES)
+    measured = {"sha256": private.digest, "bytes": private.path.stat().st_size}
+    matched = [label for label, approval in approved.items() if measured == approval]
+    if len(matched) != 1:
+        raise ValueError("the release archive differs from the signed measurement")
+    return private.path, matched[0], measured

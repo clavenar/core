@@ -685,6 +685,10 @@ byte counts and SHA-256 digests. Add `--require-archive-digests` during
 offline review to require exact downloads for all supplied bundles. The
 signed qualification records the operating system, kernel and machine
 architecture of the verifier host.
+For a Native boot or a Hosted verify or install, pass
+`--require-archive-digest` with `--qualification` and `--qualification-publisher-key`.
+The command measures the compressed download before extracting it and
+records the matching digest and byte count.
 Provide the previous native and Hosted bundles and their pins to recheck
 the recorded upgrade and rollback sources. Include the previous publisher
 keys when the qualification recorded their signatures.

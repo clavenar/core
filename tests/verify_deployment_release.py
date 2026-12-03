@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import hosted_bundle_directory, machine_profile, verify_bundle, wasm_profile
 from native_release import release_signer
 from release_archive import package_archive
-from release_qualification import QUALIFICATION_NAMESPACE, qualification_bytes, read_signed_qualification
+from release_qualification import QUALIFICATION_NAMESPACE, archive_approval, qualification_bytes, read_signed_qualification
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 
 
@@ -101,14 +101,9 @@ def open_deployment_sources(options, sources, *, approved_archives=None):
         is_directory = path.is_dir()
         approval = None
         if approved_archives is not None:
-            approval = approved_archives.get(label)
-            if not isinstance(approval, dict) or is_directory:
-                raise ValueError(f"the signed {label} archive requires a recorded digest and a compressed archive")
-            pin = approval.get("sha256")
-            size = approval.get("bytes")
-            if (not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None
-                    or type(size) is not int or not 0 < size <= MAX_RELEASE_ARCHIVE_BYTES):
-                raise ValueError(f"the signed {label} archive measurement is invalid")
+            if is_directory:
+                raise ValueError(f"the signed {label} archive requires a compressed archive")
+            approval = archive_approval(approved_archives, label)
         if archive_dir is not None and not is_directory:
             private = snapshot(path, archive_dir / f"{label}.tar.gz", None if approval is None else approval["sha256"],
                                maximum=MAX_RELEASE_ARCHIVE_BYTES)
