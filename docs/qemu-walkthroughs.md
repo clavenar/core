@@ -465,6 +465,13 @@ as sealed stdin. The downstream report retains the three upstream pins.
 Execution uses `--wasi-command` with the downstream module, and the derived
 boot archive covers the bytes recovered from the approved report.
 
+A version 9 plan discovers the result by comparing signed replies. Omit
+`expected_result_sha256` and sign the plan with the coordinator key.
+It accepts the same external module, independent stdin and optional
+upstream approval. Every trial must return the same status and stdout
+for the coordinator to produce a merged report. Approve that report
+before exporting its reply or using it as another trial's input.
+
 ## Inspect a native checkpoint without a broker
 
 From the Core root, set `bundle` to an extracted native release bundle.

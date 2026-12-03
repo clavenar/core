@@ -140,28 +140,33 @@ def confirm_coordinator(path, data, key_path):
     return sha256(public.encode("ascii")).hexdigest()
 
 
-def wasi_source(command, *, external, chained=False):
-    if (not isinstance(command, dict) or "expected_result_sha256" not in command
-            or {"schema", "definition"} & command.keys()):
-        raise ValueError("a WASI experiment requires a command and an expected reply digest")
+def wasi_source(command, *, version):
+    if not isinstance(command, dict) or {"schema", "definition"} & command.keys():
+        raise ValueError("a WASI experiment requires a command object")
+    agreement = version == 9
+    if agreement and "expected_result_sha256" in command:
+        raise ValueError("omit expected_result_sha256 to compare signed version 9 replies")
+    if not agreement and not valid_digest(command.get("expected_result_sha256")):
+        raise ValueError("this WASI plan version requires an expected reply digest")
     if "input" in command:
         source = command["input"]
         if (not isinstance(source, dict) or set(source) != {"sha256", "bytes"} or not valid_digest(source["sha256"])
                 or type(source["bytes"]) is not int or not 0 <= source["bytes"] <= PORTABLE_STDIN_BYTES):
             raise ValueError("WASI experiment stdin requires a digest and byte count")
-    if chained:
+    if version == 8 or agreement and "upstream" in command:
         upstream = command.get("upstream")
         if ("input" not in command or not isinstance(upstream, dict)
                 or set(upstream) != {"plan_sha256", "report_sha256", "coordinator_key_sha256"}
                 or not all(valid_digest(pin) for pin in upstream.values())):
             raise ValueError("a chained WASI plan requires input and three upstream evidence pins")
     elif "upstream" in command:
-        raise ValueError("upstream evidence requires a version 8 plan")
+        raise ValueError("upstream evidence requires a version 8 or 9 plan")
     spec = {"schema": 1, "definition": WASI_COMMAND_GOAL,
             **{key: value for key, value in command.items() if key not in ("input", "upstream")}}
     wasi_command_options(spec, hex_arguments=True)
     encoded = report_bytes(spec)
-    return {"command": command, "spec": encoded, "spec_sha256": sha256(encoded).hexdigest(), "external": external}
+    return {"command": command, "spec": encoded, "spec_sha256": sha256(encoded).hexdigest(),
+            "external": version >= 7, "agreement": agreement}
 
 
 def matches_wasi_input(command, model):
@@ -174,8 +179,8 @@ def matches_wasi_input(command, model):
 def parse_plan(data):
     value = decode_json(data)
     version = value.get("version") if isinstance(value, dict) else None
-    if type(version) is not int or not 1 <= version <= 8:
-        raise ValueError("expected a version 1 through 8 experiment plan")
+    if type(version) is not int or not 1 <= version <= 9:
+        raise ValueError("expected a version 1 through 9 experiment plan")
     file_input = 2 <= version <= 5
     wasm_command = version >= 6
     external = version >= 7
@@ -194,7 +199,7 @@ def parse_plan(data):
     if keys != fields or not isinstance(value["trials"], list) or not 2 <= len(value["trials"]) <= MAX_TRIALS:
         raise ValueError("expected a rank plan with two to eight trials")
     selected = value.get("input") if file_input else None
-    command = wasi_source(value["command"], external=external, chained=version == 8) if wasm_command else None
+    command = wasi_source(value["command"], version=version) if wasm_command else None
     if file_input:
         if (not isinstance(selected, dict)
                 or set(selected) - {"backup_sha256"} != {"guest_path", "tree_sha256", "sha256"}
@@ -370,7 +375,7 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
     elif "command" in source:
         output = public_wasi_result(receipt)
         command = source["command"]
-        expected = command["expected_result_sha256"]
+        expected = command.get("expected_result_sha256")
         release = receipt["release"]
         if source["external"]:
             worker = release["portable_worker"]["sha256"]
@@ -382,7 +387,8 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
             approved = (model["sha256"] == module and goal["module_bytes"] == module_bytes
                         and matches_wasi_input(command, model))
         stdin = command.get("input", {})
-        if (not approved or goal["spec_sha256"] != source["spec_sha256"] or goal["result_sha256"] != expected
+        if (not approved or goal["spec_sha256"] != source["spec_sha256"]
+                or expected is not None and goal["result_sha256"] != expected
                 or goal.get("expected_result_sha256") != expected or goal["worker_sha256"] != worker
                 or goal.get("input_sha256") != stdin.get("sha256")
                 or goal.get("input_bytes") != stdin.get("bytes")
@@ -765,7 +771,7 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
             workload_matches = (receipt["goal_spec_sha256"] == source["spec_sha256"]
                                 and type(status) is int and 0 <= status < 2**32
                                 and type(size) is int and 4 <= size <= command.get("reply_bytes", 64))
-            digest = command["expected_result_sha256"]
+            digest = command.get("expected_result_sha256", receipt["result_sha256"])
         elif selected is None:
             value = receipt["score"]
             counts = receipt["counts"]
@@ -783,7 +789,7 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
                 or receipt.get("board") != trial.board
                 or type(receipt["guest_cpu_ns"]) is not int or receipt["guest_cpu_ns"] <= 0
                 or not valid_digest(receipt["kernel_sha256"])
-                or receipt["result_sha256"] != digest):
+                or not valid_digest(receipt["result_sha256"]) or receipt["result_sha256"] != digest):
             raise ValueError("rank report trial attribution differs")
         machines.add(machine)
     if confirmed["comparisons"] != compare(entries):
@@ -913,6 +919,8 @@ def planned_report(plan_sha256, trials, selected, measured, executor_keys, comma
         report["command"] = command["command"]
         if command["external"]:
             report["external_wasi_command"] = True
+        if command["agreement"]:
+            report["wasi_result_policy"] = "agree"
     return report
 
 
@@ -962,9 +970,9 @@ def main():
     parser.add_argument("--output", type=Path, help="execute into a new private experiment directory")
     parser.add_argument("--tree-from-machine", type=Path, help="use a re-approved native tree in a file experiment")
     parser.add_argument("--wasi-command", type=Path, help="supply the pinned command for an external WASI plan")
-    parser.add_argument("--wasi-stdin-file", type=Path, help="supply the pinned stdin when executing a version 7 plan")
+    parser.add_argument("--wasi-stdin-file", type=Path, help="supply independently approved stdin for an external WASI plan")
     parser.add_argument("--wasi-input-approval", type=Path, nargs=3, metavar=("PLAN", "REPORT", "KEY"),
-                        help="verify the upstream plan, merged report and coordinator key for a version 8 plan")
+                        help="verify the upstream plan, merged report and coordinator key for a chained plan")
     parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
     parser.add_argument("--resources", action="store_true", help="measure each delegated machine cgroup")
     parser.add_argument("--resume", action="store_true", help="reuse confirmed runs in the exact incomplete experiment")
@@ -1036,6 +1044,8 @@ def main():
         chained = command is not None and "upstream" in command["command"]
         if chained and coordinator is None:
             raise ValueError("a chained WASI plan requires its approved coordinator key")
+        if command is not None and command["agreement"] and coordinator is None:
+            raise ValueError("WASI result agreement requires its approved coordinator key")
         if chained and options.wasi_stdin_file is not None:
             raise ValueError("chained WASI stdin comes from the approved upstream report")
         if (chained and (options.output or options.verify_records or options.merge_shard or options.verify_packages)
@@ -1044,7 +1054,7 @@ def main():
         upstream_reply = None
         if options.wasi_input_approval is not None:
             if not chained:
-                raise ValueError("--wasi-input-approval requires a version 8 plan")
+                raise ValueError("--wasi-input-approval requires a chained WASI plan")
             upstream_reply = approved_upstream_reply(options.wasi_input_approval, command["command"])
         source = command
         if selected is not None and (options.output or options.tree_from_machine):
