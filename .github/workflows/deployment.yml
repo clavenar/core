@@ -15,6 +15,14 @@ on:
         description: Space-separated native ABI versions required for the full paired qualification
         required: false
         type: string
+      required_journal_filesystems:
+        description: Space-separated filesystem types approved for native journal measurements
+        required: false
+        type: string
+      require_journal_retirement:
+        description: Require recovery after a checkpoint flush exceeds the guest deadline
+        default: false
+        type: boolean
       uefi_replay_run:
         description: Completed Paired deployment run ID whose AMD64 UEFI bundle should be replayed
         required: false
@@ -283,6 +291,8 @@ jobs:
           PREVIOUS_REVISION: ${{ steps.baseline.outputs.revision }}
           PREVIOUS_DEPLOYMENT_RUN: ${{ inputs.previous_deployment_run }}
           REQUIRED_ABI_VERSIONS: ${{ inputs.required_abi_versions }}
+          REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
+          REQUIRE_JOURNAL_RETIREMENT: ${{ inputs.require_journal_retirement }}
         run: |
           output="$RUNNER_TEMP/deployment"
           fixture="$RUNNER_TEMP/deployment-network"
@@ -381,6 +391,13 @@ jobs:
           for version in "${abi_versions[@]}"; do
             releases+=(--require-abi-version "$version")
           done
+          read -r -a journal_filesystems <<< "${REQUIRED_JOURNAL_FILESYSTEMS//$'\n'/ }"
+          for filesystem in "${journal_filesystems[@]}"; do
+            releases+=(--require-native-journal-filesystem "$filesystem")
+          done
+          if [[ "$REQUIRE_JOURNAL_RETIREMENT" == true ]]; then
+            releases+=(--require-native-journal-retirement)
+          fi
 
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
@@ -493,6 +510,14 @@ jobs:
           if required := set(os.environ["REQUIRED_ABI_VERSIONS"].split()):
               assert set(report["verified_abi_versions"]) == required
               assert report["qualification"]["required_abi_versions"] == report["verified_abi_versions"]
+          if filesystems := sorted(set(os.environ["REQUIRED_JOURNAL_FILESYSTEMS"].split())):
+              assert report["qualification"]["required_native_journal_filesystems"] == filesystems
+              observed = {sample["storage_filesystem"] for sample in report["native_device_io"]}
+              assert observed == set(report["verified_native_journal_filesystems"])
+              assert observed <= set(filesystems)
+          if os.environ["REQUIRE_JOURNAL_RETIREMENT"] == "true":
+              assert report["qualification"]["required_native_journal_retirement"] is True
+              assert report["verified_native_journal_retirement"] is True
           assert set(report["acceptance"]["native_snapshots"]) == {
               "rv64-tcg", "rv64-tcg-uboot", "amd64-tcg", "amd64-kvm",
               "amd64-tcg-optical", "amd64-tcg-usb", "amd64-kvm-optical", "amd64-kvm-usb",
@@ -538,6 +563,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FIXTURE_RUN_ID: ${{ inputs.uefi_replay_run }}
           REQUIRED_ABI_VERSIONS: ${{ inputs.required_abi_versions }}
+          REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
+          REQUIRE_JOURNAL_RETIREMENT: ${{ inputs.require_journal_retirement }}
           PREVIOUS_DEPLOYMENT_RUN: ${{ inputs.previous_deployment_run }}
         run: |
           if [[ -n "${REQUIRED_ABI_VERSIONS//[[:space:]]/}" ]]; then
@@ -546,6 +573,10 @@ jobs:
           fi
           if [[ -n "$PREVIOUS_DEPLOYMENT_RUN" ]]; then
             echo '::error::previous_deployment_run applies to full paired qualification'
+            exit 1
+          fi
+          if [[ -n "${REQUIRED_JOURNAL_FILESYSTEMS//[[:space:]]/}" || "$REQUIRE_JOURNAL_RETIREMENT" == true ]]; then
+            echo '::error::journal requirements apply to full paired qualification'
             exit 1
           fi
           [[ "$FIXTURE_RUN_ID" =~ ^[0-9]+$ ]]
