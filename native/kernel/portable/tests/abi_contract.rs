@@ -167,6 +167,19 @@ fn goal_creation_capability_registers_stay_stable() {
 }
 
 #[test]
+fn native_cpu_feature_registers_stay_stable() {
+    use clv_abi::{NativeCpuFeatures, PROBE_CPU_FEATURES};
+
+    assert_eq!(PROBE_CPU_FEATURES, 0x434c_5650);
+    assert_eq!(NativeCpuFeatures::RV64_FD.mask(), 1);
+    assert_eq!(NativeCpuFeatures::AMD64_SSE2.mask(), 2);
+    let unknown = NativeCpuFeatures::from_mask(5);
+    assert_eq!(unknown.mask(), 5);
+    assert!(unknown.contains(NativeCpuFeatures::RV64_FD));
+    assert!(!unknown.contains(NativeCpuFeatures::AMD64_SSE2));
+}
+
+#[test]
 fn reads_sparse_goal_creation_capabilities() {
     let support = GoalCreateSupport::from_registers([0x434c_5647, 0xa, 0x5, 280]).unwrap();
     assert!(support.supports_version(2));

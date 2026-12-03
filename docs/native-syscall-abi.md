@@ -75,6 +75,13 @@ This query produces no console output. `clv::running_abi_version()` checks
 the marker and returns the version when the kernel supports the query.
 Programs can compare the result with their build's `clv_abi::ABI_VERSION`.
 
+Call 0 with `a0 = 0x434c5650` returns the same marker in `a0`, a CPU feature
+mask in `a1` and zero in `a2` and `a3`. Bit 0 reports that the RV64 kernel
+preserves F and D registers for the caller. Bit 1 reports that AMD64 SSE2
+is enabled for the caller. The query is silent. The SDK exposes it as
+`clv::running_cpu_features()`, which returns `None` when the marker is
+unavailable. A reply with a zero mask describes an integer-only RV64 task.
+
 Call 0 with `a0 = 0x434c5647` returns the same marker in `a0`, a bitmap
 of goal creation request layouts in `a1`, a bitmap of accepted egress policies
 in `a2` and the largest request size in bytes in `a3`. Layout version

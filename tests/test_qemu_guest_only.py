@@ -454,9 +454,11 @@ class GuestOnlyShellTest(unittest.TestCase):
                                     for source, target in ((first, second), (second, first))), trace)
                 self.shell.command("run external")
                 self.expect_line("wait external", b"external exited 0x0000000000000000")
-        with self.boot_shell(qemu_args=("-cpu", "rv64,d=false")) as boot:
-            self.assertNotIn(b"RV64 floating-point context enabled", boot)
-            self.expect_line("cat /hello.txt", HELLO_TEXT)
+            with self.boot_shell(qemu_args=("-cpu", "rv64,d=false", "-initrd", archive)) as boot:
+                self.assertNotIn(b"RV64 floating-point context enabled", boot)
+                self.shell.command("run external")
+                self.expect_line("wait external", b"external exited 0x0000000000000005")
+                self.expect_line("cat /hello.txt", HELLO_TEXT)
 
     def test_boot_and_launch_external_elf(self):
         with TemporaryDirectory(prefix="clavenar-external-") as directory:

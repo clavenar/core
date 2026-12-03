@@ -4,9 +4,15 @@
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.entry")]
 pub extern "C" fn _start(task: usize) -> ! {
+    let Some(features) = clv::running_cpu_features() else {
+        clv::exit(4);
+    };
     #[cfg(target_arch = "x86_64")]
     {
         use core::arch::{asm, x86_64::_rdtsc};
+        if !features.contains(clv_abi::NativeCpuFeatures::AMD64_SSE2) {
+            clv::exit(5);
+        }
         let initial: usize;
         unsafe { asm!("movq {value}, xmm15", value = out(reg) initial, options(nomem, nostack)) };
         if initial != 0 {
@@ -29,7 +35,11 @@ pub extern "C" fn _start(task: usize) -> ! {
         });
     }
     #[cfg(target_arch = "riscv64")]
-    let status = check_rv64_float(task);
+    let status = if features.contains(clv_abi::NativeCpuFeatures::RV64_FD) {
+        check_rv64_float(task)
+    } else {
+        5
+    };
     #[cfg(not(target_arch = "riscv64"))]
     let status = 0;
     let _ = task;

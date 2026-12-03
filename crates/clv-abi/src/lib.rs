@@ -473,6 +473,31 @@ pub const SYSCALL_ERROR: usize = usize::MAX;
 pub const PROBE_VALUE: usize = 42;
 /// Request and result marker for the native ABI version query.
 pub const PROBE_ABI_VERSION: usize = 0x434c_5641;
+/// Request and result marker for the native CPU feature query.
+pub const PROBE_CPU_FEATURES: usize = 0x434c_5650;
+
+/// CPU features the kernel has enabled for the calling task.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct NativeCpuFeatures(usize);
+
+impl NativeCpuFeatures {
+    /// The RV64 kernel preserves 64-bit F and D register state.
+    pub const RV64_FD: Self = Self(1 << 0);
+    /// The AMD64 kernel preserves SSE2 register state.
+    pub const AMD64_SSE2: Self = Self(1 << 1);
+
+    pub const fn from_mask(mask: usize) -> Self {
+        Self(mask)
+    }
+
+    pub const fn mask(self) -> usize {
+        self.0
+    }
+
+    pub const fn contains(self, features: Self) -> bool {
+        self.0 & features.0 == features.0
+    }
+}
 
 /// Negative results from the file read syscall.
 #[derive(Clone, Copy, PartialEq, Eq)]

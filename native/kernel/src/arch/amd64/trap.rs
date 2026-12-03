@@ -1,4 +1,5 @@
 use super::{idle, segments::Descriptor, serial};
+use clv_abi::NativeCpuFeatures;
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
 
@@ -84,6 +85,11 @@ pub(crate) struct TrapFrame {
 }
 
 impl TrapFrame {
+    pub(crate) fn cpu_features(&self) -> NativeCpuFeatures {
+        // The AMD64 boot path enables SSE2 for every user task.
+        NativeCpuFeatures::AMD64_SSE2
+    }
+
     pub(crate) fn new_user(entry: usize, stack_top: usize, task: usize, _status: usize) -> Self {
         Self {
             ip: entry,

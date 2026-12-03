@@ -10,6 +10,9 @@ pub extern "C" fn _start() -> ! {
     if clv::running_abi_version() != Some(clv_abi::ABI_VERSION) {
         clv::exit(1);
     }
+    if clv::running_cpu_features().is_none() {
+        clv::exit(5);
+    }
     let Some(support) = running_create_support() else {
         clv::exit(3);
     };

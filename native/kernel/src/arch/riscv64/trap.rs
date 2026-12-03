@@ -1,5 +1,5 @@
 use crate::network::Network;
-use clv_abi::TaskCompletion;
+use clv_abi::{NativeCpuFeatures, TaskCompletion};
 use core::arch::{asm, global_asm};
 
 use super::{fpu, idle, interrupt, timer};
@@ -40,6 +40,14 @@ pub(crate) struct TrapFrame {
 }
 
 impl TrapFrame {
+    pub(crate) fn cpu_features(&self) -> NativeCpuFeatures {
+        if self.sstatus & fpu::STATUS_MASK != 0 {
+            NativeCpuFeatures::RV64_FD
+        } else {
+            NativeCpuFeatures::default()
+        }
+    }
+
     pub(crate) fn advance_syscall(&mut self) {
         self.sepc += 4;
     }
