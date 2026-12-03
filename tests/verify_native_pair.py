@@ -15,7 +15,7 @@ from typing import NamedTuple
 from test_qemu_guest_only import QemuShell
 from verify_native_bundle import verify_external_file_grant, verify_external_review
 from boot_bundle import (
-    NATIVE_READ_GRANT_ELF, PUBLICATION_PROGRAMS, WASM_LAUNCH_LIMIT_FIELDS, WASM_MODULE_LIMIT_FIELDS,
+    GOAL_CREATE_SUPPORT_FIELDS, NATIVE_READ_GRANT_ELF, PUBLICATION_PROGRAMS, WASM_LAUNCH_LIMIT_FIELDS, WASM_MODULE_LIMIT_FIELDS,
     boot_bundle, load_publisher_key, verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from boot_images import snapshot
@@ -587,6 +587,15 @@ def verify_sdk_programs(bundle, accel, sdk, programs, *, allow_abi_refusal=False
                             raise ValueError(f"the {bundle.arch} ABI probe lacks one Wasm launch limits measurement: {transcript[-4096:]!r}")
                         limits = dict(zip(WASM_LAUNCH_LIMIT_FIELDS, map(int, matches[0].split()[3:])))
                         evidence["wasm_launch_limits"] = verify_wasm_launch_limits(limits)
+                    if "goal_create_support" in program:
+                        matches = [match.groups() for line in lines if (match := re.search(
+                            rb"goal create support ([0-9]+) ([0-9]+) ([0-9]+)$", line))]
+                        if len(matches) != 1:
+                            raise ValueError(f"the {bundle.arch} ABI probe lacks one goal creation measurement: {transcript[-4096:]!r}")
+                        support = dict(zip(GOAL_CREATE_SUPPORT_FIELDS, map(int, matches[0])))
+                        if support != program["goal_create_support"]:
+                            raise ValueError(f"the {bundle.arch} ABI probe differs from its manifest goal creation support")
+                        evidence["goal_create_support"] = support
     return {"architecture": bundle.arch, "accelerator": accel, "abi_version": bundle.identity["abi_version"],
             "abi_source_sha256": bundle.identity["abi_source_sha256"], **evidence,
             "kernel_sha256": kernel.digest, "manifest_sha256": bundle.identity["manifest_sha256"],

@@ -111,28 +111,33 @@ def read_pinned_qualification(options):
     return report, sha256(publisher.encode("ascii")).hexdigest()
 
 
+def confirm_native_abi_measurement(acceptance, field, expected, description):
+    profiles = acceptance.get("native_abi") if isinstance(acceptance, dict) else None
+    if (not isinstance(profiles, dict) or set(profiles) != {"rv64", "amd64", "amd64_tcg"}
+            or any(not isinstance(proof, dict) or proof.get(field) != expected for proof in profiles.values())):
+        raise ValueError(f"the signed native ABI probes differ from {description}")
+
+
 def verify_qualification(report, identity, *, previous_hosted_pin=None):
     if any(report.get(field) != value for field, value in identity.items()):
         raise ValueError("the signed qualification differs from the approved deployment")
+    acceptance = report.get("acceptance")
     for field, (_, _, description) in WASM_LIMIT_QUERIES.items():
         hosted_field = f"hosted_{field}"
         if hosted_field not in identity:
             continue
-        acceptance = report.get("acceptance")
-        profiles = acceptance.get("native_abi") if isinstance(acceptance, dict) else None
         limits = identity[hosted_field]
         if not isinstance(acceptance, dict) or acceptance.get(hosted_field) != limits:
             raise ValueError(f"the signed report lacks the approved Hosted {description}")
-        if (not isinstance(profiles, dict) or set(profiles) != {"rv64", "amd64", "amd64_tcg"}
-                or any(not isinstance(proof, dict) or proof.get(field) != limits for proof in profiles.values())):
-            raise ValueError(f"the signed native ABI probes differ from the Hosted {description}")
+        confirm_native_abi_measurement(acceptance, field, limits, f"the Hosted {description}")
+    if "goal_create_support" in identity["native"]["rv64"]:
+        support = identity["native"]["rv64"]["goal_create_support"]
+        confirm_native_abi_measurement(acceptance, "goal_create_support", support, "the approved goal creation support")
     if previous_hosted_pin is not None:
-        acceptance = report.get("acceptance")
         transition = acceptance.get("hosted_upgrade") if isinstance(acceptance, dict) else None
         if not isinstance(transition, dict) or transition.get("restored_manifest_sha256") != previous_hosted_pin:
             raise ValueError("the signed Hosted rollback differs from the approved previous release")
     if "retained_native_sdk" in identity:
-        acceptance = report.get("acceptance")
         measured = acceptance.get("retained_native_sdk") if isinstance(acceptance, dict) else None
         if not isinstance(measured, dict) or measured.keys() != identity["retained_native_sdk"].keys():
             raise ValueError("the signed report lacks the retained native SDK results")
@@ -142,11 +147,9 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None):
                 proof = profiles.get(f"{arch}-{accel}") if isinstance(profiles, dict) else None
                 confirm_retained_sdk_result(report, release, arch, accel, proof)
     if "retained_wasi" in identity:
-        acceptance = report.get("acceptance")
         results = acceptance.get("retained_wasi") if isinstance(acceptance, dict) else None
         confirm_retained_wasi_results(report, results)
     if "retained_hosted_migration" in identity:
-        acceptance = report.get("acceptance")
         transition = acceptance.get("retained_hosted_migration") if isinstance(acceptance, dict) else None
         confirm_retained_hosted_migration(report, transition)
 
@@ -566,8 +569,9 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             identity["publisher_key_sha256"] = release["publisher_key_sha256"]
         if stream is not None:
             identity["wasi_stream_input_sha256"] = release["wasi_stream"]["input"]["sha256"]
-        if "goal_create_layouts" in release:
-            identity["goal_create_layouts"] = release["goal_create_layouts"]
+        for field in ("goal_create_layouts", "goal_create_support"):
+            if field in release:
+                identity[field] = release[field]
         if "native_abi_probe" in release:
             identity["native_abi_probe_sha256"] = release["native_abi_probe"]["sha256"]
         if "native_read_grant" in release:
@@ -591,6 +595,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         raise ValueError("the native releases have different sealed stdio inputs")
     if len({"native_abi_probe_sha256" in item for item in identities.values()}) != 1:
         raise ValueError("both native releases must publish their ABI probes together")
+    if identities["rv64"].get("goal_create_support") != identities["amd64"].get("goal_create_support"):
+        raise ValueError("the native releases declare different goal creation support")
     if len({"native_read_grant_sha256" in item for item in identities.values()}) != 1:
         raise ValueError("both native releases must publish their read-grant executables together")
     native_sdks = {item.get("native_sdk_sha256") for item in identities.values()}
@@ -1489,6 +1495,7 @@ def verify_native_abi(report, options):
                 or measured["abi_version"] != report["core_abi_version"]
                 or measured["abi_source_sha256"] != report["abi_source_sha256"]
                 or measured.get("compatible_abi_versions") != report.get("compatible_abi_versions")
+                or measured.get("goal_create_support") != approved.get("goal_create_support")
                 or measured["kernel_sha256"] != approved["kernel_sha256"]
                 or measured["sdk_manifest_sha256"] != approved["manifest_sha256"]):
             raise ValueError(f"the {arch} {accel} ABI probe evidence differs from the paired release")

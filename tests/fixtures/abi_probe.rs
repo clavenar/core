@@ -122,6 +122,17 @@ pub extern "C" fn _start() -> ! {
         clv::exit(12);
     }
     clv::print(&line.bytes[..line.length]);
+    line.length = 0;
+    let [_, layouts, egress, maximum_bytes] = support.registers();
+    if writeln!(
+        line,
+        "goal create support {layouts} {egress} {maximum_bytes}"
+    )
+    .is_err()
+    {
+        clv::exit(13);
+    }
+    clv::print(&line.bytes[..line.length]);
     clv::exit(0)
 }
 

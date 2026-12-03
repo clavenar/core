@@ -200,6 +200,17 @@ def verify_wasm_launch_limits(limits):
     return limits
 
 
+GOAL_CREATE_SUPPORT_FIELDS = ("layout_bitmap", "egress_bitmap", "maximum_request_bytes")
+
+
+def verify_goal_create_support(support):
+    if (not isinstance(support, dict) or set(support) != set(GOAL_CREATE_SUPPORT_FIELDS)
+            or any(type(value) is not int or not 0 < value < 1 << 64 for value in support.values())
+            or support["maximum_request_bytes"] < 88 or support["maximum_request_bytes"] % 8):
+        raise ValueError("invalid native goal creation support measurement")
+    return support
+
+
 WASM_MODULE_LIMIT_FIELDS = ("imports", "functions", "types", "locals", "operands", "control_blocks", "call_frames")
 
 
@@ -402,6 +413,12 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if type(capability) is not int or capability != 1:
             raise ValueError("unrecognized native goal creation capability")
         release["goal_create_layouts"] = capability
+    if "goal_create_support" in metadata:
+        if not {"goal_create_layouts", "native_abi_probe"} <= release.keys():
+            raise ValueError("the native goal creation support requires a packaged ABI probe")
+        support = verify_goal_create_support(metadata["goal_create_support"])
+        release["goal_create_support"] = support
+        release["native_abi_probe"]["goal_create_support"] = support
     network = verified_network_profile(metadata, images[0])
     if network is not None:
         release["native_network"] = network

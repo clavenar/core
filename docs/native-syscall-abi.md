@@ -129,6 +129,9 @@ This query is silent on kernels that implement it. The SDK exposes it as
 `clv::goal::running_create_support()`. The wrapper returns `None` if an
 older kernel replies with the ordinary probe result. A reply with this
 marker must report at least 88 bytes and a multiple of eight bytes.
+Native release manifests record both bitmaps and the maximum request size.
+The paired verifier runs the packaged probe on RV64 TCG, AMD64 TCG and
+AMD64 KVM and compares its result with the approved manifests.
 
 For other input values, call 0 returns 42 in `a0`. It prints
 `task N user probe` for ordinary callers and returns silently for guest-only
