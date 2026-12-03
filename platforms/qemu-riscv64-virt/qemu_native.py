@@ -1,5 +1,7 @@
 """Boot settings for the supported native QEMU machines."""
+from os import uname
 from pathlib import Path
+from platform import freedesktop_os_release
 from subprocess import run
 
 TARGETS = {"rv64": "riscv64gc-unknown-none-elf", "amd64": "x86_64-unknown-none"}
@@ -7,6 +9,17 @@ QEMU_SANDBOX_ARGS = ("-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=
 UEFI_OPTICAL_BOOT_INDEX = 1
 UEFI_OPTICAL_CONTROLLER = "virtio-scsi"
 UEFI_USB_CONTROLLER = "ehci"
+
+
+def verification_host():
+    kernel = uname()
+    result = {"system": kernel.sysname, "kernel_release": kernel.release, "architecture": kernel.machine}
+    try:
+        release = freedesktop_os_release()
+    except OSError:
+        return result
+    result["distribution"] = {key.lower(): release[key] for key in ("ID", "VERSION_ID") if key in release}
+    return result
 
 
 def kernel_path(arch):

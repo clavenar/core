@@ -2,26 +2,14 @@
 
 from hashlib import file_digest
 import json
-from os import uname
 from pathlib import Path
-from platform import freedesktop_os_release
 from subprocess import check_output
 import tomllib
 
 from qemu_artifacts import native_abi_sha256, native_policy_cases
+from qemu_native import verification_host
 
 CASES = native_policy_cases()
-
-
-def verification_host():
-    kernel = uname()
-    result = {"system": kernel.sysname, "kernel_release": kernel.release, "architecture": kernel.machine}
-    try:
-        release = freedesktop_os_release()
-    except OSError:
-        return result
-    result["distribution"] = {key.lower(): release[key] for key in ("ID", "VERSION_ID") if key in release}
-    return result
 
 
 def receipt_verification_host(report, fields, label):

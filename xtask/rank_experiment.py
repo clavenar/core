@@ -28,6 +28,7 @@ from machine_goal import (
     wasi_command_options,
 )
 from machine_record import read_status, sync_directory
+from qemu_native import verification_host
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, sign as sign_ssh, valid_public_key, verify as verify_ssh
 
 MAX_PLAN_BYTES = 8192
@@ -230,6 +231,8 @@ def parse_plan(data):
             raise ValueError("a measured plan requires delegated resources")
     if version >= 5:
         fields.add("executor_keys")
+        if "executor_hosts" in value:
+            fields.add("executor_hosts")
     if keys != fields or not isinstance(value["trials"], list) or not 2 <= len(value["trials"]) <= MAX_TRIALS:
         raise ValueError("expected a rank plan with two to eight trials")
     selected = value.get("input") if file_input else None
@@ -261,6 +264,13 @@ def parse_plan(data):
                 or not all(valid_public_key(key) for key in executor_keys.values())
                 or len(set(executor_keys.values())) != len(executor_keys)):
             raise ValueError("a signed plan requires one distinct Ed25519 public key per executor")
+    executor_hosts = value.get("executor_hosts", {})
+    if "executor_hosts" in value and (
+            not isinstance(executor_hosts, dict) or executor_hosts.keys() != executor_keys.keys()
+            or any(not isinstance(host, dict) or host.keys() != {"id", "version_id"}
+                   or any(not isinstance(part, str) or not 1 <= len(part) <= 128 or not part.isprintable()
+                          for part in host.values()) for host in executor_hosts.values())):
+        raise ValueError("an executor host pin requires a distribution and version for every signed executor")
     if measured:
         admitted = {}
         runtimes = {}
@@ -281,7 +291,7 @@ def parse_plan(data):
             pins = {name: pin for name, pin in trial.boot.items() if name in FIRMWARE_RUNTIME_PINS}
             if pins and firmware.setdefault(worker, pins) != pins:
                 raise ValueError("firmware trials for one executor and architecture require identical firmware pins")
-    return sha256(data).hexdigest(), trials, declared, selected, measured, executor_keys, command
+    return sha256(data).hexdigest(), trials, declared, selected, measured, executor_keys, command, executor_hosts
 
 
 def approve(trials, bundles, source=None):
@@ -858,12 +868,35 @@ def verify_trial_evidence(receipt, pinned_boot, approved_boot):
         raise ValueError("rank report boot inputs differ from the approved release")
 
 
+def verify_executor_host(executor, host, distribution):
+    if (not isinstance(host, dict) or host.keys() != {"system", "kernel_release", "architecture", "distribution"}
+            or host["system"] != "Linux" or host["distribution"] != distribution
+            or any(not isinstance(host[key], str) or not 1 <= len(host[key]) <= 128 or not host[key].isprintable()
+                   for key in ("kernel_release", "architecture"))):
+        raise ValueError(f"executor {executor} did not confirm the Linux distribution pinned in the experiment")
+
+
+def verify_report_hosts(confirmed, report):
+    if not (expected := report.get("executor_hosts")):
+        return
+    if shard := report.get("shard"):
+        executor = shard["executor"]
+        verify_executor_host(executor, confirmed.get("verification_host"), expected[executor])
+        return
+    observed = confirmed.get("executor_verification_hosts")
+    if not isinstance(observed, dict) or observed.keys() != expected.keys():
+        raise ValueError("the merged experiment lacks an observation for each executor host")
+    for executor, distribution in expected.items():
+        verify_executor_host(executor, observed[executor], distribution)
+
+
 def verify_report(confirmed, report, trials, boots=None, source=None):
     if ("measured_resources" in confirmed and confirmed["measured_resources"] is not True
             or confirmed.get("shard") != report.get("shard")
             or confirmed.get("coordinator_key_sha256") != report.get("coordinator_key_sha256")
             or any(confirmed.get(field) != value for field, value in report.items())):
         raise ValueError("rank report differs from the approved experiment")
+    verify_report_hosts(confirmed, report)
     if "source_reports" in confirmed:
         sources = confirmed["source_reports"]
         if (not isinstance(sources, list) or not 2 <= len(sources) <= len(trials)
@@ -987,6 +1020,7 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None, execut
         raise ValueError("merge requires one report per shard")
     pinned = {}
     packages = {}
+    observed_hosts = {}
     seen_machines = set()
     merged = {}
     wasi_reply = None
@@ -1004,6 +1038,8 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None, execut
         if index in pinned:
             raise ValueError("duplicate rank report shard")
         verify_report(record, report | {"shard": expected_shard}, subset, source=source)
+        if "executor_hosts" in report:
+            observed_hosts[expected_shard["executor"]] = record["verification_host"]
         if packaged:
             verify_machine_records(records, subset, record, source)
             packages[index] = (pin, encoded)
@@ -1027,13 +1063,15 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None, execut
     retained = [packages[i] for i in range(total)] if packaged else []
     if retained:
         result["source_shards"] = [pin for pin, _ in retained]
+    if observed_hosts:
+        result["executor_verification_hosts"] = observed_hosts
     if report.get("measured_resources") is True:
         result["repeated_measurements"] = repeated_measurements(entries)
     verify_report(result, report, trials, source=source)
     return result, [data for _, data in retained], wasi_reply
 
 
-def planned_report(plan_sha256, trials, selected, measured, executor_keys, command, coordinator):
+def planned_report(plan_sha256, trials, selected, measured, executor_keys, command, coordinator, *, executor_hosts):
     report = {"plan_sha256": plan_sha256}
     if coordinator is not None:
         report["coordinator_key_sha256"] = coordinator
@@ -1042,6 +1080,8 @@ def planned_report(plan_sha256, trials, selected, measured, executor_keys, comma
         report["executors"] = executors
     if executor_keys:
         report["signed_shards"] = True
+    if executor_hosts:
+        report["executor_hosts"] = executor_hosts
     if measured:
         report["measured_resources"] = True
     if selected is not None:
@@ -1076,10 +1116,11 @@ def approved_upstream_reply(paths, command):
     coordinator = confirm_coordinator(plan_path, plan, key_path)
     if coordinator != upstream["coordinator_key_sha256"]:
         raise ValueError("the upstream WASI coordinator differs from its approval")
-    plan_pin, trials, module_pin, selected, measured, keys, producer = parse_plan(plan)
+    plan_pin, trials, module_pin, selected, measured, keys, producer, executor_hosts = parse_plan(plan)
     if producer is None or not keys:
         raise ValueError("upstream input requires a signed WASI experiment")
-    identity = planned_report(plan_pin, trials, selected, measured, keys, producer, coordinator)
+    identity = planned_report(plan_pin, trials, selected, measured, keys, producer, coordinator,
+                              executor_hosts=executor_hosts)
     identity["module_sha256"] = module_pin
     encoded = read_pinned_report(report_path, upstream["report_sha256"])
     confirmed = parse_report(encoded)
@@ -1167,7 +1208,7 @@ def main():
         plan_bytes = read_regular(options.plan, MAX_PLAN_BYTES)
         coordinator = (confirm_coordinator(options.plan, plan_bytes, options.coordinator_key)
                        if options.coordinator_key else None)
-        plan_sha256, trials, declared, selected, measured, executor_keys, command = parse_plan(plan_bytes)
+        plan_sha256, trials, declared, selected, measured, executor_keys, command, executor_hosts = parse_plan(plan_bytes)
         if options.export_wasi_result and (command is None or not executor_keys):
             raise ValueError("exporting a WASI reply requires a WASI plan with signed shards")
         if executor_keys and options.merge_report:
@@ -1218,7 +1259,8 @@ def main():
         if (options.wasi_command is not None or options.wasi_stdin_file is not None) and (
                 command is None or not command["external"] or options.output is None):
             raise ValueError("external WASI files apply to local execution of an external WASI plan")
-        report = planned_report(plan_sha256, trials, selected, measured, executor_keys, command, coordinator)
+        report = planned_report(plan_sha256, trials, selected, measured, executor_keys, command, coordinator,
+                                executor_hosts=executor_hosts)
         executors = report.get("executors", [])
         if merge_inputs:
             if declared is None:
@@ -1253,6 +1295,10 @@ def main():
         if options.retry_trial is not None and (command is None or options.retry_trial not in {trial.name for trial in trials}):
             raise ValueError("--retry-trial requires one WASI trial assigned to this executor")
         if options.output is not None:
+            if executor_hosts:
+                host = verification_host()
+                verify_executor_host(options.executor, host, executor_hosts[options.executor])
+                report["verification_host"] = host
             pinned_opensbi = any(trial.opensbi_sha256 is not None for trial in trials)
             if pinned_opensbi != bool(options.opensbi_firmware):
                 raise ValueError("--opensbi-firmware is used exactly when selected RV64 trials have an OpenSBI pin")

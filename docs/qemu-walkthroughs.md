@@ -363,6 +363,13 @@ the first two fields of its OpenSSH public key as the value. With
 same `--merge-shard` command verifies each signature against the key
 approved in the plan. [OpenSSH signing and verification](https://man.openbsd.org/ssh-keygen.1#ALLOWED_SIGNERS)
 
+Use the optional `executor_hosts` object to pin a Linux distribution for
+each signed executor. For example, assign `{"id":"debian","version_id":"13"}`
+to the executor named `debian`. Each worker checks its distribution before
+launching trials and signs the measured host information with its shard.
+Offline review checks every shard against its assigned distribution and
+retains the reported host information in the merged report.
+
 To authenticate the plan itself, the coordinator signs the exact JSON
 bytes with an Ed25519 key. Set `coordinator_signing_key` to its private
 key and sign after finalizing the trials and executor keys.
