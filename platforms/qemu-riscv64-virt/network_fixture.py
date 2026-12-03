@@ -1015,10 +1015,13 @@ class TlsPeer:
 
     def exchange(self, guest, log, respond, *, terminal=None, cancel_on_fin=False):
         deadline = monotonic() + 7
+        retry_interval = 0.25
+        retry_at = deadline
+        unacknowledged = b""
         start = len(log)
         while terminal is None or log.find(terminal, start) < 0:
-            ready = select([self.host, guest.stdout], [], [], max(0, deadline - monotonic()))[0]
-            if not ready or monotonic() >= deadline:
+            ready = select([self.host, guest.stdout], [], [], max(0, retry_at - monotonic()))[0]
+            if monotonic() >= deadline:
                 raise RuntimeError(f"Timed out during TLS exchange waiting for {terminal!r}")
             if self.host in ready:
                 sequence, acknowledged, flags, data = self.receive()
@@ -1032,7 +1035,8 @@ class TlsPeer:
                     raise RuntimeError(
                         f"Unexpected TCP control during TLS flags={flags:#04x} "
                         f"seq={sequence} expected={self.guest_next} "
-                        f"ack={acknowledged} sent={self.server_next}"
+                        f"ack={acknowledged} sent={self.server_next} "
+                        f"unacknowledged={len(unacknowledged)} pending={len(self.pending)}"
                     )
                 finished = bool(flags & tcp_fin)
                 if data or finished:
@@ -1042,14 +1046,14 @@ class TlsPeer:
                         if overlap > self.guest_received:
                             raise RuntimeError("Unexpected TCP stream sequence during TLS")
                         if overlap >= len(data) + finished:
-                            self.send(self.server_next, self.guest_next, tcp_ack)
-                            continue
-                        data = data[overlap:]
+                            data, finished = b"", False
+                        else:
+                            data = data[overlap:]
                     received = len(data) + finished
                     self.guest_next = (self.guest_next + received) & 0xffffffff
                     self.guest_received += received
                     if not (finished and cancel_on_fin):
-                        self.send(self.server_next, self.guest_next, tcp_ack | (flags & tcp_fin))
+                        self.send(self.server_next, self.guest_next, tcp_ack | (tcp_fin if finished else 0))
                         self.server_next += int(finished)
                 if data:
                     self.consume(data, respond)
@@ -1061,12 +1065,20 @@ class TlsPeer:
                         if self.receive() != ack:
                             raise RuntimeError("Expected the guest's final TCP ACK")
                     return
-                if self.pending and acknowledged == self.server_next:
-                    chunk, self.pending = self.pending[:self.segment_bytes], self.pending[self.segment_bytes:]
-                    self.send(self.server_next, self.guest_next, tcp_ack, chunk)
-                    self.server_next += len(chunk)
+                if acknowledged == self.server_next:
+                    unacknowledged = self.pending[:self.segment_bytes]
+                    self.pending = self.pending[len(unacknowledged):]
+                    retry_at = deadline
+                    if unacknowledged:
+                        self.send(self.server_next, self.guest_next, tcp_ack, unacknowledged)
+                        self.server_next += len(unacknowledged)
+                        retry_at = min(deadline, monotonic() + retry_interval)
             if guest.stdout in ready:
                 log.extend(read_serial(guest))
+            if unacknowledged and monotonic() >= retry_at:
+                # Retry the same ciphertext if the guest missed the frame or its ACK.
+                self.send(self.server_next - len(unacknowledged), self.guest_next, tcp_ack, unacknowledged)
+                retry_at = min(deadline, monotonic() + retry_interval)
 
     def consume(self, data, respond):
         self.incoming.write(data)
