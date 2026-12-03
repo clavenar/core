@@ -96,6 +96,8 @@ pub struct Module {
     signatures: [Signature; MAX_TYPES],
     type_count: usize,
     table: Option<Table>,
+    passive_elements: [ElementSegment; MAX_ELEMENT_SEGMENTS],
+    element_count: usize,
     required_streams: WasiBindings,
     bindings: WasiBindings,
     preopens_input: bool,
@@ -216,13 +218,16 @@ struct Execution<'a> {
     fuel: &'a mut Fuel,
     globals: [i64; MAX_GLOBALS],
     memory: Memory,
+    table: Option<Table>,
     stdout: Option<Stdout>,
     stdin: Option<SealedInput<'a>>,
     preopen: Option<wasi::Preopen<'a>>,
     command_arguments: wasi::ArgumentList<'a>,
     dropped_data: u8,
+    dropped_elements: u8,
 }
 
+#[derive(Clone, Copy)]
 struct Table {
     entries: [Option<u8>; MAX_TABLE_ELEMENTS],
     length: usize,
@@ -253,6 +258,62 @@ impl Table {
             .copied()
             .flatten()
             .map(usize::from)
+    }
+
+    fn slots(&mut self, start: usize, length: usize) -> Result<&mut [Option<u8>], Error> {
+        let end = start.checked_add(length).ok_or(Error::Trap)?;
+        self.entries[..self.length]
+            .get_mut(start..end)
+            .ok_or(Error::Trap)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ElementSegment {
+    entries: [Option<u8>; MAX_TABLE_ELEMENTS],
+    length: usize,
+}
+
+impl ElementSegment {
+    const EMPTY: Self = Self {
+        entries: [None; MAX_TABLE_ELEMENTS],
+        length: 0,
+    };
+
+    fn read(
+        elements: &mut Reader<'_>,
+        expressions: bool,
+        function_count: usize,
+    ) -> Result<Self, Error> {
+        let length = elements.count(MAX_TABLE_ELEMENTS)?;
+        let mut segment = Self {
+            length,
+            ..Self::EMPTY
+        };
+        for slot in &mut segment.entries[..length] {
+            let index = if expressions {
+                let index = match elements.byte()? {
+                    0xd2 => Some(elements.leb32(false)?),
+                    0xd0 if elements.byte()? == 0x70 => None,
+                    _ => return Err(Error::UnsupportedModule),
+                };
+                if elements.byte()? != 0x0b {
+                    return Err(Error::InvalidModule);
+                }
+                index
+            } else {
+                Some(elements.leb32(false)?)
+            };
+            if index.is_some_and(|index| index as usize >= function_count) {
+                return Err(Error::InvalidModule);
+            }
+            *slot = index.map(|index| index as u8);
+        }
+        Ok(segment)
+    }
+
+    fn references(&self) -> &[Option<u8>] {
+        &self.entries[..self.length]
     }
 }
 
@@ -310,6 +371,8 @@ enum Instruction {
     MemoryFill,
     MemoryInit(u8),
     DataDrop(u8),
+    TableInit(u8),
+    ElementDrop(u8),
     Load {
         offset: u32,
         width: u8,
@@ -437,6 +500,8 @@ impl Module {
             signatures,
             type_count,
             table: None,
+            passive_elements: [ElementSegment::EMPTY; MAX_ELEMENT_SEGMENTS],
+            element_count: 0,
             required_streams,
             bindings,
             preopens_input,
@@ -615,44 +680,35 @@ impl Module {
     }
 
     fn read_elements(&mut self, elements: &mut Reader<'_>) -> Result<(), Error> {
-        for _ in 0..elements.count(MAX_ELEMENT_SEGMENTS)? {
+        self.element_count = elements.count(MAX_ELEMENT_SEGMENTS)?;
+        for passive in &mut self.passive_elements[..self.element_count] {
             let encoding = elements.leb32(false)?;
-            match encoding {
-                0 | 4 => {}
-                2 | 6 if elements.leb32(false)? == 0 => {}
-                2 | 6 => return Err(Error::InvalidModule),
-                _ => return Err(Error::UnsupportedModule),
-            }
-            let start = elements.integer_expression(I32)? as u32 as usize;
-            let expressions = encoding & 4 != 0;
-            let element_type = if expressions { 0x70 } else { 0 };
-            if encoding & 2 != 0 && elements.byte()? != element_type {
+            if encoding > 7 {
                 return Err(Error::UnsupportedModule);
             }
-            let length = elements.count(MAX_TABLE_ELEMENTS)?;
-            let end = start.checked_add(length).ok_or(Error::Trap)?;
-            let table = self.table.as_mut().ok_or(Error::InvalidModule)?;
-            let slots = table.entries[..table.length]
-                .get_mut(start..end)
-                .ok_or(Error::Trap)?;
-            for slot in slots {
-                let index = if expressions {
-                    let index = match elements.byte()? {
-                        0xd2 => Some(elements.leb32(false)?),
-                        0xd0 if elements.byte()? == 0x70 => None,
-                        _ => return Err(Error::UnsupportedModule),
-                    };
-                    if elements.byte()? != 0x0b {
-                        return Err(Error::InvalidModule);
-                    }
-                    index
-                } else {
-                    Some(elements.leb32(false)?)
-                };
-                if index.is_some_and(|index| index as usize >= self.function_count) {
+            // The low two bits select active, passive, explicit-table active or declarative mode.
+            let mode = encoding & 3;
+            let offset = if mode & 1 == 0 {
+                if mode == 2 && elements.leb32(false)? != 0 {
                     return Err(Error::InvalidModule);
                 }
-                *slot = index.map(|index| index as u8);
+                Some(elements.integer_expression(I32)? as u32 as usize)
+            } else {
+                None
+            };
+            let expressions = encoding & 4 != 0;
+            let element_type = if expressions { 0x70 } else { 0 };
+            if mode != 0 && elements.byte()? != element_type {
+                return Err(Error::UnsupportedModule);
+            }
+            let segment = ElementSegment::read(elements, expressions, self.function_count)?;
+            if let Some(start) = offset {
+                let table = self.table.as_mut().ok_or(Error::InvalidModule)?;
+                table
+                    .slots(start, segment.length)?
+                    .copy_from_slice(segment.references());
+            } else if mode == 1 {
+                *passive = segment;
             }
         }
         Ok(())
@@ -771,6 +827,7 @@ impl Module {
             fuel,
             globals: self.globals.map(|global| global.initial),
             memory: self.memory.clone().unwrap_or_else(|| Memory::new(None)),
+            table: self.table,
             stdout: stdout
                 .as_ref()
                 .filter(|_| self.bindings.stdout)
@@ -784,6 +841,7 @@ impl Module {
                 .map(wasi::Preopen::new),
             command_arguments,
             dropped_data: 0,
+            dropped_elements: 0,
         };
         let mut operands = [0; MAX_PARAMETERS];
         for (slot, &argument) in operands.iter_mut().zip(arguments) {
@@ -937,6 +995,24 @@ impl Module {
                     execution.memory.write(destination, 0, bytes)?;
                 }
                 Instruction::DataDrop(segment) => execution.dropped_data |= 1 << segment,
+                Instruction::TableInit(segment) => {
+                    depth -= 3;
+                    let destination = operands[depth] as u32 as usize;
+                    let source = operands[depth + 1] as u32 as usize;
+                    let count = operands[depth + 2] as u32 as usize;
+                    let entries = if execution.dropped_elements & (1 << segment) == 0 {
+                        self.passive_elements[usize::from(segment)].references()
+                    } else {
+                        &[]
+                    };
+                    let end = source.checked_add(count).ok_or(Error::Trap)?;
+                    let references = entries.get(source..end).ok_or(Error::Trap)?;
+                    let table = execution.table.as_mut().expect("validated table.init");
+                    let slots = table.slots(destination, count)?;
+                    execution.fuel.charge(count)?;
+                    slots.copy_from_slice(references);
+                }
+                Instruction::ElementDrop(segment) => execution.dropped_elements |= 1 << segment,
                 Instruction::Load {
                     offset,
                     width,
@@ -973,7 +1049,7 @@ impl Module {
                         Instruction::CallIndirect(signature) => {
                             depth -= 1;
                             let slot = operands[depth] as u32 as usize;
-                            let index = self
+                            let index = execution
                                 .table
                                 .as_ref()
                                 .and_then(|table| table.get(slot))
@@ -1504,6 +1580,24 @@ fn parse_sequence(
                             Instruction::MemoryFill
                         };
                         (instruction, &[I32, I32, I32], None)
+                    }
+                    12 | 13 => {
+                        let segment = body.leb32(false)? as usize;
+                        if segment >= module.element_count {
+                            return Err(Error::InvalidModule);
+                        }
+                        if bulk == 13 {
+                            (Instruction::ElementDrop(segment as u8), &[], None)
+                        } else {
+                            if module.table.is_none() || body.leb32(false)? != 0 {
+                                return Err(Error::InvalidModule);
+                            }
+                            (
+                                Instruction::TableInit(segment as u8),
+                                &[I32, I32, I32],
+                                None,
+                            )
+                        }
                     }
                     _ => return Err(Error::UnsupportedModule),
                 }
@@ -2045,6 +2139,46 @@ mod tests {
         assert_eq!(compiled.run_i32_with_args(&[1]), Err(Error::Trap));
         bytes[after_exports + 9] = 3;
         assert_eq!(eval_i32_with_args(&bytes, &[0]), Err(Error::InvalidModule));
+    }
+
+    #[test]
+    fn passive_elements_initialize_only_the_current_execution() {
+        let types = [2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 0, 1, 0x7f];
+        let mut entry = Vec::from([
+            0, 0x20, 0, 0x04, 0x40, 0x41, 15, 0x41, 0, 0x41, 1, 0xfc, 12, 0, 0, 0xfc, 13, 0,
+        ]);
+        let tail = [0x0b, 0x41, 15, 0x11, 1, 0, 0x0b];
+        let helper = [0, 0x41, 42, 0x0b];
+        let build = |body: &[u8], mode| {
+            let mut bytes = with_functions(&types, &[0, 1], 0, &[body, &helper]);
+            let after_functions = 15 + types.len();
+            let table = [4, 4, 1, 0x70, 0, 16];
+            bytes.splice(after_functions..after_functions, table);
+            let after_exports = after_functions + table.len() + 9;
+            bytes.splice(
+                after_exports..after_exports,
+                [9, 7, 1, mode, 0x70, 1, 0xd2, 1, 0x0b],
+            );
+            bytes
+        };
+        entry.extend_from_slice(&tail);
+        let module = Module::parse(&build(&entry, 5)).unwrap();
+        assert_eq!(module.run_i32_with_args(&[1]), Ok(42));
+        assert_eq!(module.run_i32_with_args(&[0]), Err(Error::Trap));
+        assert_eq!(module.run_i32_with_args(&[1]), Ok(42));
+        assert_eq!(
+            eval_i32_with_args(&build(&entry, 7), &[1]),
+            Err(Error::Trap)
+        );
+
+        // Dropping the segment preserves the live table but removes its copy source.
+        entry.splice(18..18, [0x41, 15, 0x41, 0, 0x41, 1, 0xfc, 12, 0, 0]);
+        assert_eq!(
+            eval_i32_with_args(&build(&entry, 5), &[1]),
+            Err(Error::Trap)
+        );
+        entry[23] = 0;
+        assert_eq!(eval_i32_with_args(&build(&entry, 5), &[1]), Ok(42));
     }
 
     #[test]
