@@ -320,8 +320,9 @@ def approved_qemu_libraries(measurement):
 
 
 def approved_qemu_cpu(measurement, arch):
-    if (not isinstance(measurement, dict) or set(measurement) != {"target", "model", "sha256"}
-            or measurement["target"] != QEMU_CPU_TARGETS[arch]
+    target = QEMU_CPU_TARGETS.get(arch)
+    if (target is None or not isinstance(measurement, dict) or set(measurement) != {"target", "model", "sha256"}
+            or measurement["target"] != target
             or not isinstance(measurement["model"], str)
             or re.fullmatch(r"[a-zA-Z0-9._+-]{1,80}", measurement["model"]) is None
             or not isinstance(measurement["sha256"], str) or re.fullmatch(r"[0-9a-f]{64}", measurement["sha256"]) is None):

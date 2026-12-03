@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 
 from test_clavenard import ROOT
 from machine_snapshot import (
-    approved_qemu_libraries, measure_snapshot_archive, packaged_snapshot_sample, saved_native_snapshot,
+    approved_qemu_cpu, approved_qemu_libraries, measure_snapshot_archive, packaged_snapshot_sample, saved_native_snapshot,
     snapshot_resource_receipt, verify_snapshot_collection, verify_snapshot_sample, verify_snapshot_wasi_reply,
 )
 from boot_images import digest_argument, snapshot
@@ -485,6 +485,23 @@ def verify_snapshot_library_receipts(snapshots, *, required=False):
                 raise ValueError(f"the {profile} snapshot lacks matching QEMU library measurements")
 
 
+def verify_snapshot_cpu_receipts(snapshots, *, required=False):
+    if not isinstance(snapshots, dict) or not snapshots:
+        if required:
+            raise ValueError("the deployment lacks snapshots with QEMU CPU measurements")
+        return
+    for profile, entry in snapshots.items():
+        saved = saved_native_snapshot(snapshots, profile)
+        runtime = saved.get("runtime")
+        restored = entry.get("restored") if isinstance(entry, dict) else None
+        original = runtime.get("qemu_cpu") if isinstance(runtime, dict) else None
+        recovered = restored.get("qemu_cpu") if isinstance(restored, dict) else None
+        if required or original is not None or recovered is not None:
+            arch = profile.partition("-")[0]
+            if original is None or saved.get("arch") != arch or approved_qemu_cpu(original, arch) != recovered:
+                raise ValueError(f"the {profile} snapshot lacks matching QEMU CPU measurements")
+
+
 def verify_snapshot_resource_receipts(snapshots, *, required=False):
     if not isinstance(snapshots, dict) or not snapshots:
         if required:
@@ -512,6 +529,7 @@ def verify_saved_boot_pins(report, options):
     verify_wasi_snapshot_receipts(report, snapshots, require_queued=options.snapshot_wasi_replies,
                                   command_samples=snapshot_command_samples(report, options))
     verify_snapshot_library_receipts(snapshots, required=options.pin_snapshot_qemu_libraries)
+    verify_snapshot_cpu_receipts(snapshots, required=options.pin_snapshot_qemu_cpu)
     verify_snapshot_resource_receipts(snapshots, required=options.snapshot_systemd_resources)
     if options.tree_journal_sha256 is not None:
         snapshots = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
@@ -1723,6 +1741,8 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
                 command.extend(("--qemu-sha256", qemu_pin))
             if options.pin_snapshot_qemu_libraries:
                 command.append("--pin-qemu-libraries")
+            if options.pin_snapshot_qemu_cpu:
+                command.append("--pin-qemu-cpu")
             command.extend(resource_options)
             opensbi_pin = None
             if arch == "rv64" and options.rv64_opensbi_firmware is not None:
@@ -1793,6 +1813,7 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
     verify_wasi_snapshot_receipts(report, results, require_queued=options.snapshot_wasi_replies,
                                   command_samples=command_samples)
     verify_snapshot_library_receipts(results, required=options.pin_snapshot_qemu_libraries)
+    verify_snapshot_cpu_receipts(results, required=options.pin_snapshot_qemu_cpu)
     verify_snapshot_resource_receipts(results, required=options.snapshot_systemd_resources)
     return results
 
@@ -2121,6 +2142,8 @@ def main():
     parser.add_argument("--snapshot-wasi-reply-bytes", type=int, help="approve the WASI snapshot command's typed reply limit")
     parser.add_argument("--pin-snapshot-qemu-libraries", action="store_true",
                         help="require matching QEMU library measurements for every snapshot")
+    parser.add_argument("--pin-snapshot-qemu-cpu", action="store_true",
+                        help="require matching QEMU CPU measurements for every snapshot")
     parser.add_argument("--snapshot-systemd-resources", action="store_true",
                         help="run or require snapshots with delegated QEMU resource limits")
     parser.add_argument("--tree-journal", type=Path, help="attach an approved read-only native journal to each snapshot")
@@ -2199,6 +2222,8 @@ def main():
         parser.error("WASI snapshot arguments and limits require --snapshot-wasi-command-result-sha256")
     if options.pin_snapshot_qemu_libraries and not (options.native_snapshots or reviewing):
         parser.error("--pin-snapshot-qemu-libraries requires native snapshots or signed review")
+    if options.pin_snapshot_qemu_cpu and not (options.native_snapshots or reviewing):
+        parser.error("--pin-snapshot-qemu-cpu requires native snapshots or signed review")
     if options.snapshot_systemd_resources and not (options.native_snapshots or reviewing):
         parser.error("--snapshot-systemd-resources requires native snapshots or signed review")
     if options.require_archive_digests and not reviewing:

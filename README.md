@@ -697,6 +697,9 @@ Use `--snapshot-systemd-resources` during paired qualification to run VM
 save and restore with the delegated Linux limits. Pass the same option
 during offline review to require the limits and resource measurements
 in the signed receipts for every snapshot profile.
+Use `--pin-snapshot-qemu-cpu` to measure the QEMU CPU model and features on
+save and require the same configuration on restore. Offline review checks
+the corresponding CPU measurements against the signed snapshots.
 For a Native boot or a Hosted verify or install, pass
 `--require-archive-digest` with `--qualification` and `--qualification-publisher-key`.
 The command measures the compressed download before extracting it and
