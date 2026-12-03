@@ -182,6 +182,10 @@ def verify_bundle(directory, expected=None, *, publisher_key=None):
             type(metadata["native_wasi_command"]) is not int or metadata["native_wasi_command"] != 1
             or "launcher_manifest_sha256" not in metadata):
         raise ValueError("invalid Hosted native WASI command capability")
+    if "native_wasi_stdin" in metadata and (
+            type(metadata["native_wasi_stdin"]) is not int or metadata["native_wasi_stdin"] != 1
+            or metadata.get("native_wasi_command") != 1):
+        raise ValueError("invalid Hosted native WASI stdin capability")
     if "archive_rebuild_verified" in metadata and (
             metadata["archive_rebuild_verified"] is not True or metadata.get("rebuild_verified") is not True):
         raise ValueError("invalid Hosted archive rebuild evidence")
@@ -280,7 +284,8 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "native_tree_input": 1,
                 "offline_goal_policy": 1,
                 "native_publisher_key": 1,
-                "native_wasi_command": 1}
+                "native_wasi_command": 1,
+                "native_wasi_stdin": 1}
     if rebuild_verified:
         metadata["rebuild_verified"] = True
     if archive and rebuild_verified:
@@ -602,7 +607,7 @@ def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=F
             "arguments": arguments, **input_limit}
 
 
-def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None, wasi_command=False):
+def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None, wasi_command=False, wasi_stdin=False):
     bundle = bundle.resolve()
     receipt = verify_bundle(bundle, expected)
     launcher = bundle / LAUNCHER_DIRECTORY / "host_bridge.py"
@@ -618,6 +623,8 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
             raise ValueError("expected an AMD64 native bundle with a packaged WASI command")
         if receipt["build"].get("native_wasi_command") != 1:
             raise ValueError("the packaged Goal Machine does not support WASI commands")
+        if wasi_stdin and (receipt["build"].get("native_wasi_stdin") != 1 or "portable_worker" not in release.identity):
+            raise ValueError("per-goal WASI stdin requires a compatible Hosted launcher and native portable worker")
     else:
         classifier = receipt["build"].get("portable_classifier_sha256")
         if (classifier is None or release.arch != "amd64"
@@ -630,6 +637,8 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
         profile.update(version=3, bundle_publisher_key=publisher_key)
     if wasi_command:
         profile.update(version=4, wasi_command=True)
+    if wasi_stdin:
+        profile["wasi_stdin"] = True
     return profile
 
 
@@ -652,8 +661,10 @@ def run_release_command(args):
         args.launcher is not None or args.file_counter or args.file_words or args.wasi_command is not None
     ):
         raise ValueError("launcher and portable workload options require --wasm-profile")
-    if args.wasi_command is None and (args.module_sha256 is not None or args.wasi_arg or args.wasi_stdin):
-        raise ValueError("module pin, WASI arguments and stdin require --wasi-command")
+    if args.wasi_command is None and (args.module_sha256 is not None or args.wasi_arg):
+        raise ValueError("module pin and WASI arguments require --wasi-command")
+    if args.wasi_stdin and args.wasi_command is None and not args.packaged_wasi_command:
+        raise ValueError("--wasi-stdin requires --wasi-command or --packaged-wasi-command")
     installation_action = selecting or args.status or args.install is not None
     if installation_action and args.prefix is None:
         raise ValueError("--prefix is required for installation, status and release selection")
@@ -671,7 +682,7 @@ def run_release_command(args):
             raise ValueError("--machine-profile requires --native-bundle, --native-sha256 and --manifest-sha256")
         key = load_publisher_key(args.native_publisher_key) if args.native_publisher_key is not None else None
         return machine_profile(args.machine_profile, pin, args.native_bundle, args.native_sha256,
-                               publisher_key=key, wasi_command=args.packaged_wasi_command)
+                               publisher_key=key, wasi_command=args.packaged_wasi_command, wasi_stdin=args.wasi_stdin)
     if args.wasm_profile is not None:
         if args.launcher is None or pin is None:
             raise ValueError("--wasm-profile requires --launcher and --manifest-sha256")

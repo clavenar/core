@@ -264,6 +264,14 @@ pub struct InputGrant {
 }
 
 impl InputGrant {
+    pub fn reopen(&self) -> io::Result<File> {
+        reopen(
+            self.sealed
+                .as_ref()
+                .ok_or_else(|| io::Error::other("the input grant is no longer sealed"))?,
+        )
+    }
+
     pub fn restored(receipt: InputReceipt) -> Self {
         Self {
             sealed: None,

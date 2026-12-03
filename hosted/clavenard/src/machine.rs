@@ -6,7 +6,7 @@ use self::launcher::{LauncherFiles, LauncherSnapshot};
 use crate::cgroup::{Delegation, Domain, ResourceLimits};
 use crate::process::Run;
 use crate::protocol::encode_hex;
-use crate::sandbox::read_regular;
+use crate::sandbox::{InputGrant, InputReceipt, InputState, read_regular};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -46,6 +46,8 @@ pub struct MachinePlan {
     counts: [u8; 2],
     #[serde(default)]
     wasi_command: bool,
+    #[serde(default)]
+    wasi_stdin: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -65,6 +67,8 @@ pub struct MachineInfo {
     pub limits: ResourceLimits,
     pub worker_sha256: String,
     pub module_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_max_bytes: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -230,6 +234,7 @@ impl MachinePlan {
         }
         if self.wasi_command != (self.version == 4)
             || self.wasi_command && self.counts != DEFAULT_COUNTS
+            || self.wasi_stdin && !self.wasi_command
         {
             return Err(invalid("version 4 selects a packaged WASI command profile"));
         }
@@ -279,6 +284,13 @@ impl MachinePlan {
             ));
         }
         let boot = MeasuredBoot::from_release(&sums, &build)?;
+        if self.wasi_stdin
+            && sums.get("portable-worker.elf").copied() != Some(&build.portable_worker_sha256)
+        {
+            return Err(invalid(
+                "per-goal WASI stdin requires a measured standalone portable worker",
+            ));
+        }
         let wasi = self
             .wasi_command
             .then(|| MeasuredWasiCommand::read(&self.bundle, &build, &sums))
@@ -308,6 +320,9 @@ impl MachinePlan {
             policy.update(b"\0counts\0");
             policy.update(self.counts);
         }
+        if self.wasi_stdin {
+            policy.update(b"\0wasi-stdin\0");
+        }
         let workload = if self.wasi_command {
             WASI_COMMAND
         } else {
@@ -331,6 +346,7 @@ impl MachinePlan {
                 limits: self.limits,
                 worker_sha256: build.portable_worker_sha256,
                 module_sha256,
+                input_max_bytes: self.wasi_stdin.then_some(clv_wasm::MAX_STDIN_BYTES),
             },
             boot,
             launcher,
@@ -406,6 +422,7 @@ struct NativeRecord {
     broker_session: Option<String>,
     kernel_sha256: String,
     initrd_sha256: String,
+    derived_initrd_sha256: Option<String>,
     release: NativeRelease,
     goal: NativeGoal,
 }
@@ -487,13 +504,27 @@ impl Machine {
         })
     }
 
-    pub fn confirm(&self, id: &str, output: &[u8]) -> io::Result<MachineReceipt> {
+    pub fn confirm(
+        &self,
+        id: &str,
+        output: &[u8],
+        input: Option<&InputReceipt>,
+    ) -> io::Result<MachineReceipt> {
         let path = self.records.join(id).join("machine.json");
         let record: NativeRecord =
             serde_json::from_slice(&read_regular(&path, MAX_MANIFEST_BYTES)?)?;
         let goal = record.goal;
         let release = record.release;
         let failure = || invalid("the machine result differs from the admitted native release");
+        let initrd = if self.plan.wasi_stdin {
+            record
+                .derived_initrd_sha256
+                .as_deref()
+                .filter(|pin| digest_valid(pin))
+                .ok_or_else(failure)?
+        } else {
+            &self.boot.initrd_sha256
+        };
         if record.schema != 1
             || record.architecture != "amd64"
             || record.accelerator != "kvm"
@@ -503,7 +534,7 @@ impl Machine {
             || record.broker_session.is_some()
             || !crate::protocol::valid_id(&record.machine_id)
             || record.kernel_sha256 != self.boot.kernel_sha256
-            || record.initrd_sha256 != self.boot.initrd_sha256
+            || record.initrd_sha256 != initrd
             || release.manifest_sha256 != self.info.bundle_sha256
             || release.publisher_key_sha256 != self.info.publisher_key_sha256
             || goal.state != "completed"
@@ -516,15 +547,28 @@ impl Machine {
         let wasi_status = if let Some(command) = &self.wasi {
             let (status, stdout) = output.split_first_chunk::<4>().ok_or_else(failure)?;
             let status = u32::from_le_bytes(*status);
-            let input = command.input.as_ref();
+            let input = if self.plan.wasi_stdin {
+                let approved = input
+                    .filter(|receipt| {
+                        receipt.state == InputState::Dispatched
+                            && usize::from(receipt.bytes) <= clv_wasm::MAX_STDIN_BYTES
+                    })
+                    .ok_or_else(failure)?;
+                Some((approved.sha256.as_str(), usize::from(approved.bytes)))
+            } else {
+                command
+                    .input
+                    .as_ref()
+                    .map(|data| (data.sha256.as_str(), data.bytes))
+            };
             if release.approved_wasi_command.as_ref() != Some(command)
                 || goal.definition != WASI_COMMAND
                 || goal.egress_policy.as_deref() != Some("offline")
                 || goal.module_sha256.as_deref() != Some(&command.sha256)
                 || goal.worker_sha256.as_deref() != Some(&command.worker_sha256)
-                || goal.input_sha256.as_deref() != input.map(|data| data.sha256.as_str())
-                || goal.input_bytes != input.map(|data| data.bytes)
-                || goal.read_bytes != command.bytes + input.map_or(0, |data| data.bytes)
+                || goal.input_sha256.as_deref() != input.map(|(pin, _)| pin)
+                || goal.input_bytes != input.map(|(_, bytes)| bytes)
+                || goal.read_bytes != command.bytes + input.map_or(0, |(_, bytes)| bytes)
                 || goal.spec_sha256 != sha256(br#"{"definition":"wasi-command","schema":1}"#)
                 || goal.wasi_status != Some(status)
                 || stdout.len() > clv_wasm::MAX_STDOUT_BYTES
@@ -570,6 +614,7 @@ impl Machine {
         domain: Option<Domain>,
         timeout_ms: u32,
         cpu_ms: Option<u32>,
+        input: Option<&InputGrant>,
     ) -> io::Result<Run> {
         let procs = domain
             .as_ref()
@@ -608,6 +653,18 @@ impl Machine {
             .arg(self.records.join(id))
             .stdin(Stdio::null())
             .stderr(Stdio::null());
+        if self.plan.wasi_stdin {
+            let grant = input
+                .filter(|grant| {
+                    grant.receipt.state == InputState::Issued
+                        && usize::from(grant.receipt.bytes) <= clv_wasm::MAX_STDIN_BYTES
+                })
+                .ok_or_else(|| invalid("the WASI command requires a sealed input grant"))?;
+            command.stdin(Stdio::from(grant.reopen()?));
+            command
+                .args(["--wasi-stdin-file", "/proc/self/fd/0", "--stdin-sha256"])
+                .arg(&grant.receipt.sha256);
+        }
         if self.info.publisher_key_sha256.is_some() {
             let launcher = self
                 .launcher

@@ -35,13 +35,17 @@ impl Backend {
     }
 
     pub fn accepts_input(&self) -> bool {
-        matches!(self, Self::Linux(_))
+        matches!(self, Self::Linux(_)) || self.requires_input()
+    }
+
+    pub fn requires_input(&self) -> bool {
+        matches!(self, Self::Kvm(machine) if machine.info.input_max_bytes.is_some())
     }
 
     pub fn input_max_bytes(&self) -> Option<usize> {
         match self {
             Self::Linux(sandbox) => sandbox.input_max_bytes(),
-            Self::Kvm(_) => None,
+            Self::Kvm(machine) => machine.info.input_max_bytes,
         }
     }
 
@@ -107,7 +111,7 @@ impl Backend {
     ) -> io::Result<Run> {
         match self {
             Self::Linux(sandbox) => sandbox.spawn(domain, timeout_ms, cpu_ms, input),
-            Self::Kvm(machine) => machine.spawn(id, domain, timeout_ms, cpu_ms),
+            Self::Kvm(machine) => machine.spawn(id, domain, timeout_ms, cpu_ms, input),
         }
     }
 }

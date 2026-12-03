@@ -112,6 +112,16 @@ impl Goals {
                 "the offline machine does not accept a retained input",
             );
         }
+        if sandbox.requires_input()
+            && goal
+                .input_receipt()
+                .is_none_or(|input| input.state != InputState::Issued)
+        {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "issue a sealed WASI input before starting",
+            );
+        }
         if let (Some(store), Some(generation)) = (&self.store, goal.summary.checkpoint_generation) {
             let checkpoint = match store.checkpoint(id) {
                 Ok(checkpoint) => checkpoint,
@@ -291,6 +301,7 @@ impl Goals {
                 match machine.confirm(
                     goal.summary.id.as_str(),
                     output.as_deref().unwrap_or_default(),
+                    goal.input_receipt(),
                 ) {
                     Ok(receipt) => goal.summary.machine = Some(receipt),
                     Err(error) => {

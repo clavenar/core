@@ -346,6 +346,11 @@ the machine receipt also records the WASI status. A completed command can
 return a nonzero WASI status. Add `--native-publisher-key PATH` to pin the
 native bundle's signer.
 
+Add `--wasi-stdin` alongside `--packaged-wasi-command` to use a per-goal
+input grant of up to 64 bytes. Use `clavenard goal DIRECTORY grant-input
+ID FILE` before starting the goal. The daemon binds the sealed bytes to
+that lease and checks their digest and byte count against the guest's receipt.
+
 The package can be staged while the selected service is running. A
 state-checked selection or rollback requires the Hosted ledger lock.
 The installer reports when another process holds that lock. The
