@@ -776,7 +776,8 @@ Add `--require-retained-wasi` to exercise the original measured linear
 model and sealed input from each retained SDK pair on RV64 TCG, AMD64 KVM,
 Hosted Wasm and Hosted KVM. Paired qualification reuses a run when the
 original module and input digests match. Offline review requires the same
-SDK archive pairs and checks their signed execution results.
+SDK archive pairs. Native and Hosted release checks verify the signed WASI
+results when the qualification includes them.
 During offline review, repeat `--additional-qualification REPORT PUBLIC_KEY`
 to verify further signed reports for the same deployment. Each report must
 match the approved release and any supplied emulator, firmware and archive

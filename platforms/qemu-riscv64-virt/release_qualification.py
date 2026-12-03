@@ -3,6 +3,7 @@
 from hashlib import sha256
 import json
 import re
+from struct import pack
 
 from boot_bundle import read_limited, validate_compatible_abi_versions
 from boot_images import snapshot
@@ -28,6 +29,7 @@ BLOCK_TRANSPORT = {"rv64": "virtio-mmio", "amd64": "virtio-pci"}
 NATIVE_ABI_PROFILES = {"rv64": ("rv64", "tcg"), "amd64": ("amd64", "kvm"), "amd64_tcg": ("amd64", "tcg")}
 NATIVE_DEVICE_PROFILES = set(NATIVE_ABI_PROFILES.values())
 NATIVE_ABI_ALL_PROFILES_SINCE = (0, 10, 139)
+RETAINED_WASI_RESULT_SHA256 = sha256(pack("<Ii", 0, 159)).hexdigest()
 
 
 def qualification_bytes(report):
@@ -64,6 +66,13 @@ def decode_signed_qualification(data, publisher_key):
         raise ValueError("the signed report lacks the paired QEMU and Linux qualification")
     confirm_signed_native_abi(report)
     confirm_signed_retained_sdks(report)
+    field = "retained_wasi"
+    acceptance = report["acceptance"]
+    if field in report or field in acceptance or field in checks:
+        try:
+            confirm_retained_wasi_results(report, acceptance.get(field))
+        except (KeyError, TypeError) as error:
+            raise ValueError("the signed report has malformed retained WASI evidence") from error
     confirm_signed_native_device_io(report)
     return report
 
@@ -161,6 +170,44 @@ def confirm_signed_retained_sdks(report):
                 confirm_retained_sdk_result(report, release, arch, accel, proofs[profile])
     except (KeyError, TypeError) as error:
         raise ValueError("the signed report has malformed retained native SDK evidence") from error
+
+
+def confirm_retained_wasi_results(report, results):
+    approved = report["retained_wasi"]
+    if (not isinstance(approved, dict) or not approved
+            or approved.keys() != report.get("retained_native_sdk", {}).keys()):
+        raise ValueError("the signed report lacks the retained WASI sample measurements")
+    worker = measured_digest(report, "retained WASI worker digest", "retained_wasi_worker_sha256")
+    if not isinstance(results, dict) or results.keys() != approved.keys():
+        raise ValueError("the signed report lacks the retained WASI results")
+    for abi, sample in approved.items():
+        for name in ("module", "input"):
+            measured_digest(sample, f"retained {abi} WASI {name} digest", f"{name}_sha256")
+        proof = results[abi]
+        expected = sample | {"arguments": [], "wasi_status": 0, "stdout_bytes": 4,
+                             "result_sha256": RETAINED_WASI_RESULT_SHA256}
+        if (not isinstance(proof, dict) or type(proof.get("wasi_status")) is not int
+                or any(proof.get(field) != value for field, value in expected.items())
+                or "packaged_sample" in proof):
+            raise ValueError(f"the retained {abi} WASI result differs from the approved original sample")
+        native = proof.get("native")
+        if not isinstance(native, list) or len(native) != 2:
+            raise ValueError(f"the retained {abi} WASI result requires two native runs")
+        for run, (arch, accel) in zip(native, (("rv64", "tcg"), ("amd64", "kvm")), strict=True):
+            measured = {"architecture": arch, "accelerator": accel, "kernel_sha256": report["native"][arch]["kernel_sha256"],
+                        "result_sha256": RETAINED_WASI_RESULT_SHA256}
+            if not isinstance(run, dict) or any(run.get(field) != value for field, value in measured.items()):
+                raise ValueError(f"the retained {abi} WASI result differs from the approved {arch} kernel")
+        hosted = proof.get("hosted")
+        if not isinstance(hosted, dict) or hosted.get("worker_sha256") != worker:
+            raise ValueError(f"the retained {abi} WASI result differs from the approved Hosted Wasm worker")
+        machine = proof.get("hosted_kvm")
+        amd64 = report["native"]["amd64"]
+        measured = {"kernel_sha256": amd64["kernel_sha256"], "bundle_sha256": amd64["manifest_sha256"],
+                    "launcher_manifest_sha256": report["launcher_manifest_sha256"], "wasi_status": 0,
+                    "output_sha256": RETAINED_WASI_RESULT_SHA256}
+        if not isinstance(machine, dict) or any(machine.get(field) != value for field, value in measured.items()):
+            raise ValueError(f"the retained {abi} WASI result differs from the approved Hosted KVM deployment")
 
 
 def confirm_native_device_profile(release, sample, arch, accel):

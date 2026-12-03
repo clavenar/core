@@ -38,8 +38,8 @@ sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import hosted_bundle_directory, machine_profile, verify_bundle, verify_interpreter_limits, wasm_profile
 from native_release import release_signer
 from release_qualification import (
-    NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE, archive_approval, compare_native_device_io,
-    confirm_native_abi_receipt, confirm_native_device_profile, confirm_retained_sdk_result,
+    NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE, RETAINED_WASI_RESULT_SHA256, archive_approval, compare_native_device_io,
+    confirm_native_abi_receipt, confirm_native_device_profile, confirm_retained_sdk_result, confirm_retained_wasi_results,
     qualification_bytes, qualification_digest, read_signed_qualification,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
@@ -89,7 +89,6 @@ WASM_LIMIT_QUERIES = {
     "wasm_launch_limits": ("--launch-limits", verify_wasm_launch_limits, "Wasm launch limits"),
 }
 NATIVE_UPGRADE_DIRECTIONS = (("rv64", "rv64"), ("amd64", "amd64"), ("rv64", "amd64"), ("amd64", "rv64"))
-RETAINED_WASI_RESULT_SHA256 = sha256(pack("<Ii", 0, 159)).hexdigest()
 
 
 def sign_qualification(report, key_path):
@@ -150,9 +149,6 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None):
                                   identity.get("previous_hosted_publisher_key_sha256"))
     if "previous_native" in identity:
         confirm_signed_native_upgrades(identity, acceptance.get("native_upgrade"), acceptance.get("native_abi", {}))
-    if "retained_wasi" in identity:
-        results = acceptance.get("retained_wasi")
-        confirm_retained_wasi_results(report, results)
     if "retained_hosted_migration" in identity:
         confirm_retained_hosted_migration(report, acceptance.get("retained_hosted_migration"),
                                           identity["retained_hosted_migration"])
@@ -1887,38 +1883,6 @@ def verify_retained_native_sdks(report, options):
             exercised[f"{arch}-{accel}"] = proof
         results[abi] = exercised
     return results
-
-
-def confirm_retained_wasi_results(report, results):
-    approved = report["retained_wasi"]
-    if not isinstance(results, dict) or results.keys() != approved.keys():
-        raise ValueError("the signed report lacks the retained WASI results")
-    for abi, sample in approved.items():
-        proof = results[abi]
-        expected = sample | {"arguments": [], "wasi_status": 0, "stdout_bytes": 4,
-                             "result_sha256": RETAINED_WASI_RESULT_SHA256}
-        if (not isinstance(proof, dict) or type(proof.get("wasi_status")) is not int
-                or any(proof.get(field) != value for field, value in expected.items())
-                or "packaged_sample" in proof):
-            raise ValueError(f"the retained {abi} WASI result differs from the approved original sample")
-        native = proof.get("native")
-        if not isinstance(native, list) or len(native) != 2:
-            raise ValueError(f"the retained {abi} WASI result requires two native runs")
-        for run, (arch, accel) in zip(native, (("rv64", "tcg"), ("amd64", "kvm")), strict=True):
-            measured = {"architecture": arch, "accelerator": accel, "kernel_sha256": report["native"][arch]["kernel_sha256"],
-                        "result_sha256": RETAINED_WASI_RESULT_SHA256}
-            if not isinstance(run, dict) or any(run.get(field) != value for field, value in measured.items()):
-                raise ValueError(f"the retained {abi} WASI result differs from the approved {arch} kernel")
-        hosted = proof.get("hosted")
-        if not isinstance(hosted, dict) or hosted.get("worker_sha256") != report["retained_wasi_worker_sha256"]:
-            raise ValueError(f"the retained {abi} WASI result differs from the approved Hosted Wasm worker")
-        machine = proof.get("hosted_kvm")
-        amd64 = report["native"]["amd64"]
-        measured = {"kernel_sha256": amd64["kernel_sha256"], "bundle_sha256": amd64["manifest_sha256"],
-                    "launcher_manifest_sha256": report["launcher_manifest_sha256"], "wasi_status": 0,
-                    "output_sha256": RETAINED_WASI_RESULT_SHA256}
-        if not isinstance(machine, dict) or any(machine.get(field) != value for field, value in measured.items()):
-            raise ValueError(f"the retained {abi} WASI result differs from the approved Hosted KVM deployment")
 
 
 def verify_retained_wasi(report, options):

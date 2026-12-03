@@ -285,7 +285,9 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
     if publisher_key is not None:
         receipt["publisher_key_sha256"] = sha256(publisher_key.encode("ascii")).hexdigest()
     if qualification is not None:
-        receipt["qualification_report_sha256"] = verify_hosted_qualification(receipt, qualification)
+        receipt["qualification_report_sha256"] = verify_hosted_qualification(
+            receipt, qualification, worker_sha256=admitted["bin/clavenar-wasm-worker"]
+        )
     if withdrawals is not None:
         receipt["release_withdrawals_sha256"] = withdrawals.sha256
     return receipt
@@ -684,7 +686,7 @@ def durable_release(directory):
         sync_directory(folder)
 
 
-def verify_hosted_qualification(release, report):
+def verify_hosted_qualification(release, report, *, worker_sha256):
     build = release["build"]
     approved = {"hosted_manifest_sha256": release["manifest_sha256"], "revision": build["git_revision"],
                 "core_version": build["core_kernel_version"], "hosted_version": build["hosted_version"],
@@ -700,6 +702,8 @@ def verify_hosted_qualification(release, report):
         approved["hosted_wasm_module_limits"] = build["portable_module_limits"]
     if "portable_launch_limits_probe" in build:
         approved["hosted_wasm_launch_limits"] = portable_launch_limits(build)
+    if "retained_wasi" in report:
+        approved["retained_wasi_worker_sha256"] = worker_sha256
     if any(report.get(field) != value for field, value in approved.items()):
         raise ValueError("the signed qualification differs from the approved Hosted release")
     return qualification_digest(report)
