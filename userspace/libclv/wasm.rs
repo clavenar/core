@@ -104,9 +104,22 @@ fn reply_value(
         let stdout = evaluation
             .capture_stdout
             .then_some(&mut reply[RESULT_BYTES..]);
+        let parsed = if evaluation.command_arguments.is_some() {
+            clv_wasm::Module::parse_wasi_command(module, bindings)
+        } else {
+            clv_wasm::Module::parse_with_wasi(module, bindings)
+        }?;
+        if parsed.requires_float_arithmetic()
+            && !crate::running_cpu_features().is_some_and(|features| {
+                features.contains(clv_abi::NativeCpuFeatures::RV64_FD)
+                    || features.contains(clv_abi::NativeCpuFeatures::AMD64_SSE2)
+            })
+        {
+            return Err(clv_wasm::Error::UnsupportedModule);
+        }
         if let Some(arguments) = evaluation.command_arguments {
-            let (status, written) = clv_wasm::Module::parse_wasi_command(module, bindings)?
-                .run_wasi_command_with_args(arguments.values(), &mut fuel, stdin, stdout)?;
+            let (status, written) =
+                parsed.run_wasi_command_with_args(arguments.values(), &mut fuel, stdin, stdout)?;
             Ok((
                 ReplyKind::WasiExited,
                 status.to_le_bytes(),
@@ -114,8 +127,7 @@ fn reply_value(
                 status != 0,
             ))
         } else {
-            let (value, written) = clv_wasm::Module::parse_with_wasi(module, bindings)?
-                .run_i32_with_wasi(arguments, &mut fuel, stdin, stdout)?;
+            let (value, written) = parsed.run_i32_with_wasi(arguments, &mut fuel, stdin, stdout)?;
             let kind = if evaluation.capture_stdout {
                 ReplyKind::WasmOutput
             } else {

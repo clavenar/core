@@ -1,4 +1,4 @@
-//! A bounded interpreter for WebAssembly integer functions.
+//! A bounded interpreter for WebAssembly functions and WASI commands.
 //!
 //! The interpreter accepts an exported `run` function with integer
 //! arguments or a WASI command with an exported `_start`. Binary encodings follow the
@@ -6,6 +6,7 @@
 
 #![no_std]
 
+mod float;
 mod math;
 mod memory;
 mod wasi;
@@ -113,6 +114,7 @@ pub struct Module {
     memory: Option<Memory>,
     passive_data: [u8; MAX_MODULE_BYTES],
     passive_ranges: [[u16; 2]; MAX_DATA_SEGMENTS],
+    requires_float_arithmetic: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -454,11 +456,17 @@ enum Instruction {
     Const(i64),
     Unary(u8),
     Binary(u8),
+    FloatBinary(u8),
 }
 
 impl Module {
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         Self::parse_with_wasi(bytes, WasiBindings::default())
+    }
+
+    /// Reports whether execution can use single-precision hardware arithmetic.
+    pub fn requires_float_arithmetic(&self) -> bool {
+        self.requires_float_arithmetic
     }
 
     /// Accepts the WASI Preview 1 stdout import in addition to the core profile.
@@ -582,6 +590,7 @@ impl Module {
             memory: None,
             passive_data: [0; MAX_MODULE_BYTES],
             passive_ranges: [[0; 2]; MAX_DATA_SEGMENTS],
+            requires_float_arithmetic: false,
         };
         for function in &mut decoded.functions[imported..function_count] {
             let index = functions.leb32(false)? as usize;
@@ -1173,7 +1182,7 @@ impl Module {
                         let shift = 64 - 8 * u32::from(width);
                         value = (value << shift) >> shift;
                     }
-                    *top = if value_type == OperandType::I32 {
+                    *top = if matches!(value_type, I32 | F32) {
                         i64::from(value as i32)
                     } else {
                         value
@@ -1269,6 +1278,15 @@ impl Module {
                     };
                     depth -= 1;
                 }
+                Instruction::FloatBinary(opcode) => {
+                    let left = depth - 2;
+                    operands[left] = i64::from(float::binary(
+                        opcode,
+                        operands[left] as u32,
+                        operands[left + 1] as u32,
+                    ));
+                    depth -= 1;
+                }
             }
         }
         Ok(FunctionOutcome::Returned([operands[0], operands[1]]))
@@ -1313,17 +1331,19 @@ enum OperandType {
     #[default]
     I32,
     I64,
+    F32,
     FuncRef,
     Unknown,
 }
 
-use OperandType::{FuncRef, I32, I64, Unknown};
+use OperandType::{F32, FuncRef, I32, I64, Unknown};
 
 impl OperandType {
     fn decode(value: u8) -> Result<Self, Error> {
         match value {
             0x7f => Ok(I32),
             0x7e => Ok(I64),
+            0x7d => Ok(F32),
             0x70 => Ok(FuncRef),
             _ => Err(Error::UnsupportedModule),
         }
@@ -1675,7 +1695,7 @@ fn parse_sequence(
                     (Instruction::TableSet, &[I32, FuncRef], None)
                 }
             }
-            0x28 | 0x29 | 0x2c..=0x35 => {
+            0x28..=0x2a | 0x2c..=0x35 => {
                 let width = match opcode {
                     0x2c | 0x2d | 0x30 | 0x31 => 1,
                     0x2e | 0x2f | 0x32 | 0x33 => 2,
@@ -1684,10 +1704,10 @@ fn parse_sequence(
                 };
                 let offset = memory_offset(body, module, width)?;
                 let signed = matches!(opcode, 0x2c | 0x2e | 0x30 | 0x32 | 0x34);
-                let value_type = if matches!(opcode, 0x29 | 0x30..=0x35) {
-                    I64
-                } else {
-                    I32
+                let value_type = match opcode {
+                    0x29 | 0x30..=0x35 => I64,
+                    0x2a => F32,
+                    _ => I32,
                 };
                 (
                     Instruction::Load {
@@ -1700,7 +1720,7 @@ fn parse_sequence(
                     Some(value_type),
                 )
             }
-            0x36 | 0x37 | 0x3a..=0x3e => {
+            0x36..=0x38 | 0x3a..=0x3e => {
                 let width = match opcode {
                     0x3a | 0x3c => 1,
                     0x3b | 0x3d => 2,
@@ -1708,10 +1728,10 @@ fn parse_sequence(
                     _ => 4,
                 };
                 let offset = memory_offset(body, module, width)?;
-                let inputs = if matches!(opcode, 0x37 | 0x3c..=0x3e) {
-                    &[I32, I64]
-                } else {
-                    &[I32, I32]
+                let inputs = match opcode {
+                    0x37 | 0x3c..=0x3e => &[I32, I64],
+                    0x38 => &[I32, F32],
+                    _ => &[I32, I32],
                 };
                 (Instruction::Store { offset, width }, inputs, None)
             }
@@ -1731,13 +1751,22 @@ fn parse_sequence(
                 Some(I32),
             ),
             0x42 => (Instruction::Const(body.signed_i64()?), &[], Some(I64)),
+            0x43 => (Instruction::Const(body.f32_bits()?), &[], Some(F32)),
             0x45 | 0x67..=0x69 | 0xc0..=0xc1 => (Instruction::Unary(opcode), &[I32], Some(I32)),
             0x46..=0x4f | 0x6a..=0x78 => (Instruction::Binary(opcode), &[I32, I32], Some(I32)),
             0x50 | 0xa7 => (Instruction::Unary(opcode), &[I64], Some(I32)),
             0x51..=0x5a => (Instruction::Binary(opcode), &[I64, I64], Some(I32)),
+            0x5b..=0x60 => (Instruction::FloatBinary(opcode), &[F32, F32], Some(I32)),
             0x79..=0x7b | 0xc2..=0xc4 => (Instruction::Unary(opcode), &[I64], Some(I64)),
             0x7c..=0x8a => (Instruction::Binary(opcode), &[I64, I64], Some(I64)),
+            0x8b | 0x8c => (Instruction::Unary(opcode), &[F32], Some(F32)),
+            0x92..=0x98 => {
+                module.requires_float_arithmetic |= opcode <= 0x95;
+                (Instruction::FloatBinary(opcode), &[F32, F32], Some(F32))
+            }
             0xac..=0xad => (Instruction::Unary(opcode), &[I32], Some(I64)),
+            0xbc => (Instruction::Unary(opcode), &[F32], Some(I32)),
+            0xbe => (Instruction::Unary(opcode), &[I32], Some(F32)),
             0xd0 if body.byte()? == 0x70 => (Instruction::Const(0), &[], Some(FuncRef)),
             0xd1 => (Instruction::RefIsNull, &[FuncRef], Some(I32)),
             0xd2 => {
@@ -1843,6 +1872,9 @@ fn unary(opcode: u8, value: i32) -> i32 {
         0x67 => value.leading_zeros() as i32,
         0x68 => value.trailing_zeros() as i32,
         0x69 => value.count_ones() as i32,
+        0x8b => value & i32::MAX,
+        0x8c => value ^ i32::MIN,
+        0xbc | 0xbe => value,
         0xc0 => i32::from(value as i8),
         0xc1 => i32::from(value as i16),
         _ => unreachable!("decoded unary instruction"),
@@ -1990,6 +2022,12 @@ impl<'a> Reader<'a> {
         Err(Error::InvalidModule)
     }
 
+    fn f32_bits(&mut self) -> Result<i64, Error> {
+        Ok(i64::from(i32::from_le_bytes(
+            self.take(4)?.try_into().unwrap(),
+        )))
+    }
+
     fn vector(&mut self) -> Result<&'a [u8], Error> {
         let length = self.leb32(false)? as usize;
         self.take(length)
@@ -2044,6 +2082,7 @@ impl<'a> Reader<'a> {
         let value = match (kind, self.byte()?) {
             (I32, 0x41) => i64::from(self.leb32(true)? as i32),
             (I64, 0x42) => self.signed_i64()?,
+            (F32, 0x43) => self.f32_bits()?,
             _ => return Err(Error::UnsupportedModule),
         };
         if self.byte()? != 0x0b {
@@ -2288,7 +2327,7 @@ mod tests {
         assert_eq!(eval_i32(&module(&[0x1a, 0x0b])), Err(Error::InvalidModule));
         assert_eq!(eval_i32(&module(&[0x1b, 0x0b])), Err(Error::InvalidModule));
         assert_eq!(
-            eval_i32(&module(&[0x1c, 1, 0x7d, 0x0b])),
+            eval_i32(&module(&[0x1c, 1, 0x7c, 0x0b])),
             Err(Error::UnsupportedModule)
         );
     }
@@ -2652,6 +2691,65 @@ mod tests {
     }
 
     #[test]
+    fn evaluates_f32_with_deterministic_nan_rounding_and_zero_bits() {
+        for (opcode, left, right, expected) in [
+            (0x92, 0x3f80_0000, 0x3380_0000, 0x3f80_0000_u32), // Halfway to the next value.
+            (0x92, 1, 1, 2),                                   // Subnormal inputs and result.
+            (0x93, 0x3fa0_0000, 0x4000_0000, 0xbf40_0000),
+            (0x94, 0x8000_0000, 0x3f00_0000, 0x8000_0000),
+            (0x95, 0x3f80_0000, 0, 0x7f80_0000),
+            (0x95, 0, 0, 0x7fc0_0000),
+            (0x96, 0, 0x8000_0000, 0x8000_0000),
+            (0x97, 0x8000_0000, 0, 0),
+            (0x97, 0x7f80_0001, 0x3f80_0000, 0x7fc0_0000),
+            (0x98, 0x7f80_0001, 0x8000_0000, 0xff80_0001),
+        ] {
+            let mut body = std::vec![0x43];
+            body.extend(u32::to_le_bytes(left));
+            body.push(0x43);
+            body.extend(u32::to_le_bytes(right));
+            body.extend([opcode, 0xbc, 0x0b]);
+            let compiled = Module::parse(&module(&body)).unwrap();
+            assert_eq!(
+                compiled.requires_float_arithmetic(),
+                (0x92..=0x95).contains(&opcode)
+            );
+            assert_eq!(
+                compiled.run_i32_metered(&[], &mut Fuel::new(4).unwrap()),
+                Ok(expected as i32)
+            );
+            assert_eq!(
+                compiled.run_i32_metered(&[], &mut Fuel::new(3).unwrap()),
+                Err(Error::FuelExhausted)
+            );
+        }
+        let body = [0x41, 0, 0x43, 0, 0, 0, 0, 0x92, 0xbc, 0x0b];
+        assert_eq!(eval_i32(&module(&body)), Err(Error::InvalidModule));
+    }
+
+    #[test]
+    fn preserves_f32_locals_globals_and_memory_for_ordered_comparisons() {
+        let instructions = [
+            0x41, 0, 0x23, 0, 0x38, 2, 0, // Store the global f32 at address zero.
+            0x41, 0, 0x2a, 2, 0, 0x21, 0, // Load into the f32 local.
+            0x02, 0x7d, 0x20, 0, 0x8c, 0x0b, // Produce a negative f32 block result.
+            0x43, 0, 0, 0, 0, 0x5d, // The negative value compares below +0.
+            0x43, 1, 0, 0x80, 0x7f, 0x43, 0, 0, 0, 0, 0x5c, // NaN differs from +0.
+            0x6a, 0x0b,
+        ];
+        let mut bytes = module_with_locals(&[1, 1, 0x7d], &instructions);
+        bytes.splice(
+            19..19,
+            [
+                5, 3, 1, 0, 1, 6, 9, 1, 0x7d, 0, 0x43, 0, 0, 0x80, 0x3f, 0x0b,
+            ],
+        );
+        let compiled = Module::parse(&bytes).unwrap();
+        assert!(!compiled.requires_float_arithmetic());
+        assert_eq!(compiled.run_i32(), Ok(2));
+    }
+
+    #[test]
     fn divides_and_remainders_with_wasm_traps() {
         for (opcode, lhs, rhs, expected) in [
             (0x6d, 0x79, 3, -2),
@@ -2693,7 +2791,7 @@ mod tests {
         assert_eq!(eval_i32(&absent), Err(Error::InvalidModule));
         let overflow = module_with_locals(&[1, (MAX_LOCALS + 1) as u8, 0x7f], &[0x20, 0, 0x0b]);
         assert_eq!(eval_i32(&overflow), Err(Error::LimitExceeded));
-        let wrong_type = module_with_locals(&[1, 1, 0x7d], &[0x20, 0, 0x0b]);
+        let wrong_type = module_with_locals(&[1, 1, 0x7c], &[0x20, 0, 0x0b]);
         assert_eq!(eval_i32(&wrong_type), Err(Error::UnsupportedModule));
         let wide = module_with_locals(&[1, 1, 0x7e], &[0x42, 42, 0x22, 0, 0xa7, 0x0b]);
         assert_eq!(eval_i32(&wide), Ok(42));

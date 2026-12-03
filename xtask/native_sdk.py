@@ -17,6 +17,9 @@ resolver = "3"
 [profile.release]
 panic = "abort"
 
+[profile.release.package.clv]
+opt-level = "z"
+
 [profile.release.package.clv-wasm]
 opt-level = "z"
 """
