@@ -265,6 +265,10 @@ daemon and compare its ledger digest with the stopped state before the
 selection changes. The receipt includes the verified backup manifest digest.
 Packages with migration rehearsal apply their schema upgrade to an in-memory
 copy of the approved backup and report the resulting schema in the receipt.
+Append `--dry-run` to `--select-installed` or `--rollback` to check the
+package, stopped ledger and any approved backup before changing the
+release selection. The receipt identifies the checked package and the
+current and previous manifest digests.
 
 ```sh
 systemctl --user stop clavenard.service

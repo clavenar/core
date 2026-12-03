@@ -217,9 +217,17 @@ def verify_switch(bundle, pin, previous, previous_pin, *, publisher_key=None, pr
             current.check_returncode()
             ledger = state / "goals.sqlite3"
             frozen = sha256(ledger.read_bytes()).digest()
-            selected = installation_command("--select-installed", "--prefix", prefix,
-                                            "--manifest-sha256", pin, "--current-sha256", previous_pin,
-                                            "--state", state, *backup_options, publisher_key=publisher_key)
+            selection = ("--select-installed", "--prefix", prefix, "--manifest-sha256", pin,
+                         "--current-sha256", previous_pin, "--state", state, *backup_options)
+            before = (prefix / "current").readlink()
+            preview = installation_command(*selection, "--dry-run", publisher_key=publisher_key)
+            preview.check_returncode()
+            planned = json.loads(preview.stdout)
+            assert planned["dry_run"] is True and planned["candidate"]["manifest_sha256"] == pin
+            assert planned["current_manifest_sha256"] == previous_pin
+            assert planned.get("state_backup_manifest_sha256") == snapshot_pin
+            assert (prefix / "current").readlink() == before and sha256(ledger.read_bytes()).digest() == frozen
+            selected = installation_command(*selection, publisher_key=publisher_key)
             selected.check_returncode()
             assert sha256(ledger.read_bytes()).digest() == frozen
             repeated = installation_command("--select-installed", "--prefix", prefix,
@@ -279,6 +287,15 @@ def verify_switch(bundle, pin, previous, previous_pin, *, publisher_key=None, pr
             run([previous_daemon, "restore", snapshot, state, "--sha256", snapshot_pin],
                 check=True, capture_output=True, timeout=5)
         guard = ("--state", state) if previous_schema is not None else ()
+        before = (prefix / "current").readlink()
+        ledger = state / "goals.sqlite3"
+        frozen = sha256(ledger.read_bytes()).digest()
+        preview = installation_command(*rollback, *guard, "--dry-run", publisher_key=previous_publisher_key)
+        preview.check_returncode()
+        planned = json.loads(preview.stdout)
+        assert planned["dry_run"] is True and planned["candidate"]["manifest_sha256"] == previous_pin
+        assert planned["current_manifest_sha256"] == pin and planned["previous_manifest_sha256"] == previous_pin
+        assert (prefix / "current").readlink() == before and sha256(ledger.read_bytes()).digest() == frozen
         rolled_back = installation_command(*rollback, *guard, publisher_key=previous_publisher_key)
         rolled_back.check_returncode()
         restored_package = json.loads(rolled_back.stdout)["current"]

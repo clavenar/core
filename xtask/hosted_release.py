@@ -624,7 +624,7 @@ def verify_state_backup(daemon, ledger, approval, migration_schema):
         raise ValueError("the backup migration did not produce the selected Hosted ledger schema")
 
 
-def activate_release(prefix, release, current, previous, state, backup=None):
+def activate_release(prefix, release, current, previous, state, backup=None, *, dry_run=False):
     chosen = release["manifest_sha256"]
     build = release["build"]
     schema = build.get("ledger_schema")
@@ -632,32 +632,33 @@ def activate_release(prefix, release, current, previous, state, backup=None):
         if backup is not None:
             migration_schema = schema if build.get("backup_migration") == 1 else None
             verify_state_backup(prefix / "releases" / chosen / "bin/clavenard", ledger, backup, migration_schema)
-        if chosen == current:
-            return previous
-        write_selection(prefix, chosen, current)
-    return current
+        if dry_run:
+            return {"candidate": release, "current_manifest_sha256": current, "previous_manifest_sha256": previous,
+                    "dry_run": True} | backup_approval_report(release, backup)
+        if chosen != current:
+            write_selection(prefix, chosen, current)
+            previous = current
+    return selection_report(release, previous, backup)
 
 
 def select_installed(prefix, expected, *, expected_current=None, state=None, backup=None,
-                     publisher_key=None, qualification=None, withdrawals=None):
+                     publisher_key=None, qualification=None, withdrawals=None, dry_run=False):
     with installation(prefix) as (prefix, releases):
         release = installed_release(releases, expected, publisher_key=publisher_key, qualification=qualification, withdrawals=withdrawals)
         current, previous = read_selection(prefix)
         verify_selection(current, expected_current)
-        previous = activate_release(prefix, release, current, previous, state, backup)
-        return selection_report(release, previous, backup)
+        return activate_release(prefix, release, current, previous, state, backup, dry_run=dry_run)
 
 
 def rollback_installation(prefix, expected, expected_current, *, state=None, backup=None,
-                          publisher_key=None, qualification=None, withdrawals=None):
+                          publisher_key=None, qualification=None, withdrawals=None, dry_run=False):
     with installation(prefix) as (prefix, releases):
         current, previous = read_selection(prefix)
         verify_selection(current, expected_current)
         if previous is None or previous != expected:
             raise ValueError("the previous Hosted release differs from the requested rollback manifest")
         release = installed_release(releases, expected, publisher_key=publisher_key, qualification=qualification, withdrawals=withdrawals)
-        previous = activate_release(prefix, release, current, previous, state, backup)
-        return selection_report(release, previous, backup)
+        return activate_release(prefix, release, current, previous, state, backup, dry_run=dry_run)
 
 
 def durable_release(directory):
@@ -730,8 +731,8 @@ def install_bundle(bundle, prefix, expected, *, activate=False, expected_current
         destination = retain_release(bundle, releases, pin,
                                      lambda path, digest: verify_bundle(path, digest, publisher_key=publisher_key))
         if activate:
-            release["previous_manifest_sha256"] = activate_release(prefix, release, current, previous, state, backup)
-            release.update(backup_approval_report(release, backup))
+            selection = activate_release(prefix, release, current, previous, state, backup)
+            release.update((name, value) for name, value in selection.items() if name != "current")
     return release | {"installed": str(destination), "activated": activate}
 
 
@@ -924,6 +925,8 @@ def open_hosted_release(path, qualification, require_archive):
 def run_release_command(args):
     if args.activate and args.install is None:
         raise ValueError("--activate requires --install")
+    if args.dry_run and not (args.rollback or args.select_installed):
+        raise ValueError("--dry-run requires --select-installed or --rollback")
     selecting = args.rollback or args.select_installed or args.activate
     if not selecting and (args.state is not None or args.current_sha256 is not None):
         raise ValueError("--state and --current-sha256 require a release selection")
@@ -1037,12 +1040,13 @@ def run_release_command(args):
     if args.rollback:
         if pin is None or args.current_sha256 is None:
             raise ValueError("--rollback requires --manifest-sha256 and --current-sha256")
-        return rollback_installation(args.prefix, pin, args.current_sha256, state=args.state, backup=backup, **approval)
+        return rollback_installation(args.prefix, pin, args.current_sha256, state=args.state, backup=backup,
+                                     dry_run=args.dry_run, **approval)
     if args.select_installed:
         if pin is None:
             raise ValueError("--select-installed requires --manifest-sha256")
         return select_installed(args.prefix, pin, expected_current=args.current_sha256, state=args.state, backup=backup,
-                                **approval)
+                                dry_run=args.dry_run, **approval)
     if args.status:
         return installation_status(args.prefix, pin, **approval)
     if args.install is not None:
@@ -1121,6 +1125,7 @@ def main():
     parser.add_argument("--archive", action="store_true", help="also emit a deterministic tar.gz")
     parser.add_argument("--verify-reproducible", action="store_true", help="compare two independent binary builds")
     parser.add_argument("--activate", action="store_true", help="select the verified installation as current")
+    parser.add_argument("--dry-run", action="store_true", help="check an installed release selection or rollback")
     args = parser.parse_args()
     try:
         result = run_release_command(args)
