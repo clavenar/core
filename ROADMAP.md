@@ -562,6 +562,10 @@ and Hosted upgrade and rollback. Set the optional `previous_revision`
 dispatch input to the full earlier commit SHA to qualify a specific
 upgrade. Offline review checks the signed qualification against both sets
 of compressed archives.
+Set `previous_deployment_run` to a successful paired deployment run on
+`main` to qualify an upgrade from its exact release archives. The run
+retains the earlier report and both public keys with the three predecessor
+archives. The new signed report binds the earlier approval.
 Set `required_abi_versions` to a space-separated list of versions the next
 release must support. The paired job checks the list in its live ABI probes
 and verifies the same versions from the saved evidence.

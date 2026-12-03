@@ -7,6 +7,10 @@ on:
         description: Full commit SHA of the earlier Core release to upgrade from
         required: false
         type: string
+      previous_deployment_run:
+        description: Completed Paired deployment run ID whose exact release archives should be upgraded
+        required: false
+        type: string
       required_abi_versions:
         description: Space-separated native ABI versions required for the full paired qualification
         required: false
@@ -20,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.uefi_replay_run || inputs.previous_revision || 'parent' }}
+  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.uefi_replay_run || inputs.previous_deployment_run || inputs.previous_revision || 'parent' }}
   cancel-in-progress: true
 
 jobs:
@@ -144,6 +148,9 @@ jobs:
     needs: native
     runs-on: ubuntu-26.04
     timeout-minutes: 35
+    permissions:
+      actions: read
+      contents: read
     env:
       CARGO_BUILD_JOBS: "2"
       TMPDIR: /var/tmp
@@ -151,13 +158,40 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: ${{ inputs.previous_revision && '0' || '2' }}
+          fetch-depth: ${{ (inputs.previous_revision || inputs.previous_deployment_run) && '0' || '2' }}
       - name: Resolve the earlier release
         id: baseline
         env:
           APPROVED_PREVIOUS_REVISION: ${{ inputs.previous_revision }}
+          PREVIOUS_DEPLOYMENT_RUN: ${{ inputs.previous_deployment_run }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           previous=${APPROVED_PREVIOUS_REVISION:-}
+          if [[ -n "$PREVIOUS_DEPLOYMENT_RUN" ]]; then
+            [[ "$PREVIOUS_DEPLOYMENT_RUN" =~ ^[0-9]+$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PREVIOUS_DEPLOYMENT_RUN" > "$RUNNER_TEMP/earlier-run.json"
+            metadata=$(python3 -B - "$RUNNER_TEMP/earlier-run.json" <<'PY'
+          import json, os, re, sys
+
+          with open(sys.argv[1]) as source:
+              run = json.load(source)
+          revision = run["head_sha"]
+          if (run["path"] != ".github/workflows/deployment.yml" or run["event"] != "workflow_dispatch"
+              or run["head_repository"]["full_name"] != os.environ["GITHUB_REPOSITORY"]
+              or run["head_branch"] != "main" or run["status"] != "completed" or run["conclusion"] != "success"
+              or re.fullmatch(r"[0-9a-f]{40}", revision) is None):
+              raise SystemExit("The previous release requires a successful main deployment run from this repository")
+          print(revision, run["run_attempt"])
+          PY
+            )
+            read -r revision attempt <<< "$metadata"
+            if [[ -n "$previous" && "$previous" != "$revision" ]]; then
+              echo '::error::previous_revision differs from the selected deployment run'
+              exit 1
+            fi
+            previous=$revision
+            printf 'attempt=%s\n' "$attempt" >> "$GITHUB_OUTPUT"
+          fi
           if [[ -z "$previous" ]]; then
             previous=$(git rev-parse --verify "$GITHUB_SHA^")
           fi
@@ -168,6 +202,14 @@ jobs:
             exit 1
           fi
           printf 'revision=%s\n' "$previous" >> "$GITHUB_OUTPUT"
+      - name: Fetch the original earlier release archives
+        if: ${{ inputs.previous_deployment_run != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.previous_deployment_run }}
+          name: deployment-ubuntu-26.04-attempt-${{ steps.baseline.outputs.attempt }}
+          path: ${{ runner.temp }}/earlier-deployment
       - name: Fetch receipts for this workflow revision
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -239,6 +281,7 @@ jobs:
       - name: Build and verify the paired release
         env:
           PREVIOUS_REVISION: ${{ steps.baseline.outputs.revision }}
+          PREVIOUS_DEPLOYMENT_RUN: ${{ inputs.previous_deployment_run }}
           REQUIRED_ABI_VERSIONS: ${{ inputs.required_abi_versions }}
         run: |
           output="$RUNNER_TEMP/deployment"
@@ -264,23 +307,74 @@ jobs:
             bundle xtask/native_release.py --arch amd64 --uefi-media --network-profile "$fixture/network.toml" || return
             bundle xtask/hosted_release.py
           )
-          previous_source="$RUNNER_TEMP/previous-source"
-          git worktree add --detach "$previous_source" "$PREVIOUS_REVISION"
+          previous_approval=()
+          previous_key="$output/publisher.pub"
+          if [[ -n "$PREVIOUS_DEPLOYMENT_RUN" ]]; then
+            retained_inputs=$(PYTHONPATH="$PWD/platforms/qemu-riscv64-virt" python3 -B - \
+              "$RUNNER_TEMP/earlier-deployment" "$output" "$PREVIOUS_REVISION" <<'PY'
+          from pathlib import Path
+          import re
+          from shutil import copyfile
+          import sys
+
+          from boot_bundle import load_publisher_key
+          from release_qualification import measured_digest, qualification_digest, read_signed_qualification
+
+          earlier, output = map(Path, sys.argv[1:3])
+          report_path = earlier / "deployment-signed.json"
+          qualifier = earlier / "qualifier.pub"
+          report = read_signed_qualification(report_path, load_publisher_key(qualifier))
+          if report["revision"] != sys.argv[3]:
+              raise SystemExit("The earlier qualification has a different revision")
+          version, hosted = report["core_version"], report["hosted_version"]
+          if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", hosted) is None:
+              raise SystemExit("The earlier qualification has an invalid Hosted version")
+          packages = (
+              (f"clavenar-riscv64-{version}-tls-uboot.tar.gz", ("native", "rv64", "manifest_sha256")),
+              (f"clavenar-amd64-{version}-tls-uefi.tar.gz", ("native", "amd64", "manifest_sha256")),
+              (f"clavenar-hosted-{hosted}-core-{version}-linux-amd64.tar.gz", ("hosted_manifest_sha256",)),
+          )
+          for name, fields in packages:
+              copyfile(earlier / name, output / name)
+              print(output / name)
+              print(measured_digest(report, "previous release manifest digest", *fields))
+          copyfile(earlier / "publisher.pub", output / "previous-publisher.pub")
+          copyfile(qualifier, output / "previous-qualifier.pub")
+          copyfile(report_path, output / "previous-deployment-signed.json")
+          print(qualification_digest(report))
+          PY
+            )
+            mapfile -t previous <<< "$retained_inputs"
+            previous_key="$output/previous-publisher.pub"
+            previous_approval=(
+              --previous-qualification "$output/previous-deployment-signed.json"
+              --previous-qualification-publisher-key "$output/previous-qualifier.pub"
+              --previous-qualification-sha256 "${previous[6]}"
+            )
+          else
+            previous_source="$RUNNER_TEMP/previous-source"
+            git worktree add --detach "$previous_source" "$PREVIOUS_REVISION"
+            previous_bundles=$(build_pair "$previous_source")
+            mapfile -t previous_directories <<< "$previous_bundles"
+            previous=()
+            for directory in "${previous_directories[@]}"; do
+              previous+=("$directory.tar.gz" "$(pin "$directory/SHA256SUMS")")
+            done
+          fi
           current_bundles=$(build_pair "$PWD")
-          previous_bundles=$(build_pair "$previous_source")
           cargo_lock=$(git show "$GITHUB_SHA:Cargo.lock" | sha256sum | cut -d ' ' -f 1)
           mapfile -t current <<< "$current_bundles"
-          mapfile -t previous <<< "$previous_bundles"
           releases=(
             --revision "$GITHUB_SHA" --cargo-lock-sha256 "$cargo_lock"
             --rv64-bundle "${current[0]}.tar.gz" --rv64-sha256 "$(pin "${current[0]}/SHA256SUMS")"
             --amd64-bundle "${current[1]}.tar.gz" --amd64-sha256 "$(pin "${current[1]}/SHA256SUMS")"
             --hosted-bundle "${current[2]}.tar.gz" --manifest-sha256 "$(pin "${current[2]}/SHA256SUMS")"
             --native-publisher-key "$output/publisher.pub" --hosted-publisher-key "$output/publisher.pub"
-            --previous-native rv64 "${previous[0]}.tar.gz" "$(pin "${previous[0]}/SHA256SUMS")"
-            --previous-native amd64 "${previous[1]}.tar.gz" "$(pin "${previous[1]}/SHA256SUMS")"
-            --previous-hosted-bundle "${previous[2]}.tar.gz" --previous-hosted-sha256 "$(pin "${previous[2]}/SHA256SUMS")"
-            --previous-native-publisher-key "$output/publisher.pub" --previous-hosted-publisher-key "$output/publisher.pub"
+            --previous-native rv64 "${previous[0]}" "${previous[1]}"
+            --previous-native amd64 "${previous[2]}" "${previous[3]}"
+            --previous-hosted-bundle "${previous[4]}" --previous-hosted-sha256 "${previous[5]}"
+            --previous-native-publisher-key "$previous_key" --previous-hosted-publisher-key "$previous_key"
+            "${previous_approval[@]}"
             --require-abi-continuity
           )
           read -r -a abi_versions <<< "${REQUIRED_ABI_VERSIONS//$'\n'/ }"
@@ -394,6 +488,8 @@ jobs:
           report = json.loads((output / "deployment.json").read_bytes())
           assert report["revision"] == os.environ["GITHUB_SHA"]
           assert report["previous_native"]["revision"] == os.environ["PREVIOUS_REVISION"]
+          if os.environ["PREVIOUS_DEPLOYMENT_RUN"]:
+              assert report["previous_qualification"] == report["verified_previous_qualification"]
           if required := set(os.environ["REQUIRED_ABI_VERSIONS"].split()):
               assert set(report["verified_abi_versions"]) == required
               assert report["qualification"]["required_abi_versions"] == report["verified_abi_versions"]
@@ -417,6 +513,9 @@ jobs:
             ${{ runner.temp }}/deployment/native-coverage/
             ${{ runner.temp }}/deployment/publisher.pub
             ${{ runner.temp }}/deployment/qualifier.pub
+            ${{ runner.temp }}/deployment/previous-publisher.pub
+            ${{ runner.temp }}/deployment/previous-qualifier.pub
+            ${{ runner.temp }}/deployment/previous-deployment-signed.json
           retention-days: 7
 
   uefi-replay:
@@ -439,9 +538,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FIXTURE_RUN_ID: ${{ inputs.uefi_replay_run }}
           REQUIRED_ABI_VERSIONS: ${{ inputs.required_abi_versions }}
+          PREVIOUS_DEPLOYMENT_RUN: ${{ inputs.previous_deployment_run }}
         run: |
           if [[ -n "${REQUIRED_ABI_VERSIONS//[[:space:]]/}" ]]; then
             echo '::error::required_abi_versions applies to full paired qualification'
+            exit 1
+          fi
+          if [[ -n "$PREVIOUS_DEPLOYMENT_RUN" ]]; then
+            echo '::error::previous_deployment_run applies to full paired qualification'
             exit 1
           fi
           [[ "$FIXTURE_RUN_ID" =~ ^[0-9]+$ ]]
