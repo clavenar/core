@@ -1274,6 +1274,7 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             archive_pin = snapshot["archive_sha256"]
             common = {"arch": arch, "accel": accel, "release": release, "manifest_sha256": manifest,
                       "initrd_sha256": native["initrd_sha256"], "offline_goal_recovered": True,
+                      "qemu_seccomp": True,
                       "archive_sha256": archive_pin, "archive_bytes": snapshot["archive_bytes"],
                       "qemu_executable": snapshot["qemu_executable"]}
             if opensbi_pin is not None:

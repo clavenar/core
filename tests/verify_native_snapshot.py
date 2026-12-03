@@ -23,7 +23,7 @@ from boot_images import digest_argument, snapshot as copy_boot_input
 from bundle_archive import unpack_release_archive
 from machine_artifact import TREE_MAX_BYTES, load_base
 from machine_record import sync_directory
-from qemu_native import machine, uboot_arguments, uefi_arguments
+from qemu_native import QEMU_SANDBOX_ARGS, machine, uboot_arguments, uefi_arguments
 from release_qualification import qualification_digest, read_signed_qualification
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot_payloads
@@ -96,6 +96,17 @@ def require_paused(command):
 def digest_file(path):
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
+
+
+def require_qemu_sandbox(guest):
+    status = Path(f"/proc/{guest.guest.pid}/status").read_text(encoding="utf-8")
+    if re.search(r"(?m)^Seccomp:[ \t]+2$", status) is None:
+        raise RuntimeError("The snapshot QEMU process is missing its seccomp sandbox")
+    parent = Path("/proc/self/status").read_text(encoding="utf-8")
+    pattern = r"(?m)^Seccomp_filters:[ \t]+([0-9]+)$"
+    inherited, active = re.search(pattern, parent), re.search(pattern, status)
+    if inherited is not None and (active is None or int(active[1]) <= int(inherited[1])):
+        raise RuntimeError("The snapshot QEMU process did not add its seccomp filter")
 
 
 def runtime_identity(guest, command, opensbi, boot_args):
@@ -222,7 +233,7 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
     source_monitor = directory / "source.qmp"
     uri = f"file:{snapshot}"
 
-    options = (*qmp_options(source_monitor), *(() if boot_args else initrd_options(directory)))
+    options = (*QEMU_SANDBOX_ARGS, *qmp_options(source_monitor), *(() if boot_args else initrd_options(directory)))
     emulator = None
     if qemu_sha256 is not None or retain_qemu:
         emulator = stage_qemu(directory, qemu_sha256)
@@ -246,6 +257,7 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
         expect_line(source, "goal status", b"egress=offline")
         with qmp_session(source_monitor) as command:
             runtime = runtime_identity(source, command, firmware, boot_args)
+            require_qemu_sandbox(source)
             command("stop")
             require_paused(command)
             started = monotonic_ns()
@@ -275,6 +287,7 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
         "save_ns": saved_ns,
         "restore_ns": restored_ns,
         "offline_goal_recovered": True,
+        "qemu_seccomp": True,
     }
 
 
@@ -309,7 +322,7 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
                    journal=None, console=False):
     destination_monitor = directory / "destination.qmp"
     boot_args, memory = snapshot_boot_options(directory, uefi, uboot, restoring=True)
-    options = (*qmp_options(destination_monitor), *(() if boot_args else initrd_options(directory)),
+    options = (*QEMU_SANDBOX_ARGS, *qmp_options(destination_monitor), *(() if boot_args else initrd_options(directory)),
                "-incoming", "defer", "-S")
     emulator = stage_qemu(directory, approved_qemu_digest(runtime), arch=arch, accel=accel)
     disk = directory / TREE_JOURNAL if journal is not None else None
@@ -320,6 +333,7 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
         with qmp_session(destination_monitor) as command:
             if runtime_identity(restored, command, opensbi, boot_args) != runtime:
                 raise RuntimeError("The destination QEMU runtime differs from the source")
+            require_qemu_sandbox(restored)
             started = monotonic_ns()
             command("migrate-incoming", uri=f"file:{directory / 'vm.state'}")
             wait_for_migration(command)
@@ -543,7 +557,7 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     restored_ns = verify_restore(directory, report["runtime"], child.encode("ascii"), arch=arch, accel=accel,
                                  opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal, console=console)
     outcome = "offline_console_opened" if console else "offline_goal_recovered"
-    return result | {"restore_ns": restored_ns, outcome: True}
+    return result | {"restore_ns": restored_ns, "qemu_seccomp": True, outcome: True}
 
 
 def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL, withdrawals=None,

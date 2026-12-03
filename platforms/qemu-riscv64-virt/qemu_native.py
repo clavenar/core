@@ -3,6 +3,7 @@ from pathlib import Path
 from subprocess import run
 
 TARGETS = {"rv64": "riscv64gc-unknown-none-elf", "amd64": "x86_64-unknown-none"}
+QEMU_SANDBOX_ARGS = ("-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny")
 
 
 def kernel_path(arch):
@@ -62,5 +63,5 @@ def worker_console(restricted):
     return [
         "-no-user-config", "-nodefaults", "-display", "none", "-monitor", "none",
         "-chardev", "stdio,id=terminal,mux=on,signal=off", "-serial", "chardev:terminal",
-        "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+        *QEMU_SANDBOX_ARGS,
     ]
