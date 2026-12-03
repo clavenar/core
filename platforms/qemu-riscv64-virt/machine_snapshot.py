@@ -878,13 +878,12 @@ def open_snapshot_collection(report, path, directory):
     return snapshots
 
 
-def restore_qualified(options, directory, withdrawals):
-    publisher = load_publisher_key(options.qualification_publisher_key)
-    report = read_signed_qualification(options.qualification, publisher)
-    arch, accel, *suffix = options.snapshot_profile.split("-")
+def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawals=None, verify_only=False,
+                             console=False, require_wasi_reply=False):
+    arch, accel, *suffix = profile.split("-")
     acceptance = report.get("acceptance")
     receipts = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
-    saved = saved_native_snapshot(receipts, options.snapshot_profile)
+    saved = saved_native_snapshot(receipts, profile)
     native = report.get("native")
     approved = native.get(arch) if isinstance(native, dict) else None
     manifest = saved.get("manifest_sha256")
@@ -904,11 +903,13 @@ def restore_qualified(options, directory, withdrawals):
         raise ValueError("the selected snapshot differs from the signed native release")
     if withdrawals is not None:
         withdrawals.check(release["manifest_sha256"])
-    snapshots = open_snapshot_collection(report, options.restore, directory)
-    restored = restore_input(snapshots / f"{options.snapshot_profile}.tar.gz", manifest, directory,
+    restored = restore_input(snapshots / f"{profile}.tar.gz", manifest, directory,
                              saved["archive_sha256"], arch=arch, accel=accel,
-                             withdrawals=withdrawals, verify_only=options.verify_only, console=options.console,
-                             require_wasi_reply=options.wasi_result)
+                             withdrawals=withdrawals, verify_only=verify_only, console=console,
+                             require_wasi_reply=require_wasi_reply)
+    boot_fields = ("initrd_sha256", "opensbi_sha256", "uboot", "uefi", "tree_journal", "qemu_executable")
+    if restored.get("release") != release or any(restored.get(field) != saved.get(field) for field in boot_fields):
+        raise ValueError("the restored boot assets differ from the signed snapshot receipt")
     if any(restored.get(field) != saved.get(field) for field in ("wasi_sample", "wasi_reply_child")):
         raise ValueError("the restored WASI sample differs from the signed snapshot receipt")
     if "wasi_reply" in saved:
@@ -918,6 +919,29 @@ def restore_qualified(options, directory, withdrawals):
     runtime = saved.get("runtime")
     if restored.get("qemu_libraries") != (runtime.get("qemu_libraries") if isinstance(runtime, dict) else None):
         raise ValueError("the restored QEMU libraries differ from the signed snapshot receipt")
+    if verify_only and (any(restored.get(field) != saved.get(field)
+                            for field in ("snapshot_sha256", "snapshot_bytes", "kernel_sha256"))
+                        or restored.get("required_qemu_sha256") != approved_qemu_digest(runtime)):
+        raise ValueError("the retained VM state or executable differs from the signed snapshot receipt")
+    return restored
+
+
+def verify_snapshot_collection(report, source, directory, *, withdrawals=None):
+    snapshots = open_snapshot_collection(report, source, directory)
+    profiles = sorted(report["acceptance"]["native_snapshots"])
+    for profile in profiles:
+        with TemporaryDirectory(prefix="snapshot-review-", dir=directory) as work:
+            restore_snapshot_profile(report, snapshots, Path(work), profile, withdrawals=withdrawals, verify_only=True)
+    return profiles
+
+
+def restore_qualified(options, directory, withdrawals):
+    publisher = load_publisher_key(options.qualification_publisher_key)
+    report = read_signed_qualification(options.qualification, publisher)
+    snapshots = open_snapshot_collection(report, options.restore, directory)
+    restored = restore_snapshot_profile(report, snapshots, directory, options.snapshot_profile,
+                                        withdrawals=withdrawals, verify_only=options.verify_only,
+                                        console=options.console, require_wasi_reply=options.wasi_result)
     return restored | {"snapshot_profile": options.snapshot_profile, "qualification_sha256": qualification_digest(report),
                        "native_snapshot_archive_sha256": report["native_snapshot_archive"]["sha256"]}
 

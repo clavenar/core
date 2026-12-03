@@ -15,8 +15,8 @@ from tempfile import TemporaryDirectory
 
 from test_clavenard import ROOT
 from machine_snapshot import (
-    approved_qemu_libraries, measure_snapshot_archive, open_snapshot_collection, packaged_snapshot_sample,
-    saved_native_snapshot, verify_snapshot_sample, verify_snapshot_wasi_reply,
+    approved_qemu_libraries, measure_snapshot_archive, packaged_snapshot_sample, saved_native_snapshot,
+    verify_snapshot_collection, verify_snapshot_sample, verify_snapshot_wasi_reply,
 )
 from boot_images import digest_argument, snapshot
 from boot_bundle import (
@@ -2006,10 +2006,12 @@ def main():
         if qualified is not None:
             verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256)
             verify_saved_boot_pins(qualified, options)
+            result = qualified | {"qualification_publisher_key_sha256": qualification_publisher}
             if options.native_snapshot_archive is not None:
                 with TemporaryDirectory(prefix="clv-retained-snapshots-") as work:
-                    open_snapshot_collection(qualified, options.native_snapshot_archive, Path(work))
-            result = qualified | {"qualification_publisher_key_sha256": qualification_publisher}
+                    result["verified_native_snapshot_profiles"] = verify_snapshot_collection(
+                        qualified, options.native_snapshot_archive, Path(work), withdrawals=withdrawals
+                    )
             if continuity is not None:
                 result["abi_continuity"] = continuity
             if options.additional_qualification:

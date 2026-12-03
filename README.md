@@ -759,6 +759,9 @@ specific limits across both native releases.
 Add `--pin-snapshot-qemu-libraries` to measure the QEMU shared libraries
 for each save and restore. Signed offline review can require matching
 library measurements for every snapshot profile.
+When given the retained snapshot archive, offline review also checks
+each profile's manifest and saved files against the signed receipt.
+The report lists the profiles whose archived state was verified.
 With an RV64 bundle built with `--uboot-media`, the paired gate also runs
 both models from that boot volume when given `--rv64-uboot-firmware`
 and `--rv64-uboot-sha256`. Use the OpenSBI pin options to record the same
