@@ -142,6 +142,7 @@ pub(crate) enum ProbeError {
     Flush,
     InvalidCompletion,
     Timeout,
+    FlushTimeout,
 }
 
 impl ProbeError {
@@ -158,6 +159,7 @@ impl ProbeError {
             Self::Flush => b"virtio block flush failed\r\n",
             Self::InvalidCompletion => b"virtio block invalid completion\r\n",
             Self::Timeout => b"virtio block timed out\r\n",
+            Self::FlushTimeout => b"virtio block flush timed out\r\n",
         }
     }
 }
@@ -738,7 +740,12 @@ impl Block {
 
     fn poll_transfer(&mut self, transfer: &Transfer) -> Poll<Result<(), ProbeError>> {
         if monotonic_nanos() >= self.deadline {
-            return Poll::Ready(Err(ProbeError::Timeout));
+            let error = if matches!(transfer.io_error, ProbeError::Flush) {
+                ProbeError::FlushTimeout
+            } else {
+                ProbeError::Timeout
+            };
+            return Poll::Ready(Err(error));
         }
         if !self.device.operational() {
             return Poll::Ready(Err(ProbeError::Device));

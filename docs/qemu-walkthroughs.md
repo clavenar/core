@@ -5645,10 +5645,11 @@ The timeout case holds the completion write through the 500 ms storage
 deadline. It reports `agent checkpoint storage outcome unknown`, keeps
 the checkpoint paused in the running guest and leaves the recovered
 goal and reply unpublished.
-When a flush stays pending past the same deadline, the driver retires the
-journal and keeps its DMA buffers reserved. The shell can still read files
-and reports the last confirmed generation. If the device later finishes
-the flush, a read-only reboot can validate the previously unconfirmed slot.
+When a flush stays pending past the same deadline, the driver reports
+`virtio block flush timed out`, retires the journal and keeps its DMA
+buffers reserved. The shell can still read files and reports the last
+confirmed generation. If the device later finishes the flush, a read-only
+reboot can validate the previously unconfirmed slot.
 
 #### Check the checkpoint read allowance
 

@@ -6144,6 +6144,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 launched = self.shell.command(LOCAL_CHECKPOINT_COMMAND)
                 self.agent_child_handle(launched)
                 waited = self.expect_line("wait --show-protected hello", b"hello exited 0x0000000000000002")
+                self.assertIn(b"virtio block flush timed out", (launched + waited).splitlines())
                 self.assertRegex(launched + waited, rb"agent checkpoint storage outcome unknown generation=0x0+3 checksum=")
                 self.expect_line("recv --show-protected hello", b"no message")
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
