@@ -1503,6 +1503,10 @@ as an anonymous output descriptor with a zero file size.
 Commands without a bound input receive an empty preopen table.
 `fd_prestat_get` and `fd_prestat_dir_name` return `BADF` without copying
 anything into linear memory.
+Commands can import `fd_read`, `fd_pread` and `fd_write` before the caller
+chooses stream bindings. A call on an unbound stream returns `BADF`, so the
+command can handle the missing descriptor. A granted input or output keeps
+the same byte limits and fuel charges.
 `fd_fdstat_set_flags` allows the nonblocking flag on granted input and
 output descriptors, and `fd_fdstat_get` reports the descriptor's flags.
 `fd_advise` accepts standard file access hints for granted sealed inputs.

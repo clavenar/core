@@ -161,8 +161,8 @@ impl Import {
         bindings: WasiBindings,
         required: &mut WasiBindings,
     ) -> Result<(), Error> {
-        // Read and write imports require a buffer on every run. Descriptor
-        // management can report BADF for a stream the caller did not bind.
+        // A declared stream binding requires its buffer on every run. Commands
+        // can also import operations on unbound descriptors and handle BADF.
         match self {
             Self::Read | Self::Pread if bindings.stdin => required.stdin = true,
             Self::Write if bindings.stdout => required.stdout = true,
@@ -178,7 +178,10 @@ impl Import {
             | Self::Sync
             | Self::DataSync
                 if bindings.stdin || bindings.stdout || entry == EntryKind::Command => {}
-            Self::Exit
+            Self::Read
+            | Self::Pread
+            | Self::Write
+            | Self::Exit
             | Self::ArgSizes
             | Self::Args
             | Self::EnvSizes
@@ -233,8 +236,7 @@ impl Import {
                 let args = arguments.try_into().expect("validated fd_write signature");
                 stdout
                     .as_mut()
-                    .ok_or(Error::MissingStdout)?
-                    .write(memory, fuel, args)?
+                    .map_or(Ok(BADF), |output| output.write(memory, fuel, args))?
             }
             Self::Close => close(fd, stdin.as_mut(), stdout.as_mut(), preopen.as_mut()),
             Self::SetFlags => descriptor_mut(fd, stdin.as_mut(), stdout.as_mut(), preopen.as_mut())

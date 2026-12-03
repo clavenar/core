@@ -3888,6 +3888,38 @@ mod tests {
     }
 
     #[test]
+    fn wasi_command_can_handle_unbound_streams() {
+        for (name, fd) in [(&b"fd_read"[..], 0), (&b"fd_write"[..], 1)] {
+            let mut module = b"\0asm\x01\0\0\0\x01\x10\x03\x60\x04\x7f\x7f\x7f\x7f\x01\x7f\x60\x01\x7f\0\x60\0\0".to_vec();
+            let namespace = b"wasi_snapshot_preview1";
+            let imports: [(&[u8], u8); 2] = [(name, 0), (b"proc_exit", 1)];
+            let mut entries = std::vec![2];
+            for (import, signature) in imports {
+                entries.push(namespace.len() as u8);
+                entries.extend(namespace);
+                entries.push(import.len() as u8);
+                entries.extend(import);
+                entries.extend([0, signature]);
+            }
+            module.extend([2, entries.len() as u8]);
+            module.extend(entries);
+            module.extend(b"\x03\x02\x01\x02\x05\x03\x01\0\x01\x07\x0a\x01\x06_start\0\x02");
+            // Return the errno from an empty read or write as the command status.
+            module.extend([
+                10, 17, 1, 15, 0, 0x41, fd, 0x41, 0, 0x41, 0, 0x41, 0, 0x10, 0, 0x10, 1, 0x00, 0x0b,
+            ]);
+            let command = Module::parse_wasi_command(&module, WasiBindings::default()).unwrap();
+            let mut fuel = Fuel::new(32).unwrap();
+            let mut output = [0xff; 1];
+            assert_eq!(
+                command.run_wasi_command(&mut fuel, Some(b"sealed"), Some(&mut output)),
+                Ok((8, 0))
+            );
+            assert_eq!(output, [0xff]);
+        }
+    }
+
+    #[test]
     fn wasi_proc_exit_unwinds_calls_with_its_unsigned_status() {
         let mut bytes = b"\0asm\x01\0\0\0\x01\x08\x02\x60\x01\x7f\0\x60\0\0".to_vec();
         bytes.extend([2, 36, 1, 22]);
