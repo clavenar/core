@@ -1018,6 +1018,8 @@ python3 -B platforms/qemu-riscv64-virt/host_bridge.py --standalone \
 SHA-256 of the four-byte little-endian status followed by stdout. The
 launcher checks this result against the closed goal's audit. A nonzero
 WASI status can appear in a completed machine record.
+Add `--wasi-result` to emit the same binary status and stdout on the host's
+standard output. A failed or expired lease emits no result bytes.
 Use `--goal-spec` in place of `--run-goal` to specify command arguments,
 fuel and the total reply allowance. This example allows 60 stdout bytes
 after the status.

@@ -34,7 +34,11 @@ from machine_tree_backup import backup_tree, prune_tree_history, restore_tree_ba
 from native_tap import tap_descriptor, tap_name, validate_tap
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
-from machine_goal import COUNTER_GUEST_FILE, DEFINITIONS, INPUT_METRICS, MEASURE_INPUT_GOAL, NATIVE_CHECKPOINT_GOAL, NATIVE_GOALS, NATIVE_INSPECT_GOAL, NATIVE_ORGANIZER_GOAL, NETWORK_PEERS, READ_ONLY_RECOVERY_GOALS, RECOVERY_GOALS, SERVICE_MODES, WASI_COMMAND_GOAL, default_goal, public_rank_result, read_goal
+from machine_goal import (
+    COUNTER_GUEST_FILE, DEFINITIONS, INPUT_METRICS, MEASURE_INPUT_GOAL, NATIVE_CHECKPOINT_GOAL,
+    NATIVE_GOALS, NATIVE_INSPECT_GOAL, NATIVE_ORGANIZER_GOAL, NETWORK_PEERS, READ_ONLY_RECOVERY_GOALS,
+    RECOVERY_GOALS, SERVICE_MODES, WASI_COMMAND_GOAL, default_goal, public_rank_result, public_wasi_result, read_goal,
+)
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
 from ollama_backend import (
@@ -625,7 +629,9 @@ def main() -> int:
     lease_options.add_argument("--private-input-result", action="store_true", help="keep the input measurement reply in the guest")
     lease_options.add_argument("--rank-counts", nargs=2, type=int, metavar=("GREETINGS", "FAREWELLS"),
                                help="select the two counts for the built-in local-rank goal")
-    lease_options.add_argument("--rank-result", action="store_true", help="write the confirmed public rank as four binary bytes")
+    result = lease_options.add_mutually_exclusive_group()
+    result.add_argument("--rank-result", action="store_true", help="write the confirmed public rank as four binary bytes")
+    result.add_argument("--wasi-result", action="store_true", help="write the confirmed WASI status and captured stdout as bytes")
     lease_options.add_argument("--goal-sha256", type=digest_argument, help="required digest of the goal specification")
     seeds = lease_options.add_mutually_exclusive_group()
     seeds.add_argument("--input-from-machine", type=Path, help="seed private scratch with a reviewed machine output")
@@ -746,6 +752,8 @@ def main() -> int:
     if args.rank_result and (not args.standalone or not args.bundle_sha256
                              or not (args.run_goal == "local-rank" or args.goal_spec)):
         parser.error("--rank-result requires a standalone rank goal with a pinned native bundle")
+    if args.wasi_result and not (args.run_goal == WASI_COMMAND_GOAL or args.goal_spec):
+        parser.error("--wasi-result requires a wasi-command goal")
     if args.verify_tree_backup is not None:
         if args.backup_sha256 is None:
             parser.error("tree backup verification requires --backup-sha256")
@@ -979,6 +987,8 @@ def main() -> int:
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         definition = goal.receipt["definition"]
+        if args.wasi_result and definition != WASI_COMMAND_GOAL:
+            parser.error("--wasi-result requires a wasi-command goal")
         if per_run_wasi and definition != WASI_COMMAND_GOAL:
             parser.error("per-run WASI files require a wasi-command goal")
         if definition == WASI_COMMAND_GOAL and not (args.standalone and args.bundle_sha256 and not args.native_tap):
@@ -1187,12 +1197,12 @@ def main() -> int:
                              tree_review_ms=args.tree_review_ms,
                              cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,
                                                                          args.cpu_percent or 100, args.cpu_ms), base=base)
-            if args.rank_result and code == 0:
+            if code == 0 and (args.rank_result or args.wasi_result):
                 try:
-                    output = public_rank_result(record.data)
+                    result_bytes = public_wasi_result(record.data) if args.wasi_result else public_rank_result(record.data)
                 except ValueError as error:
                     parser.error(str(error))
-                sys.stdout.buffer.write(output)
+                sys.stdout.buffer.write(result_bytes)
             return code
         finally:
             if record:

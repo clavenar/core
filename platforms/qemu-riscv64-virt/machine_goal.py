@@ -585,19 +585,37 @@ def rank_steps(spec, release):
     )
 
 
-def public_rank_result(record):
+def completed_standalone_goal(record, definition):
     goal = record.get("goal", {})
-    score = goal.get("score")
     if (record.get("state") != "finished" or record.get("exit_status") != 0
             or record.get("transport") != "standalone" or record.get("broker_session") is not None
-            or goal.get("definition") != "local-rank" or goal.get("state") != "completed"
-            or goal.get("private") is not False or goal.get("reply_bytes") != 4
+            or goal.get("definition") != definition or goal.get("state") != "completed"):
+        raise ValueError(f"the machine did not confirm a standalone {definition} result")
+    return goal
+
+
+def public_rank_result(record):
+    goal = completed_standalone_goal(record, "local-rank")
+    score = goal.get("score")
+    if (goal.get("private") is not False or goal.get("reply_bytes") != 4
             or type(score) is not int or not -(2**31) <= score < 2**31):
         raise ValueError("the machine did not confirm a public rank result")
     encoded = score.to_bytes(4, "little", signed=True)
     if sha256(encoded).hexdigest() != goal.get("result_sha256"):
         raise ValueError("machine result differs from the guest receipt")
     return encoded
+
+
+def public_wasi_result(record):
+    goal = completed_standalone_goal(record, WASI_COMMAND_GOAL)
+    status, stdout = goal.get("wasi_status"), goal.get("stdout_hex")
+    if (goal.get("egress_policy") != "offline" or type(status) is not int or not 0 <= status < 2**32
+            or not isinstance(stdout, str) or re.fullmatch(r"(?:[0-9a-f]{2}){0,60}", stdout) is None):
+        raise ValueError("the machine did not confirm an offline WASI result")
+    reply = status.to_bytes(4, "little") + bytes.fromhex(stdout)
+    if len(reply) != goal.get("reply_bytes") or sha256(reply).hexdigest() != goal.get("result_sha256"):
+        raise ValueError("WASI result differs from the guest receipt")
+    return reply
 
 
 def wasi_command_steps(spec, release):
