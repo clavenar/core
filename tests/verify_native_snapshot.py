@@ -19,7 +19,8 @@ from boot_bundle import NATIVE_RELEASE_MAX_FILE_BYTES, boot_bundle, load_publish
 from boot_images import digest_argument, snapshot as copy_boot_input
 from bundle_archive import unpack_release_archive
 from machine_record import sync_directory
-from qemu_native import machine
+from qemu_native import machine, uefi_arguments
+from uefi_media import verify_payloads
 
 sys.path.insert(0, str(ROOT / "xtask"))
 from release_archive import package_archive
@@ -30,10 +31,16 @@ MAX_SNAPSHOT_BYTES = 512 << 20
 MAX_MANIFEST_BYTES = 16 << 10
 MAX_OPENSBI_BYTES = 2 << 20
 MAX_QEMU_BYTES = 64 << 20
+MAX_OVMF_BYTES = 8 << 20
 MAX_SNAPSHOT_ARCHIVE_BYTES = (MAX_KERNEL_BYTES + MAX_SNAPSHOT_BYTES + NATIVE_RELEASE_MAX_FILE_BYTES
-                              + MAX_OPENSBI_BYTES + MAX_QEMU_BYTES + MAX_MANIFEST_BYTES + (1 << 20))
+                              + MAX_QEMU_BYTES + max(MAX_OPENSBI_BYTES,
+                                                     NATIVE_RELEASE_MAX_FILE_BYTES + 2 * MAX_OVMF_BYTES)
+                              + MAX_MANIFEST_BYTES + (1 << 20))
 INITRD = "portable.cpio"
 OPENSBI = "opensbi.bin"
+UEFI_IMAGE = "uefi.iso"
+OVMF_CODE = "ovmf-code.fd"
+OVMF_VARS = "ovmf-vars.fd"
 
 
 def expect_line(guest, command, expected):
@@ -79,10 +86,10 @@ def digest_file(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
-def runtime_identity(guest, command, opensbi):
+def runtime_identity(guest, command, opensbi, boot_args):
     executable = Path("/proc") / str(guest.guest.pid) / "exe"
     args = guest.guest.args
-    arguments = args[1:args.index("-kernel")]
+    arguments = args[1:args.index(boot_args[0] if boot_args else "-kernel")]
     if opensbi is not None:
         firmware = arguments.index("-bios") + 1
         if arguments[firmware] != str(opensbi):
@@ -120,7 +127,24 @@ def stage_qemu(directory, expected):
     return copy_boot_input(Path(source), local, expected, maximum=MAX_QEMU_BYTES, executable=True).path
 
 
-def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, retain_qemu=False):
+def stage_uefi(release, directory, options):
+    media = release.identity.get("boot_media")
+    if media is None:
+        raise ValueError("A UEFI snapshot requires a release with a measured boot image")
+    image = copy_boot_input(release.directory / media["file"], directory / UEFI_IMAGE,
+                            media["sha256"], maximum=NATIVE_RELEASE_MAX_FILE_BYTES)
+    code = copy_boot_input(options.uefi_code, directory / OVMF_CODE,
+                           options.uefi_code_sha256, maximum=MAX_OVMF_BYTES)
+    variables = copy_boot_input(options.uefi_vars, directory / OVMF_VARS,
+                                options.uefi_vars_sha256, maximum=MAX_OVMF_BYTES)
+    variables.path.chmod(0o600)
+    with TemporaryDirectory(prefix="uefi-payloads-", dir=directory) as work:
+        loader = verify_payloads(image.path, Path(work), release.kernel_sha256, release.initrd_sha256)
+    return {"medium": options.uefi_boot, "image_sha256": image.digest, "code_sha256": code.digest,
+            "initial_variables_sha256": variables.digest, "efi_loader_sha256": loader}
+
+
+def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, uefi=None, retain_qemu=False):
     guest_kernel = directory / "clavenar-kernel"
     boot = {"version": 1}
     if release is None:
@@ -135,18 +159,23 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, r
     if opensbi is not None:
         boot["opensbi_sha256"] = opensbi.digest
     firmware = opensbi.path if opensbi is not None else None
+    boot_args = ()
+    if uefi is not None:
+        boot_args = uefi_arguments(directory / UEFI_IMAGE, directory / OVMF_CODE, directory / OVMF_VARS,
+                                   uefi["medium"])
     kernel_digest = digest_file(guest_kernel)
     snapshot = directory / "vm.state"
     source_monitor = directory / "source.qmp"
     uri = f"file:{snapshot}"
 
-    options = (*qmp_options(source_monitor), *initrd_options(directory))
+    options = (*qmp_options(source_monitor), *(() if boot_args else initrd_options(directory)))
     emulator = None
     if qemu_sha256 is not None or retain_qemu:
         emulator = stage_qemu(directory, qemu_sha256)
     if retain_qemu:
         boot["qemu_executable"] = emulator.name
-    with closing(QemuShell(kernel=guest_kernel, qemu_args=options, qemu_executable=emulator, opensbi=firmware)) as source:
+    with closing(QemuShell(kernel=guest_kernel, boot_args=boot_args, qemu_args=options,
+                          qemu_executable=emulator, opensbi=firmware)) as source:
         source.read_prompt("boot the snapshot source")
         source.command(f"write /snapshot-marker {MARKER.decode('ascii')}")
         expect_line(source, "cat /snapshot-marker", MARKER)
@@ -159,7 +188,7 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, r
         expect_line(source, "agent status", suspended)
         expect_line(source, "goal status", b"egress=offline")
         with qmp_session(source_monitor) as command:
-            runtime = runtime_identity(source, command, firmware)
+            runtime = runtime_identity(source, command, firmware, boot_args)
             command("stop")
             require_paused(command)
             started = monotonic_ns()
@@ -167,8 +196,12 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, r
             wait_for_migration(command)
             saved_ns = monotonic_ns() - started
 
+    if uefi is not None:
+        # QEMU writes pflash separately from the migration stream.
+        uefi = uefi | {"variables_sha256": digest_file(directory / OVMF_VARS)}
+        boot.update(version=3, uefi=uefi)
     snapshot_digest = digest_file(snapshot)
-    restored_ns = verify_restore(directory, runtime, child[1], opensbi=firmware)
+    restored_ns = verify_restore(directory, runtime, child[1], opensbi=firmware, uefi=uefi)
     return {
         **boot,
         "arch": ARCH,
@@ -184,15 +217,22 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, r
     }
 
 
-def verify_restore(directory, runtime, child, *, opensbi=None):
+def verify_restore(directory, runtime, child, *, opensbi=None, uefi=None):
     destination_monitor = directory / "destination.qmp"
-    options = (*qmp_options(destination_monitor), *initrd_options(directory), "-incoming", "defer", "-S")
+    boot_args = ()
+    if uefi is not None:
+        variables = copy_boot_input(directory / OVMF_VARS, directory / "restore-vars.fd",
+                                    uefi["variables_sha256"], maximum=MAX_OVMF_BYTES)
+        variables.path.chmod(0o600)
+        boot_args = uefi_arguments(directory / UEFI_IMAGE, directory / OVMF_CODE, variables.path, uefi["medium"])
+    options = (*qmp_options(destination_monitor), *(() if boot_args else initrd_options(directory)),
+               "-incoming", "defer", "-S")
     emulator = stage_qemu(directory, approved_qemu_digest(runtime))
-    with closing(QemuShell(kernel=directory / "clavenar-kernel", qemu_args=options,
+    with closing(QemuShell(kernel=directory / "clavenar-kernel", boot_args=boot_args, qemu_args=options,
                           qemu_executable=emulator, opensbi=opensbi)) as restored:
         wait_for_monitor(destination_monitor, restored)
         with qmp_session(destination_monitor) as command:
-            if runtime_identity(restored, command, opensbi) != runtime:
+            if runtime_identity(restored, command, opensbi, boot_args) != runtime:
                 raise RuntimeError("The destination QEMU runtime differs from the source")
             started = monotonic_ns()
             command("migrate-incoming", uri=f"file:{directory / 'vm.state'}")
@@ -212,8 +252,12 @@ def verify_restore(directory, runtime, child, *, opensbi=None):
 
 def snapshot_files(report):
     files = {"clavenar-kernel": report.get("kernel_sha256"), "vm.state": report.get("snapshot_sha256")}
-    if report["version"] == 2:
+    if report["version"] >= 2:
         files[INITRD] = report.get("initrd_sha256")
+    if report["version"] == 3:
+        firmware = report["uefi"]
+        files.update({UEFI_IMAGE: firmware["image_sha256"], OVMF_CODE: firmware["code_sha256"],
+                      OVMF_VARS: firmware["variables_sha256"]})
     if "opensbi_sha256" in report:
         files[OPENSBI] = report["opensbi_sha256"]
     if "qemu_executable" in report:
@@ -306,7 +350,7 @@ def restore(bundle, pin, directory, *, archived=False):
     if len(payload) > MAX_MANIFEST_BYTES or sha256(payload).hexdigest() != pin:
         raise ValueError("The snapshot manifest does not match the approved digest")
     report = json.loads(payload)
-    if not isinstance(report, dict) or type(report.get("version")) is not int or report["version"] not in (1, 2):
+    if not isinstance(report, dict) or type(report.get("version")) is not int or report["version"] not in (1, 2, 3):
         raise ValueError("Unsupported snapshot manifest version")
     if report.get("arch") != ARCH or report.get("accel") != ACCEL:
         raise ValueError("The snapshot architecture or accelerator differs from this invocation")
@@ -320,6 +364,15 @@ def restore(bundle, pin, directory, *, archived=False):
     emulator = report.get("qemu_executable")
     if "qemu_executable" in report and emulator != machine(ARCH, ACCEL)[0]:
         raise ValueError("The snapshot has an unexpected QEMU executable name")
+    uefi = None
+    if report["version"] == 3:
+        uefi = report.get("uefi")
+        if (ARCH != "amd64" or "opensbi_sha256" in report or not isinstance(uefi, dict)
+                or uefi.get("medium") not in ("optical", "usb")
+                or any(not isinstance(uefi.get(field), str) or re.fullmatch(r"[0-9a-f]{64}", uefi[field]) is None
+                       for field in ("image_sha256", "code_sha256", "variables_sha256",
+                                     "initial_variables_sha256", "efi_loader_sha256"))):
+            raise ValueError("The snapshot has invalid UEFI boot measurements")
     if archived:
         expected_entries = snapshot_files(report).keys() | {"snapshot.json"}
         if {path.name for path in bundle.iterdir()} != expected_entries:
@@ -327,12 +380,18 @@ def restore(bundle, pin, directory, *, archived=False):
     checked_copy(bundle / "clavenar-kernel", directory / "clavenar-kernel",
                  report.get("kernel_sha256"), MAX_KERNEL_BYTES)
     boot = {}
-    if report["version"] == 2:
+    if report["version"] >= 2:
         release = report.get("release")
         if not isinstance(release, dict) or not re.fullmatch(r"[0-9a-f]{64}", release.get("manifest_sha256", "")):
             raise ValueError("The snapshot lacks its native release measurement")
         checked_copy(bundle / INITRD, directory / INITRD, report.get("initrd_sha256"), NATIVE_RELEASE_MAX_FILE_BYTES)
         boot = {"release": release, "initrd_sha256": report["initrd_sha256"]}
+    if uefi is not None:
+        for name, field, limit in ((UEFI_IMAGE, "image_sha256", NATIVE_RELEASE_MAX_FILE_BYTES),
+                                   (OVMF_CODE, "code_sha256", MAX_OVMF_BYTES),
+                                   (OVMF_VARS, "variables_sha256", MAX_OVMF_BYTES)):
+            copy_boot_input(bundle / name, directory / name, uefi[field], maximum=limit)
+        boot["uefi"] = uefi
     opensbi = None
     if "opensbi_sha256" in report:
         expected = report["opensbi_sha256"]
@@ -346,7 +405,7 @@ def restore(bundle, pin, directory, *, archived=False):
         boot["qemu_executable"] = emulator
     checked_copy(bundle / "vm.state", directory / "vm.state",
                  report.get("snapshot_sha256"), size, exact=True)
-    restored_ns = verify_restore(directory, report["runtime"], child.encode("ascii"), opensbi=opensbi)
+    restored_ns = verify_restore(directory, report["runtime"], child.encode("ascii"), opensbi=opensbi, uefi=uefi)
     return {"arch": ARCH, "accel": ACCEL, "manifest_sha256": pin, **boot,
             "restore_ns": restored_ns, "offline_goal_recovered": True}
 
@@ -376,6 +435,11 @@ def main():
     parser.add_argument("--retain-qemu", action="store_true", help="Include the measured QEMU executable in the snapshot")
     parser.add_argument("--opensbi-firmware", type=Path, help="Save an RV64 snapshot using this OpenSBI firmware")
     parser.add_argument("--opensbi-sha256", type=digest_argument, help="Approved SHA-256 digest of the OpenSBI firmware")
+    parser.add_argument("--uefi-boot", choices=("optical", "usb"), help="Save an AMD64 snapshot booted with this medium")
+    parser.add_argument("--uefi-code", type=Path, help="OVMF code image for the UEFI snapshot")
+    parser.add_argument("--uefi-code-sha256", type=digest_argument, help="Approved SHA-256 of the OVMF code image")
+    parser.add_argument("--uefi-vars", type=Path, help="Initial OVMF variable store for the UEFI snapshot")
+    parser.add_argument("--uefi-vars-sha256", type=digest_argument, help="Approved SHA-256 of the initial OVMF variable store")
     destination = parser.add_mutually_exclusive_group()
     destination.add_argument("--output", type=Path, help="New directory for the verified state and manifest")
     destination.add_argument("--output-archive", type=Path, help="New private compressed archive for the verified snapshot")
@@ -391,6 +455,11 @@ def main():
         parser.error("--opensbi-firmware and --opensbi-sha256 are used together")
     if args.opensbi_firmware is not None and ARCH != "rv64":
         parser.error("OpenSBI firmware requires an RV64 snapshot")
+    uefi_inputs = (args.uefi_code, args.uefi_vars, args.uefi_code_sha256, args.uefi_vars_sha256)
+    if args.uefi_boot is not None and (ARCH != "amd64" or args.bundle is None or not all(uefi_inputs)):
+        parser.error("--uefi-boot requires an AMD64 release and both pinned OVMF images")
+    if args.uefi_boot is None and any(uefi_inputs):
+        parser.error("OVMF inputs require --uefi-boot")
     if args.archive_sha256 is not None and args.restore is None:
         parser.error("--archive-sha256 requires --restore")
     if args.retain_qemu and args.output is None and args.output_archive is None:
@@ -418,8 +487,9 @@ def main():
                     bundle = boot_bundle(path, args.bundle_sha256, verify_files=True, publisher_key=publisher)
                     if bundle.arch != ARCH:
                         raise ValueError("The release architecture differs from this invocation")
+                    uefi = stage_uefi(bundle, directory, args) if args.uefi_boot is not None else None
                     report = verify(bundle.kernel, directory, release=bundle,
-                                    qemu_sha256=args.qemu_sha256, opensbi=opensbi, retain_qemu=args.retain_qemu)
+                                    qemu_sha256=args.qemu_sha256, opensbi=opensbi, uefi=uefi, retain_qemu=args.retain_qemu)
             if args.output is not None:
                 report["manifest_sha256"] = retain(directory, args.output, report)
             if args.output_archive is not None:

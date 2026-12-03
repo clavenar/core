@@ -224,7 +224,8 @@ def ollama_plan_fixture(actions):
 
 class QemuShell:
     def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=None,
-                 qemu_args=(), pass_fds=(), env=None, arch=ARCH, accel=None, qemu_executable=None, opensbi=None):
+                 boot_args=(), qemu_args=(), pass_fds=(), env=None, arch=ARCH, accel=None,
+                 qemu_executable=None, opensbi=None):
         if accel is None:
             accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg"
         kernel = kernel or TARGET_DIR / TARGETS[arch] / "release" / "clavenar-kernel"
@@ -232,8 +233,8 @@ class QemuShell:
         self.broker_pending = bytearray()
         self.with_broker = bool(broker_args)
         if self.with_broker:
-            if qemu_executable is not None or opensbi is not None:
-                raise ValueError("use broker arguments to pin QEMU or OpenSBI for a brokered launch")
+            if qemu_executable is not None or opensbi is not None or boot_args:
+                raise ValueError("use broker arguments to select QEMU or firmware for a brokered launch")
             args = [sys.executable, "-B", HOST_BRIDGE, "--arch", arch, "--accel", accel, *broker_args]
         else:
             platform = machine(arch, accel, opensbi=opensbi)
@@ -242,7 +243,7 @@ class QemuShell:
             args = [
                 *platform, "-smp", "1", "-m", "128M",
                 "-display", "none", "-monitor", "none",
-                "-serial", "stdio", "-nic", "none", "-kernel", kernel,
+                "-serial", "stdio", "-nic", "none", *(boot_args or ("-kernel", kernel)),
                 *qemu_args,
             ]
             if journal is not None:

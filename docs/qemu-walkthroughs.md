@@ -772,6 +772,25 @@ Use the native archive or directory and its approved checksum manifest
 digest. Add `--bundle-publisher-key PUBLIC_KEY` for publisher verification.
 The saved snapshot includes the measured boot archive and release identity.
 
+To save a guest booted through AMD64 UEFI, use a release with UEFI media
+and supply the OVMF code and initial variable store with their approved
+digests. The verifier uses `xorriso` and `mcopy` to check the boot image.
+Set `uefi_boot` to `optical` or `usb` and use `CLV_AMD64_ACCEL=kvm` for
+the KVM profile.
+
+```sh
+CLV_TEST_ARCH=amd64 python3 -B tests/verify_native_snapshot.py \
+  --bundle "$amd64_bundle" --bundle-sha256 "$amd64_manifest_sha256" \
+  --bundle-publisher-key "$publisher_key" \
+  --uefi-boot "$uefi_boot" --uefi-code "$ovmf_code" --uefi-code-sha256 "$ovmf_code_sha256" \
+  --uefi-vars "$ovmf_vars" --uefi-vars-sha256 "$ovmf_vars_sha256" \
+  --retain-qemu --output-archive "$snapshot_archive"
+```
+
+The archive retains the boot medium, firmware code and variable store from
+the stopped guest. Restore uses the saved medium and a private copy of
+that variable store. The approved initial store stays available for new boots.
+
 To verify a retained directory separately, keep the original
 `manifest_sha256` value and use the same architecture and accelerator
 settings as the save. Put that value in `snapshot_manifest_sha256`.
