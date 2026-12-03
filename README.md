@@ -352,6 +352,8 @@ ID FILE` before starting the goal. The daemon binds the sealed bytes to
 that lease and checks their digest and byte count against the guest's receipt.
 The profile can also pin `--wasi-arg` values, `--wasi-fuel` and
 `--wasi-reply-bytes`. The reply allowance includes the four status bytes.
+Use `--wasi-result-sha256` to require an exact reply digest before
+the daemon accepts the machine's result.
 
 The package can be staged while the selected service is running. A
 state-checked selection or rollback requires the Hosted ledger lock.
@@ -1044,6 +1046,9 @@ after the status.
 ```json
 {"schema":1,"definition":"wasi-command","arguments":["portable demo"],"fuel":192,"reply_bytes":64}
 ```
+
+Include `expected_result_sha256` in a goal specification to require a
+particular binary reply. A mismatch fails the lease before export.
 
 For direct QEMU boot, a bundle with `portable-worker.elf` can run a different
 command per lease. Pass `--wasi-command "$command_module" --module-sha256

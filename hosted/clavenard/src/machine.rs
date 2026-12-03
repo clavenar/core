@@ -163,10 +163,19 @@ struct WasiGoalLimits {
     fuel: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reply_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_result_sha256: Option<String>,
 }
 
 impl WasiGoalLimits {
     fn specification(&self) -> io::Result<Vec<u8>> {
+        if self
+            .expected_result_sha256
+            .as_deref()
+            .is_some_and(|pin| !digest_valid(pin))
+        {
+            return Err(invalid("expected a lowercase WASI reply SHA-256 digest"));
+        }
         if self.arguments.len() > clv_wasm::MAX_COMMAND_ARGUMENTS
             || self
                 .arguments
@@ -654,6 +663,12 @@ impl Machine {
                 || goal.input_bytes != input.map(|(_, bytes)| bytes)
                 || goal.read_bytes != command.bytes + input.map_or(0, |(_, bytes)| bytes)
                 || self.info.goal_spec_sha256.as_deref() != Some(&goal.spec_sha256)
+                || self
+                    .plan
+                    .wasi_goal
+                    .as_ref()
+                    .and_then(|spec| spec.expected_result_sha256.as_deref())
+                    .is_some_and(|expected| expected != goal.result_sha256)
                 || goal.wasi_status != Some(status)
                 || stdout.len() > clv_wasm::MAX_STDOUT_BYTES
                 || goal.stdout_hex.as_deref() != Some(&encode_hex(stdout))

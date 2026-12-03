@@ -188,7 +188,7 @@ def verify_bundle(directory, expected=None, *, publisher_key=None):
             or metadata.get("native_wasi_command") != 1):
         raise ValueError("invalid Hosted native WASI stdin capability")
     if "native_wasi_goal" in metadata and (
-            type(metadata["native_wasi_goal"]) is not int or metadata["native_wasi_goal"] != 1
+            type(metadata["native_wasi_goal"]) is not int or metadata["native_wasi_goal"] not in (1, 2)
             or metadata.get("native_wasi_command") != 1):
         raise ValueError("invalid Hosted native WASI goal capability")
     if "archive_rebuild_verified" in metadata and (
@@ -291,7 +291,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "native_publisher_key": 1,
                 "native_wasi_command": 1,
                 "native_wasi_stdin": 1,
-                "native_wasi_goal": 1}
+                "native_wasi_goal": 2}
     if rebuild_verified:
         metadata["rebuild_verified"] = True
     if archive and rebuild_verified:
@@ -633,8 +633,11 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
         if wasi_stdin and (receipt["build"].get("native_wasi_stdin") != 1 or "portable_worker" not in release.identity):
             raise ValueError("per-goal WASI stdin requires a compatible Hosted launcher and native portable worker")
         if wasi_goal:
-            if receipt["build"].get("native_wasi_goal") != 1:
+            capability = receipt["build"].get("native_wasi_goal")
+            if capability not in (1, 2):
                 raise ValueError("the packaged Goal Machine does not support custom WASI arguments and limits")
+            if "expected_result_sha256" in wasi_goal and capability != 2:
+                raise ValueError("the packaged Goal Machine cannot pin a WASI reply")
             wasi_command_steps({"schema": 1, "definition": WASI_COMMAND_GOAL, **wasi_goal}, release.identity)
     else:
         classifier = receipt["build"].get("portable_classifier_sha256")
@@ -678,8 +681,8 @@ def run_release_command(args):
         raise ValueError("--module-sha256 requires --wasi-command")
     if args.wasi_arg and args.wasi_command is None and not args.packaged_wasi_command:
         raise ValueError("--wasi-arg requires --wasi-command or --packaged-wasi-command")
-    if (args.wasi_fuel is not None or args.wasi_reply_bytes is not None) and not args.packaged_wasi_command:
-        raise ValueError("WASI fuel and reply limits require --packaged-wasi-command")
+    if any(value is not None for value in (args.wasi_fuel, args.wasi_reply_bytes, args.wasi_result_sha256)) and not args.packaged_wasi_command:
+        raise ValueError("WASI fuel, reply limits and result pins require --packaged-wasi-command")
     if args.wasi_stdin and args.wasi_command is None and not args.packaged_wasi_command:
         raise ValueError("--wasi-stdin requires --wasi-command or --packaged-wasi-command")
     installation_action = selecting or args.status or args.install is not None
@@ -699,7 +702,8 @@ def run_release_command(args):
             raise ValueError("--machine-profile requires --native-bundle, --native-sha256 and --manifest-sha256")
         key = load_publisher_key(args.native_publisher_key) if args.native_publisher_key is not None else None
         wasi_goal = {name: value for name, value in (("arguments", args.wasi_arg or None),
-                     ("fuel", args.wasi_fuel), ("reply_bytes", args.wasi_reply_bytes)) if value is not None}
+                     ("fuel", args.wasi_fuel), ("reply_bytes", args.wasi_reply_bytes),
+                     ("expected_result_sha256", args.wasi_result_sha256)) if value is not None}
         return machine_profile(args.machine_profile, pin, args.native_bundle, args.native_sha256,
                                publisher_key=key, wasi_command=args.packaged_wasi_command,
                                wasi_stdin=args.wasi_stdin, wasi_goal=wasi_goal)
@@ -771,6 +775,7 @@ def main():
     parser.add_argument("--wasi-stdin", action="store_true", help="bind the approved goal input to command stdin")
     parser.add_argument("--wasi-fuel", type=int, help="limit the packaged WASI command's instruction fuel")
     parser.add_argument("--wasi-reply-bytes", type=int, help="limit the packaged WASI command's total reply bytes")
+    parser.add_argument("--wasi-result-sha256", help="require an exact SHA-256 for the packaged WASI reply")
     parser.add_argument("--prefix", type=Path)
     parser.add_argument("--state", type=Path, help="verify the stopped goal ledger before selecting a package")
     parser.add_argument("--current-sha256", help="pin the installed release being replaced")

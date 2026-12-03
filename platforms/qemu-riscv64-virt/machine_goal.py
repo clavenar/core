@@ -619,7 +619,7 @@ def public_wasi_result(record):
 
 
 def wasi_command_steps(spec, release):
-    if set(spec) - {"arguments", "fuel", "reply_bytes"} != {"schema", "definition"}:
+    if set(spec) - {"arguments", "fuel", "reply_bytes", "expected_result_sha256"} != {"schema", "definition"}:
         raise ValueError("unexpected fields for a WASI command goal")
     command = (release or {}).get("approved_wasi_command")
     if command is None or release.get("offline_goal_policy") != 1:
@@ -650,6 +650,11 @@ def wasi_command_steps(spec, release):
     pin, length, worker = command["sha256"], command["bytes"], command["worker_sha256"]
     measurement = {"module_sha256": pin, "module_bytes": length, "expected_worker_sha256": worker,
                    "agent_program": "external", "fuel_limit": fuel, "reply_limit": reply_limit}
+    if "expected_result_sha256" in spec:
+        expected = spec["expected_result_sha256"]
+        if not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
+            raise ValueError("the expected WASI reply requires a lowercase SHA-256 digest")
+        measurement["expected_result_sha256"] = expected
     reads = length
     stdin_audit = b""
     if stdin := command.get("input"):
@@ -926,18 +931,22 @@ class MachineGoal:
             if fields["read_bytes"] != expected_reads:
                 raise ValueError("Wasm read count differs from the admitted module and input sizes")
         if "wasi_status" in fields:
-            status = int(fields["wasi_status"])
+            status = int(fields.pop("wasi_status"))
             if status >= 2**32 or int(status != 0) != self.receipt["worker_exit_status"]:
                 raise ValueError("WASI status differs from the worker exit")
             stdout = escape_decode(fields.pop("wasi_stdout", "").encode("ascii"))[0]
             self.wasi_reply = status.to_bytes(4, "little") + stdout
-            fields["wasi_status"] = status
         if "wasm_child" in fields:
             pin = self.receipt.get("expected_result_sha256")
             if self.wasi_reply is not None:
                 if fields["reply_bytes"] != len(self.wasi_reply) or len(self.wasi_reply) > self.receipt["reply_limit"]:
                     raise ValueError("WASI result differs from the reply allowance or byte count")
-                pin = sha256(self.wasi_reply).hexdigest()
+                verified_pin = sha256(self.wasi_reply).hexdigest()
+                if pin is not None and pin != verified_pin:
+                    self.receipt["failure"] = "wasi-result-mismatch"
+                    raise ValueError("the WASI reply differs from its approved digest")
+                pin = verified_pin
+                fields["wasi_status"] = int.from_bytes(self.wasi_reply[:4], "little")
                 fields["stdout_hex"] = self.wasi_reply[4:].hex()
             if fields.pop("wasm_child") != self.receipt["child_id"] or fields.get("result_sha256") != pin:
                 raise ValueError("Wasm result audit differs from the measured input or launched worker")
