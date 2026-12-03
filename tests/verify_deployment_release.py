@@ -10,7 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from test_clavenard import ROOT
-from boot_images import digest_argument
+from boot_images import digest_argument, snapshot
 from boot_bundle import boot_bundle, load_publisher_key, read_approved_command, read_approved_stdin, read_limited
 
 sys.path.insert(0, str(ROOT / "xtask"))
@@ -466,6 +466,10 @@ def verify_wasi_command(report, options):
              if options.rv64_uboot_firmware is not None else None)
     with TemporaryDirectory(prefix="clv-wasi-") as directory:
         runtime = Path(directory)
+        opensbi = None
+        if options.rv64_opensbi_firmware is not None:
+            opensbi = snapshot(options.rv64_opensbi_firmware.resolve(), runtime / "opensbi.bin",
+                               options.rv64_opensbi_sha256, maximum=2 * 1024 * 1024)
         module = runtime / "command.wasm"
         module.write_bytes(code)
         profile = wasm_profile(hosted, options.manifest_sha256, options.bubblewrap.resolve(),
@@ -506,6 +510,10 @@ def verify_wasi_command(report, options):
             else:
                 launch.extend(["--uboot-firmware", options.rv64_uboot_firmware.resolve(),
                                "--uboot-firmware-sha256", options.rv64_uboot_sha256])
+            opensbi_pin = None
+            if arch == "rv64" and opensbi is not None:
+                opensbi_pin = opensbi.digest
+                launch.extend(["--opensbi-firmware", opensbi.path, "--opensbi-sha256", opensbi_pin])
             if options.native_publisher_key is not None:
                 launch.extend(["--bundle-publisher-key", options.native_publisher_key.resolve()])
             result = run(launch, capture_output=True, timeout=16)
@@ -519,6 +527,7 @@ def verify_wasi_command(report, options):
                     or record["release"]["manifest_sha256"] != expected["manifest_sha256"]
                     or record["kernel_sha256"] != expected["kernel_sha256"]
                     or record["initrd_sha256"] != initrd or record.get("firmware") != firmware
+                    or record.get("opensbi_sha256") != opensbi_pin
                     or guest["state"] != "completed" or guest["egress_policy"] != "offline" or guest["spec_sha256"] != spec_pin
                     or guest["module_sha256"] != options.module_sha256 or guest.get("input_sha256") != options.stdin_sha256
                     or guest["result_sha256"] != digest or guest["read_bytes"] != len(code) + len(data or b"")):
@@ -528,6 +537,8 @@ def verify_wasi_command(report, options):
                            "result_sha256": digest, "guest_cpu_ns": guest["cpu_ns"]}
             if firmware is not None:
                 measurement["firmware"] = firmware
+            if opensbi_pin is not None:
+                measurement["opensbi_sha256"] = opensbi_pin
             native_results[name] = measurement
         result = {"module_sha256": options.module_sha256, "input_sha256": options.stdin_sha256,
                   "arguments": options.wasi_arg, "wasi_status": status, "stdout_bytes": len(output) - 4,
@@ -689,6 +700,8 @@ def main():
     parser.add_argument("--wasi-result-sha256", type=digest_argument, help="also require an approved binary reply digest")
     parser.add_argument("--rv64-uboot-firmware", type=Path, help="also execute the packaged WASI command on RV64 U-Boot media")
     parser.add_argument("--rv64-uboot-sha256", type=digest_argument, help="pin the U-Boot firmware used for the WASI check")
+    parser.add_argument("--rv64-opensbi-firmware", type=Path, help="use this OpenSBI binary for the RV64 WASI checks")
+    parser.add_argument("--rv64-opensbi-sha256", type=digest_argument, help="pin the OpenSBI binary")
     parser.add_argument("--previous-native", action="append", nargs=3, metavar=("ARCH", "DIRECTORY", "SHA256"),
                         help="pin one native bundle from the previous paired release")
     parser.add_argument("--previous-hosted-bundle", type=Path, help="verify a systemd upgrade and rollback")
@@ -718,6 +731,10 @@ def main():
         parser.error("--rv64-uboot-firmware and --rv64-uboot-sha256 are used together")
     if options.rv64_uboot_firmware is not None and options.wasi_command is None:
         parser.error("the RV64 U-Boot check requires --wasi-command")
+    if (options.rv64_opensbi_firmware is None) != (options.rv64_opensbi_sha256 is None):
+        parser.error("--rv64-opensbi-firmware and --rv64-opensbi-sha256 are used together")
+    if options.rv64_opensbi_firmware is not None and options.wasi_command is None:
+        parser.error("the RV64 OpenSBI pin requires --wasi-command")
     if options.require_network_kvm and not options.native_network_receipt:
         parser.error("--require-network-kvm requires --native-network-receipt")
     if options.measure_native_devices and not (options.rv64_sha256 and options.amd64_sha256):

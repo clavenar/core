@@ -517,6 +517,8 @@ from its boot volume. Package the approved WASI module and input in that
 release. Add `--rv64-uboot-firmware PATH --rv64-uboot-sha256 SHA256` to the
 deployment check. The report adds the matching reply and measurements of
 the U-Boot ELF, boot volume and flat kernel Image.
+Use `--rv64-opensbi-firmware PATH --rv64-opensbi-sha256 SHA256` to pin the
+same OpenSBI binary for the direct and U-Boot WASI checks.
 
 To bind the native policy suite to this release, record a JSON receipt
 for each target from the same clean revision. Pass each receipt as
