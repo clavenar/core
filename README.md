@@ -648,9 +648,11 @@ Add `--sign-qualification KEY` to that run to save a signed report using an
 Ed25519 qualification key. Redirect stdout to the report file. To verify it
 later, pass `--verify-qualification REPORT` and
 `--qualification-publisher-key PUBLIC_KEY` with the three bundle paths,
-manifest pins, bundle publisher keys and revision. This verifies the signer
-and binds the saved QEMU and Linux results to the approved bundles without
-starting guests.
+bundle publisher keys and approved revision. The verifier obtains the three
+manifest digests from the signed qualification before opening the bundles.
+Any supplied manifest digest must also agree with the signed report. The
+check binds the saved QEMU and Linux results to the approved bundles
+without starting guests.
 Provide the previous native and Hosted bundles and their pins to recheck
 the recorded upgrade and rollback sources. Include the previous publisher
 keys when the qualification recorded their signatures.

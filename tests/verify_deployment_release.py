@@ -34,8 +34,30 @@ def sign_qualification(report, key_path):
     return {"version": 1, "report": report, "signature": signature.decode("ascii")}
 
 
-def verify_qualification(path, publisher_key, identity, *, previous_hosted_pin=None):
-    report = read_signed_qualification(path, publisher_key)
+def read_pinned_qualification(options):
+    publisher = load_publisher_key(options.qualification_publisher_key)
+    report = read_signed_qualification(options.verify_qualification, publisher)
+    if report.get("revision") != options.revision or options.core_version not in (None, report.get("core_version")):
+        raise ValueError("the signed qualification differs from the approved release revision or version")
+    native = report.get("native")
+    if not isinstance(native, dict):
+        raise ValueError("the signed qualification lacks native release measurements")
+    sources = (
+        ("RV64", "rv64_sha256", native.get("rv64"), "manifest_sha256"),
+        ("AMD64", "amd64_sha256", native.get("amd64"), "manifest_sha256"),
+        ("Hosted", "manifest_sha256", report, "hosted_manifest_sha256"),
+    )
+    for label, option, release, field in sources:
+        pin = release.get(field) if isinstance(release, dict) else None
+        if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
+            raise ValueError(f"the signed qualification lacks a valid {label} checksum manifest digest")
+        if getattr(options, option) not in (None, pin):
+            raise ValueError(f"the signed {label} checksum manifest differs from its approval")
+        setattr(options, option, pin)
+    return report | {"qualification_publisher_key_sha256": sha256(publisher.encode("ascii")).hexdigest()}
+
+
+def verify_qualification(report, identity, *, previous_hosted_pin=None):
     if any(report.get(field) != value for field, value in identity.items()):
         raise ValueError("the signed qualification differs from the approved deployment")
     if previous_hosted_pin is not None:
@@ -43,7 +65,6 @@ def verify_qualification(path, publisher_key, identity, *, previous_hosted_pin=N
         transition = acceptance.get("hosted_upgrade") if isinstance(acceptance, dict) else None
         if not isinstance(transition, dict) or transition.get("restored_manifest_sha256") != previous_hosted_pin:
             raise ValueError("the signed Hosted rollback differs from the approved previous release")
-    return report | {"qualification_publisher_key_sha256": sha256(publisher_key.encode("ascii")).hexdigest()}
 
 
 def native_snapshot_profiles(kvm):
@@ -1074,10 +1095,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rv64-bundle", type=Path, required=True)
     parser.add_argument("--amd64-bundle", type=Path, required=True)
-    parser.add_argument("--rv64-sha256", help="pin the RV64 checksum manifest")
-    parser.add_argument("--amd64-sha256", help="pin the AMD64 checksum manifest")
+    parser.add_argument("--rv64-sha256", type=digest_argument, help="pin the RV64 checksum manifest")
+    parser.add_argument("--amd64-sha256", type=digest_argument, help="pin the AMD64 checksum manifest")
     parser.add_argument("--hosted-bundle", type=Path, required=True)
-    parser.add_argument("--manifest-sha256", required=True)
+    parser.add_argument("--manifest-sha256", type=digest_argument, help="pin the Hosted checksum manifest")
     parser.add_argument("--native-publisher-key", type=Path, help="trusted publisher key for both native bundles")
     parser.add_argument("--hosted-publisher-key", type=Path, help="trusted publisher key for the Hosted bundle")
     parser.add_argument("--require-reproducible", action="store_true", help="require independent rebuild evidence from all three packages")
@@ -1142,10 +1163,11 @@ def main():
                 options.policy_receipt, options.native_network_receipt, options.measure_native_devices, options.native_snapshots,
                 options.uefi_code, options.uefi_vars, options.rv64_uboot_firmware, options.rv64_opensbi_firmware)):
             parser.error("--verify-qualification checks the saved report independently of execution and fixture inputs")
-        if not (options.revision and options.rv64_sha256 and options.amd64_sha256
-                and options.native_publisher_key and options.hosted_publisher_key):
-            parser.error("--verify-qualification requires the revision, manifest pins and bundle publisher keys")
+        if not (options.revision and options.native_publisher_key and options.hosted_publisher_key):
+            parser.error("--verify-qualification requires the revision and bundle publisher keys")
         options.require_reproducible = True
+    elif options.manifest_sha256 is None:
+        parser.error("--manifest-sha256 is required unless reviewing a signed qualification")
     if options.qualify_paired:
         required = {
             "--native-publisher-key": options.native_publisher_key,
@@ -1239,6 +1261,7 @@ def main():
         parser.error("--kvm requires an execution check with --bubblewrap")
     sources = ExitStack()
     try:
+        qualified = read_pinned_qualification(options) if reviewing else None
         options.rv64_bundle = sources.enter_context(native_bundle_directory(options.rv64_bundle,
                                                                             expected=options.rv64_sha256))
         options.amd64_bundle = sources.enter_context(native_bundle_directory(options.amd64_bundle,
@@ -1279,12 +1302,10 @@ def main():
                         or host.get("compatible_abi_versions") != previous.get("compatible_abi_versions")
                         or host.get("core_abi_source_sha256") != previous["abi_source_sha256"]):
                     raise ValueError("the previous Hosted and native bundles do not form the same release")
-        if reviewing:
-            publisher = load_publisher_key(options.qualification_publisher_key)
-            verified = verify_qualification(options.verify_qualification, publisher, report,
-                                            previous_hosted_pin=options.previous_hosted_sha256)
-            verify_saved_boot_pins(verified, options)
-            print(json.dumps(verified, sort_keys=True))
+        if qualified is not None:
+            verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256)
+            verify_saved_boot_pins(qualified, options)
+            print(json.dumps(qualified, sort_keys=True))
             return
         if options.native_network_receipt:
             report["native_network"] = verify_network_receipts(report, options)
