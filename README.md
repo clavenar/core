@@ -757,8 +757,8 @@ The RV64 console follows `/chosen/stdout-path` to a byte-wide 16550 or
 SiFive UART, including a path given through `/aliases`. The selected port
 needs a mapped register range and an interrupt routed to the platform's
 PLIC. The kernel accepts physical registers at the root and translates
-one level of bus addresses through firmware `ranges`. Each register
-span must fit in one unambiguous mapping. QEMU `virt` also boots with its
+register spans through the `ranges` of each parent bus. Each span must
+fit in one unambiguous mapping per bus. QEMU `virt` also boots with its
 default port when the firmware console description is unavailable.
 [Chosen console path](https://devicetree-specification.readthedocs.io/en/stable/devicenodes.html#chosen-node) · [Devicetree ranges](https://devicetree-specification.readthedocs.io/en/stable/devicetree-basics.html#ranges) · [16550 binding](https://github.com/torvalds/linux/blob/master/Documentation/devicetree/bindings/serial/8250.yaml)
 
@@ -768,6 +768,8 @@ the missing device through the SBI console when firmware provides it.
 [SBI Debug Console](https://docs.riscv.org/reference/sbi/_attachments/riscv-sbi.pdf#page=51)
 
 RV64 probes enabled `virtio,mmio` windows routed to the platform's PLIC.
+It can discover devices behind up to four levels of firmware buses
+and skips subtrees with disabled parents.
 The kernel checks the interrupt controller's firmware identity and uses
 the selected devices' advertised register spans and interrupt numbers.
 The boot hart uses its supervisor context from `interrupts-extended` and

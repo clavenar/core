@@ -1370,6 +1370,43 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.assertEqual(b"virtio block sectors=" in boot, accepted)
                     self.expect_line("cat /hello.txt", HELLO_TEXT)
 
+            def property_bytes(name, value):
+                key = original.index(name + b"\0", strings) - strings
+                return pack(">III", 3, len(value), key) + value.ljust((len(value) + 3) & ~3, b"\0")
+
+            first = original.index(pack(">I", 1) + b"virtio_mmio@10008000\0", structure, strings)
+            end = original.index(pack(">I", 1) + b"plic@c000000\0", first, strings)
+            devices = original[first:end]
+            nested = 0x30001000
+            for slot in range(8):
+                physical_slot, nested_slot = physical + page * slot, nested + page * slot
+                devices = devices.replace(f"virtio_mmio@{physical_slot:x}\0".encode(),
+                                          f"virtio_mmio@{nested_slot:x}\0".encode())
+                devices = devices.replace(pack(">IIIQQ", 3, 16, registers, physical_slot, page),
+                                          pack(">IIIII", 3, 8, registers, nested_slot, page))
+            outer_ranges = property_bytes(b"ranges", pack(">6Q", 0, 0, 1 << 32, child, physical, 8 * page))
+            bridge = (pack(">I", 1) + b"bridge@110001000\0\0\0\0"
+                      + property_bytes(b"compatible", b"simple-bus\0")
+                      + property_bytes(b"#address-cells", pack(">I", 1))
+                      + property_bytes(b"#size-cells", pack(">I", 1)))
+            for size, status, accepted in ((8 * page, b"okay\0", True),
+                                           (8 * page - 1, b"okay\0", False),
+                                           (8 * page, b"disabled\0", False)):
+                subtree = (bridge + property_bytes(b"ranges", pack(">IQI", nested, child, size))
+                           + property_bytes(b"status", status) + devices + pack(">I", 2))
+                blob = bytearray(original)
+                blob[first:end] = subtree
+                blob[mapping:mapping + 12] = outer_ranges
+                delta = len(subtree) - (end - first) + len(outer_ranges) - 12
+                for position, offset in ((4, total), (12, strings), (36, length)):
+                    pack_into(">I", blob, position, offset + delta)
+                dtb.write_bytes(blob)
+                with self.boot_shell(journal, qemu_args=("-dtb", str(dtb))) as boot:
+                    self.assertEqual(b"virtio block sectors=" in boot, accepted)
+                    if accepted:
+                        self.expect_line("goal status --durable", b"journal_state=writable")
+                    self.expect_line("cat /hello.txt", HELLO_TEXT)
+
     @unittest.skipUnless(ARCH == "rv64", "requires the RV64 PLIC")
     def test_plic_uses_the_enable_bank_for_a_high_uart_interrupt(self):
         with TemporaryDirectory(prefix="clavenar-plic-banks-") as directory:
