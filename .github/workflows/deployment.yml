@@ -106,9 +106,29 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             acl bubblewrap grub-common grub-efi-amd64-bin mtools opensbi ovmf-generic \
             qemu-system-riscv qemu-system-x86 u-boot-qemu xorriso
+          sudo usermod -aG kvm "$(id -un)"
+          sudo systemctl restart "user@$(id -u).service"
+          sudo udevadm settle
           sudo setfacl -m "u:$(id -u):rw" /dev/kvm
-          sudo systemctl start "user@$(id -u).service"
           rustup show
+      - name: Confirm KVM access in the delegated service
+        run: |
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          qmp="$RUNNER_TEMP/kvm-probe.qmp"
+          if ! systemd-run --user --pipe --wait --collect -p Delegate=yes -p DelegateSubgroup=manager \
+            qemu-system-x86_64 -machine none -accel kvm -S -display none -qmp stdio > "$qmp" <<'QMP'
+          {"execute":"qmp_capabilities"}
+          {"execute":"query-kvm"}
+          {"execute":"quit"}
+          QMP
+          then
+            getfacl /dev/kvm
+            systemd-run --user --pipe --wait --collect id
+            cat "$qmp"
+            exit 1
+          fi
+          grep '"enabled": true' "$qmp"
       - name: Build and verify the paired release
         run: |
           output="$RUNNER_TEMP/deployment"
