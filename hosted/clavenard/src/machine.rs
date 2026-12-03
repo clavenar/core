@@ -518,6 +518,7 @@ impl MachinePlan {
             legacy_module_limit(),
             1_024,
             2_048,
+            4_096,
             clv_wasm::MAX_MODULE_BYTES,
         ]
         .contains(&build.portable_module_max_bytes)

@@ -1110,8 +1110,8 @@ and enabled network features.
 
 The pool, kernel, RV64 supervisor stack and its 4 KiB guard fit within up to
 four contiguous 2 MiB regions. Each leaf maps 4 KiB pages with the permissions
-of its kernel section. The release build reserves a 224 KiB stack.
-The unoptimized build reserves 448 KiB for initramfs, journal recovery and scheduler initialization.
+of its kernel section. The release build reserves a 320 KiB stack.
+The unoptimized build reserves 576 KiB for initramfs, journal recovery and scheduler initialization.
 Once Sv39 is active, the shared supervisor page table leaves the page
 below the stack unmapped.
 
@@ -1159,16 +1159,16 @@ printf '%s\n' external.elf | cpio --quiet -o -H newc > programs.cpio
 ```
 
 Pass `programs.cpio` to QEMU's `-initrd` option. A single uncompressed
-`newc` archive of up to 260 KiB can contain `external.elf`, `external2.elf`
+`newc` archive can contain `external.elf`, `external2.elf`
 or both. Include both names as separate lines in the CPIO input to load
 two programs. Run the second with `run external2`. Each ELF file has a
 128 KiB input limit and an 80 KiB mapped image limit. A malformed archive
 or duplicate entry disables both external slots. If the archive is valid,
 a malformed ELF disables its own slot. [CPIO format](https://docs.kernel.org/driver-api/early-userspace/buffer-format.html)
 
-The same archive can contain up to six regular files directly under
+The same archive can contain up to thirteen regular files directly under
 `wasm/`. Boot copies them into read-only `/initrd` under their
-basenames. A file can hold up to 2 KiB. Names contain up to
+basenames. A file can hold up to 8 KiB. Names contain up to
 64 ASCII letters, digits, dots, underscores or hyphens. Use
 `goal grant-file --directory /initrd` for scoped reads. An oversized
 asset, reserved basename or invalid path invalidates the archive.
@@ -1266,7 +1266,7 @@ The example passes 1 to an exported function that adds 41. The module's
 result of 42 appears as exit status `0x000000000000002a`.
 
 The example links the allocation-free `clv-wasm` interpreter into the worker.
-An agent launch accepts up to 64 module bytes inline or 4 KiB from a
+An agent launch accepts up to 64 module bytes inline or 8 KiB from a
 file under a directory grant. The launch selects one of two entry points.
 
 | Entry | Arguments | Outcome |

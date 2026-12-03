@@ -13,9 +13,9 @@ use core::arch::{asm, global_asm};
 // Boot keeps initramfs assets live while recovering journals and starting the scheduler.
 // Unoptimized recovery needs extra space for both decoded journal slots.
 const SUPERVISOR_STACK_BYTES: usize = if cfg!(debug_assertions) {
-    448 * 1024
+    576 * 1024
 } else {
-    224 * 1024
+    320 * 1024
 };
 
 global_asm!(
