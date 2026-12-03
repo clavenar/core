@@ -729,23 +729,24 @@ def run_command(parser, lease_options, args, boot_sources):
         parser.error("--qualification and --qualification-publisher-key are used together")
     if args.qualification is not None and args.bundle is None:
         parser.error("qualification checks require --bundle")
+    pinned_bundle = args.bundle is not None and (args.bundle_sha256 is not None or args.qualification is not None)
     if bool(args.wasi_command) != bool(args.module_sha256) or bool(args.wasi_stdin_file) != bool(args.stdin_sha256):
         parser.error("per-run WASI files require their corresponding SHA-256 pins")
     per_run_wasi = args.wasi_command is not None or args.wasi_stdin_file is not None
-    if per_run_wasi and not (args.bundle and args.bundle_sha256 and args.standalone and not args.native_tap
+    if per_run_wasi and not (pinned_bundle and args.standalone and not args.native_tap
                             and not args.uefi_boot and not args.uboot_firmware
                             and (args.run_goal == WASI_COMMAND_GOAL or args.goal_spec)):
         parser.error("per-run WASI files require direct standalone boot, a pinned bundle and a wasi-command goal")
     firmware_inputs = (args.uefi_code, args.uefi_vars, args.uefi_code_sha256, args.uefi_vars_sha256)
     if args.uefi_boot:
-        if not (args.bundle and args.bundle_sha256 and args.standalone and not args.native_tap):
+        if not (pinned_bundle and args.standalone and not args.native_tap):
             parser.error("--uefi-boot requires an offline standalone machine and a pinned AMD64 bundle")
         if any(value is None for value in firmware_inputs):
             parser.error("--uefi-boot requires the OVMF code and variables files and both SHA-256 pins")
     elif any(value is not None for value in firmware_inputs):
         parser.error("OVMF options require --uefi-boot")
     if args.uboot_firmware is not None:
-        if not (args.bundle and args.bundle_sha256 and args.standalone and not args.native_tap
+        if not (pinned_bundle and args.standalone and not args.native_tap
                 and args.uboot_firmware_sha256 and not args.uefi_boot and not args.board):
             parser.error("--uboot-firmware requires an offline virt machine, pinned RV64 bundle and firmware SHA-256")
         if any((args.durable_disk, args.checkpoint_disk, args.scratch_tree, args.scratch_checkpoint,
@@ -761,7 +762,7 @@ def run_command(parser, lease_options, args, boot_sources):
         parser.error("--private-input-result requires --run-goal measure-input")
     if args.rank_counts and args.run_goal != "local-rank":
         parser.error("--rank-counts requires --run-goal local-rank")
-    if args.rank_result and (not args.standalone or not args.bundle_sha256
+    if args.rank_result and (not args.standalone or not pinned_bundle
                              or not (args.run_goal == "local-rank" or args.goal_spec)):
         parser.error("--rank-result requires a standalone rank goal with a pinned native bundle")
     if args.wasi_result and not (args.run_goal == WASI_COMMAND_GOAL or args.goal_spec):
@@ -916,14 +917,16 @@ def run_command(parser, lease_options, args, boot_sources):
             parser.error("--bundle supplies the kernel, initrd and their digests")
         try:
             publisher = load_publisher_key(args.bundle_publisher_key) if args.bundle_publisher_key else None
-            directory = boot_sources.enter_context(native_bundle_directory(args.bundle, expected=args.bundle_sha256))
-            bundle = boot_bundle(directory, args.bundle_sha256, publisher_key=publisher,
-                                 verify_files=directory != args.bundle or args.qualification is not None)
-            args.bundle = directory
+            qualified = None
             if args.qualification is not None:
                 qualification_key = load_publisher_key(args.qualification_publisher_key)
-                report = read_signed_qualification(args.qualification, qualification_key)
-                qualification_sha256 = verify_native_qualification(bundle, report)
+                qualified = read_signed_qualification(args.qualification, qualification_key)
+            directory = boot_sources.enter_context(native_bundle_directory(args.bundle, expected=args.bundle_sha256))
+            bundle = boot_bundle(directory, args.bundle_sha256, publisher_key=publisher,
+                                 verify_files=directory != args.bundle or qualified is not None)
+            args.bundle = directory
+            if qualified is not None:
+                qualification_sha256 = verify_native_qualification(bundle, qualified)
                 args.bundle_sha256 = bundle.identity["manifest_sha256"]
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))

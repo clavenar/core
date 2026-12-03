@@ -187,6 +187,7 @@ to `--install` to require a signed paired deployment report. The installer
 checks the report against the exact Hosted package before staging it.
 The same options apply to `--verify`, `--status`, `--select-installed` and
 `--rollback`. Supply the report for the release being verified or selected.
+The signed report can supply `--manifest-sha256` for these operations.
 The receipt records `qualification_report_sha256`, the digest of the
 report content covered by the signature.
 
@@ -681,8 +682,9 @@ architecture.
 Use the signed report when booting a native bundle by adding
 `--qualification REPORT --qualification-publisher-key PUBLIC_KEY` to
 `host_bridge.py --bundle`. Supply a release directory or its `.tar.gz`
-archive. The launcher verifies the archived files in a private directory
-and records the qualification digest in leased machine records.
+archive. The signed report can supply `--bundle-sha256` for the launch.
+The launcher verifies the archived files in a private directory and records
+the qualification digest in leased machine records.
 The verifier runs the packaged quantized and floating-point models when
 present and checks both scores on the native targets and Hosted modes.
 Paired qualification runs both models from the AMD64 release archive on

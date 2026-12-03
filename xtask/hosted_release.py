@@ -602,8 +602,7 @@ def durable_release(directory):
         sync_directory(folder)
 
 
-def verify_hosted_qualification(release, qualification):
-    report = read_signed_qualification(*qualification)
+def verify_hosted_qualification(release, report):
     build = release["build"]
     approved = {"hosted_manifest_sha256": release["manifest_sha256"], "revision": build["git_revision"],
                 "core_version": build["core_kernel_version"], "hosted_version": build["hosted_version"],
@@ -832,10 +831,18 @@ def run_release_command(args):
         raise ValueError("--wasi-stdin requires a WASI command")
     installation_action = selecting or args.status or args.install is not None
     qualification = None
+    pin = args.manifest_sha256
     if args.qualification is not None:
         if not (installation_action or args.verify is not None):
             raise ValueError("qualification checks require verification, installation or release selection")
-        qualification = args.qualification, load_publisher_key(args.qualification_publisher_key)
+        key = load_publisher_key(args.qualification_publisher_key)
+        qualification = read_signed_qualification(args.qualification, key)
+        approved = qualification.get("hosted_manifest_sha256")
+        if not isinstance(approved, str) or re.fullmatch(r"[a-f0-9]{64}", approved) is None:
+            raise ValueError("the signed qualification lacks a valid Hosted manifest SHA-256")
+        if pin not in (None, approved):
+            raise ValueError("the signed Hosted checksum manifest differs from its approval")
+        pin = approved
     if installation_action and args.prefix is None:
         raise ValueError("--prefix is required for installation, status and release selection")
     if not installation_action and args.prefix is not None:
@@ -846,7 +853,6 @@ def run_release_command(args):
             raise ValueError("--publisher-key requires a package build, verification, installation or Wasm profile")
         publisher = load_publisher_key(args.publisher_key)
 
-    pin = args.manifest_sha256
     if args.machine_profile is not None:
         if args.native_bundle is None or args.native_sha256 is None or pin is None:
             raise ValueError("--machine-profile requires --native-bundle, --native-sha256 and --manifest-sha256")
