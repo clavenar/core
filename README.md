@@ -631,6 +631,8 @@ the recorded upgrade and rollback sources. Include the previous publisher
 keys when the qualification recorded their signatures.
 The verifier runs the packaged quantized and floating-point models when
 present and checks both scores on the native targets and Hosted modes.
+Paired qualification runs both models from the AMD64 release archive on
+optical and USB UEFI media and records the EFI loader for each run.
 
 ### Keep a Hosted goal offline
 

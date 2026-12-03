@@ -292,6 +292,22 @@ Hosted switched and rolled back within ledger schema 15. Core 0.10.135
 reran the gate for these same bundles and verified the signed report
 against the approved bundle manifests. [Verify the paired qualification](README.md#verify-one-deployment-revision)
 
+## Core 0.10.142 paired qualification
+
+Revision `ba07d97a` passed the signed QEMU and Linux gate with a TLS
+bundle on each native target. RV64 TCG, AMD64 TCG and AMD64 KVM each
+passed 153 policy and 222 network cases. The gate exercised the measured
+ABI and SDK file operations on all three profiles, the standalone
+organizer on Linux TAP, both packaged portable models, managed AMD64
+UEFI and the delegated Hosted KVM profile.
+
+The four upgrades from Core 0.10.141 retained the reviewed files and
+checkpoints. The two same-architecture upgrades also ran the previous
+SDK reader, stager and reviewer. Hosted switched and rolled back within
+schema 15. The saved signature and all six approved bundles were checked
+offline. The execution evidence comes from one Linux host.
+[Verify the paired qualification](README.md#verify-one-deployment-revision)
+
 ## v0.8 hardening
 
 Core 0.8.1 maps up to four adjacent 2 MiB supervisor regions on RV64

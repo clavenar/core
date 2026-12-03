@@ -18,6 +18,7 @@ from boot_bundle import (
     portable_module_limit, read_approved_command, read_approved_stdin, read_limited,
 )
 from host_json import decode_json
+from machine_goal import packaged_wasi_command
 from ssh_signatures import MAX_SIGNATURE_BYTES, sign as sign_ssh, verify as verify_ssh
 
 sys.path.insert(0, str(ROOT / "xtask"))
@@ -605,11 +606,11 @@ def run_hosted_wasi(runtime, daemon, backend, profile, module_pin, data, input_p
         return summary, output
 
 
-def approved_packaged_wasi(report, options, arch, code, data, publisher):
+def approved_packaged_wasi(report, options, arch, code, data, publisher, *, sample=None):
     native = report["native"][arch]
     directory = options.rv64_bundle if arch == "rv64" else options.amd64_bundle
     bundle = boot_bundle(directory, native["manifest_sha256"], verify_files=True, publisher_key=publisher)
-    command = bundle.identity.get("approved_wasi_command")
+    command = packaged_wasi_command(bundle.identity, sample)
     if command is None or command["sha256"] != options.module_sha256 or command["bytes"] != len(code):
         raise ValueError(f"the {arch} firmware bundle lacks the approved WASI command")
     packaged_input = command.get("input")
@@ -643,13 +644,18 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
                         if options.native_publisher_key is not None else None)
     uboot = (approved_wasi_uboot(report, options, code, data, native_publisher)
              if options.rv64_uboot_firmware is not None else None)
-    uefi = None
-    if options.wasi_uefi is not None:
-        bundle = approved_packaged_wasi(report, options, "amd64", code, data, native_publisher)
+    uefi_modes = ()
+    if packaged_sample is not None and options.qualify_paired:
+        uefi_modes = ("optical", "usb")
+    elif options.wasi_uefi is not None:
+        uefi_modes = (options.wasi_uefi,)
+    if uefi_modes:
+        bundle = approved_packaged_wasi(report, options, "amd64", code, data, native_publisher,
+                                        sample=packaged_sample)
         media = bundle.identity.get("boot_media")
         if media is None or options.require_reproducible and not media["rebuild_verified"]:
             raise ValueError("the AMD64 release lacks the required UEFI media")
-        uefi = {"medium": options.wasi_uefi, "image_sha256": media["sha256"],
+        uefi = {"image_sha256": media["sha256"],
                 "code_sha256": options.uefi_code_sha256, "variables_sha256": options.uefi_vars_sha256}
     with TemporaryDirectory(prefix="clv-wasi-") as directory:
         runtime = Path(directory)
@@ -657,7 +663,7 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
         if options.rv64_opensbi_firmware is not None:
             opensbi = snapshot(options.rv64_opensbi_firmware.resolve(), runtime / "opensbi.bin",
                                options.rv64_opensbi_sha256, maximum=2 * 1024 * 1024)
-        if uefi is not None:
+        if uefi_modes:
             efi_code = snapshot(options.uefi_code.resolve(), runtime / "ovmf-code.fd",
                                 uefi["code_sha256"], maximum=8 * 1024 * 1024)
             efi_vars = snapshot(options.uefi_vars.resolve(), runtime / "ovmf-vars.fd",
@@ -696,8 +702,8 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
         targets = [("rv64", "rv64", options.rv64_bundle, None), ("amd64", "amd64", options.amd64_bundle, None)]
         if uboot is not None:
             targets.append(("rv64_uboot", "rv64", options.rv64_bundle, uboot))
-        if uefi is not None:
-            targets.append(("amd64_uefi", "amd64", options.amd64_bundle, uefi))
+        for medium in uefi_modes:
+            targets.append((f"amd64_uefi_{medium}", "amd64", options.amd64_bundle, uefi | {"medium": medium}))
         for name, arch, bundle, firmware in targets:
             expected = report["native"][arch]
             accelerator = "kvm" if arch == "amd64" and options.kvm else "tcg"
@@ -729,7 +735,7 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
             guest = record["goal"]
             stock_archive = firmware is not None or packaged_sample is not None
             initrd = expected["initrd_sha256"] if stock_archive else record.get("derived_initrd_sha256")
-            if name == "amd64_uefi":
+            if arch == "amd64" and firmware is not None:
                 loader = record.get("firmware", {}).get("efi_loader_sha256")
                 if not isinstance(loader, str) or re.fullmatch(r"[0-9a-f]{64}", loader) is None:
                     raise ValueError("the AMD64 UEFI WASI receipt lacks the EFI loader measurement")
@@ -766,8 +772,10 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
             result["fuel_limit"] = fuel
         if uboot is not None:
             result["rv64_uboot"] = native_results["rv64_uboot"]
-        if uefi is not None:
-            result["amd64_uefi"] = native_results["amd64_uefi"]
+        if options.wasi_uefi is not None:
+            result["amd64_uefi"] = native_results[f"amd64_uefi_{options.wasi_uefi}"]
+        elif uefi_modes:
+            result["amd64_uefi_media"] = {medium: native_results[f"amd64_uefi_{medium}"] for medium in uefi_modes}
         if options.hosted_kvm:
             expected = report["native"]["amd64"]
             stock_sample = packaged_sample is not None and report.get("hosted_native_wasi_sample") == 1
