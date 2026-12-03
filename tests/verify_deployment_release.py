@@ -3,6 +3,7 @@
 import argparse
 from contextlib import ExitStack, nullcontext
 from hashlib import file_digest, sha256
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ from platform import freedesktop_os_release
 import re
 from struct import pack
 from subprocess import run
+from tarfile import REGTYPE, TarError, open as open_tar
 import sys
 from tempfile import TemporaryDirectory
 
@@ -20,7 +22,8 @@ from machine_snapshot import (
 )
 from boot_images import digest_argument, snapshot
 from boot_bundle import (
-    APPROVED_WASI_COMMAND, PORTABLE_DEFAULT_FUEL, PORTABLE_SCORE_INPUTS, boot_bundle, load_publisher_key,
+    APPROVED_WASI_COMMAND, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES, PORTABLE_DEFAULT_FUEL, PORTABLE_SCORE_INPUTS,
+    boot_bundle, load_publisher_key,
     portable_fuel_limit,
     native_bundle_directory, portable_launch_limits, read_approved_command, read_approved_stdin, read_limited,
     verify_wasm_launch_limits, verify_wasm_module_limits,
@@ -654,6 +657,44 @@ def verify_abi_continuity(candidate, previous):
     if dropped:
         raise ValueError(f"the candidate drops previously advertised ABI versions {', '.join(dropped)}")
     return {"previous_abi_version": old, "candidate_abi_version": new, "preserved_abi_versions": previous_versions}
+
+
+def sdk_syscall_numbers(bundle, expected):
+    archive = read_limited(Path(bundle) / NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES)
+    if sha256(archive).hexdigest() != expected:
+        raise ValueError("the native SDK differs from its approved archive")
+    try:
+        with open_tar(fileobj=BytesIO(archive), mode="r:") as sdk:
+            sources = [entry for entry in sdk if entry.name == "crates/clv-abi/src/lib.rs"]
+            if len(sources) != 1 or sources[0].type != REGTYPE or sources[0].sparse is not None:
+                raise ValueError("the native SDK lacks its canonical ABI source")
+            with sdk.extractfile(sources[0]) as source:
+                data = source.read()
+    except TarError as error:
+        raise ValueError("invalid native SDK archive") from error
+    declaration = rb"(?m)^[ \t]*pub[ \t]+const[ \t]+(SYS_[A-Z0-9_]+)\b"
+    names = re.findall(declaration, data)
+    entries = re.findall(declaration + rb"[ \t]*:[ \t]*usize[ \t]*=[ \t]*([0-9]{1,20})[ \t]*;", data)
+    numbers = {name.decode("ascii"): int(number) for name, number in entries}
+    if not names or len(names) != len(numbers) or len(numbers) != len(set(numbers.values())):
+        raise ValueError("the native SDK syscall numbers must be unique numeric constants")
+    return numbers
+
+
+def verify_syscall_continuity(report, options):
+    previous = {arch: boot_bundle(path, pin).identity.get("native_sdk") for arch, path, pin in options.previous_native}
+    if all(sdk is None for sdk in previous.values()):
+        return None
+    if any(sdk is None for sdk in previous.values()) or len({sdk["sha256"] for sdk in previous.values()}) != 1:
+        raise ValueError("the previous native releases differ in their SDK archive")
+    if "native_sdk_sha256" not in report:
+        raise ValueError("the candidate lacks the native SDK needed to compare syscall numbers")
+    previous_rv64 = next(path for arch, path, _ in options.previous_native if arch == "rv64")
+    old = sdk_syscall_numbers(previous_rv64, previous["rv64"]["sha256"])
+    new = sdk_syscall_numbers(options.rv64_bundle, report["native_sdk_sha256"])
+    if changed := sorted(name for name, number in old.items() if new.get(name) != number):
+        raise ValueError(f"the candidate changes previously published syscall numbers {', '.join(changed)}")
+    return {"preserved_calls": len(old), "candidate_calls": len(new)}
 
 
 def retained_native_identity(report, inputs, *, publisher_key=None, expected_refusals=()):
@@ -1975,7 +2016,11 @@ def main():
             publisher = (load_publisher_key(options.previous_native_publisher_key)
                          if options.previous_native_publisher_key is not None else None)
             report["previous_native"] = previous_native_identity(report, options.previous_native, publisher_key=publisher)
-        continuity = verify_abi_continuity(report, report["previous_native"]) if options.require_abi_continuity else None
+        continuity = None
+        if options.require_abi_continuity:
+            continuity = verify_abi_continuity(report, report["previous_native"])
+            if syscalls := verify_syscall_continuity(report, options):
+                continuity["syscall_numbers"] = syscalls
         if options.retained_native_sdk or options.require_retained_sdk_coverage:
             publisher = load_publisher_key(options.native_publisher_key) if options.native_publisher_key is not None else None
             retained = retained_native_identity(report, options.retained_native_sdk or (), publisher_key=publisher,
