@@ -6,7 +6,7 @@ use self::launcher::{LauncherFiles, LauncherSnapshot};
 use crate::cgroup::{Delegation, Domain, ResourceLimits};
 use crate::process::Run;
 use crate::protocol::encode_hex;
-use crate::sandbox::{InputGrant, InputReceipt, InputState, read_regular};
+use crate::sandbox::{Image, InputGrant, InputReceipt, InputState, read_regular};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -50,6 +50,7 @@ pub struct MachinePlan {
     #[serde(default)]
     wasi_stdin: bool,
     wasi_goal: Option<WasiGoalLimits>,
+    wasi_module: Option<Image>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -152,6 +153,7 @@ struct Admission {
     launcher: Option<LauncherFiles>,
     wasi: Option<MeasuredWasiCommand>,
     wasi_spec: Option<Vec<u8>>,
+    wasi_module: Option<Vec<u8>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -307,9 +309,10 @@ impl MachinePlan {
         }
         if self.wasi_command != (self.version == 4)
             || self.wasi_command && self.counts != DEFAULT_COUNTS
-            || (self.wasi_stdin || self.wasi_goal.is_some()) && !self.wasi_command
+            || (self.wasi_stdin || self.wasi_goal.is_some() || self.wasi_module.is_some())
+                && !self.wasi_command
         {
-            return Err(invalid("version 4 selects a packaged WASI command profile"));
+            return Err(invalid("version 4 selects a WASI command profile"));
         }
         self.limits.validate()?;
         let publisher_key_sha256 = self
@@ -353,21 +356,41 @@ impl MachinePlan {
             || !digest_valid(&build.portable_worker_sha256)
         {
             return Err(invalid(
-                "expected AMD64 native release with a measured rank worker",
+                "expected AMD64 native release with a measured portable worker",
             ));
         }
         let boot = MeasuredBoot::from_release(&sums, &build)?;
-        if self.wasi_stdin
+        if (self.wasi_stdin || self.wasi_module.is_some())
             && sums.get("portable-worker.elf").copied() != Some(&build.portable_worker_sha256)
         {
             return Err(invalid(
-                "per-goal WASI stdin requires a measured standalone portable worker",
+                "external WASI modules and per-goal stdin require a measured standalone portable worker",
             ));
         }
-        let wasi = self
-            .wasi_command
-            .then(|| MeasuredWasiCommand::read(&self.bundle, &build, &sums))
-            .transpose()?;
+        let (wasi, wasi_module) = if let Some(module) = &self.wasi_module {
+            let code = module.read_checked(clv_wasm::MAX_MODULE_BYTES as u64)?;
+            if !code.starts_with(b"\0asm\x01\0\0\0") {
+                return Err(invalid(
+                    "the pinned WASI command must be a WebAssembly binary module",
+                ));
+            }
+            (
+                Some(MeasuredWasiCommand {
+                    sha256: module.sha256.clone(),
+                    bytes: code.len(),
+                    worker_sha256: build.portable_worker_sha256.clone(),
+                    input: None,
+                }),
+                Some(code),
+            )
+        } else {
+            (
+                self.wasi_command
+                    .then(|| MeasuredWasiCommand::read(&self.bundle, &build, &sums))
+                    .transpose()?,
+                None,
+            )
+        };
         let wasi_spec = self
             .wasi_goal
             .as_ref()
@@ -405,6 +428,10 @@ impl MachinePlan {
             policy.update(b"\0wasi-goal\0");
             policy.update(spec);
         }
+        if let Some(module) = &self.wasi_module {
+            policy.update(b"\0wasi-module\0");
+            policy.update(module.sha256.as_bytes());
+        }
         let workload = if self.wasi_command {
             WASI_COMMAND
         } else {
@@ -437,6 +464,7 @@ impl MachinePlan {
             launcher,
             wasi,
             wasi_spec,
+            wasi_module,
         })
     }
 }
@@ -519,6 +547,12 @@ struct NativeRelease {
     publisher_key_sha256: Option<String>,
     local_rank: NativeRank,
     approved_wasi_command: Option<MeasuredWasiCommand>,
+    portable_worker: Option<NativePortableWorker>,
+}
+
+#[derive(Deserialize)]
+struct NativePortableWorker {
+    sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -572,6 +606,7 @@ impl Machine {
             launcher,
             wasi,
             wasi_spec,
+            wasi_module,
         } = plan.check()?;
         check_kvm()?;
         let delegation = Delegation::discover(info.limits)?;
@@ -583,6 +618,7 @@ impl Machine {
                     runtime,
                     plan.bundle_publisher_key.as_deref(),
                     wasi_spec.as_deref(),
+                    wasi_module.as_deref(),
                 )
             })
             .transpose()?;
@@ -609,7 +645,7 @@ impl Machine {
         let goal = record.goal;
         let release = record.release;
         let failure = || invalid("the machine result differs from the admitted native release");
-        let initrd = if self.plan.wasi_stdin {
+        let initrd = if self.plan.wasi_stdin || self.plan.wasi_module.is_some() {
             record
                 .derived_initrd_sha256
                 .as_deref()
@@ -654,7 +690,15 @@ impl Machine {
                     .as_ref()
                     .map(|data| (data.sha256.as_str(), data.bytes))
             };
-            if release.approved_wasi_command.as_ref() != Some(command)
+            let approved = if self.plan.wasi_module.is_some() {
+                release
+                    .portable_worker
+                    .as_ref()
+                    .is_some_and(|worker| worker.sha256 == command.worker_sha256)
+            } else {
+                release.approved_wasi_command.as_ref() == Some(command)
+            };
+            if !approved
                 || goal.definition != WASI_COMMAND
                 || goal.egress_policy.as_deref() != Some("offline")
                 || goal.module_sha256.as_deref() != Some(&command.sha256)
@@ -753,6 +797,17 @@ impl Machine {
                     .arg(spec_pin);
             } else {
                 command.args(["--run-goal", WASI_COMMAND]);
+            }
+            if let Some(module) = &self.plan.wasi_module {
+                let launcher = self
+                    .launcher
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing measured launcher"))?;
+                command
+                    .arg("--wasi-command")
+                    .arg(launcher.wasi_module())
+                    .arg("--module-sha256")
+                    .arg(&module.sha256);
             }
         } else {
             command

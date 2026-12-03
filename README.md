@@ -360,6 +360,11 @@ The profile can also pin `--wasi-arg` values, `--wasi-fuel` and
 Use `--wasi-result-sha256` to require an exact reply digest before
 the daemon accepts the machine's result.
 
+A stock native bundle with a measured `portable-worker.elf` can use
+`--wasi-command FILE --module-sha256 SHA256` on the machine profile
+command. The daemon snapshots the approved module for the lifetime of
+the service and measures its private boot archive on each lease.
+
 The package can be staged while the selected service is running. A
 state-checked selection or rollback requires the Hosted ledger lock.
 The installer reports when another process holds that lock. The

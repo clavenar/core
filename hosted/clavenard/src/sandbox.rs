@@ -42,13 +42,13 @@ struct Profile {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Image {
+pub(crate) struct Image {
     file: PathBuf,
-    sha256: String,
+    pub(crate) sha256: String,
 }
 
 impl Image {
-    fn read_checked(&self, limit: u64) -> io::Result<Vec<u8>> {
+    pub(crate) fn read_checked(&self, limit: u64) -> io::Result<Vec<u8>> {
         let bytes = read_regular(&self.file, limit)?;
         if format!("{:x}", Sha256::digest(&bytes)) != self.sha256 {
             return Err(io::Error::new(
