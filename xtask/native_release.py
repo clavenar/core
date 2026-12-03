@@ -31,7 +31,7 @@ from boot_bundle import (
 )
 from ssh_signatures import sign as sign_ssh
 from native_sdk import build_score_module, build_sdk
-from release_archive import package_archive, publish_bundle, unpack_native_archive
+from release_archive import package_archive, publish_bundle, unpack_release_archive
 from rv64_image import build_rv64_image, build_uboot_media
 from qemu_native import TARGETS, machine, virtio
 from qemu_artifacts import (
@@ -469,7 +469,8 @@ def verify_bundle(path, publisher_key):
         verified = boot_bundle(path, publisher_key=publisher_key)
     else:
         with TemporaryDirectory(prefix="clv-native-verify-") as temporary:
-            directory = unpack_native_archive(path, Path(temporary), maximum_file_bytes=NATIVE_RELEASE_MAX_FILE_BYTES)
+            directory = unpack_release_archive(path, Path(temporary), maximum_file_bytes=NATIVE_RELEASE_MAX_FILE_BYTES,
+                                               flat=True)
             verified = boot_bundle(directory, publisher_key=publisher_key)
             _, sums = release_measurements(directory, verified.identity["manifest_sha256"])
             if {entry.name for entry in directory.iterdir()} != sums.keys() | {"SHA256SUMS", RELEASE_SIGNATURE}:

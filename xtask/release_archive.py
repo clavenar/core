@@ -48,37 +48,43 @@ class BoundedArchiveStream:
         return data
 
 
-def unpack_native_archive(archive, directory, *, maximum_file_bytes):
+def unpack_release_archive(archive, directory, *, maximum_file_bytes, flat):
     maximum_archive_bytes = 128 * 1024 * 1024
     bundle_directory = None
     try:
         with os.fdopen(os.open(archive, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
             info = os.fstat(source.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size > maximum_archive_bytes:
-                raise ValueError("expected a bounded regular native release archive")
+                raise ValueError("expected a bounded regular release archive")
             with GzipFile(fileobj=source, mode="rb") as expanded:
                 stream = BoundedArchiveStream(expanded, maximum_archive_bytes)
                 with tarfile.open(fileobj=stream, mode="r|") as tar:
                     for index, member in enumerate(tar, 1):
-                        name = re.fullmatch(r"([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)", member.name)
-                        if index > 64 or name is None or any(part in (".", "..") for part in name.groups()):
-                            raise ValueError("invalid native release archive entry")
+                        parts = member.name.split("/")
+                        if (index > 64 or len(member.name) > 256 or len(parts) < 2
+                                or (flat and len(parts) != 2)
+                                or any(part in (".", "..") or re.fullmatch(r"[A-Za-z0-9._-]+", part) is None
+                                       for part in parts)):
+                            raise ValueError("invalid release archive entry name")
                         if (member.type != tarfile.REGTYPE or member.sparse is not None
                                 or not 0 <= member.size <= maximum_file_bytes):
-                            raise ValueError("expected bounded regular native release files")
-                        bundle = directory / name[1]
+                            raise ValueError("expected bounded regular release files")
+                        bundle = directory / parts[0]
                         if bundle_directory is None:
                             bundle.mkdir()
                             bundle_directory = bundle
                         elif bundle_directory != bundle:
-                            raise ValueError("the native release archive contains multiple bundles")
+                            raise ValueError("the release archive contains multiple bundles")
+                        target = bundle.joinpath(*parts[1:])
+                        target.parent.mkdir(parents=True, exist_ok=True)
                         entry = tar.extractfile(member)
                         if entry is None:
-                            raise ValueError("the native release archive entry has no data")
-                        with entry, (bundle / name[2]).open("xb") as output:
+                            raise ValueError("the release archive entry has no data")
+                        with entry, target.open("xb") as output:
                             copyfileobj(entry, output)
+                        target.chmod(0o600 | (member.mode & stat.S_IXUSR))
     except (EOFError, tarfile.TarError) as error:
-        raise ValueError("could not read the native release archive") from error
+        raise ValueError("could not read the release archive") from error
     if bundle_directory is None:
-        raise ValueError("the native release archive is empty")
+        raise ValueError("the release archive is empty")
     return bundle_directory

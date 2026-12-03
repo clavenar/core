@@ -179,6 +179,10 @@ python3 -B xtask/hosted_release.py --verify "$bundle" \
   --publisher-key "$publisher_public_key"
 ```
 
+Both `--verify` and `--install` accept the `.tar.gz` produced by `--archive`.
+For a signed download, verification with the approved publisher key prints
+the `manifest_sha256` used by the install command.
+
 Set `manifest_digest` to the approved SHA-256 of the bundle's
 `SHA256SUMS`. For a bundle you just built, run
 `manifest_digest=$(sha256sum "$bundle/SHA256SUMS" | cut -d ' ' -f 1)`.

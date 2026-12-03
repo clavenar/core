@@ -21,7 +21,7 @@ import tomllib
 from native_release import (
     ROOT, compatible_abi_versions, package_version, portable_module, release_signer, source_revision, write_score_input,
 )
-from release_archive import package_archive, publish_bundle
+from release_archive import package_archive, publish_bundle, unpack_release_archive
 from boot_bundle import (
     APPROVED_WASI_COMMAND, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
     PORTABLE_STDIN_BYTES, RELEASE_SIGNATURE, boot_bundle,
@@ -37,6 +37,7 @@ from ssh_signatures import MAX_SIGNATURE_BYTES, sign as sign_ssh, verify as veri
 TARGET = "x86_64-unknown-linux-gnu"
 HOSTED_SIGNATURE_NAMESPACE = "hosted-release-v1@clavenar.com"
 HOSTED_SIGNER = "clavenar-hosted-release"
+HOSTED_MAX_FILE_BYTES = 32 * 1024 * 1024
 BROKER_FILES = (
     "hosted/broker_effect.py",
     "platforms/qemu-riscv64-virt/bridge_protocol.py",
@@ -80,10 +81,19 @@ def package_files(directory):
         info = path.lstat()
         if stat.S_ISDIR(info.st_mode):
             continue
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 32 * 1024 * 1024:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > HOSTED_MAX_FILE_BYTES:
             raise ValueError(f"invalid Hosted package entry {relative}")
         entries[relative] = path
     return entries
+
+
+@contextmanager
+def hosted_bundle_directory(path):
+    if path.is_dir():
+        yield path
+        return
+    with TemporaryDirectory(prefix="clv-hosted-archive-") as temporary:
+        yield unpack_release_archive(path, Path(temporary), maximum_file_bytes=HOSTED_MAX_FILE_BYTES, flat=False)
 
 
 def launcher_measurements(checksums):
@@ -807,11 +817,13 @@ def run_release_command(args):
     if args.install is not None:
         if pin is None:
             raise ValueError("--install requires --manifest-sha256")
-        return install_bundle(args.install, args.prefix, pin, activate=args.activate,
-                              expected_current=args.current_sha256, state=args.state,
-                              publisher_key=publisher)
+        with hosted_bundle_directory(args.install) as bundle:
+            return install_bundle(bundle, args.prefix, pin, activate=args.activate,
+                                  expected_current=args.current_sha256, state=args.state,
+                                  publisher_key=publisher)
     if args.verify is not None:
-        return verify_bundle(args.verify, pin, publisher_key=publisher)
+        with hosted_bundle_directory(args.verify) as bundle:
+            return verify_bundle(bundle, pin, publisher_key=publisher)
 
     if pin is not None:
         raise ValueError("--manifest-sha256 applies to verification, installation and profile generation")
@@ -832,11 +844,11 @@ def main():
     parser.add_argument("--target-dir", type=Path, default=ROOT / "target/hosted-release")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--bundle-dir", type=Path)
-    action.add_argument("--verify", type=Path, help="verify an extracted Hosted bundle")
+    action.add_argument("--verify", type=Path, help="verify a Hosted bundle directory or archive")
     action.add_argument("--rollback", action="store_true", help="switch to the measured previous release")
     action.add_argument("--select-installed", action="store_true", help="activate a previously installed measured release")
     action.add_argument("--status", action="store_true", help="verify the selected Hosted release")
-    action.add_argument("--install", type=Path, help="install one verified release under a user prefix")
+    action.add_argument("--install", type=Path, help="install a Hosted bundle directory or archive under a user prefix")
     action.add_argument("--machine-profile", type=Path, help="print a pinned packaged AMD64 Goal Machine profile")
     action.add_argument("--wasm-profile", type=Path, help="print a pinned portable worker profile")
     parser.add_argument("--native-bundle", type=Path)
