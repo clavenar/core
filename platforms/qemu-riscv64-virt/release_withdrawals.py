@@ -1,0 +1,52 @@
+"""Verify publisher-signed withdrawals of release checksum manifests."""
+
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+import re
+
+from boot_bundle import load_publisher_key, read_limited
+from host_json import decode_json
+from ssh_signatures import MAX_SIGNATURE_BYTES, verify as verify_ssh
+
+
+WITHDRAWALS_NAMESPACE = "release-withdrawals-v1@clavenar.com"
+WITHDRAWALS_SIGNER = "clavenar-release-withdrawals"
+MAX_WITHDRAWALS_BYTES = 128 * 1024
+
+
+@dataclass(frozen=True)
+class ReleaseWithdrawals:
+    manifests: frozenset[str]
+    sha256: str
+
+    def check(self, manifest):
+        if manifest in self.manifests:
+            raise ValueError(f"release manifest {manifest} is withdrawn")
+
+
+def add_withdrawal_options(parser):
+    parser.add_argument("--release-withdrawals", type=Path, help="signed list of withdrawn release manifests")
+    parser.add_argument("--release-withdrawals-publisher-key", type=Path, help="approved Ed25519 key for release withdrawals")
+
+
+def load_withdrawals(path, key_path):
+    if (path is None) != (key_path is None):
+        raise ValueError("--release-withdrawals and --release-withdrawals-publisher-key are used together")
+    if path is None:
+        return None
+    key = load_publisher_key(key_path)
+    payload = read_limited(path, MAX_WITHDRAWALS_BYTES)
+    signature = read_limited(path.with_name(path.name + ".sig"), MAX_SIGNATURE_BYTES)
+    if not verify_ssh(payload, signature, WITHDRAWALS_SIGNER, key, WITHDRAWALS_NAMESPACE):
+        raise ValueError("the release withdrawals differ from the approved signer")
+    record = decode_json(payload)
+    if (not isinstance(record, dict) or set(record) != {"version", "withdrawn_manifests"}
+            or type(record["version"]) is not int or record["version"] != 1):
+        raise ValueError("expected a version 1 release withdrawal list")
+    manifests = record["withdrawn_manifests"]
+    if (not isinstance(manifests, list)
+            or not all(isinstance(pin, str) and re.fullmatch(r"[a-f0-9]{64}", pin) for pin in manifests)
+            or len(manifests) != len(set(manifests))):
+        raise ValueError("expected distinct withdrawn release manifest digests")
+    return ReleaseWithdrawals(frozenset(manifests), sha256(payload).hexdigest())

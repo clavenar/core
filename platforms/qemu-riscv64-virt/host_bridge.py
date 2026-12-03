@@ -47,6 +47,7 @@ from ollama_backend import (
 )
 from qemu_native import TARGETS, kernel_path, machine, uboot_arguments, uefi_arguments, virtio, worker_console
 from release_qualification import read_signed_qualification, verify_native_qualification
+from release_withdrawals import add_withdrawal_options, load_withdrawals
 from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot
 from uefi_media import verify_payloads
 from replay_backend import ReplayJournal, journal_files, load_goal_replay
@@ -621,6 +622,7 @@ def main() -> int:
     lease_options.add_argument("--bundle-publisher-key", type=Path, help="verify the release with this OpenSSH public key")
     lease_options.add_argument("--qualification", type=Path, help="require a signed paired deployment report before boot")
     lease_options.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the deployment report")
+    add_withdrawal_options(lease_options)
     definitions = lease_options.add_mutually_exclusive_group()
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
     definitions.add_argument("--run-goal", choices=DEFINITIONS, help="execute a native goal unattended")
@@ -729,6 +731,9 @@ def run_command(parser, lease_options, args, boot_sources):
         parser.error("--qualification and --qualification-publisher-key are used together")
     if args.qualification is not None and args.bundle is None:
         parser.error("qualification checks require --bundle")
+    if ((args.release_withdrawals is not None or args.release_withdrawals_publisher_key is not None)
+            and args.bundle is None):
+        parser.error("release withdrawal checks require --bundle")
     pinned_bundle = args.bundle is not None and (args.bundle_sha256 is not None or args.qualification is not None)
     if bool(args.wasi_command) != bool(args.module_sha256) or bool(args.wasi_stdin_file) != bool(args.stdin_sha256):
         parser.error("per-run WASI files require their corresponding SHA-256 pins")
@@ -908,6 +913,7 @@ def run_command(parser, lease_options, args, boot_sources):
         return 0
     release = None
     qualification_sha256 = None
+    withdrawals = None
     if args.bundle_sha256 and not args.bundle:
         parser.error("--bundle-sha256 requires --bundle")
     if args.bundle_publisher_key is not None and args.bundle is None:
@@ -917,14 +923,17 @@ def run_command(parser, lease_options, args, boot_sources):
             parser.error("--bundle supplies the kernel, initrd and their digests")
         try:
             publisher = load_publisher_key(args.bundle_publisher_key) if args.bundle_publisher_key else None
+            withdrawals = load_withdrawals(args.release_withdrawals, args.release_withdrawals_publisher_key)
             qualified = None
             if args.qualification is not None:
                 qualification_key = load_publisher_key(args.qualification_publisher_key)
                 qualified = read_signed_qualification(args.qualification, qualification_key)
             directory = boot_sources.enter_context(native_bundle_directory(args.bundle, expected=args.bundle_sha256))
             bundle = boot_bundle(directory, args.bundle_sha256, publisher_key=publisher,
-                                 verify_files=directory != args.bundle or qualified is not None)
+                                 verify_files=directory != args.bundle or qualified is not None or withdrawals is not None)
             args.bundle = directory
+            if withdrawals is not None:
+                withdrawals.check(bundle.identity["manifest_sha256"])
             if qualified is not None:
                 qualification_sha256 = verify_native_qualification(bundle, qualified)
                 args.bundle_sha256 = bundle.identity["manifest_sha256"]
@@ -1167,6 +1176,8 @@ def run_command(parser, lease_options, args, boot_sources):
             record.update("starting", transport=transport)
             if qualification_sha256 is not None:
                 record.update("starting", qualification_report_sha256=qualification_sha256)
+            if withdrawals is not None:
+                record.update("starting", release_withdrawals_sha256=withdrawals.sha256)
             if args.qemu_sha256 is not None:
                 record.update("starting", qemu_request_sha256=args.qemu_sha256)
             if args.opensbi_sha256 is not None:

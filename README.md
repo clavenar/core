@@ -190,6 +190,8 @@ The same options apply to `--verify`, `--status`, `--select-installed` and
 The signed report can supply `--manifest-sha256` for these operations.
 The receipt records `qualification_report_sha256`, the digest of the
 report content covered by the signature.
+Apply the current signed release withdrawal list when verifying,
+installing or selecting a release. [Release withdrawals](SECURITY.md#withdraw-a-release)
 
 Set `manifest_digest` to the approved SHA-256 of the bundle's
 `SHA256SUMS`. For a bundle you just built, run

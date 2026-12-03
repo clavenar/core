@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import hosted_bundle_directory, machine_profile, verify_bundle, wasm_profile
 from native_release import release_signer
 from release_qualification import QUALIFICATION_NAMESPACE, qualification_bytes, read_signed_qualification
+from release_withdrawals import add_withdrawal_options, load_withdrawals
 
 
 def sign_qualification(report, key_path):
@@ -1270,6 +1271,7 @@ def main():
     parser.add_argument("--sign-qualification", type=Path, help="sign the completed paired report with this Ed25519 key")
     parser.add_argument("--verify-qualification", type=Path, help="verify a saved signed paired report without booting guests")
     parser.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the saved report")
+    add_withdrawal_options(parser)
     parser.add_argument("--require-archive-digests", action="store_true", help="match each supplied archive to its signed download digest")
     parser.add_argument("--native-recovery", action="store_true", help="qualify both native checkpoint and tree handoffs")
     parser.add_argument("--native-snapshots", action="store_true", help="verify saved native release VM snapshots")
@@ -1427,6 +1429,7 @@ def main():
         parser.error("--kvm requires an execution check with --bubblewrap")
     sources = ExitStack()
     try:
+        withdrawals = load_withdrawals(options.release_withdrawals, options.release_withdrawals_publisher_key)
         qualified = read_pinned_qualification(options) if reviewing else None
         approved_archives = None
         if options.require_archive_digests:
@@ -1443,6 +1446,10 @@ def main():
                                                   if options.native_publisher_key is not None else None),
                                 hosted_publisher=(load_publisher_key(options.hosted_publisher_key)
                                                   if options.hosted_publisher_key is not None else None))
+        if withdrawals is not None:
+            withdrawals.check(report["hosted_manifest_sha256"])
+            for native in report["native"].values():
+                withdrawals.check(native["manifest_sha256"])
         if options.previous_native:
             publisher = (load_publisher_key(options.previous_native_publisher_key)
                          if options.previous_native_publisher_key is not None else None)
@@ -1471,6 +1478,8 @@ def main():
             verify_saved_boot_pins(qualified, options)
             print(json.dumps(qualified, sort_keys=True))
             return
+        if withdrawals is not None:
+            report["release_withdrawals_sha256"] = withdrawals.sha256
         if archives:
             report["release_archives"] = archives
         if options.native_network_receipt:

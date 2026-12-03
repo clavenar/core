@@ -3,3 +3,28 @@
 Use GitHub private vulnerability reporting if it is enabled on this repository.
 Keep suspected vulnerabilities and sensitive reproduction details out of public
 issues and pull requests while maintainers investigate.
+
+## Withdraw a release
+
+Release operators can sign a withdrawal list containing the SHA-256 digests
+of the affected release checksum manifests. Set `manifest_digest` to the
+digest of a withdrawn `SHA256SUMS`, `withdrawals` to the output path and
+`withdrawal_signing_key` to the authorized Ed25519 signing key.
+
+```sh
+python3 - "$manifest_digest" > "$withdrawals" <<'PY'
+import json
+import sys
+
+print(json.dumps({"version": 1, "withdrawn_manifests": sys.argv[1:]}))
+PY
+ssh-keygen -Y sign -f "$withdrawal_signing_key" -n release-withdrawals-v1@clavenar.com "$withdrawals"
+```
+
+Keep the `.sig` file beside the list. Provide the current list and its
+approved public key as `--release-withdrawals FILE` and
+`--release-withdrawals-publisher-key PUBLIC_KEY`. The Native launcher,
+Hosted installer and paired deployment verifier refuse a release whose
+manifest digest appears in the list. Hosted also checks the list before
+selecting an installed release or rolling back to it. Approved Hosted
+operations and leased Native machines record the list's digest.
