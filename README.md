@@ -1066,6 +1066,9 @@ private copy of the report and checks the qualification digest in the
 native machine record before accepting its output.
 Add `--qemu-from-qualification` to use the signed Hosted KVM executable
 digest from the same report. It follows the existing QEMU pin checks.
+Use `--qemu-cpu-from-qualification` to also pin the approved AMD64 KVM
+CPU fingerprint. The daemon binds it to the execution policy and checks
+the measured CPU in the native machine record before accepting the result.
 
 For a compressed AMD64 guest release, point `--native-bundle` at the
 `.tar.gz` and give `--native-store` a directory for the verified guest files.

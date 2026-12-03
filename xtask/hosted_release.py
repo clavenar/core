@@ -26,7 +26,8 @@ from boot_images import digest_argument
 from release_archive import publish_bundle
 from release_qualification import (
     MAX_QUALIFICATION_BYTES, decode_signed_qualification, qualification_digest,
-    qualified_qemu_digest, read_signed_qualification, stage_qualified_archive, verify_native_qualification,
+    qualified_qemu_digest, qualified_snapshot_digest, read_signed_qualification, stage_qualified_archive,
+    verify_native_qualification,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 from boot_bundle import (
@@ -236,6 +237,10 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
             type(metadata["native_qemu_pin"]) is not int or metadata["native_qemu_pin"] != 1
             or "launcher_manifest_sha256" not in metadata):
         raise ValueError("invalid Hosted QEMU pin capability")
+    if "native_qemu_cpu_pin" in metadata and (
+            type(metadata["native_qemu_cpu_pin"]) is not int or metadata["native_qemu_cpu_pin"] != 1
+            or metadata.get("native_qemu_pin") != 1):
+        raise ValueError("invalid Hosted QEMU CPU pin capability")
     if "native_qualification" in metadata and (
             type(metadata["native_qualification"]) is not int or metadata["native_qualification"] != 1
             or "launcher_manifest_sha256" not in metadata):
@@ -380,6 +385,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "offline_goal_policy": 1,
                 "native_publisher_key": 1,
                 "native_qemu_pin": 1,
+                "native_qemu_cpu_pin": 1,
                 "native_qualification": 1,
                 "native_release_withdrawals": 1,
                 "native_wasi_command": 1,
@@ -812,7 +818,7 @@ def machine_qualification(path, publisher_key, *, expected_sha256=None):
 
 def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None, wasi_command=False, wasi_stdin=False,
                     wasi_goal=None, wasi_module=None, module_pin=None, qemu_pin=None, qemu_from_qualification=False,
-                    qualification=None, withdrawals=None):
+                    qemu_cpu_from_qualification=False, qualification=None, withdrawals=None):
     bundle = bundle.resolve()
     receipt = verify_bundle(bundle, expected, withdrawals=withdrawals)
     launcher = bundle / LAUNCHER_DIRECTORY / "host_bridge.py"
@@ -883,8 +889,16 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
             raise ValueError("the packaged Goal Machine does not support native deployment qualifications")
         report, approval = qualification
         profile["qualification"] = approval | {"report_sha256": verify_native_qualification(release, report)}
-        if qemu_from_qualification:
+        if qemu_from_qualification or qemu_cpu_from_qualification:
             qemu_pin = qualified_qemu_digest(report, "hosted-kvm")
+        if qemu_cpu_from_qualification:
+            if receipt["build"].get("native_qemu_cpu_pin") != 1:
+                raise ValueError("the packaged Goal Machine does not support QEMU CPU pins")
+            if qualified_qemu_digest(report, "amd64-kvm") != qemu_pin:
+                raise ValueError("the signed Hosted and native KVM profiles used different QEMU executables")
+            profile["qemu_cpu_sha256"] = qualified_snapshot_digest(
+                report, "amd64-kvm", "QEMU CPU", "runtime", "qemu_cpu", "sha256"
+            )
     if qemu_pin is not None:
         if receipt["build"].get("native_qemu_pin") != 1:
             raise ValueError("the packaged Goal Machine does not support QEMU pins")
@@ -972,6 +986,8 @@ def run_release_command(args):
         raise ValueError("--native-qualification-sha256 requires --native-qualification")
     if args.qemu_from_qualification and (args.machine_profile is None or args.native_qualification is None):
         raise ValueError("--qemu-from-qualification requires --machine-profile and --native-qualification")
+    if args.qemu_cpu_from_qualification and (args.machine_profile is None or args.native_qualification is None):
+        raise ValueError("--qemu-cpu-from-qualification requires --machine-profile and --native-qualification")
     packaged_command = args.packaged_wasi_command or args.wasi_sample is not None
     if packaged_command and args.machine_profile is None:
         raise ValueError("packaged WASI commands and samples require --machine-profile")
@@ -1040,6 +1056,7 @@ def run_release_command(args):
         settings = {"publisher_key": key, "wasi_command": packaged_command, "wasi_stdin": args.wasi_stdin,
                     "wasi_goal": wasi_goal, "wasi_module": args.wasi_command, "module_pin": args.module_sha256,
                     "qemu_pin": args.qemu_sha256, "qemu_from_qualification": args.qemu_from_qualification,
+                    "qemu_cpu_from_qualification": args.qemu_cpu_from_qualification,
                     "qualification": native_qualification, "withdrawals": withdrawals}
         if args.native_store is not None:
             return archived_machine_profile(args.machine_profile, pin, args.native_bundle, args.native_sha256,
@@ -1110,6 +1127,8 @@ def main():
     qemu_options = parser.add_mutually_exclusive_group()
     qemu_options.add_argument("--qemu-sha256", help="pin the QEMU executable used by a Hosted Goal Machine")
     qemu_options.add_argument("--qemu-from-qualification", action="store_true", help="use the signed Hosted KVM QEMU digest")
+    qemu_options.add_argument("--qemu-cpu-from-qualification", action="store_true",
+                              help="use the signed QEMU executable and AMD64 KVM CPU measurements")
     parser.add_argument("--native-qualification", type=Path, help="require a signed report for the native guest release")
     parser.add_argument("--native-qualification-publisher-key", type=Path, help="approved Ed25519 key for the native deployment report")
     parser.add_argument("--native-qualification-sha256", type=digest_argument, help="pin the reviewed native qualification report")

@@ -58,6 +58,7 @@ pub struct MachinePlan {
     bundle_sha256: String,
     bundle_publisher_key: Option<String>,
     qemu_sha256: Option<String>,
+    qemu_cpu_sha256: Option<String>,
     qualification: Option<MachineQualification>,
     withdrawals: Option<MachineWithdrawals>,
     limits: ResourceLimits,
@@ -455,6 +456,15 @@ impl MachinePlan {
                 "a QEMU SHA-256 pin requires a measured launcher and a valid digest",
             ));
         }
+        if self
+            .qemu_cpu_sha256
+            .as_deref()
+            .is_some_and(|pin| self.qemu_sha256.is_none() || !digest_valid(pin))
+        {
+            return Err(invalid(
+                "a QEMU CPU pin requires an approved QEMU executable and a valid digest",
+            ));
+        }
         let qualification_report = if let Some(approval) = &self.qualification {
             if launcher.is_none() || !digest_valid(&approval.report_sha256) {
                 return Err(invalid(
@@ -625,6 +635,10 @@ impl MachinePlan {
             policy.update(b"\0qemu\0");
             policy.update(pin.as_bytes());
         }
+        if let Some(pin) = &self.qemu_cpu_sha256 {
+            policy.update(b"\0qemu-cpu\0");
+            policy.update(pin.as_bytes());
+        }
         if let Some(approval) = &self.qualification {
             policy.update(b"\0qualification\0");
             policy.update(approval.report.sha256.as_bytes());
@@ -745,10 +759,16 @@ struct NativeRecord {
     initrd_sha256: String,
     derived_initrd_sha256: Option<String>,
     qemu_sha256: Option<String>,
+    qemu_cpu: Option<QemuCpu>,
     qualification_report_sha256: Option<String>,
     release_withdrawals_sha256: Option<String>,
     release: NativeRelease,
     goal: NativeGoal,
+}
+
+#[derive(Deserialize)]
+struct QemuCpu {
+    sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -893,6 +913,12 @@ impl Machine {
                 .qemu_sha256
                 .as_ref()
                 .is_some_and(|pin| record.qemu_sha256.as_ref() != Some(pin))
+            || self.plan.qemu_cpu_sha256.as_ref().is_some_and(|pin| {
+                record
+                    .qemu_cpu
+                    .as_ref()
+                    .is_none_or(|cpu| &cpu.sha256 != pin)
+            })
             || self.plan.qualification.as_ref().is_some_and(|approval| {
                 record.qualification_report_sha256.as_ref() != Some(&approval.report_sha256)
             })
@@ -1089,6 +1115,9 @@ impl Machine {
         }
         if let Some(pin) = &self.plan.qemu_sha256 {
             command.arg("--qemu-sha256").arg(pin);
+        }
+        if let Some(pin) = &self.plan.qemu_cpu_sha256 {
+            command.arg("--qemu-cpu-sha256").arg(pin);
         }
         if self.plan.qualification.is_some() {
             let launcher = self
