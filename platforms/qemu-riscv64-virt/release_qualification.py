@@ -58,7 +58,8 @@ def decode_signed_qualification(data, publisher_key):
 def verify_native_qualification(bundle, report):
     release = bundle.identity
     expected = {"revision": release["revision"], "core_version": release["version"],
-                "core_abi_version": release.get("abi_version"), "abi_source_sha256": release.get("abi_source_sha256")}
+                "core_abi_version": release.get("abi_version"), "abi_source_sha256": release.get("abi_source_sha256"),
+                "cargo_lock_sha256": release.get("cargo_lock_sha256")}
     pins = {"manifest_sha256": release["manifest_sha256"], "kernel_sha256": bundle.kernel_sha256,
             "initrd_sha256": bundle.initrd_sha256}
     if "publisher_key_sha256" in release:

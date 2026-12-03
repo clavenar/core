@@ -280,6 +280,8 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
                                             or metadata["backup_migration"] != 1 or "ledger_schema" not in metadata):
         raise ValueError("invalid Hosted backup migration capability")
     receipt = {"manifest_sha256": manifest_sha256, "files": len(files), "build": metadata}
+    if "Cargo.lock" in admitted:
+        receipt["cargo_lock_sha256"] = admitted["Cargo.lock"]
     if publisher_key is not None:
         receipt["publisher_key_sha256"] = sha256(publisher_key.encode("ascii")).hexdigest()
     if qualification is not None:
@@ -396,7 +398,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
         for binary, source in binaries.items():
             copyfile(source, bindir / binary)
             (bindir / binary).chmod(0o755)
-        package_sources(directory, (*BROKER_FILES, *NATIVE_BRIDGE_FILES,
+        package_sources(directory, ("Cargo.lock", *BROKER_FILES, *NATIVE_BRIDGE_FILES,
                                     "hosted/systemd/clavenard.service", "hosted/systemd/service.json"))
         launcher_files = package_files(directory)
         launcher_catalogue = launcher_measurements({name: digest(path) for name, path in launcher_files.items()
@@ -685,7 +687,8 @@ def verify_hosted_qualification(release, report):
     approved = {"hosted_manifest_sha256": release["manifest_sha256"], "revision": build["git_revision"],
                 "core_version": build["core_kernel_version"], "hosted_version": build["hosted_version"],
                 "launcher_manifest_sha256": build.get("launcher_manifest_sha256"),
-                "core_abi_version": build.get("core_abi_version"), "abi_source_sha256": build.get("core_abi_source_sha256")}
+                "core_abi_version": build.get("core_abi_version"), "abi_source_sha256": build.get("core_abi_source_sha256"),
+                "cargo_lock_sha256": release.get("cargo_lock_sha256")}
     if "publisher_key_sha256" in release:
         approved["hosted_publisher_key_sha256"] = release["publisher_key_sha256"]
     if "portable_interpreter_limits" in build:

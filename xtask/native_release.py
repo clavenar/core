@@ -193,6 +193,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
     with TemporaryDirectory(prefix=".clavenar-release-", dir=directory) as staging:
         output = Path(staging) / destination.name
         output.mkdir()
+        copyfile(ROOT / "Cargo.lock", output / "Cargo.lock")
         elf = output / f"{name}.elf"
         copyfile(image, elf)
         if arch == "rv64":

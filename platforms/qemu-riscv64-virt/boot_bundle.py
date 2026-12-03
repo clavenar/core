@@ -334,6 +334,8 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("missing release source revision")
     release = {"manifest_sha256": manifest, "revision": revision, "version": metadata["kernel_version"]}
+    if "Cargo.lock" in sums:
+        release["cargo_lock_sha256"] = sums["Cargo.lock"]
     if "portable_stdin_max_bytes" in metadata:
         release["portable_stdin_max_bytes"] = stdin_limit
     if "portable_fuel_max_steps" in metadata:

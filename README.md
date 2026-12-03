@@ -522,6 +522,10 @@ checksum manifest SHA-256 values.
 The candidate and previous package paths can also point to release
 archives. The verifier stages those packages while it checks their
 manifests, publisher signatures and deployment evidence.
+Each bundle includes the workspace `Cargo.lock` used by the locked Cargo
+build. The paired verifier checks that the file is identical across the
+three bundles and records its SHA-256 in the deployment report. The native
+SDK archive carries its own lockfile for building the SDK examples.
 
 ```sh
 python3 -B tests/verify_deployment_release.py \
