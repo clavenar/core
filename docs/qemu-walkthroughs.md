@@ -976,8 +976,8 @@ and enabled network features.
 
 The pool, kernel, RV64 supervisor stack and its 4 KiB guard fit within up to
 four contiguous 2 MiB regions. Each leaf maps 4 KiB pages with the permissions
-of its kernel section. The release build reserves a 192 KiB stack.
-The unoptimized build reserves 288 KiB for initramfs and scheduler initialization.
+of its kernel section. The release build reserves a 224 KiB stack.
+The unoptimized build reserves 320 KiB for initramfs and scheduler initialization.
 Once Sv39 is active, the shared supervisor page table leaves the page
 below the stack unmapped.
 
@@ -1533,6 +1533,10 @@ to use the `clavenar_math.dot_f32` import. It reads up to 64 pairs and
 charges for both input vectors and two arithmetic operations per pair.
 AMD64 multiplies four values at a time and adds the products in input
 order. RV64 uses the same order and rounding with scalar instructions.
+Core 0.10.130 adds the optimized 64-term sample as `float_score.wasm` and
+`float_score.bin` in the native bundles and under `assets/` in Hosted.
+Use these files with the explicit fuel allowance above. The sample
+returns the floating-point score `22.0`.
 
 #### Run a pinned local search as an independent agent
 

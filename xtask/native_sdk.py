@@ -6,7 +6,8 @@ from subprocess import check_output, run
 from tarfile import TarInfo, USTAR_FORMAT, open as open_tar
 from tempfile import TemporaryDirectory
 
-from qemu_artifacts import build_cargo_example, build_wasm_module
+from boot_bundle import PORTABLE_SCORE_INPUTS
+from qemu_artifacts import ROOT, build_cargo_example, build_wasm_module
 
 
 WORKSPACE = """\
@@ -33,6 +34,11 @@ SOURCES = (
 )
 
 
+def build_score_module(directory, name, *, root=ROOT):
+    cfg = ("float_model", "float_dot") if name == "float_score" else ()
+    return build_wasm_module(directory, name, root / "userspace/portable/linear_score.rs", root=root, cfg=cfg)
+
+
 def build_sdk(root, destination, *, example_target=None, examples=()):
     tracked = check_output(["git", "ls-files", "-z", "--", *SOURCES], cwd=root)
     files = [Path(name.decode("utf-8")) for name in tracked.split(b"\0")[:-1]]
@@ -57,6 +63,6 @@ def build_sdk(root, destination, *, example_target=None, examples=()):
                                           root=sdk, offline=True).read_bytes()
                 for name in examples
             }
-            model = build_wasm_module(sdk, "linear_score", sdk / "userspace/portable/linear_score.rs", root=sdk)
-            rebuilt["linear_score"] = model.read_bytes()
+            for name in PORTABLE_SCORE_INPUTS:
+                rebuilt[name] = build_score_module(sdk, name, root=sdk).read_bytes()
             return rebuilt

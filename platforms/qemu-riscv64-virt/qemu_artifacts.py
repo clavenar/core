@@ -59,13 +59,14 @@ def build_wasm_fixture(directory, name):
     return build_wasm_module(directory, name, f"tests/fixtures/wasm_{name}.rs")
 
 
-def build_wasm_module(directory, name, source, *, root=ROOT):
+def build_wasm_module(directory, name, source, *, root=ROOT, cfg=()):
     module = directory / f"{name}.wasm"
+    compiler_cfg = [value for flag in cfg for value in ("--cfg", flag)]
     run([
         "rustc", "--edition", "2024", "--target", "wasm32-unknown-unknown", "--crate-type", "cdylib",
         "-C", "panic=abort", "-C", "opt-level=s", "-Clink-arg=-z", "-Clink-arg=stack-size=1024",
         "-Clink-arg=--max-memory=65536", "-Clink-arg=--strip-all", "-Clink-arg=--compress-relocations",
-        source, "-o", str(module),
+        *compiler_cfg, source, "-o", str(module),
     ], cwd=root, check=True)
     return module
 

@@ -22,6 +22,7 @@ PORTABLE_STDIN_BYTES = 512
 PORTABLE_DEFAULT_FUEL = 1024
 PORTABLE_MAX_FUEL = 2047
 LINEAR_SCORE_INPUT = "linear_score.bin"
+PORTABLE_SCORE_INPUTS = {"linear_score": LINEAR_SCORE_INPUT, "float_score": "float_score.bin"}
 APPROVED_WASI_COMMAND = "approved-command"
 APPROVED_WASI_INPUT = "approved-input.bin"
 PORTABLE_WORKER_ELF = "portable-worker.elf"
@@ -382,21 +383,22 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         module = portable_module(directory, metadata, sums, identifier, module_limit)
         if module is not None:
             release[identifier] = module
-    linear_score = portable_module(directory, metadata, sums, "linear_score", module_limit)
-    if linear_score is not None:
-        linear_score["input"] = portable_input(directory, metadata, sums, LINEAR_SCORE_INPUT,
-                                               "linear_score_input", stdin_limit)
-        release["linear_score"] = linear_score
-    elif (LINEAR_SCORE_INPUT in sums or "linear_score.wasm" in sums
-          or any(field in metadata for field in ("linear_score_module_sha256", "linear_score_input",
-                                                  "linear_score_input_sha256"))):
-        raise ValueError("the packaged linear score requires a measured module and input")
-    if "native_sdk_linear_score_rebuild_verified" in metadata:
-        sdk = release.get("native_sdk")
-        if (metadata["native_sdk_linear_score_rebuild_verified"] is not True
-                or not sdk or not sdk["rebuild_verified"] or linear_score is None):
-            raise ValueError("the WASI model rebuild receipt requires a measured SDK and model")
-        sdk["linear_score_rebuild_verified"] = True
+    for model_name, input_name in PORTABLE_SCORE_INPUTS.items():
+        model = portable_module(directory, metadata, sums, model_name, module_limit)
+        input_field = f"{model_name}_input"
+        if model is not None:
+            model["input"] = portable_input(directory, metadata, sums, input_name, input_field, stdin_limit)
+            release[model_name] = model
+        elif (input_name in sums or f"{model_name}.wasm" in sums
+              or any(field in metadata for field in (f"{model_name}_module_sha256", input_field, f"{input_field}_sha256"))):
+            raise ValueError(f"{model_name} requires a measured module and input")
+        rebuild_field = f"{model_name}_rebuild_verified"
+        if f"native_sdk_{rebuild_field}" in metadata:
+            sdk = release.get("native_sdk")
+            if (metadata[f"native_sdk_{rebuild_field}"] is not True
+                    or not sdk or not sdk["rebuild_verified"] or model is None):
+                raise ValueError(f"{model_name} rebuild receipt requires a measured SDK and model")
+            sdk[rebuild_field] = True
     command = portable_module(directory, metadata, sums, APPROVED_WASI_COMMAND, module_limit,
                               field="approved_wasi_command")
     if (APPROVED_WASI_INPUT in sums or "approved_wasi_input" in metadata

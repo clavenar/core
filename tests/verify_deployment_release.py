@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from test_clavenard import ROOT
 from boot_images import digest_argument, snapshot
 from boot_bundle import (
-    LINEAR_SCORE_INPUT, PORTABLE_DEFAULT_FUEL, boot_bundle, load_publisher_key, portable_fuel_limit,
+    PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_SCORE_INPUTS, boot_bundle, load_publisher_key, portable_fuel_limit,
     read_approved_command, read_approved_stdin, read_limited,
 )
 
@@ -41,8 +41,10 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     counter = build.get("portable_file_counter_sha256")
     words = build.get("portable_word_counter_sha256")
     stream = build.get("portable_stream_sha256")
-    linear_score = build.get("linear_score_module_sha256")
-    linear_input = build.get("linear_score_input_sha256")
+    score_models = {
+        name: {"module_sha256": build.get(f"{name}_module_sha256"), "input_sha256": build.get(f"{name}_input_sha256")}
+        for name in PORTABLE_SCORE_INPUTS
+    }
     offline = build.get("offline_goal_policy")
     abi = build.get("core_abi_version")
     abi_source = build.get("core_abi_source_sha256")
@@ -65,9 +67,11 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             raise ValueError(f"{expected} portable word counter differs from the Hosted release")
         if stream is not None and release.get("wasi_stream", {}).get("sha256") != stream:
             raise ValueError(f"{expected} portable stdio module differs from the Hosted release")
-        model = release.get("linear_score", {})
-        if model.get("sha256") != linear_score or model.get("input", {}).get("sha256") != linear_input:
-            raise ValueError(f"{expected} packaged linear score differs from the Hosted release")
+        for name, approved_model in score_models.items():
+            native_model = release.get(name, {})
+            if (native_model.get("sha256") != approved_model["module_sha256"]
+                    or native_model.get("input", {}).get("sha256") != approved_model["input_sha256"]):
+                raise ValueError(f"{expected} packaged {name} differs from the Hosted release")
         if offline is not None and release.get("offline_goal_policy") != offline:
             raise ValueError(f"{expected} offline goal policy differs from the Hosted release")
         if abi is not None and release.get("abi_version") != abi:
@@ -97,8 +101,9 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             if require_reproducible and not sdk["rebuild_verified"]:
                 raise ValueError(f"{expected} lacks an independently verified native SDK")
             identity["native_sdk_sha256"] = sdk["sha256"]
-            if sdk.get("linear_score_rebuild_verified"):
-                identity["native_sdk_linear_score_rebuild_verified"] = True
+            for name in score_models:
+                if sdk.get(f"{name}_rebuild_verified"):
+                    identity[f"native_sdk_{name}_rebuild_verified"] = True
         if "native_network" in release:
             identity["network"] = release["native_network"]
         if "native_organizer" in release:
@@ -113,9 +118,6 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     native_sdks = {item.get("native_sdk_sha256") for item in identities.values()}
     if len(native_sdks) != 1:
         raise ValueError("the paired native releases must carry the same SDK archive")
-    sdk_model_checks = {"native_sdk_linear_score_rebuild_verified" in item for item in identities.values()}
-    if len(sdk_model_checks) != 1:
-        raise ValueError("the paired native releases must record the same SDK model rebuild checks")
     launcher_manifest = build.get("launcher_manifest_sha256")
     publication_backup = build.get("publication_backup")
     report = {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],
@@ -129,10 +131,14 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             "publication_backup": publication_backup, "native": identities}
     if "publisher_key_sha256" in hosted_receipt:
         report["hosted_publisher_key_sha256"] = hosted_receipt["publisher_key_sha256"]
-    if linear_score is not None:
-        report["linear_score"] = {"module_sha256": linear_score, "input_sha256": linear_input}
-        if True in sdk_model_checks:
-            report["linear_score"]["sdk_rebuild_verified"] = True
+    for name, model in score_models.items():
+        sdk_checks = {f"native_sdk_{name}_rebuild_verified" in item for item in identities.values()}
+        if len(sdk_checks) != 1:
+            raise ValueError(f"the paired native releases differ in {name} rebuild evidence")
+        if model["module_sha256"] is not None:
+            report[name] = model
+            if True in sdk_checks:
+                model["sdk_rebuild_verified"] = True
     sdk, = native_sdks
     if sdk is not None:
         report["native_sdk_sha256"] = sdk
@@ -665,17 +671,17 @@ def verify_wasi_command(report, options):
         return result
 
 
-def verify_packaged_linear_score(report, options):
+def verify_packaged_linear_score(report, options, *, name="linear_score", expected=pack("<Ii", 0, 159), fuel=None):
     assets = options.hosted_bundle.resolve() / "assets"
-    model = report["linear_score"]
+    model = report[name]
     sample = argparse.Namespace(**(vars(options) | {
-        "wasi_command": assets / "linear_score.wasm",
+        "wasi_command": assets / f"{name}.wasm",
         "module_sha256": model["module_sha256"],
-        "wasi_stdin_file": assets / LINEAR_SCORE_INPUT,
+        "wasi_stdin_file": assets / PORTABLE_SCORE_INPUTS[name],
         "stdin_sha256": model["input_sha256"],
-        "wasi_result_sha256": sha256(pack("<Ii", 0, 159)).hexdigest(),
+        "wasi_result_sha256": sha256(expected).hexdigest(),
         "wasi_arg": [],
-        "wasi_fuel": None,
+        "wasi_fuel": fuel,
         "rv64_uboot_firmware": None,
         "rv64_opensbi_firmware": None,
         "wasi_uefi": None,
@@ -756,8 +762,13 @@ def run_acceptance(report, options):
         acceptance["native_abi"] = verify_native_abi(report, options)
     if options.wasi_command is not None:
         acceptance["wasi_command"] = verify_wasi_command(report, options)
-    if options.qualify_paired and "linear_score" in report:
-        acceptance["linear_score"] = verify_packaged_linear_score(report, options)
+    if options.qualify_paired:
+        if "linear_score" in report:
+            acceptance["linear_score"] = verify_packaged_linear_score(report, options)
+        if "float_score" in report:
+            acceptance["float_score"] = verify_packaged_linear_score(
+                report, options, name="float_score", expected=pack("<If", 0, 22.0), fuel=PORTABLE_MAX_FUEL
+            )
     if options.native_tap is not None:
         from verify_native_tap import verify_pair
 

@@ -10,11 +10,12 @@ pub(crate) mod trap;
 
 use core::arch::{asm, global_asm};
 
-// Unoptimized boot keeps additional copies of the initramfs assets and scheduler state.
+// Boot keeps initramfs assets live while recovering journals and starting the scheduler.
+// Unoptimized builds also keep additional copies of that state.
 const SUPERVISOR_STACK_BYTES: usize = if cfg!(debug_assertions) {
-    288 * 1024
+    320 * 1024
 } else {
-    192 * 1024
+    224 * 1024
 };
 
 global_asm!(

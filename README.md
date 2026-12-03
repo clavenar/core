@@ -595,9 +595,8 @@ native and Hosted bundles and their pins. The verifier checks the
 receipt matrices before booting the guests. The report lists the
 standalone organizer, packaged SDK, device measurements, managed UEFI,
 signed firmware trials, Hosted KVM and upgrade and rollback checks.
-When the release includes the quantized model, the verifier runs it from
-the packaged module and sealed input and checks the score on both native
-targets and both Hosted modes.
+The verifier runs the packaged quantized and floating-point models when
+present and checks both scores on the native targets and Hosted modes.
 
 ### Keep a Hosted goal offline
 

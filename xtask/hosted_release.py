@@ -20,9 +20,9 @@ import tarfile
 from tempfile import TemporaryDirectory
 import tomllib
 
-from native_release import ROOT, package_version, portable_module, release_signer, source_revision, write_linear_score_input
+from native_release import ROOT, package_version, portable_module, release_signer, source_revision, write_score_input
 from boot_bundle import (
-    APPROVED_WASI_COMMAND, LINEAR_SCORE_INPUT, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES,
+    APPROVED_WASI_COMMAND, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
     PORTABLE_STDIN_BYTES, RELEASE_SIGNATURE, boot_bundle,
     load_publisher_key, portable_fuel_limit, portable_module_limit, portable_stdin_limit, read_approved_command, read_limited,
 )
@@ -52,6 +52,7 @@ NATIVE_BRIDGE_FILES = tuple(f"platforms/qemu-riscv64-virt/{name}.py" for name in
 ))
 PORTABLE_ASSETS = {
     "linear_score": "linear_score_module_sha256",
+    "float_score": "float_score_module_sha256",
     "stream": "portable_stream_sha256",
     "text_rank": "portable_classifier_sha256",
     "text_bytes": "portable_file_counter_sha256",
@@ -152,13 +153,16 @@ def verify_bundle(directory, expected=None, *, publisher_key=None):
         if field in metadata and (not isinstance(metadata[field], str) or admitted.get(relative) != metadata[field]
                                   or files[relative].stat().st_size > module_limit):
             raise ValueError(f"{relative} differs from its Hosted release metadata")
-    linear_input = f"assets/{LINEAR_SCORE_INPUT}"
-    if ("linear_score_module_sha256" in metadata or "linear_score_input" in metadata
-            or "linear_score_input_sha256" in metadata or linear_input in admitted or "assets/linear_score.wasm" in admitted):
-        if ("linear_score_module_sha256" not in metadata or metadata.get("linear_score_input") != LINEAR_SCORE_INPUT
-                or linear_input not in admitted or admitted[linear_input] != metadata.get("linear_score_input_sha256")
-                or files[linear_input].stat().st_size > stdin_limit):
-            raise ValueError("the packaged linear score requires a measured module and input")
+    for model, input_name in PORTABLE_SCORE_INPUTS.items():
+        relative = f"assets/{input_name}"
+        input_field = f"{model}_input"
+        module_field = PORTABLE_ASSETS[model]
+        if (relative in admitted or f"assets/{model}.wasm" in admitted
+                or any(field in metadata for field in (input_field, f"{input_field}_sha256", module_field))):
+            if (module_field not in metadata or metadata.get(input_field) != input_name or relative not in admitted
+                    or admitted[relative] != metadata.get(f"{input_field}_sha256")
+                    or files[relative].stat().st_size > stdin_limit):
+                raise ValueError(f"{model} requires a measured module and input")
     if "portable_command_stdin" in metadata and (
         type(metadata["portable_command_stdin"]) is not int or metadata["portable_command_stdin"] != 1
     ):
@@ -350,10 +354,11 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                     if digest(repeated) != checksum:
                         raise ValueError(f"independent build differs for {module.name}")
             metadata[field] = checksum
-        linear_input = write_linear_score_input(assets)
-        linear_input.chmod(0o644)
-        metadata["linear_score_input"] = linear_input.name
-        metadata["linear_score_input_sha256"] = digest(linear_input)
+        for model in PORTABLE_SCORE_INPUTS:
+            sample = write_score_input(assets, model)
+            sample.chmod(0o644)
+            metadata[f"{model}_input"] = sample.name
+            metadata[f"{model}_input_sha256"] = digest(sample)
         build_info = directory / "build.json"
         build_info.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
         build_info.chmod(0o644)
