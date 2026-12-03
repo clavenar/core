@@ -33,7 +33,8 @@ from machine_goal import (
 from machine_record import sync_directory
 from machine_resources import Limits, configured_limits, final_usage, systemd_parent, worker_group
 from qemu_native import (
-    QEMU_SANDBOX_ARGS, UEFI_OPTICAL_BOOT_INDEX, UEFI_OPTICAL_CONTROLLER, machine, uboot_arguments, uefi_arguments,
+    QEMU_SANDBOX_ARGS, UEFI_OPTICAL_BOOT_INDEX, UEFI_OPTICAL_CONTROLLER, UEFI_USB_CONTROLLER,
+    machine, uboot_arguments, uefi_arguments,
 )
 from qemu_shell import ARCH, PROMPT, QemuShell
 from release_qualification import qualification_digest, read_signed_qualification
@@ -423,6 +424,8 @@ def stage_uefi(release, directory, options):
                "initial_variables_sha256": variables.digest, "efi_loader_sha256": loader}
     if options.uefi_boot == "optical":
         receipt.update(optical_boot_index=UEFI_OPTICAL_BOOT_INDEX, optical_controller=UEFI_OPTICAL_CONTROLLER)
+    elif options.uefi_boot == "usb":
+        receipt["usb_controller"] = UEFI_USB_CONTROLLER
     return receipt
 
 
@@ -451,7 +454,8 @@ def snapshot_boot_options(directory, uefi, uboot, *, restoring=False):
         variables.chmod(0o600)
     return uefi_arguments(directory / UEFI_IMAGE, directory / OVMF_CODE, variables, uefi["medium"],
                           optical_boot_index=uefi.get("optical_boot_index"),
-                          optical_controller=uefi.get("optical_controller", "ide")), 128
+                          optical_controller=uefi.get("optical_controller", "ide"),
+                          usb_controller=uefi.get("usb_controller", "xhci")), 128
 
 
 def stage_tree_journal(source, directory, digest):
@@ -815,6 +819,8 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
         if "optical_controller" in uefi and ("optical_boot_index" not in uefi
                 or uefi["optical_controller"] != UEFI_OPTICAL_CONTROLLER):
             raise ValueError("The snapshot has an unsupported UEFI optical controller")
+        if "usb_controller" in uefi and (uefi["medium"] != "usb" or uefi["usb_controller"] != UEFI_USB_CONTROLLER):
+            raise ValueError("The snapshot has an unsupported UEFI USB controller")
     journal = None
     if report["version"] == 4 or (report["version"] == 5 and "tree_journal" in report):
         journal = report.get("tree_journal")

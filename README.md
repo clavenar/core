@@ -124,8 +124,9 @@ ELF bundle. Press Ctrl+a, then x, to exit QEMU.
 
 The build checks reproducibility of the ISO, kernel and portable assets.
 The verifier measures the kernel, initrd and EFI loaders inside the media.
-It boots optical and USB paths and recovers a reviewed file with
-the journal attached read-only. With `--managed` it also runs the
+It boots optical media through VirtIO SCSI and USB storage through an EHCI
+controller. It recovers a reviewed file with the journal attached read-only.
+With `--managed` it also runs the
 leased classifier and verifies a managed tree after a separate owner
 approval. Set `CLV_AMD64_ACCEL=kvm` to use KVM. For the bundle you just built, derive
 its manifest pin locally. For a downloaded bundle, use the expected pin
