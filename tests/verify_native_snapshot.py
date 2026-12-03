@@ -7,14 +7,17 @@ import json
 import os
 from pathlib import Path
 import re
+from select import select
 from shutil import copyfile, copyfileobj, which
 from stat import S_ISREG
 import sys
 from tempfile import TemporaryDirectory
+import termios
 from time import monotonic, monotonic_ns, sleep
+import tty
 
 from qemu_monitor import qmp_session
-from test_qemu_guest_only import ACCEL, ARCH, ROOT, TARGET_DIR, QemuShell, build_kernel
+from test_qemu_guest_only import ACCEL, ARCH, PROMPT, ROOT, TARGET_DIR, QemuShell, build_kernel
 from boot_bundle import NATIVE_RELEASE_MAX_FILE_BYTES, boot_bundle, load_publisher_key, native_bundle_directory
 from boot_images import digest_argument, snapshot as copy_boot_input
 from bundle_archive import unpack_release_archive
@@ -275,7 +278,35 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
     }
 
 
-def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi=None, uefi=None, uboot=None, journal=None):
+def restored_console(guest):
+    terminal = sys.stdin.fileno()
+    output = sys.stdout.buffer
+    serial = guest.guest.stdout.fileno()
+    mode = termios.tcgetattr(terminal)
+    try:
+        tty.setcbreak(terminal)
+        print("Restored offline guest. Press Ctrl+C to exit.", file=sys.stderr, flush=True)
+        output.write(PROMPT)
+        output.write(guest.pending)
+        output.flush()
+        while True:
+            for source in select((serial, terminal), (), ())[0]:
+                data = os.read(source, 4096)
+                if not data:
+                    return
+                if source == serial:
+                    output.write(data)
+                    output.flush()
+                else:
+                    guest.send(data)
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+    finally:
+        termios.tcsetattr(terminal, termios.TCSADRAIN, mode)
+
+
+def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi=None, uefi=None, uboot=None,
+                   journal=None, console=False):
     destination_monitor = directory / "destination.qmp"
     boot_args, memory = snapshot_boot_options(directory, uefi, uboot, restoring=True)
     options = (*qmp_options(destination_monitor), *(() if boot_args else initrd_options(directory)),
@@ -300,9 +331,12 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
         expect_line(restored, "cat /snapshot-marker", MARKER)
         expect_line(restored, "goal status", b"egress=offline")
         expect_line(restored, "agent status", b"Suspended child=" + child)
-        expect_line(restored, "agent resume", b"agent resumed")
-        expect_line(restored, "wait hello", b"hello exited 0x0000000000000000")
-        expect_line(restored, "goal close", b"goal closed")
+        if console:
+            restored_console(restored)
+        else:
+            expect_line(restored, "agent resume", b"agent resumed")
+            expect_line(restored, "wait hello", b"hello exited 0x0000000000000000")
+            expect_line(restored, "goal close", b"goal closed")
 
     return restored_ns
 
@@ -406,7 +440,8 @@ def checked_copy(source, target, digest, limit, *, exact=False):
         raise ValueError(f"{source.name} differs from its manifest")
 
 
-def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, withdrawals=None, verify_only=False):
+def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, withdrawals=None,
+            verify_only=False, console=False):
     with open_regular(bundle / "snapshot.json") as source:
         payload = source.read(MAX_MANIFEST_BYTES + 1)
     if len(payload) > MAX_MANIFEST_BYTES or sha256(payload).hexdigest() != pin:
@@ -506,22 +541,25 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
                          "snapshot_bytes": size, "kernel_sha256": report["kernel_sha256"],
                          "required_qemu_sha256": qemu_pin}
     restored_ns = verify_restore(directory, report["runtime"], child.encode("ascii"), arch=arch, accel=accel,
-                                 opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal)
-    return result | {"restore_ns": restored_ns, "offline_goal_recovered": True}
+                                 opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal, console=console)
+    outcome = "offline_console_opened" if console else "offline_goal_recovered"
+    return result | {"restore_ns": restored_ns, outcome: True}
 
 
-def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL, withdrawals=None, verify_only=False):
+def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL, withdrawals=None,
+                  verify_only=False, console=False):
     if source.is_dir():
         if archive_pin is not None:
             raise ValueError("--archive-sha256 requires a compressed snapshot")
-        return restore(source, pin, directory, arch=arch, accel=accel, withdrawals=withdrawals, verify_only=verify_only)
+        return restore(source, pin, directory, arch=arch, accel=accel, withdrawals=withdrawals,
+                       verify_only=verify_only, console=console)
     packed = copy_boot_input(source, directory / "snapshot.tar.gz", archive_pin, maximum=MAX_SNAPSHOT_ARCHIVE_BYTES)
     expanded = directory / "archive"
     expanded.mkdir()
     bundle = unpack_release_archive(packed.path, expanded, maximum_file_bytes=MAX_SNAPSHOT_BYTES, flat=True,
                                     maximum_archive_bytes=MAX_SNAPSHOT_ARCHIVE_BYTES)
     restored = restore(bundle, pin, directory, arch=arch, accel=accel, archived=True,
-                       withdrawals=withdrawals, verify_only=verify_only)
+                       withdrawals=withdrawals, verify_only=verify_only, console=console)
     return restored | {"archive_sha256": packed.digest, "archive_bytes": packed.path.stat().st_size}
 
 
@@ -605,7 +643,7 @@ def restore_qualified(options, directory, withdrawals):
     snapshots = open_snapshot_collection(report, options.restore, directory)
     restored = restore_input(snapshots / f"{options.snapshot_profile}.tar.gz", manifest, directory,
                              saved["archive_sha256"], arch=arch, accel=accel,
-                             withdrawals=withdrawals, verify_only=options.verify_only)
+                             withdrawals=withdrawals, verify_only=options.verify_only, console=options.console)
     return restored | {"snapshot_profile": options.snapshot_profile, "qualification_sha256": qualification_digest(report),
                        "native_snapshot_archive_sha256": report["native_snapshot_archive"]["sha256"]}
 
@@ -634,7 +672,9 @@ def main():
     destination.add_argument("--output", type=Path, help="New directory for the verified state and manifest")
     destination.add_argument("--output-archive", type=Path, help="New private compressed archive for the verified snapshot")
     parser.add_argument("--restore", type=Path, help="Verify and restore a retained snapshot directory or archive")
-    parser.add_argument("--verify-only", action="store_true", help="Check the approved snapshot files offline")
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--verify-only", action="store_true", help="Check the approved snapshot files offline")
+    operation.add_argument("--console", action="store_true", help="Inspect the restored guest in a terminal")
     parser.add_argument("--manifest-sha256", help="Approved SHA-256 digest of snapshot.json")
     parser.add_argument("--archive-sha256", type=digest_argument, help="Approved SHA-256 digest of the compressed snapshot")
     parser.add_argument("--qualification", type=Path, help="Signed paired report approving the retained snapshot archive")
@@ -644,6 +684,8 @@ def main():
     args = parser.parse_args()
     if args.verify_only and args.restore is None:
         parser.error("--verify-only requires --restore")
+    if args.console and (args.restore is None or not sys.stdin.isatty() or not sys.stdout.isatty()):
+        parser.error("--console requires --restore and an interactive terminal")
     if args.restore is None and args.manifest_sha256 is not None:
         parser.error("--manifest-sha256 requires --restore")
     if (args.bundle is None) != (args.bundle_sha256 is None) or (args.bundle_publisher_key is not None and args.bundle is None):
@@ -691,7 +733,8 @@ def main():
             elif args.restore is not None:
                 arch, accel = (None, None) if args.verify_only else (ARCH, ACCEL)
                 report = restore_input(args.restore, args.manifest_sha256, directory, args.archive_sha256,
-                                       arch=arch, accel=accel, withdrawals=withdrawals, verify_only=args.verify_only)
+                                       arch=arch, accel=accel, withdrawals=withdrawals,
+                                       verify_only=args.verify_only, console=args.console)
             elif args.bundle is None:
                 report = verify(args.kernel or build_kernel(TARGET_DIR), directory,
                                 qemu_sha256=args.qemu_sha256, opensbi=opensbi, retain_qemu=args.retain_qemu)

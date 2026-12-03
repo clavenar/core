@@ -835,6 +835,12 @@ accelerator for a manifest-pinned snapshot. It reports `snapshot_verified`,
 the measured state and kernel digests, and the QEMU digest required for a
 future restore. A fresh guest recovery still requires a normal restore.
 
+Run the restore command from an interactive terminal with `--console`
+to inspect the restored guest. After the same artifact and runtime checks,
+`agent status` shows the suspended child. Run `agent resume` when ready.
+Press Ctrl+C to stop the private VM. The retained archive stays available
+for another restore and the journal remains attached read-only.
+
 ## Run a disposable goal from a release
 
 From a clean Core checkout on a Linux AMD64 host with QEMU and access to
