@@ -554,33 +554,37 @@ def verify_sdk_programs(bundle, accel, sdk, programs, *, allow_abi_refusal=False
                     if b"external exited 0x0000000000000000" not in status.splitlines():
                         raise ValueError(f"the {bundle.arch} packaged ABI probe failed: {status!r}")
                     evidence["probe_sha256"] = executable.digest
-                    lines = (started + status).splitlines()
+                    transcript = started + status
+                    # The child can start a console write while the shell echoes wait external.
+                    lines = transcript.splitlines()
                     if "compatible_abi_versions" in sdk.identity:
-                        versions = [line.decode("ascii") for line in lines
-                                    if re.fullmatch(rb"[0-9]+\.[0-9]+\.[0-9]+", line)]
+                        versions = [match[0].decode("ascii") for line in lines
+                                    if (match := re.search(rb"[0-9]+\.[0-9]+\.[0-9]+$", line))]
                         if versions != sdk.identity["compatible_abi_versions"]:
-                            raise ValueError(f"the {bundle.arch} packaged ABI support differs from the release")
+                            raise ValueError(f"the {bundle.arch} packaged ABI support differs from the release: {transcript[-4096:]!r}")
                         evidence["compatible_abi_versions"] = versions
                     if program.get("measures_wasm_interpreter"):
-                        matches = [match for line in lines if (match := re.fullmatch(
-                            rb"wasm interpreter limits ([1-9][0-9]*) ([1-9][0-9]*) ([1-9][0-9]*)", line))]
+                        matches = [match for line in lines if (match := re.search(
+                            rb"wasm interpreter limits ([1-9][0-9]*) ([1-9][0-9]*) ([1-9][0-9]*)$", line))]
                         if len(matches) != 1:
-                            raise ValueError(f"the {bundle.arch} ABI probe lacks one Wasm interpreter measurement")
+                            raise ValueError(f"the {bundle.arch} ABI probe lacks one Wasm interpreter measurement: {transcript[-4096:]!r}")
                         instructions, pages, live_bytes = map(int, matches[0].groups())
                         if live_bytes > pages * 65_536:
                             raise ValueError(f"the {bundle.arch} ABI probe reports an invalid Wasm memory limit")
                         evidence["wasm_interpreter_limits"] = {"instructions": instructions, "memory_pages": pages,
                                                                "live_memory_bytes": live_bytes}
                     if program.get("measures_wasm_module_limits"):
-                        matches = [line for line in lines if re.fullmatch(rb"wasm module limits(?: [0-9]+){7}", line)]
+                        matches = [match[0] for line in lines
+                                   if (match := re.search(rb"wasm module limits(?: [0-9]+){7}$", line))]
                         if len(matches) != 1:
-                            raise ValueError(f"the {bundle.arch} ABI probe lacks one Wasm module limits measurement")
+                            raise ValueError(f"the {bundle.arch} ABI probe lacks one Wasm module limits measurement: {transcript[-4096:]!r}")
                         limits = dict(zip(WASM_MODULE_LIMIT_FIELDS, map(int, matches[0].split()[3:])))
                         evidence["wasm_module_limits"] = verify_wasm_module_limits(limits)
                     if program.get("measures_wasm_launch_limits"):
-                        matches = [line for line in lines if re.fullmatch(rb"wasm launch limits(?: [0-9]+){4}", line)]
+                        matches = [match[0] for line in lines
+                                   if (match := re.search(rb"wasm launch limits(?: [0-9]+){4}$", line))]
                         if len(matches) != 1:
-                            raise ValueError(f"the {bundle.arch} ABI probe lacks one Wasm launch limits measurement")
+                            raise ValueError(f"the {bundle.arch} ABI probe lacks one Wasm launch limits measurement: {transcript[-4096:]!r}")
                         limits = dict(zip(WASM_LAUNCH_LIMIT_FIELDS, map(int, matches[0].split()[3:])))
                         evidence["wasm_launch_limits"] = verify_wasm_launch_limits(limits)
     return {"architecture": bundle.arch, "accelerator": accel, "abi_version": bundle.identity["abi_version"],

@@ -330,7 +330,8 @@ jobs:
           assert len(report["acceptance"]["native_upgrade"]) == 4
           assert report["qualification"]["verification_host"]["distribution"] == {"id": "ubuntu", "version_id": "26.04"}
           PY
-      - name: Retain the verified deployment and snapshots
+      - name: Retain the release inputs and qualification evidence
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: deployment-ubuntu-26.04-attempt-${{ github.run_attempt }}
@@ -341,4 +342,4 @@ jobs:
             ${{ runner.temp }}/deployment/publisher.pub
             ${{ runner.temp }}/deployment/qualifier.pub
           retention-days: 7
-          if-no-files-found: error
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
