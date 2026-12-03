@@ -681,20 +681,42 @@ def sdk_syscall_numbers(bundle, expected):
     return numbers
 
 
-def verify_syscall_continuity(report, options):
-    previous = {arch: boot_bundle(path, pin).identity.get("native_sdk") for arch, path, pin in options.previous_native}
-    if all(sdk is None for sdk in previous.values()):
+def paired_sdk_syscalls(inputs):
+    sdks = {arch: boot_bundle(path, pin).identity.get("native_sdk") for arch, path, pin in inputs}
+    if all(sdk is None for sdk in sdks.values()):
         return None
-    if any(sdk is None for sdk in previous.values()) or len({sdk["sha256"] for sdk in previous.values()}) != 1:
-        raise ValueError("the previous native releases differ in their SDK archive")
+    if any(sdk is None for sdk in sdks.values()) or len({sdk["sha256"] for sdk in sdks.values()}) != 1:
+        raise ValueError("the native SDK pair differs in its archive")
+    rv64 = next(path for arch, path, _ in inputs if arch == "rv64")
+    return sdk_syscall_numbers(rv64, sdks["rv64"]["sha256"])
+
+
+def preserved_syscalls(old, new, release):
+    if changed := sorted(name for name, number in old.items() if new.get(name) != number):
+        raise ValueError(f"the candidate changes syscall numbers from {release}: {', '.join(changed)}")
+    return {"preserved_calls": len(old), "candidate_calls": len(new)}
+
+
+def verify_syscall_continuity(report, options):
+    inputs = {"the previous release": options.previous_native}
+    for version, arch, path, pin in options.retained_native_sdk or ():
+        inputs.setdefault(version, []).append((arch, path, pin))
+    sources = {}
+    for release, pair in inputs.items():
+        if numbers := paired_sdk_syscalls(pair):
+            sources[release] = numbers
+    if not sources:
+        return {}
     if "native_sdk_sha256" not in report:
         raise ValueError("the candidate lacks the native SDK needed to compare syscall numbers")
-    previous_rv64 = next(path for arch, path, _ in options.previous_native if arch == "rv64")
-    old = sdk_syscall_numbers(previous_rv64, previous["rv64"]["sha256"])
-    new = sdk_syscall_numbers(options.rv64_bundle, report["native_sdk_sha256"])
-    if changed := sorted(name for name, number in old.items() if new.get(name) != number):
-        raise ValueError(f"the candidate changes previously published syscall numbers {', '.join(changed)}")
-    return {"preserved_calls": len(old), "candidate_calls": len(new)}
+    candidate = sdk_syscall_numbers(options.rv64_bundle, report["native_sdk_sha256"])
+    counts = {release: preserved_syscalls(old, candidate, release) for release, old in sources.items()}
+    result = {}
+    if previous := counts.pop("the previous release", None):
+        result["syscall_numbers"] = previous
+    if counts:
+        result["retained_syscall_numbers"] = counts
+    return result
 
 
 def retained_native_identity(report, inputs, *, publisher_key=None, expected_refusals=()):
@@ -2019,14 +2041,14 @@ def main():
         continuity = None
         if options.require_abi_continuity:
             continuity = verify_abi_continuity(report, report["previous_native"])
-            if syscalls := verify_syscall_continuity(report, options):
-                continuity["syscall_numbers"] = syscalls
         if options.retained_native_sdk or options.require_retained_sdk_coverage:
             publisher = load_publisher_key(options.native_publisher_key) if options.native_publisher_key is not None else None
             retained = retained_native_identity(report, options.retained_native_sdk or (), publisher_key=publisher,
                                                 expected_refusals=options.expect_retained_sdk_refusal)
             if retained:
                 report["retained_native_sdk"] = retained
+        if continuity is not None:
+            continuity.update(verify_syscall_continuity(report, options))
         if options.require_retained_wasi:
             report["retained_wasi"], options.retained_wasi_sources = retained_wasi_inputs(options.retained_native_sdk)
             with (options.hosted_bundle / "bin/clavenar-wasm-worker").open("rb") as worker:

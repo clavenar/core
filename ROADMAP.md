@@ -461,6 +461,26 @@ profiles with matching QEMU library fingerprints and the read-only tree
 journal. [Verify an offline snapshot](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot) ·
 [AMD64 CI run](https://github.com/clavenar/core/actions/runs/47142783931)
 
+## Core 0.10.233 paired qualification
+
+Revision `9379657e` passed the 153 policy cases and 222 network cases
+on each reference native profile. The Debian 13 qualification retained
+27 release and SDK archives, eight VM snapshots, all four upgrades from
+0.10.232, and the Hosted schema 14 to 15 recovery.
+
+The eight VM profiles recovered the queued binary reply of an approved
+command with 2,048 sealed stdin bytes and exit status 7. Offline review
+checks the archived files and library fingerprints. Core 0.10.249
+also checked syscall number continuity over the ten retained SDK pairs
+using the same signed release inputs.
+
+The installed launcher exposes these snapshot operations through
+`host_bridge.py snapshot`. A separate Ubuntu 26.04 run passed the three
+native policy and network rosters. Its paired job stopped while reading
+an AMD64 ABI measurement from the serial console.
+[Offline snapshot walkthrough](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot) ·
+[Ubuntu CI run](https://github.com/clavenar/core/actions/runs/47153909844)
+
 ## Reference deployment profiles
 
 The paired release gate exercises these profiles on an AMD64 Debian 13
