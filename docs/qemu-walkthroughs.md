@@ -875,6 +875,10 @@ accelerator for a manifest-pinned snapshot. It reports `snapshot_verified`,
 the measured state and kernel digests, and the QEMU digest required for a
 future restore. A fresh guest recovery still requires a normal restore.
 
+For an automated WASI restore, add `--wasi-result` to read the verified
+reply directly on stdout. Its first four bytes are the little-endian exit
+status and the remaining bytes are the command's stdout.
+
 Run the restore command from an interactive terminal with `--console`
 to inspect the restored guest. After the same artifact and runtime checks,
 `agent status` shows the restored goal state. Use `agent resume` for a

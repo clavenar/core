@@ -682,7 +682,7 @@ def checked_copy(source, target, digest, limit, *, exact=False):
 
 
 def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, withdrawals=None,
-            verify_only=False, console=False):
+            verify_only=False, console=False, require_wasi_reply=False):
     with open_regular(bundle / "snapshot.json") as source:
         payload = source.read(MAX_MANIFEST_BYTES + 1)
     if len(payload) > MAX_MANIFEST_BYTES or sha256(payload).hexdigest() != pin:
@@ -763,6 +763,8 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
         boot["wasi_sample"] = sample
     if "wasi_reply" in report:
         verify_snapshot_wasi_reply(sample, report["wasi_reply"])
+    if require_wasi_reply and sample is None:
+        raise ValueError("The snapshot has no approved WASI command")
     if pending_wasi_reply:
         boot["wasi_reply_child"] = child
     if journal is not None:
@@ -808,19 +810,20 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
 
 
 def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL, withdrawals=None,
-                  verify_only=False, console=False):
+                  verify_only=False, console=False, require_wasi_reply=False):
     if source.is_dir():
         if archive_pin is not None:
             raise ValueError("--archive-sha256 requires a compressed snapshot")
         return restore(source, pin, directory, arch=arch, accel=accel, withdrawals=withdrawals,
-                       verify_only=verify_only, console=console)
+                       verify_only=verify_only, console=console, require_wasi_reply=require_wasi_reply)
     packed = copy_boot_input(source, directory / "snapshot.tar.gz", archive_pin, maximum=MAX_SNAPSHOT_ARCHIVE_BYTES)
     expanded = directory / "archive"
     expanded.mkdir()
     bundle = unpack_release_archive(packed.path, expanded, maximum_file_bytes=MAX_SNAPSHOT_BYTES, flat=True,
                                     maximum_archive_bytes=MAX_SNAPSHOT_ARCHIVE_BYTES)
     restored = restore(bundle, pin, directory, arch=arch, accel=accel, archived=True,
-                       withdrawals=withdrawals, verify_only=verify_only, console=console)
+                       withdrawals=withdrawals, verify_only=verify_only, console=console,
+                       require_wasi_reply=require_wasi_reply)
     return restored | {"archive_sha256": packed.digest, "archive_bytes": packed.path.stat().st_size}
 
 
@@ -904,7 +907,8 @@ def restore_qualified(options, directory, withdrawals):
     snapshots = open_snapshot_collection(report, options.restore, directory)
     restored = restore_input(snapshots / f"{options.snapshot_profile}.tar.gz", manifest, directory,
                              saved["archive_sha256"], arch=arch, accel=accel,
-                             withdrawals=withdrawals, verify_only=options.verify_only, console=options.console)
+                             withdrawals=withdrawals, verify_only=options.verify_only, console=options.console,
+                             require_wasi_reply=options.wasi_result)
     if any(restored.get(field) != saved.get(field) for field in ("wasi_sample", "wasi_reply_child")):
         raise ValueError("the restored WASI sample differs from the signed snapshot receipt")
     if "wasi_reply" in saved:
@@ -956,6 +960,7 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument("--verify-only", action="store_true", help="Check the approved snapshot files offline")
     operation.add_argument("--console", action="store_true", help="Inspect the restored guest in a terminal")
+    operation.add_argument("--wasi-result", action="store_true", help="Write the recovered typed WASI reply to stdout")
     parser.add_argument("--manifest-sha256", help="Approved SHA-256 digest of snapshot.json")
     parser.add_argument("--archive-sha256", type=digest_argument, help="Approved SHA-256 digest of the compressed snapshot")
     parser.add_argument("--qualification", type=Path, help="Signed paired report approving the retained snapshot archive")
@@ -969,6 +974,8 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
         parser.error("saving a snapshot requires an approved native bundle or a kernel")
     if args.verify_only and args.restore is None:
         parser.error("--verify-only requires --restore")
+    if args.wasi_result and args.restore is None:
+        parser.error("--wasi-result requires --restore")
     if args.console and (args.restore is None or not sys.stdin.isatty() or not sys.stdout.isatty()):
         parser.error("--console requires --restore and an interactive terminal")
     if args.restore is None and args.manifest_sha256 is not None:
@@ -1033,7 +1040,7 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
                     arch, accel = args.arch, args.accel
                 report = restore_input(args.restore, args.manifest_sha256, directory, args.archive_sha256,
                                        arch=arch, accel=accel, withdrawals=withdrawals,
-                                       verify_only=args.verify_only, console=args.console)
+                                       verify_only=args.verify_only, console=args.console, require_wasi_reply=args.wasi_result)
             elif args.bundle is None:
                 report = verify(args.kernel or build_default_kernel(arch), directory, arch=arch, accel=accel,
                                 qemu_sha256=args.qemu_sha256, opensbi=opensbi, retain_qemu=args.retain_qemu,
@@ -1064,4 +1071,8 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
                 report.update(retain_archive(directory, args.output_archive, report))
     except (OSError, RuntimeError, ValueError, TypeError) as error:
         parser.exit(1, f"{error}\n")
-    print(json.dumps(report, sort_keys=True))
+    if args.wasi_result:
+        reply = report["wasi_reply"]
+        sys.stdout.buffer.write(wasi_result_bytes(reply["wasi_status"], reply["stdout_hex"]))
+    else:
+        print(json.dumps(report, sort_keys=True))
