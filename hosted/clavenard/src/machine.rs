@@ -32,6 +32,10 @@ fn default_counts() -> [u8; 2] {
     DEFAULT_COUNTS
 }
 
+fn legacy_stdin_limit() -> usize {
+    64
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MachinePlan {
@@ -82,6 +86,8 @@ struct Build {
     target: String,
     local_rank_model_sha256: String,
     portable_worker_sha256: String,
+    #[serde(default = "legacy_stdin_limit")]
+    portable_stdin_max_bytes: usize,
     approved_wasi_command: Option<String>,
     approved_wasi_command_sha256: Option<String>,
     approved_wasi_input: Option<String>,
@@ -263,7 +269,7 @@ impl MeasuredWasiCommand {
         ) {
             (None, None, None) => None,
             (Some(name), Some(pin), Some(&expected)) if name == input_name && pin == expected => {
-                let data = read_regular(&bundle.join(name), clv_wasm::MAX_STDIN_BYTES as u64)?;
+                let data = read_regular(&bundle.join(name), build.portable_stdin_max_bytes as u64)?;
                 if sha256(&data) != pin {
                     return Err(invalid("the WASI stdin differs from its measured release"));
                 }
@@ -358,6 +364,11 @@ impl MachinePlan {
             return Err(invalid(
                 "expected AMD64 native release with a measured portable worker",
             ));
+        }
+        if ![legacy_stdin_limit(), clv_wasm::MAX_STDIN_BYTES]
+            .contains(&build.portable_stdin_max_bytes)
+        {
+            return Err(invalid("unrecognized native portable stdin size limit"));
         }
         let boot = MeasuredBoot::from_release(&sums, &build)?;
         if (self.wasi_stdin || self.wasi_module.is_some())
@@ -455,7 +466,7 @@ impl MachinePlan {
                 limits: self.limits,
                 worker_sha256: build.portable_worker_sha256,
                 module_sha256,
-                input_max_bytes: self.wasi_stdin.then_some(clv_wasm::MAX_STDIN_BYTES),
+                input_max_bytes: self.wasi_stdin.then_some(build.portable_stdin_max_bytes),
                 goal_spec_sha256: self
                     .wasi_command
                     .then(|| sha256(wasi_spec.as_deref().unwrap_or(DEFAULT_WASI_GOAL))),
@@ -680,7 +691,10 @@ impl Machine {
                 let approved = input
                     .filter(|receipt| {
                         receipt.state == InputState::Dispatched
-                            && usize::from(receipt.bytes) <= clv_wasm::MAX_STDIN_BYTES
+                            && self
+                                .info
+                                .input_max_bytes
+                                .is_some_and(|limit| usize::from(receipt.bytes) <= limit)
                     })
                     .ok_or_else(failure)?;
                 Some((approved.sha256.as_str(), usize::from(approved.bytes)))
@@ -829,7 +843,10 @@ impl Machine {
             let grant = input
                 .filter(|grant| {
                     grant.receipt.state == InputState::Issued
-                        && usize::from(grant.receipt.bytes) <= clv_wasm::MAX_STDIN_BYTES
+                        && self
+                            .info
+                            .input_max_bytes
+                            .is_some_and(|limit| usize::from(grant.receipt.bytes) <= limit)
                 })
                 .ok_or_else(|| invalid("the WASI command requires a sealed input grant"))?;
             command.stdin(Stdio::from(grant.reopen()?));

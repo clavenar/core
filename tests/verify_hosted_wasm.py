@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from test_clavenard import BUILD, DAEMON, ROOT, await_outcome, build_daemon, create, require, serve
 from hosted_package import add_package_arguments, checked_package
 from qemu_artifacts import build_wasm_fixture, build_wasm_module
-from boot_bundle import boot_bundle
+from boot_bundle import PORTABLE_STDIN_BYTES, boot_bundle, portable_stdin_limit
 from boot_images import snapshot
 from test_qemu_guest_only import QemuShell
 
@@ -349,6 +349,7 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
         from hosted_release import verify_bundle
 
         metadata = verify_bundle(hosted_bundle, hosted_pin)["build"]
+        stdin_limit = portable_stdin_limit(metadata)
         archive = metadata.get("publication_backup") in (2, 3)
         preserve_archive = metadata.get("publication_backup") == 3
         handoff_supported = metadata.get("publication_input") == 1
@@ -358,6 +359,7 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
         build_daemon()
         daemon = DAEMON
         worker = build_runner()
+        stdin_limit = PORTABLE_STDIN_BYTES
     with TemporaryDirectory(prefix="clv-hosted-wasm-") as directory:
         runtime = Path(directory)
         module_path = (hosted_bundle / "assets/text_rank.wasm" if hosted_bundle else
@@ -384,7 +386,7 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
             mode = ["--module", "command-stdin"]
             launch(command_input, mode, "succeeded", b"AB\n", 0, pinned=True, stdin=b"AB\n", egress="offline")
             launch(command_input, mode, "failed", b"", 1, pinned=True)
-            launch(command_input, mode, "failed", b"", 1, pinned=True, stdin=b"A" * 65)
+            launch(command_input, mode, "failed", b"", 1, pinned=True, stdin=b"A" * (stdin_limit + 1))
             launch(command_input, ["command-stdin"], "failed", b"", 1)
         handoff = partial(confirm_wasm_handoff, runtime, launcher, worker, daemon,
                           preserve_archive=preserve_archive) if handoff_supported else None
@@ -396,7 +398,7 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
         launch(stdin, ["--module", "run-stdin", "0"],
                 "failed", b"", 1, pinned=True)
         launch(stdin, ["--module", "run-stdin", "0"],
-                "failed", b"", 1, pinned=True, stdin=b"A" * 65)
+                "failed", b"", 1, pinned=True, stdin=b"A" * (stdin_limit + 1))
         hosted = {"module_sha256": sha256(module).hexdigest(), "result": 9}
         if hosted_bundle is None or "portable_stream_sha256" in metadata:
             stream_source = (hosted_bundle / "assets/stream.wasm" if hosted_bundle else
@@ -410,7 +412,7 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
             launch(stream, ["--fuel", "96", *mode], "succeeded", output, 0,
                    pinned=True, stdin=payload, egress="offline")
             launch(stream, mode, "failed", b"", 1, pinned=True)
-            launch(stream, mode, "failed", b"", 1, pinned=True, stdin=b"A" * 65)
+            launch(stream, mode, "failed", b"", 1, pinned=True, stdin=b"A" * (stdin_limit + 1))
             launch(stream, ["--fuel", "1", *mode], "failed", b"", 2, pinned=True, stdin=payload)
             launch(stream, ["--module", "run-stdin"], "failed", b"", 1, pinned=True, stdin=payload)
             hosted["wasi_stream"] = {"egress": "offline", "module_sha256": sha256(stream).hexdigest(),

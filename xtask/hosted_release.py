@@ -22,8 +22,8 @@ import tomllib
 
 from native_release import ROOT, package_version, portable_module, release_signer, source_revision
 from boot_bundle import (
-    APPROVED_WASI_COMMAND, PORTABLE_MODULE_BYTES, RELEASE_SIGNATURE, boot_bundle, load_publisher_key,
-    portable_module_limit, read_approved_command, read_limited,
+    APPROVED_WASI_COMMAND, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, RELEASE_SIGNATURE, boot_bundle,
+    load_publisher_key, portable_module_limit, portable_stdin_limit, read_approved_command, read_limited,
 )
 from machine_goal import WASI_COMMAND_GOAL, wasi_command_steps
 from machine_record import sync_directory
@@ -143,6 +143,7 @@ def verify_bundle(directory, expected=None, *, publisher_key=None):
             if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
                 raise ValueError(f"invalid Hosted {field} measurement")
     module_limit = portable_module_limit(metadata)
+    portable_stdin_limit(metadata)
     for asset, field in PORTABLE_ASSETS.items():
         relative = f"assets/{asset}.wasm"
         if field in metadata and (not isinstance(metadata[field], str) or admitted.get(relative) != metadata[field]
@@ -297,6 +298,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "portable_command_stdin": 1,
                 "portable_command_result": 1,
                 "portable_module_max_bytes": PORTABLE_MODULE_BYTES,
+                "portable_stdin_max_bytes": PORTABLE_STDIN_BYTES,
                 "native_tree_input": 1,
                 "offline_goal_policy": 1,
                 "native_publisher_key": 1,
@@ -607,7 +609,7 @@ def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=F
         if command_stdin:
             mode += "-stdin"
         arguments = ["--module", mode, *command_args]
-        input_limit = {"input_max_bytes": 64} if command_stdin else {}
+        input_limit = {"input_max_bytes": portable_stdin_limit(receipt["build"])} if command_stdin else {}
     else:
         if file_words:
             asset = "text_words"

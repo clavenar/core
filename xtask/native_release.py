@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
 from boot_bundle import (
-    APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, PORTABLE_MODULE_BYTES, PORTABLE_WORKER_ELF,
+    APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, PORTABLE_WORKER_ELF,
     RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key,
     read_approved_command, read_approved_stdin,
 )
@@ -137,6 +137,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         "wasi_stream_input": "stdin.bin",
         "portable_initrd": "portable.cpio",
         "portable_module_max_bytes": PORTABLE_MODULE_BYTES,
+        "portable_stdin_max_bytes": PORTABLE_STDIN_BYTES,
         "ramfs_journal_template": "ramfs-tree.img",
         "native_checkpoint_status": 1,
         "protected_wasm_reply": 1,
