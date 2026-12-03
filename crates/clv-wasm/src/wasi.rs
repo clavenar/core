@@ -1,8 +1,8 @@
 mod poll;
 mod preopen;
 
+use preopen::DIRECTORY_FD;
 pub(crate) use preopen::Preopen;
-use preopen::{DIRECTORY_FD, INPUT_FD};
 
 use crate::memory::Memory;
 use crate::{
@@ -237,9 +237,7 @@ impl Import {
                     .expect("validated poll_oneoff signature"),
                 stdin.as_ref(),
                 stdout.as_ref(),
-                preopen
-                    .as_ref()
-                    .and_then(|directory| directory.input.as_ref()),
+                preopen.as_ref(),
                 memory,
                 fuel,
             )?,
@@ -455,10 +453,9 @@ fn descriptor_mut<'a>(
         STDIN_FD => stdin.map(|input| &mut input.descriptor),
         STDOUT_FD => stdout.map(|output| &mut output.descriptor),
         DIRECTORY_FD => preopen.map(|directory| &mut directory.descriptor),
-        INPUT_FD => preopen
-            .and_then(|directory| directory.input.as_mut())
+        _ => preopen
+            .and_then(|directory| directory.input_mut(fd))
             .map(|input| &mut input.descriptor),
-        _ => None,
     }
 }
 
@@ -484,8 +481,7 @@ fn input_descriptor<'a, 'bytes>(
 ) -> Option<&'a mut SealedInput<'bytes>> {
     match fd {
         STDIN_FD => stdin,
-        INPUT_FD => preopen?.input.as_mut(),
-        _ => None,
+        _ => preopen?.input_mut(fd),
     }
 }
 
@@ -510,10 +506,9 @@ fn fdstat(
         DIRECTORY_FD => {
             preopen.map(|directory| (preopen::FILETYPE_DIRECTORY, &directory.descriptor))
         }
-        INPUT_FD => preopen
-            .and_then(|directory| directory.input.as_ref())
+        _ => preopen
+            .and_then(|directory| directory.input(fd))
             .map(|input| (FILETYPE_REGULAR_FILE, &input.descriptor)),
-        _ => None,
     };
     let Some((file_type, descriptor)) = descriptor.filter(|(_, descriptor)| !descriptor.closed)
     else {

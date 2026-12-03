@@ -1,5 +1,5 @@
 use super::{
-    BADF, FAULT, FD_POLL, FD_READ, FD_WRITE, INPUT_FD, INVAL, NOSPC, NOTSUP, STDIN_FD, STDOUT_FD,
+    BADF, FAULT, FD_POLL, FD_READ, FD_WRITE, INVAL, NOSPC, NOTSUP, Preopen, STDIN_FD, STDOUT_FD,
     SUCCESS, SealedInput, Stdout,
 };
 use crate::{Error, Fuel, Memory};
@@ -15,7 +15,7 @@ pub(super) fn poll_oneoff(
     [subscriptions, events, count, result]: [i32; 4],
     stdin: Option<&SealedInput<'_>>,
     stdout: Option<&Stdout>,
-    file: Option<&SealedInput<'_>>,
+    preopen: Option<&Preopen<'_>>,
     memory: &mut Memory,
     fuel: &mut Fuel,
 ) -> Result<i32, Error> {
@@ -49,7 +49,7 @@ pub(super) fn poll_oneoff(
             READ | WRITE => {
                 let fd =
                     i32::from_le_bytes(subscription[16..20].try_into().expect("subscription fd"));
-                stream_event(fd, kind, stdin, stdout, file)
+                stream_event(fd, kind, stdin, stdout, preopen)
             }
             _ => return Ok(INVAL),
         };
@@ -69,19 +69,21 @@ fn stream_event(
     kind: u8,
     stdin: Option<&SealedInput<'_>>,
     stdout: Option<&Stdout>,
-    file: Option<&SealedInput<'_>>,
+    preopen: Option<&Preopen<'_>>,
 ) -> (i32, u64) {
-    let stream = match fd {
-        STDIN_FD | INPUT_FD => (if fd == STDIN_FD { stdin } else { file }).map(|input| {
+    let stream = if fd == STDOUT_FD {
+        stdout.map(|output| (&output.descriptor, (output.capacity - output.length) as u64))
+    } else {
+        let input = match fd {
+            STDIN_FD => stdin,
+            _ => preopen.and_then(|directory| directory.input(fd)),
+        };
+        input.map(|input| {
             (
                 &input.descriptor,
                 (input.bytes.len() as u64).saturating_sub(input.position),
             )
-        }),
-        STDOUT_FD => {
-            stdout.map(|output| (&output.descriptor, (output.capacity - output.length) as u64))
-        }
-        _ => None,
+        })
     };
     let Some((descriptor, available)) = stream else {
         return (BADF, 0);

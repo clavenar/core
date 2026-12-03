@@ -6,7 +6,8 @@ use super::{
 };
 
 pub(super) const DIRECTORY_FD: i32 = 3;
-pub(super) const INPUT_FD: i32 = 4;
+const FIRST_INPUT_FD: i32 = 4;
+const MAX_OPEN_INPUTS: usize = 4;
 pub(super) const FILETYPE_DIRECTORY: u8 = 3;
 const PATH_OPEN: u64 = 1 << 13;
 const FD_READDIR: u64 = 1 << 14;
@@ -25,7 +26,7 @@ const END_COOKIE: u64 = 1;
 pub(crate) struct Preopen<'a> {
     bytes: &'a [u8],
     pub(super) descriptor: Descriptor,
-    pub(super) input: Option<SealedInput<'a>>,
+    inputs: [Option<SealedInput<'a>>; MAX_OPEN_INPUTS],
 }
 
 impl<'a> Preopen<'a> {
@@ -36,8 +37,20 @@ impl<'a> Preopen<'a> {
         Self {
             bytes,
             descriptor,
-            input: None,
+            inputs: [const { None }; MAX_OPEN_INPUTS],
         }
+    }
+
+    pub(super) fn input(&self, fd: i32) -> Option<&SealedInput<'a>> {
+        self.inputs
+            .get(fd.checked_sub(FIRST_INPUT_FD)? as usize)?
+            .as_ref()
+    }
+
+    pub(super) fn input_mut(&mut self, fd: i32) -> Option<&mut SealedInput<'a>> {
+        self.inputs
+            .get_mut(fd.checked_sub(FIRST_INPUT_FD)? as usize)?
+            .as_mut()
     }
 
     fn status(&self, fd: i32, rights: u64) -> i32 {
@@ -119,17 +132,19 @@ impl<'a> Preopen<'a> {
         if status != SUCCESS {
             return Ok(status);
         }
-        if self
-            .input
-            .as_ref()
-            .is_some_and(|input| !input.descriptor.closed)
-        {
+        let Some((index, slot)) = self
+            .inputs
+            .iter_mut()
+            .enumerate()
+            .find(|(_, input)| input.as_ref().is_none_or(|input| input.descriptor.closed))
+        else {
             return Ok(MFILE);
-        }
-        let status = write_descriptor_result(result as i32, &INPUT_FD.to_le_bytes(), memory, fuel)?;
+        };
+        let fd = FIRST_INPUT_FD + index as i32;
+        let status = write_descriptor_result(result as i32, &fd.to_le_bytes(), memory, fuel)?;
         if status == SUCCESS {
-            self.input = Some(SealedInput {
-                fd: INPUT_FD,
+            *slot = Some(SealedInput {
+                fd,
                 bytes: self.bytes,
                 position: 0,
                 descriptor: Descriptor::new(rights),
@@ -254,7 +269,7 @@ mod tests {
             0,
             16,
         ];
-        let mut fuel = Fuel::new(64).unwrap();
+        let mut fuel = Fuel::new(128).unwrap();
         assert_eq!(
             directory.prestat(DIRECTORY_FD, 20, &mut memory, &mut fuel),
             Ok(SUCCESS)
@@ -283,13 +298,27 @@ mod tests {
             directory.open(&args, &mut memory, &mut short_fuel),
             Err(Error::FuelExhausted)
         );
-        assert!(directory.input.is_none());
-        assert_eq!(directory.open(&args, &mut memory, &mut fuel), Ok(SUCCESS));
+        assert!(directory.input(FIRST_INPUT_FD).is_none());
+        for expected in FIRST_INPUT_FD..FIRST_INPUT_FD + MAX_OPEN_INPUTS as i32 {
+            assert_eq!(directory.open(&args, &mut memory, &mut fuel), Ok(SUCCESS));
+            let mut fd = [0; 4];
+            memory.read(16, 0, &mut fd).unwrap();
+            assert_eq!(i32::from_le_bytes(fd), expected);
+        }
         assert_eq!(directory.open(&args, &mut memory, &mut fuel), Ok(MFILE));
-        directory.input.as_mut().unwrap().position = 2;
-        assert_eq!(close(INPUT_FD, None, None, Some(&mut directory)), SUCCESS);
+        directory.input_mut(FIRST_INPUT_FD).unwrap().position = 2;
+        assert_eq!(directory.input(FIRST_INPUT_FD + 1).unwrap().position, 0);
+        assert_eq!(
+            close(FIRST_INPUT_FD, None, None, Some(&mut directory)),
+            SUCCESS
+        );
+        assert_eq!(
+            close(FIRST_INPUT_FD, None, None, Some(&mut directory)),
+            BADF
+        );
         assert_eq!(directory.open(&args, &mut memory, &mut fuel), Ok(SUCCESS));
-        assert_eq!(directory.input.as_ref().unwrap().position, 0);
+        assert_eq!(directory.input(FIRST_INPUT_FD).unwrap().position, 0);
+        assert!(directory.input(i32::MIN).is_none());
 
         assert_eq!(directory.descriptor.attenuate(PATH_OPEN, 0), SUCCESS);
         assert_eq!(
