@@ -155,12 +155,21 @@ def runtime_directory(record):
 
 
 @contextmanager
+def control_socket_path(directory):
+    # Keep the socket in the owner's directory while fitting its address in sockaddr_un.
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        yield Path(f"/proc/self/fd/{fd}/control.sock")
+    finally:
+        os.close(fd)
+
+
+@contextmanager
 def control_endpoint(record):
     if record is None:
         yield None
         return
-    path = record.directory / "control.sock"
-    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as control:
+    with control_socket_path(record.directory) as path, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as control:
         control.bind(str(path))
         try:
             path.chmod(0o600)
@@ -181,7 +190,7 @@ def cancellation_requested(control, record):
 
 def cancel_machine(directory):
     deadline = monotonic() + 5
-    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+    with control_socket_path(directory) as path, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
         client.setblocking(False)
         while True:
             state = read_status(directory)
@@ -190,7 +199,7 @@ def cancel_machine(directory):
             if monotonic() >= deadline:
                 raise RuntimeError("machine owner did not confirm cancellation")
             try:
-                client.sendto(f"cancel {state['machine_id']}".encode("ascii"), str(directory / "control.sock"))
+                client.sendto(f"cancel {state['machine_id']}".encode("ascii"), str(path))
             except (FileNotFoundError, ConnectionRefusedError, BlockingIOError):
                 pass
             sleep(0.05)

@@ -391,7 +391,9 @@ class Amd64Boot(unittest.TestCase):
     def test_cancel_machine_by_identity(self):
         bridge = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
         with TemporaryDirectory() as directory, ExitStack() as stack:
-            records = [Path(directory) / name for name in ("first", "second")]
+            nested = Path(directory) / ("workspace-" * 14)
+            nested.mkdir(mode=0o700)
+            records = [nested / "first", Path(directory) / "second"]
             guests = []
             for record in records:
                 args = ["--arch", "amd64", "--mode", "probe-only", "--lease-ms", "12000",
@@ -404,6 +406,7 @@ class Amd64Boot(unittest.TestCase):
             self.assertEqual(guests[0].guest.wait(timeout=2), 143)
             again = run([sys.executable, bridge, "--cancel-machine", records[0]], check=True, capture_output=True)
             self.assertEqual(first.stdout, again.stdout)
+            self.assertFalse((records[0] / "control.sock").exists())
             self.assertIn(b"Hello from RamFS", guests[1].command("cat /hello.txt"))
 
     @unittest.skipUnless(sys.platform == "linux", "Linux machine owner recovery")
