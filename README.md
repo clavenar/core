@@ -694,6 +694,11 @@ the execution policy after restart and the offline audit. The active
 daemon uses `clavenard serve RUNTIME --state STATE --machine PROFILE`.
 Run `clavenard inspect-machine PROFILE` to inspect the approved release
 and worker before serving. Machine records live in `STATE/machines`.
+When generating a Hosted machine profile from a signed native release,
+pass `--native-publisher-key "$publisher_public_key"`. This produces a
+version 3 profile that includes the publisher in its execution policy.
+The launcher verifies the signature before boot and the daemon checks
+the publisher recorded by the machine before accepting its output.
 
 ## Build and run the RV64 kernel
 

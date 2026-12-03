@@ -38,6 +38,7 @@ pub struct MachinePlan {
     launcher_manifest_sha256: Option<String>,
     bundle: PathBuf,
     bundle_sha256: String,
+    bundle_publisher_key: Option<String>,
     limits: ResourceLimits,
     #[serde(default = "default_counts")]
     counts: [u8; 2],
@@ -53,6 +54,8 @@ pub struct MachineInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher_manifest_sha256: Option<String>,
     pub bundle_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher_key_sha256: Option<String>,
     pub policy_sha256: String,
     pub limits: ResourceLimits,
     pub worker_sha256: String,
@@ -157,15 +160,26 @@ impl MachinePlan {
             return Err(invalid("rank counts must be between zero and 127"));
         }
         self.limits.validate()?;
-        let launcher = match (self.version, self.launcher_manifest_sha256.as_deref()) {
-            (1, None) => {
+        let publisher_key_sha256 = self
+            .bundle_publisher_key
+            .as_deref()
+            .map(publisher_pin)
+            .transpose()?;
+        let launcher = match (
+            self.version,
+            self.launcher_manifest_sha256.as_deref(),
+            &publisher_key_sha256,
+        ) {
+            (1, None, None) => {
                 self.check_bridge()?;
                 None
             }
-            (2, Some(pin)) => Some(LauncherFiles::read(&self.bridge, pin, &self.bridge_sha256)?),
+            (2, Some(pin), None) | (3, Some(pin), Some(_)) => {
+                Some(LauncherFiles::read(&self.bridge, pin, &self.bridge_sha256)?)
+            }
             _ => {
                 return Err(invalid(
-                    "unsupported native machine profile version or launcher manifest",
+                    "unsupported native machine profile, launcher manifest or publisher",
                 ));
             }
         };
@@ -193,7 +207,12 @@ impl MachinePlan {
         let boot = MeasuredBoot::from_release(&sums, &build)?;
         let mut policy = Sha256::new();
         if let Some(pin) = &self.launcher_manifest_sha256 {
-            policy.update(b"clavenar-hosted-kvm-rank-v2\0");
+            if let Some(publisher) = &publisher_key_sha256 {
+                policy.update(b"clavenar-hosted-kvm-rank-v3\0");
+                policy.update(publisher.as_bytes());
+            } else {
+                policy.update(b"clavenar-hosted-kvm-rank-v2\0");
+            }
             policy.update(pin.as_bytes());
         } else {
             policy.update(b"clavenar-hosted-kvm-rank-v1\0");
@@ -215,6 +234,7 @@ impl MachinePlan {
                 bridge_sha256: self.bridge_sha256.clone(),
                 launcher_manifest_sha256: self.launcher_manifest_sha256.clone(),
                 bundle_sha256: self.bundle_sha256.clone(),
+                publisher_key_sha256,
                 policy_sha256: format!("{:x}", policy.finalize()),
                 limits: self.limits,
                 worker_sha256: build.portable_worker_sha256,
@@ -224,6 +244,18 @@ impl MachinePlan {
             launcher,
         })
     }
+}
+
+fn publisher_pin(key: &str) -> io::Result<String> {
+    if !key.strip_prefix("ssh-ed25519 ").is_some_and(|encoded| {
+        encoded.len() == 68
+            && encoded
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
+    }) {
+        return Err(invalid("expected an OpenSSH Ed25519 publisher key"));
+    }
+    Ok(sha256(key.as_bytes()))
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -281,6 +313,7 @@ struct NativeRecord {
 #[derive(Deserialize)]
 struct NativeRelease {
     manifest_sha256: String,
+    publisher_key_sha256: Option<String>,
     local_rank: NativeRank,
 }
 
@@ -330,12 +363,15 @@ impl Machine {
         let delegation = Delegation::discover(info.limits)?;
         let records = state.join("machines");
         crate::local::ensure_private_directory(&records)?;
+        let launcher = launcher
+            .map(|files| files.copy_to(runtime, plan.bundle_publisher_key.as_deref()))
+            .transpose()?;
         Ok(Self {
             plan,
             info,
             delegation,
             boot,
-            launcher: launcher.map(|files| files.copy_to(runtime)).transpose()?,
+            launcher,
             records,
         })
     }
@@ -362,6 +398,7 @@ impl Machine {
             || record.kernel_sha256 != self.boot.kernel_sha256
             || record.initrd_sha256 != self.boot.initrd_sha256
             || release.manifest_sha256 != self.info.bundle_sha256
+            || release.publisher_key_sha256 != self.info.publisher_key_sha256
             || release.local_rank.sha256 != self.info.module_sha256
             || release.local_rank.worker_sha256 != self.info.worker_sha256
             || release.local_rank.bytes == 0
@@ -438,6 +475,15 @@ impl Machine {
             .arg(self.records.join(id))
             .stdin(Stdio::null())
             .stderr(Stdio::null());
+        if self.info.publisher_key_sha256.is_some() {
+            let launcher = self
+                .launcher
+                .as_ref()
+                .ok_or_else(|| invalid("missing measured launcher"))?;
+            command
+                .arg("--bundle-publisher-key")
+                .arg(launcher.publisher_key());
+        }
 
         let shutdown_mask = crate::signals::shutdown_mask()?;
         // SAFETY: The pre-exec closure only calls libc with the live admission fd and parent PID.

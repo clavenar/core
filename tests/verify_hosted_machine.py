@@ -4,6 +4,7 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+from shutil import copytree
 from subprocess import run
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -26,15 +27,18 @@ def configuration(bundle, bridge, native_pin=None):
     }
 
 
-def packaged_configuration(bundle, hosted_bundle, bridge, native_pin=None, hosted_pin=None):
+def packaged_configuration(bundle, hosted_bundle, bridge, native_pin=None, hosted_pin=None, *,
+                           publisher_key=None):
     metadata = json.loads((hosted_bundle / "build.json").read_bytes())
     if "launcher_manifest_sha256" not in metadata:
         return configuration(bundle, bridge, native_pin)
     pin = hosted_pin or sha256((hosted_bundle / "SHA256SUMS").read_bytes()).hexdigest()
     native_pin = native_pin or sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest()
-    generated = run(["python3", "-B", ROOT / "xtask/hosted_release.py", "--machine-profile", hosted_bundle,
-                     "--native-bundle", bundle, "--native-sha256", native_pin, "--manifest-sha256", pin],
-                    capture_output=True, check=True, timeout=10)
+    command = ["python3", "-B", ROOT / "xtask/hosted_release.py", "--machine-profile", hosted_bundle,
+               "--native-bundle", bundle, "--native-sha256", native_pin, "--manifest-sha256", pin]
+    if publisher_key is not None:
+        command.extend(["--native-publisher-key", publisher_key])
+    generated = run(command, capture_output=True, check=True, timeout=10)
     return json.loads(generated.stdout)
 
 
@@ -87,7 +91,21 @@ def reject_changed_legacy_launcher(runtime, state, profile, config, daemon):
         assert not (state / "machines" / goal).exists()
 
 
-def verify(bundle, hosted_bundle=None, *, native_pin=None, hosted_pin=None):
+def reject_changed_signature(runtime, profile, config, daemon):
+    bundle = runtime / "altered-bundle"
+    copytree(config["bundle"], bundle)
+    (bundle / "SHA256SUMS.sig").write_bytes(b"changed native release signature")
+    profile.write_text(json.dumps(config | {"bundle": str(bundle)}))
+    state = runtime / "signature-state"
+    with serve(runtime, "--state", state, "--machine", profile, daemon=daemon):
+        goal = create(runtime, "Reject an altered native release signature")
+        require(runtime, "goal-start", "goal", id=goal)
+        outcome = await_outcome(runtime, goal)
+        assert outcome["state"] == "failed" and "machine" not in outcome, outcome
+        assert not (state / "machines" / goal).exists()
+
+
+def verify(bundle, hosted_bundle=None, *, native_pin=None, hosted_pin=None, publisher_key=None):
     from boot_bundle import verify_release_files
     native_pin, _ = verify_release_files(bundle, native_pin)
     if hosted_bundle:
@@ -96,8 +114,11 @@ def verify(bundle, hosted_bundle=None, *, native_pin=None, hosted_pin=None):
     else:
         build_daemon()
         daemon, bridge = DAEMON, BRIDGE
-    config = (packaged_configuration(bundle, hosted_bundle, bridge, native_pin, hosted_pin)
+    config = (packaged_configuration(bundle, hosted_bundle, bridge, native_pin, hosted_pin,
+                                     publisher_key=publisher_key)
               if hosted_bundle else configuration(bundle, bridge, native_pin))
+    key = config.get("bundle_publisher_key")
+    publisher_pin = sha256(key.encode("ascii")).hexdigest() if key is not None else None
     with TemporaryDirectory(prefix="clv-hosted-machine-") as directory:
         runtime = Path(directory)
         exports = runtime / "published"
@@ -110,6 +131,7 @@ def verify(bundle, hosted_bundle=None, *, native_pin=None, hosted_pin=None):
             assert backend["bundle_sha256"] == config["bundle_sha256"], backend
             assert backend["profile"] == f"amd64-kvm-rank-v{config['version']}", backend
             assert backend.get("launcher_manifest_sha256") == config.get("launcher_manifest_sha256"), backend
+            assert backend.get("publisher_key_sha256") == publisher_pin, backend
             goal = create(runtime, "Rank inside an AMD64 Goal Machine", timeout_ms=3000)
             refused = require(runtime, "goal-grant-input", "error", id=goal, data_hex="4142")
             assert refused["code"] == "forbidden", refused
@@ -128,6 +150,7 @@ def verify(bundle, hosted_bundle=None, *, native_pin=None, hosted_pin=None):
             assert proof["goal"]["module_sha256"] == backend["module_sha256"], proof
             assert proof["goal"]["counts"] == backend["counts"], proof
             assert proof["release"]["manifest_sha256"] == config["bundle_sha256"], proof
+            assert proof["release"].get("publisher_key_sha256") == publisher_pin, proof
             assert proof["goal"]["result_sha256"] == sha256(bytes.fromhex(result["stdout_hex"])).hexdigest()
             receipt = outcome["machine"]
             assert receipt["machine_id"] == proof["machine_id"], receipt
@@ -168,6 +191,7 @@ def verify(bundle, hosted_bundle=None, *, native_pin=None, hosted_pin=None):
         verified = run([daemon, "verify-audit", exported, "--sha256", audit["sha256"]],
                        capture_output=True, check=True, timeout=3)
         assert audit["record"]["goal"]["machine"].get("launcher_manifest_sha256") == config.get("launcher_manifest_sha256")
+        assert audit["record"]["goal"]["sandbox_sha256"] == backend["policy_sha256"]
         assert json.loads(verified.stdout)["goal"] == goal
         tampered = json.loads(envelope)
         packet = tampered["result"]["packet"]
@@ -201,6 +225,8 @@ def verify(bundle, hosted_bundle=None, *, native_pin=None, hosted_pin=None):
         archive = None
         if hosted_bundle is None or json.loads((hosted_bundle / "build.json").read_bytes()).get("publication_backup") in (2, 3):
             archive = recover_machine_publication(runtime, daemon, goal, approval, output, audit)
+        if publisher_key is not None:
+            reject_changed_signature(runtime, profile, config, daemon)
         return {"goal": goal, "bundle_sha256": config["bundle_sha256"],
                 "result_sha256": proof["goal"]["result_sha256"], "cpu_usec": usage["usage"]["cpu_usec"],
                 "audit_sha256": audit["sha256"], "launcher_manifest_sha256": backend.get("launcher_manifest_sha256"),
@@ -210,6 +236,10 @@ def verify(bundle, hosted_bundle=None, *, native_pin=None, hosted_pin=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--native-publisher-key", type=Path)
     add_package_arguments(parser)
     args = parser.parse_args()
-    print(json.dumps(verify(args.bundle.resolve(), checked_package(parser, args))))
+    hosted = checked_package(parser, args)
+    if args.native_publisher_key is not None and hosted is None:
+        parser.error("--native-publisher-key requires a packaged Hosted launcher")
+    print(json.dumps(verify(args.bundle.resolve(), hosted, publisher_key=args.native_publisher_key)))

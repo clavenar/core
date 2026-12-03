@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 const MANIFEST: &str = "LAUNCHER-SHA256SUMS";
 const ENTRY: &str = "host_bridge.py";
+const PUBLISHER_KEY: &str = "publisher.pub";
 const MAX_FILE_BYTES: u64 = 128 * 1024;
 const MAX_LAUNCHER_BYTES: usize = 512 * 1024;
 const MAX_FILES: usize = 32;
@@ -57,14 +58,20 @@ impl LauncherFiles {
         Ok(Self(files))
     }
 
-    pub(super) fn copy_to(self, runtime: &Path) -> io::Result<LauncherSnapshot> {
+    pub(super) fn copy_to(
+        self,
+        runtime: &Path,
+        publisher_key: Option<&str>,
+    ) -> io::Result<LauncherSnapshot> {
         let path = runtime.join(format!(
             ".machine-launcher-{}",
             crate::protocol::random_id()?
         ));
         DirBuilder::new().mode(0o700).create(&path)?;
         let snapshot = LauncherSnapshot(path);
-        for (name, bytes) in self.0 {
+        let publisher =
+            publisher_key.map(|key| (PUBLISHER_KEY.to_owned(), key.as_bytes().to_vec()));
+        for (name, bytes) in self.0.into_iter().chain(publisher) {
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -81,6 +88,10 @@ pub(super) struct LauncherSnapshot(PathBuf);
 impl LauncherSnapshot {
     pub(super) fn entry(&self) -> PathBuf {
         self.0.join(ENTRY)
+    }
+
+    pub(super) fn publisher_key(&self) -> PathBuf {
+        self.0.join(PUBLISHER_KEY)
     }
 }
 

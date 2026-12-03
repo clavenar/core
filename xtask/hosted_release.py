@@ -168,6 +168,10 @@ def verify_bundle(directory, expected=None, *, publisher_key=None):
                 or f"{LAUNCHER_DIRECTORY}/host_bridge.py" not in admitted
                 or read_limited(entry, 16384) != launcher_measurements(admitted)):
             raise ValueError("the packaged Goal Machine launcher differs from its manifest")
+    if "native_publisher_key" in metadata and (
+            type(metadata["native_publisher_key"]) is not int or metadata["native_publisher_key"] != 1
+            or "launcher_manifest_sha256" not in metadata):
+        raise ValueError("invalid Hosted native publisher verification capability")
     if "archive_rebuild_verified" in metadata and (
             metadata["archive_rebuild_verified"] is not True or metadata.get("rebuild_verified") is not True):
         raise ValueError("invalid Hosted archive rebuild evidence")
@@ -262,7 +266,8 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "publication_backup": 3,
                 "publication_input": 1,
                 "native_tree_input": 1,
-                "offline_goal_policy": 1}
+                "offline_goal_policy": 1,
+                "native_publisher_key": 1}
     if rebuild_verified:
         metadata["rebuild_verified"] = True
     if archive and rebuild_verified:
@@ -565,22 +570,27 @@ def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=F
             "arguments": arguments, **({"input_max_bytes": 40} if file_words else {})}
 
 
-def machine_profile(bundle, expected, native, native_pin):
+def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None):
     bundle = bundle.resolve()
     receipt = verify_bundle(bundle, expected)
     launcher = bundle / LAUNCHER_DIRECTORY / "host_bridge.py"
     manifest = receipt["build"].get("launcher_manifest_sha256")
     if manifest is None:
         raise ValueError("the Hosted package lacks a measured Goal Machine launcher")
+    if publisher_key is not None and receipt["build"].get("native_publisher_key") != 1:
+        raise ValueError("the packaged Goal Machine does not support publisher verification")
     native = native.resolve()
-    release = boot_bundle(native, native_pin)
+    release = boot_bundle(native, native_pin, publisher_key=publisher_key)
     classifier = receipt["build"].get("portable_classifier_sha256")
     if (classifier is None or release.arch != "amd64"
             or release.identity.get("local_rank", {}).get("sha256") != classifier):
         raise ValueError("expected an AMD64 native bundle with the same measured classifier")
-    return {"version": 2, "bridge": str(launcher), "bridge_sha256": digest(launcher),
-            "launcher_manifest_sha256": manifest, "bundle": str(native), "bundle_sha256": native_pin,
-            "limits": {"tasks": 32, "memory_mib": 384, "cpu_percent": 75}}
+    profile = {"version": 2, "bridge": str(launcher), "bridge_sha256": digest(launcher),
+               "launcher_manifest_sha256": manifest, "bundle": str(native), "bundle_sha256": native_pin,
+               "limits": {"tasks": 32, "memory_mib": 384, "cpu_percent": 75}}
+    if publisher_key is not None:
+        profile.update(version=3, bundle_publisher_key=publisher_key)
+    return profile
 
 
 def run_release_command(args):
@@ -593,8 +603,9 @@ def run_release_command(args):
         raise ValueError("--archive and --verify-reproducible require --bundle-dir")
     if args.signing_key is not None and args.bundle_dir is None:
         raise ValueError("--signing-key requires --bundle-dir")
-    if args.machine_profile is None and (args.native_bundle is not None or args.native_sha256 is not None):
-        raise ValueError("--native-bundle and --native-sha256 require --machine-profile")
+    if args.machine_profile is None and any(
+            value is not None for value in (args.native_bundle, args.native_sha256, args.native_publisher_key)):
+        raise ValueError("native release options require --machine-profile")
     if args.wasm_profile is None and (args.launcher is not None or args.file_counter or args.file_words):
         raise ValueError("launcher and stdin measurement options require --wasm-profile")
     installation_action = selecting or args.status or args.install is not None
@@ -612,7 +623,9 @@ def run_release_command(args):
     if args.machine_profile is not None:
         if args.native_bundle is None or args.native_sha256 is None or pin is None:
             raise ValueError("--machine-profile requires --native-bundle, --native-sha256 and --manifest-sha256")
-        return machine_profile(args.machine_profile, pin, args.native_bundle, args.native_sha256)
+        key = load_publisher_key(args.native_publisher_key) if args.native_publisher_key is not None else None
+        return machine_profile(args.machine_profile, pin, args.native_bundle, args.native_sha256,
+                               publisher_key=key)
     if args.wasm_profile is not None:
         if args.launcher is None or pin is None:
             raise ValueError("--wasm-profile requires --launcher and --manifest-sha256")
@@ -667,6 +680,7 @@ def main():
     action.add_argument("--wasm-profile", type=Path, help="print a pinned sample classifier profile")
     parser.add_argument("--native-bundle", type=Path)
     parser.add_argument("--native-sha256")
+    parser.add_argument("--native-publisher-key", type=Path, help="trusted publisher key for a native bundle")
     parser.add_argument("--launcher", type=Path)
     stdin_profiles = parser.add_mutually_exclusive_group()
     stdin_profiles.add_argument("--file-counter", action="store_true", help="count bytes from pinned stdin")
