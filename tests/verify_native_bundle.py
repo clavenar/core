@@ -396,9 +396,11 @@ def verify_protected_wasm_reply(guest, worker_pin, bundle, metadata, stdin_bytes
     print("Protected WASI reply verified across goal close.")
 
 
-def verify_external_file_grant(guest):
+def verify_external_file_grant(guest, *, allow_abi_refusal=False):
     guest.command("run external")
     result = guest.command("wait external").splitlines()
+    if allow_abi_refusal and b"external exited 0x0000000000000003" in result:
+        return {"abi_version_refused": True}
     assert b"external exited 0x0000000000000002" in result, result
 
     created = guest.command("goal create --read-bytes 18 --reply-bytes 18")

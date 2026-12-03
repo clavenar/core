@@ -524,15 +524,9 @@ def verify_boot(bundle):
         require(guest, "cat /hello.txt", b"Hello from RamFS")
 
 
-def verify_packaged_abi_probe(bundle, accel, *, sdk=None):
-    sdk = bundle if sdk is None else sdk
-    if sdk.arch != bundle.arch or any(sdk.identity[field] != bundle.identity.get(field)
-                                      for field in ("abi_version", "abi_source_sha256")):
-        raise ValueError("the packaged ABI probe requires the kernel's architecture and ABI")
-    programs = [sdk.identity["native_abi_probe"]]
-    reader = sdk.identity.get("native_read_grant")
-    if reader is not None:
-        programs.append(reader)
+def verify_sdk_programs(bundle, accel, sdk, programs, *, allow_abi_refusal=False):
+    if sdk.arch != bundle.arch:
+        raise ValueError("the packaged SDK programs require the kernel's architecture")
     evidence = {}
     with TemporaryDirectory(prefix="clv-abi-") as temporary:
         directory = Path(temporary)
@@ -548,7 +542,8 @@ def verify_packaged_abi_probe(bundle, accel, *, sdk=None):
                 if banner.encode() not in boot or measurement.encode() not in boot:
                     raise ValueError(f"the {bundle.arch} packaged {file} boot measurements differ")
                 if file == NATIVE_READ_GRANT_ELF:
-                    evidence["read_grant"] = {"sha256": executable.digest, **verify_external_file_grant(guest)}
+                    observed = verify_external_file_grant(guest, allow_abi_refusal=allow_abi_refusal)
+                    evidence["read_grant"] = {"sha256": executable.digest, **observed}
                 else:
                     guest.command("run external")
                     status = guest.command("wait external")
@@ -559,6 +554,25 @@ def verify_packaged_abi_probe(bundle, accel, *, sdk=None):
             "abi_source_sha256": bundle.identity["abi_source_sha256"], **evidence,
             "kernel_sha256": kernel.digest, "manifest_sha256": bundle.identity["manifest_sha256"],
             "sdk_manifest_sha256": sdk.identity["manifest_sha256"]}
+
+
+def verify_packaged_abi_probe(bundle, accel, *, sdk=None):
+    sdk = bundle if sdk is None else sdk
+    if any(sdk.identity[field] != bundle.identity.get(field) for field in ("abi_version", "abi_source_sha256")):
+        raise ValueError("the packaged ABI probe requires the kernel's ABI")
+    programs = [sdk.identity["native_abi_probe"]]
+    reader = sdk.identity.get("native_read_grant")
+    if reader is not None:
+        programs.append(reader)
+    return verify_sdk_programs(bundle, accel, sdk, programs)
+
+
+def verify_retained_file_grant(bundle, accel, sdk):
+    different_abi = sdk.identity["abi_version"] != bundle.identity["abi_version"]
+    evidence = verify_sdk_programs(bundle, accel, sdk, (sdk.identity["native_read_grant"],),
+                                   allow_abi_refusal=different_abi)
+    return evidence | {"sdk_abi_version": sdk.identity["abi_version"],
+                       "sdk_abi_source_sha256": sdk.identity["abi_source_sha256"]}
 
 
 def verify_goal_layout_probe(bundle, root):
@@ -600,14 +614,22 @@ def verify_upgrade(previous, candidate, revision=None):
     for bundle in (previous, candidate):
         verify_boot(bundle)
     report = {}
-    if same_abi and previous.arch == candidate.arch and "native_abi_probe_sha256" in previous.metadata:
+    probe = same_abi and "native_abi_probe_sha256" in previous.metadata
+    reader = "native_read_grant_sha256" in previous.metadata
+    if previous.arch == candidate.arch and (probe or reader):
         old_sdk = boot_bundle(previous.directory, previous.manifest_sha256)
         new_kernel = boot_bundle(candidate.directory, candidate.manifest_sha256)
         accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if candidate.arch == "amd64" else "tcg"
-        report["retained_sdk_abi_probe"] = verify_packaged_abi_probe(new_kernel, accel, sdk=old_sdk)
-        checks.append("retained-sdk-abi")
-        if "read_grant" in report["retained_sdk_abi_probe"]:
-            checks.append("retained-sdk-file-grant")
+        if probe:
+            retained = verify_packaged_abi_probe(new_kernel, accel, sdk=old_sdk)
+            report["retained_sdk_abi_probe"] = retained
+            checks.append("retained-sdk-abi")
+        else:
+            retained = verify_retained_file_grant(new_kernel, accel, old_sdk)
+            report["retained_sdk_file_grant"] = retained
+        if reader:
+            refused = retained["read_grant"].get("abi_version_refused") is True
+            checks.append("retained-sdk-abi-refusal" if refused else "retained-sdk-file-grant")
     with TemporaryDirectory(prefix="clavenar-upgrade-") as temporary:
         directory = Path(temporary)
         if candidate.metadata.get("goal_create_layouts") == 1:

@@ -448,19 +448,29 @@ def verify_native_upgrade(report, options):
         required = {"tree", "checkpoint-resume", "checkpoint-cancel", "managed-publication", "tree-backup",
                     "managed-checkpoint", "interrupted-checkpoint"}
         old_boot = previous["native"][source]
-        if (source == target and previous["abi_version"] == report["core_abi_version"]
-                and "native_abi_probe_sha256" in old_boot):
-            required.add("retained-sdk-abi")
+        probe = previous["abi_version"] == report["core_abi_version"] and "native_abi_probe_sha256" in old_boot
+        reader = "native_read_grant_sha256" in old_boot
+        if source == target and (probe or reader):
             expected = {"architecture": target, "accelerator": accelerator if target == "amd64" else "tcg",
                         "abi_version": report["core_abi_version"], "abi_source_sha256": report["abi_source_sha256"],
-                        "probe_sha256": old_boot["native_abi_probe_sha256"], "kernel_sha256": current["kernel_sha256"],
-                        "manifest_sha256": current["manifest_sha256"], "sdk_manifest_sha256": old_boot["manifest_sha256"]}
-            if "native_read_grant_sha256" in old_boot:
-                required.add("retained-sdk-file-grant")
-                expected["read_grant"] = {"sha256": old_boot["native_read_grant_sha256"],
-                                          "read_bytes": 18, "reply_bytes": 18}
-            if observed.get("retained_sdk_abi_probe") != expected:
-                raise ValueError("the retained SDK ABI probe differs from the approved upgrade")
+                        "kernel_sha256": current["kernel_sha256"], "manifest_sha256": current["manifest_sha256"],
+                        "sdk_manifest_sha256": old_boot["manifest_sha256"]}
+            if probe:
+                required.add("retained-sdk-abi")
+                evidence = "retained_sdk_abi_probe"
+                expected["probe_sha256"] = old_boot["native_abi_probe_sha256"]
+            else:
+                evidence = "retained_sdk_file_grant"
+                expected.update(sdk_abi_version=previous["abi_version"], sdk_abi_source_sha256=previous["abi_source_sha256"])
+            retained = observed.get(evidence, {})
+            if reader:
+                refused = (previous["abi_version"] != report["core_abi_version"]
+                           and retained.get("read_grant", {}).get("abi_version_refused") is True)
+                required.add("retained-sdk-abi-refusal" if refused else "retained-sdk-file-grant")
+                charges = {"abi_version_refused": True} if refused else {"read_bytes": 18, "reply_bytes": 18}
+                expected["read_grant"] = {"sha256": old_boot["native_read_grant_sha256"], **charges}
+            if retained != expected:
+                raise ValueError("the retained SDK program differs from the approved upgrade")
         if report["native"][target].get("goal_create_layouts") == 1:
             required.add("goal-layout-probe")
             probes = observed["goal_layout_probe"]

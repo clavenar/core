@@ -578,6 +578,12 @@ previous release. With `--bubblewrap`, the verifier exercises all four
 upgrade directions. It measures the journals and checkpoints before and
 after each handoff and checks read-only rollback inspection, reviewed
 publication, protected resume and cancellation, and interrupted claims.
+Same-architecture upgrades also run the previous SDK's packaged file-grant
+program, including across ABI version changes. The report binds that
+executable to the previous SDK and the candidate kernel. It records
+the read and reply charges for a completed run or the explicit ABI
+refusal from a version-pinned program. The exact ABI probe runs when
+both ABI versions match.
 
 Supply the previous Hosted package with `--previous-hosted-bundle DIRECTORY` and
 `--previous-hosted-sha256 HASH` to exercise a systemd upgrade and rollback.
