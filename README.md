@@ -698,6 +698,12 @@ manifest digests from the signed qualification before opening the bundles.
 Any supplied manifest digest must also agree with the signed report. The
 check binds the saved QEMU and Linux results to the approved bundles
 without starting guests.
+Offline review prints `qualification_report_sha256`, the digest of the
+signed report contents. Supply it with `--qualification-sha256` when
+repeating the review, booting a qualified native release, verifying or
+selecting a Hosted release, or restoring a qualified snapshot. Use
+`--native-qualification-sha256` when preparing a Hosted Goal Machine
+profile from the same reviewed report.
 Supply the original `--policy-receipt FILE SHA256` and
 `--native-network-receipt FILE SHA256` inputs to check the native coverage
 against the signed report. Each supplied roster requires RV64 TCG, AMD64

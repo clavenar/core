@@ -99,7 +99,7 @@ def sign_qualification(report, key_path):
 
 def read_pinned_qualification(options):
     publisher = load_publisher_key(options.qualification_publisher_key)
-    report = read_signed_qualification(options.verify_qualification, publisher)
+    report = read_signed_qualification(options.verify_qualification, publisher, expected_sha256=options.qualification_sha256)
     if report.get("revision") != options.revision or options.core_version not in (None, report.get("core_version")):
         raise ValueError("the signed qualification differs from the approved release revision or version")
     native = report.get("native")
@@ -2150,6 +2150,7 @@ def main():
     parser.add_argument("--sign-qualification", type=Path, help="sign the completed paired report with this Ed25519 key")
     parser.add_argument("--verify-qualification", type=Path, help="verify a saved signed paired report without booting guests")
     parser.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the saved report")
+    parser.add_argument("--qualification-sha256", type=digest_argument, help="pin the reviewed qualification report")
     parser.add_argument("--additional-qualification", action="append", type=Path, nargs=2, metavar=("REPORT", "PUBLIC_KEY"),
                         help="verify another signed qualification for the same deployment")
     parser.add_argument("--additional-snapshot-archive", action="append", type=Path, nargs=2, default=[],
@@ -2241,6 +2242,8 @@ def main():
     if (options.verify_qualification is None) != (options.qualification_publisher_key is None):
         parser.error("--verify-qualification and --qualification-publisher-key are used together")
     reviewing = options.verify_qualification is not None
+    if options.qualification_sha256 is not None and not reviewing:
+        parser.error("--qualification-sha256 requires --verify-qualification")
     if options.additional_qualification and not reviewing:
         parser.error("--additional-qualification requires --verify-qualification")
     if options.require_native_coverage_host and not (options.qualify_paired or reviewing):
@@ -2475,7 +2478,8 @@ def main():
             verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256)
             verify_saved_boot_pins(qualified, options)
             coverage = verify_saved_native_coverage(qualified, report, options)
-            result = qualified | {"qualification_publisher_key_sha256": qualification_publisher}
+            result = qualified | {"qualification_publisher_key_sha256": qualification_publisher,
+                                  "qualification_report_sha256": qualification_digest(qualified)}
             if required_abi:
                 result["verified_abi_versions"] = required_abi
             if coverage:

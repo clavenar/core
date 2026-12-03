@@ -22,6 +22,7 @@ from native_release import (
     ROOT, compatible_abi_versions, package_version, portable_module, release_signer, source_revision, write_score_input,
 )
 from bundle_archive import package_archive, unpack_release_archive
+from boot_images import digest_argument
 from release_archive import publish_bundle
 from release_qualification import (
     MAX_QUALIFICATION_BYTES, decode_signed_qualification, qualification_digest,
@@ -802,10 +803,10 @@ def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=F
             "arguments": arguments, **input_limit}
 
 
-def machine_qualification(path, publisher_key):
+def machine_qualification(path, publisher_key, *, expected_sha256=None):
     path = path.resolve()
     data = read_limited(path, MAX_QUALIFICATION_BYTES)
-    report = decode_signed_qualification(data, publisher_key)
+    report = decode_signed_qualification(data, publisher_key, expected_sha256=expected_sha256)
     return report, {"report": {"file": str(path), "sha256": sha256(data).hexdigest()}, "publisher_key": publisher_key}
 
 
@@ -952,6 +953,8 @@ def run_release_command(args):
         raise ValueError("--signing-key requires --bundle-dir")
     if (args.qualification is None) != (args.qualification_publisher_key is None):
         raise ValueError("--qualification and --qualification-publisher-key are used together")
+    if args.qualification_sha256 is not None and args.qualification is None:
+        raise ValueError("--qualification-sha256 requires --qualification")
     if args.require_archive_digest:
         if args.machine_profile is not None:
             if args.native_store is None or args.native_qualification is None:
@@ -961,10 +964,12 @@ def run_release_command(args):
     if args.machine_profile is None and any(
             value is not None for value in (args.native_bundle, args.native_sha256, args.native_publisher_key,
                                             args.native_store, args.qemu_sha256, args.native_qualification,
-                                            args.native_qualification_publisher_key)):
+                                            args.native_qualification_publisher_key, args.native_qualification_sha256)):
         raise ValueError("native release options require --machine-profile")
     if (args.native_qualification is None) != (args.native_qualification_publisher_key is None):
         raise ValueError("--native-qualification and --native-qualification-publisher-key are used together")
+    if args.native_qualification_sha256 is not None and args.native_qualification is None:
+        raise ValueError("--native-qualification-sha256 requires --native-qualification")
     if args.qemu_from_qualification and (args.machine_profile is None or args.native_qualification is None):
         raise ValueError("--qemu-from-qualification requires --machine-profile and --native-qualification")
     packaged_command = args.packaged_wasi_command or args.wasi_sample is not None
@@ -1001,7 +1006,7 @@ def run_release_command(args):
         if not release_action:
             raise ValueError("qualification checks require verification, installation or release selection")
         key = load_publisher_key(args.qualification_publisher_key)
-        qualification = read_signed_qualification(args.qualification, key)
+        qualification = read_signed_qualification(args.qualification, key, expected_sha256=args.qualification_sha256)
         approved = qualification.get("hosted_manifest_sha256")
         if not isinstance(approved, str) or re.fullmatch(r"[a-f0-9]{64}", approved) is None:
             raise ValueError("the signed qualification lacks a valid Hosted manifest SHA-256")
@@ -1024,8 +1029,10 @@ def run_release_command(args):
         key = load_publisher_key(args.native_publisher_key) if args.native_publisher_key is not None else None
         native_qualification = None
         if args.native_qualification is not None:
-            native_qualification = machine_qualification(args.native_qualification,
-                                                         load_publisher_key(args.native_qualification_publisher_key))
+            native_qualification = machine_qualification(
+                args.native_qualification, load_publisher_key(args.native_qualification_publisher_key),
+                expected_sha256=args.native_qualification_sha256,
+            )
         wasi_goal = {name: value for name, value in (("arguments", args.wasi_arg or None),
                      ("fuel", args.wasi_fuel), ("reply_bytes", args.wasi_reply_bytes),
                      ("packaged_sample", args.wasi_sample),
@@ -1105,6 +1112,7 @@ def main():
     qemu_options.add_argument("--qemu-from-qualification", action="store_true", help="use the signed Hosted KVM QEMU digest")
     parser.add_argument("--native-qualification", type=Path, help="require a signed report for the native guest release")
     parser.add_argument("--native-qualification-publisher-key", type=Path, help="approved Ed25519 key for the native deployment report")
+    parser.add_argument("--native-qualification-sha256", type=digest_argument, help="pin the reviewed native qualification report")
     parser.add_argument("--packaged-wasi-command", action="store_true", help="run the WASI command in the native bundle")
     parser.add_argument("--wasi-sample", choices=PORTABLE_SCORE_INPUTS,
                         help="run a named sample from the native bundle in a Goal Machine")
@@ -1130,6 +1138,7 @@ def main():
     parser.add_argument("--publisher-key", type=Path, help="trusted OpenSSH Ed25519 public key")
     parser.add_argument("--qualification", type=Path, help="require a signed paired deployment report for the target release")
     parser.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the deployment report")
+    parser.add_argument("--qualification-sha256", type=digest_argument, help="pin the reviewed qualification report")
     parser.add_argument("--require-archive-digest", action="store_true", help="match the compressed release to its signed measurement")
     add_withdrawal_options(parser)
     parser.add_argument("--archive", action="store_true", help="also emit a deterministic tar.gz")

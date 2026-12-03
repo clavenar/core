@@ -1049,7 +1049,7 @@ def qualified_snapshot_reply(report, profile, snapshot):
 
 def restore_qualified(options, directory, withdrawals, *, require_wasi_reply, cgroup_fd):
     publisher = load_publisher_key(options.qualification_publisher_key)
-    report = read_signed_qualification(options.qualification, publisher)
+    report = read_signed_qualification(options.qualification, publisher, expected_sha256=options.qualification_sha256)
     snapshots = open_snapshot_collection(report, options.restore, directory)
     restored = restore_snapshot_profile(report, snapshots, directory, options.snapshot_profile,
                                         withdrawals=withdrawals, verify_only=options.verify_only,
@@ -1108,6 +1108,7 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     parser.add_argument("--archive-sha256", type=digest_argument, help="Approved SHA-256 digest of the compressed snapshot")
     parser.add_argument("--qualification", type=Path, help="Signed paired report approving the retained snapshot archive")
     parser.add_argument("--qualification-publisher-key", type=Path, help="Approved Ed25519 public key for the paired report")
+    parser.add_argument("--qualification-sha256", type=digest_argument, help="Pin the reviewed qualification report")
     parser.add_argument("--snapshot-profile", help="Qualified deployment profile to restore, such as amd64-kvm-usb")
     parser.add_argument("--systemd-resources", action="store_true", help="isolate live QEMU in a delegated cgroup v2 domain")
     add_withdrawal_options(parser)
@@ -1163,6 +1164,8 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     if args.retain_qemu and args.output is None and args.output_archive is None:
         parser.error("--retain-qemu requires a snapshot output")
     approval = (args.qualification, args.qualification_publisher_key, args.snapshot_profile)
+    if args.qualification_sha256 is not None and args.qualification is None:
+        parser.error("--qualification-sha256 requires --qualification")
     if any(approval) and (args.restore is None or not all(approval)
                           or SNAPSHOT_PROFILE.fullmatch(args.snapshot_profile) is None
                           or args.manifest_sha256 is not None or args.archive_sha256 is not None):

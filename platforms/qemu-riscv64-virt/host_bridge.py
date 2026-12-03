@@ -630,6 +630,7 @@ def main() -> int:
     lease_options.add_argument("--bundle-publisher-key", type=Path, help="verify the release with this OpenSSH public key")
     lease_options.add_argument("--qualification", type=Path, help="require a signed paired deployment report before boot")
     lease_options.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the deployment report")
+    lease_options.add_argument("--qualification-sha256", type=digest_argument, help="pin the reviewed qualification report")
     lease_options.add_argument("--require-archive-digest", action="store_true", help="match the compressed release to its signed measurement")
     lease_options.add_argument("--firmware-from-qualification", action="store_true",
                                help="use signed boot profile digests for the supplied firmware files")
@@ -756,6 +757,8 @@ def qualified_firmware_pins(args, report, profile):
 def run_command(parser, lease_options, args, boot_sources):
     if (args.qualification is None) != (args.qualification_publisher_key is None):
         parser.error("--qualification and --qualification-publisher-key are used together")
+    if args.qualification_sha256 is not None and args.qualification is None:
+        parser.error("--qualification-sha256 requires --qualification")
     if args.qualification is not None and args.bundle is None:
         parser.error("qualification checks require --bundle")
     if args.require_archive_digest and args.qualification is None:
@@ -971,7 +974,8 @@ def run_command(parser, lease_options, args, boot_sources):
             qualified = None
             if args.qualification is not None:
                 qualification_key = load_publisher_key(args.qualification_publisher_key)
-                qualified = read_signed_qualification(args.qualification, qualification_key)
+                qualified = read_signed_qualification(args.qualification, qualification_key,
+                                                      expected_sha256=args.qualification_sha256)
             source = args.bundle
             if args.require_archive_digest:
                 work = Path(boot_sources.enter_context(TemporaryDirectory(prefix="clv-native-archive-")))

@@ -40,21 +40,25 @@ def qualification_digest(report):
     return sha256(qualification_bytes(report)).hexdigest()
 
 
-def read_signed_qualification(path, publisher_key):
-    return decode_signed_qualification(read_limited(path, MAX_QUALIFICATION_BYTES), publisher_key)
+def read_signed_qualification(path, publisher_key, *, expected_sha256=None):
+    return decode_signed_qualification(read_limited(path, MAX_QUALIFICATION_BYTES), publisher_key,
+                                       expected_sha256=expected_sha256)
 
 
-def decode_signed_qualification(data, publisher_key):
+def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     envelope = decode_json(data)
     if (not isinstance(envelope, dict) or set(envelope) != {"version", "report", "signature"}
             or type(envelope["version"]) is not int or envelope["version"] != 1):
         raise ValueError("expected a signed version 1 deployment qualification")
     report, signature = envelope["report"], envelope["signature"]
     if (not isinstance(report, dict) or not isinstance(signature, str) or not signature.isascii()
-            or not 1 <= len(signature) <= MAX_SIGNATURE_BYTES
-            or not verify_ssh(qualification_bytes(report), signature.encode("ascii"), QUALIFICATION_SIGNER,
-                              publisher_key, QUALIFICATION_NAMESPACE)):
+            or not 1 <= len(signature) <= MAX_SIGNATURE_BYTES):
         raise ValueError("the deployment qualification differs from the approved signer")
+    payload = qualification_bytes(report)
+    if not verify_ssh(payload, signature.encode("ascii"), QUALIFICATION_SIGNER, publisher_key, QUALIFICATION_NAMESPACE):
+        raise ValueError("the deployment qualification differs from the approved signer")
+    if expected_sha256 is not None and sha256(payload).hexdigest() != expected_sha256:
+        raise ValueError("the signed deployment qualification differs from the approved report SHA-256")
     qualification = report.get("qualification")
     checks = qualification.get("checks") if isinstance(qualification, dict) else None
     if (not isinstance(checks, list) or not all(isinstance(check, str) for check in checks)
