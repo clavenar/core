@@ -82,6 +82,15 @@ is enabled for the caller. The query is silent. The SDK exposes it as
 `clv::running_cpu_features()`, which returns `None` when the marker is
 unavailable. A reply with a zero mask describes an integer-only RV64 task.
 
+Call 0 with `a0 = 0x434c5657` returns the same marker in `a0`, the maximum
+file-backed Wasm module size in `a1` and the sealed stdin size limit in
+`a2`, both in bytes. Bits 0–15 of `a3` hold the default fuel allowance,
+bits 16–31 hold the maximum and higher bits are zero. The current kernel
+returns 2,048 module bytes, 512 stdin bytes and a fuel word of
+`0x07ff0400` for the packaged worker. The query is silent. The SDK
+exposes it as `clv::wasm::running_limits()` and returns `None` if the
+running kernel lacks the marker.
+
 Call 0 with `a0 = 0x434c5647` returns the same marker in `a0`, a bitmap
 of goal creation request layouts in `a1`, a bitmap of accepted egress policies
 in `a2` and the largest request size in bytes in `a3`. Layout version

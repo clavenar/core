@@ -2,6 +2,7 @@
 #![no_main]
 
 use clv::goal::{EgressPolicy, running_create_support};
+use clv::wasm::{WasmLimits, running_limits};
 use core::panic::PanicInfo;
 
 #[unsafe(no_mangle)]
@@ -12,6 +13,9 @@ pub extern "C" fn _start() -> ! {
     }
     if clv::running_cpu_features().is_none() {
         clv::exit(5);
+    }
+    if running_limits() != Some(WasmLimits::CURRENT) {
+        clv::exit(6);
     }
     let Some(support) = running_create_support() else {
         clv::exit(3);

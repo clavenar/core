@@ -15,6 +15,8 @@ pub const MAX_METERED_BYTES: usize =
 pub const RESULT_BYTES: usize = size_of::<i32>();
 pub const MAX_STDOUT_BYTES: usize = MESSAGE_MAX_BYTES - RESULT_BYTES;
 pub const MAX_STDIN_BYTES: usize = 512;
+/// Request and result marker for the native Wasm limits query.
+pub const PROBE_WASM_LIMITS: usize = 0x434c_5657;
 const CAPTURE_STDOUT: u16 = 1 << 15;
 const PIN_MODULE: u16 = 1 << 14;
 const BIND_STDIN: u16 = 1 << 13;
@@ -25,6 +27,48 @@ pub const GOAL_AUDIT_WASM: usize = 6;
 pub const WASM_AUDIT_WITH_STDIN: usize = 1;
 /// Classifies a SHA-256 verified read as stdin for this launch's WASI audit.
 pub const READ_VERIFY_WASI_STDIN: usize = 1 << 2;
+
+/// Module, input and fuel limits of the native release's packaged Wasm worker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WasmLimits {
+    pub module_bytes: usize,
+    pub stdin_bytes: usize,
+    pub default_fuel: u16,
+    pub max_fuel: u16,
+}
+
+impl WasmLimits {
+    pub const CURRENT: Self = Self {
+        module_bytes: MAX_MODULE_BYTES,
+        stdin_bytes: MAX_STDIN_BYTES,
+        default_fuel: DEFAULT_FUEL,
+        max_fuel: MAX_FUEL,
+    };
+
+    pub const fn registers(self) -> [usize; 4] {
+        let fuel = (self.max_fuel as usize) << 16 | self.default_fuel as usize;
+        [PROBE_WASM_LIMITS, self.module_bytes, self.stdin_bytes, fuel]
+    }
+
+    pub fn from_registers([marker, module_bytes, stdin_bytes, fuel]: [usize; 4]) -> Option<Self> {
+        let fuel = u32::try_from(fuel).ok()?;
+        let default_fuel = fuel as u16;
+        let max_fuel = (fuel >> 16) as u16;
+        if marker != PROBE_WASM_LIMITS
+            || module_bytes == 0
+            || default_fuel == 0
+            || max_fuel < default_fuel
+        {
+            return None;
+        }
+        Some(Self {
+            module_bytes,
+            stdin_bytes,
+            default_fuel,
+            max_fuel,
+        })
+    }
+}
 
 pub const LAUNCH_AUDIT_WORDS: usize = 12;
 pub type EncodedLaunchAudit = [[u8; 8]; LAUNCH_AUDIT_WORDS];

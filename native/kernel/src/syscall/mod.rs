@@ -30,7 +30,7 @@ use clv_abi::goal::{
     WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
-use clv_abi::wasm::READ_VERIFY_WASI_STDIN;
+use clv_abi::wasm::{PROBE_WASM_LIMITS, READ_VERIFY_WASI_STDIN, WasmLimits};
 use clv_abi::{
     ABI_VERSION, ChildEvent, FileReadError, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT, PROBE_ABI_VERSION,
     PROBE_CPU_FEATURES, PROBE_VALUE, PROGRAM_HELLO, PipeStream, Program, READ_CONSOLE_WAIT,
@@ -108,6 +108,11 @@ pub(crate) fn dispatch(
             let mask = frame.cpu_features().mask();
             frame.results()[1..].copy_from_slice(&[mask, 0, 0]);
             PROBE_CPU_FEATURES
+        }
+        SYS_PROBE if a0 == PROBE_WASM_LIMITS => {
+            let [marker, module, stdin, fuel] = WasmLimits::CURRENT.registers();
+            frame.results()[1..].copy_from_slice(&[module, stdin, fuel]);
+            marker
         }
         SYS_PROBE => {
             if scheduler.current_guest_only_launch().is_none() {

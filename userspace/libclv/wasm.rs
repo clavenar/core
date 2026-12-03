@@ -1,10 +1,12 @@
 use crate::{fs, net, send_reply};
 use clv_abi::agent::SHA256_BYTES;
+pub use clv_abi::wasm::WasmLimits;
 use clv_abi::wasm::{
     Arguments, CommandArguments, DEFAULT_FUEL, Entry, MAX_ARGUMENTS, MAX_COMMAND_ARGUMENT_BYTES,
-    MAX_COMMAND_ARGUMENTS, MAX_FUEL, MAX_STDIN_BYTES, MAX_STDOUT_BYTES, Metered, RESULT_BYTES,
+    MAX_COMMAND_ARGUMENTS, MAX_FUEL, MAX_STDIN_BYTES, MAX_STDOUT_BYTES, Metered, PROBE_WASM_LIMITS,
+    RESULT_BYTES,
 };
-use clv_abi::{FileReadError, MESSAGE_MAX_BYTES, ReplyKind, RequestKind};
+use clv_abi::{FileReadError, MESSAGE_MAX_BYTES, ReplyKind, RequestKind, SYS_PROBE};
 
 const _: () = assert!(MAX_ARGUMENTS <= clv_wasm::MAX_PARAMETERS);
 const _: () = assert!(clv_abi::wasm::MAX_MODULE_BYTES == clv_wasm::MAX_MODULE_BYTES);
@@ -14,6 +16,12 @@ const _: () = assert!(DEFAULT_FUEL as usize == clv_wasm::DEFAULT_EXECUTION_STEPS
 const _: () = assert!(MAX_FUEL as usize == clv_wasm::MAX_EXECUTION_STEPS);
 const _: () = assert!(MAX_STDOUT_BYTES == clv_wasm::MAX_STDOUT_BYTES);
 const _: () = assert!(MAX_STDIN_BYTES == clv_wasm::MAX_STDIN_BYTES);
+
+/// Queries the limits of the running native release's packaged Wasm worker.
+pub fn running_limits() -> Option<WasmLimits> {
+    let (marker, module, stdin, fuel) = crate::ecall(SYS_PROBE, PROBE_WASM_LIMITS, 0, 0, 0, 0);
+    WasmLimits::from_registers([marker, module, stdin, fuel])
+}
 
 #[derive(Clone, Copy)]
 struct Evaluation<'a> {

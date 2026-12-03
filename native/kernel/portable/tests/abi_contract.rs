@@ -180,6 +180,23 @@ fn native_cpu_feature_registers_stay_stable() {
 }
 
 #[test]
+fn native_wasm_limits_registers_stay_stable() {
+    use clv_abi::wasm::WasmLimits;
+
+    let registers = [0x434c_5657, 2_048, 512, 0x07ff_0400];
+    assert_eq!(WasmLimits::CURRENT.registers(), registers);
+    assert_eq!(
+        WasmLimits::from_registers(registers),
+        Some(WasmLimits::CURRENT)
+    );
+    assert_eq!(WasmLimits::from_registers([42, 0, 0, 0]), None);
+    assert_eq!(
+        WasmLimits::from_registers([registers[0], 2_048, 512, 0x0400_0401]),
+        None
+    );
+}
+
+#[test]
 fn reads_sparse_goal_creation_capabilities() {
     let support = GoalCreateSupport::from_registers([0x434c_5647, 0xa, 0x5, 280]).unwrap();
     assert!(support.supports_version(2));
