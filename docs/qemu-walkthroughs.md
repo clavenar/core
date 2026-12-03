@@ -220,6 +220,17 @@ The printed report digest can verify the retained results file using
 `--verify-report "$out/results/report.json" --report-sha256 "$digest"`
 instead of the output and execution options.
 
+For a version 1 RV64 trial on the emulated HiFive Unleashed, add
+`"board": "sifive_u"` to its trial object. The default RV64 trial uses
+QEMU `virt`. Use the same RV64 bundle and counts for both trials to
+compare their results and resource measurements. The report retains the
+selected board alongside each machine record's digest.
+
+To confirm the original machine records as well as a saved report,
+specify the approved bundles and add `--verify-records "$out/results"`.
+The verifier reconstructs each trial from the saved machine record and
+checks the board, boot inputs, workload result and resource measurements.
+
 ### Run independent rank shards
 
 Add the approved `module_sha256` for `text_rank.wasm` to the plan JSON.

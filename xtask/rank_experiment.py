@@ -63,17 +63,22 @@ class Trial:
     bundle_sha256: str
     boot: dict[str, str] | None = None
     executor: str | None = None
+    board: str | None = None
 
     @classmethod
     def from_json(cls, value, *, file_input=False, pinned_boot=False, named_executor=False):
+        if not isinstance(value, dict):
+            raise ValueError("expected a rank trial object")
         fields = {"name", "arch", "accel", "bundle_sha256"}
         if not file_input:
             fields.add("counts")
+            if "board" in value:
+                fields.add("board")
         if pinned_boot:
             fields.add("boot")
         if named_executor:
             fields.add("executor")
-        if not isinstance(value, dict) or set(value) != fields:
+        if set(value) != fields:
             raise ValueError("unexpected rank trial fields")
         name, arch, accel, counts, digest = (
             value["name"], value["arch"], value["accel"], value.get("counts"), value["bundle_sha256"],
@@ -82,6 +87,9 @@ class Trial:
             raise ValueError("invalid rank trial name")
         if (arch, accel) not in (("rv64", "tcg"), ("amd64", "tcg"), ("amd64", "kvm")):
             raise ValueError("unsupported rank trial platform")
+        board = value.get("board")
+        if "board" in value and (arch, accel, board) != ("rv64", "tcg", "sifive_u"):
+            raise ValueError("unsupported rank trial board")
         if not file_input and not valid_counts(counts):
             raise ValueError("two integer counts from zero through 127 are required")
         if not valid_digest(digest):
@@ -93,7 +101,7 @@ class Trial:
         executor = value.get("executor")
         if named_executor and (not isinstance(executor, str) or not NAME.fullmatch(executor)):
             raise ValueError("invalid rank trial executor name")
-        return cls(name, arch, accel, tuple(counts) if counts is not None else None, digest, boot, executor)
+        return cls(name, arch, accel, tuple(counts) if counts is not None else None, digest, boot, executor, board)
 
 
 def read_regular(path, limit):
@@ -209,6 +217,8 @@ def measure(trial, bundle, module, directory, resources, boot, source):
                "--arch", trial.arch, "--accel", trial.accel, "--standalone",
                "--bundle", bundle, "--bundle-sha256", trial.bundle_sha256,
                "--lease-ms", "12000", "--machine-dir", record]
+    if trial.board is not None:
+        command.extend(["--board", trial.board])
     if source is None:
         command.extend(["--run-goal", "local-rank", "--rank-result", "--rank-counts", *map(str, trial.counts)])
     else:
@@ -296,6 +306,7 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
     if boot.get("offline_goal_policy") == 1 and goal.get("egress_policy") != "offline":
         raise ValueError(f"rank trial {trial.name} lacks an offline goal confirmation")
     if (receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
+            or receipt.get("board") != trial.board
             or receipt["release"]["manifest_sha256"] != trial.bundle_sha256
             or receipt["kernel_sha256"] != boot["kernel_sha256"]
             or receipt["initrd_sha256"] != boot["initrd_sha256"]
@@ -313,7 +324,9 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
     duration = {} if lease_elapsed is None else {"lease_elapsed_ns": lease_elapsed}
     policy = {"egress": "offline"} if boot.get("offline_goal_policy") == 1 else {}
     limits = {"host_limits": HOST_LIMITS} if resources else {}
-    return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel, **duration, **policy, **limits,
+    board = {} if trial.board is None else {"board": trial.board}
+    return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel, **board,
+            **duration, **policy, **limits,
             **workload, "machine_id": receipt["machine_id"],
             "bundle_sha256": trial.bundle_sha256, "kernel_sha256": receipt["kernel_sha256"],
             "initrd_sha256": receipt["initrd_sha256"],
@@ -617,6 +630,7 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
         if (not workload_matches or not valid_machine_id(machine) or machine in machines
                 or receipt["name"] != trial.name or receipt["bundle_sha256"] != trial.bundle_sha256
                 or receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
+                or receipt.get("board") != trial.board
                 or type(receipt["guest_cpu_ns"]) is not int or receipt["guest_cpu_ns"] <= 0
                 or not valid_digest(receipt["kernel_sha256"])
                 or receipt["result_sha256"] != sha256(value.to_bytes(4, "little", signed=True)).hexdigest()):
@@ -646,12 +660,18 @@ def read_machine_records(directories, trials):
     return records
 
 
-def verify_machine_records(records, trials, report, source):
+def verify_machine_records(records, trials, report, source, boots=None):
     if records.keys() != {trial.name for trial in trials}:
         raise ValueError("rank shard has missing or extra machine records")
+    boots = boots or {}
     for trial, receipt in zip(trials, report["trials"], strict=True):
-        boot = trial.boot | {"offline_goal_policy": 1}
-        local = confirm_record_bytes(trial, records[trial.name], report["module_sha256"], True,
+        boot = boots.get(trial.arch)
+        if trial.boot is not None:
+            boot = trial.boot | {"offline_goal_policy": 1}
+        if boot is None:
+            raise ValueError("verify the native release bundles before confirming their machine records")
+        resources = trial.boot is not None or receipt.get("host_usage") is not None
+        local = confirm_record_bytes(trial, records[trial.name], report["module_sha256"], resources,
                                      receipt.get("elapsed_ns"), boot, source)
         if local != receipt:
             raise ValueError(f"the machine receipt for {trial.name} differs from the pinned report")
@@ -751,8 +771,8 @@ def main():
         parser.error("--resume requires the existing --output directory")
     if bool(options.verify_report) != bool(options.report_sha256) or options.verify_report and options.output:
         parser.error("verify a saved report with its SHA-256 and without --output")
-    if options.verify_records and (options.verify_report is None or options.tree_from_machine is None):
-        parser.error("--verify-records requires a pinned report and approved file input")
+    if options.verify_records and options.verify_report is None:
+        parser.error("--verify-records requires a pinned report")
     if options.verify_packages and (options.verify_report is None or options.tree_from_machine is None):
         parser.error("--verify-packages requires a pinned merged report and approved file input")
     if options.export_shard and (not options.verify_records or (options.shard is None and not options.executor)):
@@ -777,8 +797,10 @@ def main():
             raise ValueError("use --signing-key for shard exports from a version 5 plan")
         if measured:
             options.resources = True
-        elif options.verify_records or options.verify_packages or options.merge_shard:
-            raise ValueError("verifying machine receipts requires a measured file plan")
+        elif options.verify_packages or options.merge_shard or options.export_shard:
+            raise ValueError("shard packages require a measured file plan")
+        if options.verify_records and selected is not None and options.tree_from_machine is None:
+            raise ValueError("verify file trial records with the approved input")
         if selected is None and options.tree_from_machine is not None:
             raise ValueError("--tree-from-machine requires a file experiment plan")
         source = None
@@ -849,7 +871,7 @@ def main():
             report = confirmed | {"report_sha256": options.report_sha256}
             if options.verify_records:
                 records = read_machine_records(options.verify_records, trials)
-                verify_machine_records(records, trials, report, source)
+                verify_machine_records(records, trials, report, source, boots)
                 if options.export_shard:
                     signer = None
                     if executor_keys:
