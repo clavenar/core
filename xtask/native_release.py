@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
-from boot_bundle import RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key
+from boot_bundle import PORTABLE_MODULE_BYTES, RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key
 from ssh_signatures import sign as sign_ssh
 from qemu_native import TARGETS, machine, virtio
 from qemu_artifacts import (
@@ -130,6 +130,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         "target": TARGETS[arch],
         "wasi_stream_input": "stdin.bin",
         "portable_initrd": "portable.cpio",
+        "portable_module_max_bytes": PORTABLE_MODULE_BYTES,
         "ramfs_journal_template": "ramfs-tree.img",
         "native_checkpoint_status": 1,
         "protected_wasm_reply": 1,

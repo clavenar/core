@@ -370,6 +370,10 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
         launch(module, ["run", "4"], "failed", b"", 1)
         launch(module, ["--fuel", "1", "run", "4", "1"], "failed", b"", 2)
         launch(module, ["--fuel", "1025", "run", "4", "1"], "failed", b"", 1)
+        if hosted_bundle is None or metadata.get("portable_module_max_bytes") == 1024:
+            padding = 1024 - len(module) - 3
+            large = module + bytes((0, (padding & 127) | 128, padding >> 7)) + bytes(padding)
+            launch(large, ["--module", "run", "4", "1"], "succeeded", b"\x09\0\0\0", 0, pinned=True)
         command = build_wasm_fixture(runtime, "command").read_bytes()
         launch(command, ["command", "hey"], "failed", b"exit!\n", 116)
         launch(command, ["--fuel", "1", "command", "hey"], "failed", b"", 2)

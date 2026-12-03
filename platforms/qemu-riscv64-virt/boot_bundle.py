@@ -16,6 +16,7 @@ from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, verify as veri
 RELEASE_SIGNATURE = "SHA256SUMS.sig"
 RELEASE_SIGNATURE_NAMESPACE = "native-release-v1@clavenar.com"
 RELEASE_SIGNER = "clavenar-native-release"
+PORTABLE_MODULE_BYTES = 1024
 
 
 @dataclass(frozen=True)
@@ -128,12 +129,19 @@ def boot_media_metadata(arch, metadata, sums):
     return media | {"rebuild_verified": rebuilt}
 
 
-def portable_stdin_module(directory, metadata, sums, identifier, *, field=None):
+def portable_module_limit(metadata):
+    limit = metadata.get("portable_module_max_bytes", 512)
+    if type(limit) is not int or limit not in (512, PORTABLE_MODULE_BYTES):
+        raise ValueError("unrecognized portable module size limit")
+    return limit
+
+
+def portable_stdin_module(directory, metadata, sums, identifier, limit, *, field=None):
     field = field or f"{identifier}_module"
     if field not in metadata:
         return None
     name = f"{identifier}.wasm"
-    module = read_limited(directory / name, 512)
+    module = read_limited(directory / name, limit)
     digest = sha256(module).hexdigest()
     if (metadata[field] != name or not module
             or digest != sums.get(name) or digest != metadata.get(f"{field}_sha256")):
@@ -148,6 +156,7 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
     else:
         manifest, sums = release_measurements(directory, expected)
     metadata = read_build_metadata(directory, sums.get("build.json"))
+    module_limit = portable_module_limit(metadata)
     arch = next((name for name, triple in TARGETS.items() if triple == metadata.get("target")), None)
     if arch is None or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", str(metadata.get("kernel_version"))):
         raise ValueError("unsupported release platform or version")
@@ -237,7 +246,7 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         name = metadata["local_rank_model"]
         if name != "text_rank.wasm" or name not in sums:
             raise ValueError("unrecognized local model in the release")
-        model = read_limited(directory / name, 512)
+        model = read_limited(directory / name, module_limit)
         pin = sha256(model).hexdigest()
         worker = metadata.get("portable_worker_sha256")
         if not model or pin != sums[name] or pin != metadata.get("local_rank_model_sha256"):
@@ -246,10 +255,10 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
             raise ValueError("release is missing a measured portable worker")
         release["local_rank"] = {"name": name, "sha256": pin, "bytes": len(model), "worker_sha256": worker}
     for identifier in ("text_bytes", "text_words"):
-        module = portable_stdin_module(directory, metadata, sums, identifier)
+        module = portable_stdin_module(directory, metadata, sums, identifier, module_limit)
         if module is not None:
             release[identifier] = module
-    stream = portable_stdin_module(directory, metadata, sums, "stream", field="wasi_stream_fixture")
+    stream = portable_stdin_module(directory, metadata, sums, "stream", module_limit, field="wasi_stream_fixture")
     if stream is not None:
         name = "stdin.bin"
         data = read_limited(directory / name, 64)

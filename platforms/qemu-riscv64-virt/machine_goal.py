@@ -7,7 +7,7 @@ import re
 from select import select
 import stat
 
-from boot_bundle import read_limited
+from boot_bundle import PORTABLE_MODULE_BYTES, read_limited
 from host_json import decode_json
 
 PROMPT = b"\x1b[32mclsh> \x1b[0m"
@@ -441,7 +441,7 @@ def measure_input_steps(spec, provenance, tree, release, bundle, input_data):
     worker = (release or {}).get("local_rank", {}).get("worker_sha256")
     if bundle is None or counter is None or worker is None:
         raise ValueError(f"measure-input requires the measured {metric} module")
-    module = read_limited(bundle / counter["name"], 512)
+    module = read_limited(bundle / counter["name"], PORTABLE_MODULE_BYTES)
     if len(module) != counter["bytes"] or sha256(module).hexdigest() != counter["sha256"]:
         raise ValueError("the portable file counter changed after release admission")
     write = f"write --hex /work/{COUNTER_GUEST_FILE} {module.hex()}"

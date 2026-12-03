@@ -16,7 +16,7 @@ pub use wasi::{
 };
 use wasi::{SealedInput, Stdout};
 
-pub const MAX_MODULE_BYTES: usize = 512;
+pub const MAX_MODULE_BYTES: usize = 1_024;
 pub const MAX_PARAMETERS: usize = 4;
 pub const MAX_EXECUTION_STEPS: usize = 1_024;
 // WASI path_open has nine parameters. The caller-facing run ABI stays at four.

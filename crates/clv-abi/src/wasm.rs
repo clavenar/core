@@ -4,7 +4,7 @@ use crate::{CompletionKind, MESSAGE_MAX_BYTES, PATH_MAX_BYTES, ReplyKind};
 pub const MAX_ARGUMENTS: usize = 4;
 pub const MAX_COMMAND_ARGUMENTS: usize = 4;
 pub const MAX_COMMAND_ARGUMENT_BYTES: usize = 64;
-pub const MAX_MODULE_BYTES: usize = 512;
+pub const MAX_MODULE_BYTES: usize = 1_024;
 pub const MIN_REQUEST_BYTES: usize = 2 + size_of::<i32>();
 pub const MAX_REQUEST_BYTES: usize = 1 + MAX_ARGUMENTS * size_of::<i32>() + MESSAGE_MAX_BYTES;
 pub const MAX_FUEL: u16 = 1_024;

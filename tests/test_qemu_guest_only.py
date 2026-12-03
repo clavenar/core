@@ -1101,8 +1101,8 @@ class GuestOnlyShellTest(unittest.TestCase):
 
     def test_initrd_wasm_assets_mount_read_only_and_follow_directory_grants(self):
         module = bytes.fromhex(WASM_CONSTANT_MODULE)
-        # A custom section fills the asset up to 512 bytes without changing its result.
-        padding = 512 - len(module) - 3
+        # A custom section fills the asset up to 1 KiB without changing its result.
+        padding = 1024 - len(module) - 3
         module += bytes((0, (padding & 127) | 128, padding >> 7)) + bytes(padding)
         digest = sha256(module).hexdigest()
         with TemporaryDirectory(prefix="clavenar-initrd-assets-") as directory:
@@ -1143,23 +1143,24 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal audit --reads", f"read_bytes={len(module)}".encode())
                 self.expect_line("goal close", b"goal closed")
 
+            rejected = b"User initramfs archive invalid" if ARCH == "rv64" else b"AMD64 boot module rejected"
             for invalid in (
                 files[:1] + ((b"./wasm/const-v2.wasm", module),),
-                (files[0], (b"wasm/stdin.bin", bytes(513))),
+                (files[0], (b"wasm/stdin.bin", bytes(1025))),
                 files + ((b"wasm/overflow.bin", b"extra"),),
                 (files[0], (b"wasm/nested/module.wasm", module)),
                 (files[0], (b"wasm/control\x1b.bin", b"bad name")),
             ):
                 path.write_bytes(newc_archive(invalid))
                 with self.boot_shell(qemu_args=args) as boot:
-                    self.assertIn(b"User initramfs archive invalid", boot.splitlines())
+                    self.assertIn(rejected, boot.splitlines())
                     self.expect_line("ls /initrd", b"cannot open path")
 
             hardlink = bytearray(newc_archive(files))
             hardlink[38:46] = b"00000002"
             path.write_bytes(hardlink)
             with self.boot_shell(qemu_args=args) as boot:
-                self.assertIn(b"User initramfs archive invalid", boot.splitlines())
+                self.assertIn(rejected, boot.splitlines())
                 self.expect_line("ls /initrd", b"cannot open path")
 
     def test_initrd_assets_preserve_a_recovered_path_with_the_same_name(self):

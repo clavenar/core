@@ -21,7 +21,7 @@ from tempfile import TemporaryDirectory
 import tomllib
 
 from native_release import ROOT, package_version, portable_module, release_signer, source_revision
-from boot_bundle import RELEASE_SIGNATURE, boot_bundle, load_publisher_key, read_limited
+from boot_bundle import PORTABLE_MODULE_BYTES, RELEASE_SIGNATURE, boot_bundle, load_publisher_key, portable_module_limit, read_limited
 from machine_record import sync_directory
 from qemu_artifacts import native_abi_sha256, native_network_cases_sha256, native_policy_cases, policy_cases_sha256
 from ssh_signatures import MAX_SIGNATURE_BYTES, sign as sign_ssh, verify as verify_ssh
@@ -138,9 +138,11 @@ def verify_bundle(directory, expected=None, *, publisher_key=None):
             pin = metadata[field]
             if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
                 raise ValueError(f"invalid Hosted {field} measurement")
+    module_limit = portable_module_limit(metadata)
     for asset, field in PORTABLE_ASSETS.items():
         relative = f"assets/{asset}.wasm"
-        if field in metadata and (not isinstance(metadata[field], str) or admitted.get(relative) != metadata[field]):
+        if field in metadata and (not isinstance(metadata[field], str) or admitted.get(relative) != metadata[field]
+                                  or files[relative].stat().st_size > module_limit):
             raise ValueError(f"{relative} differs from its Hosted release metadata")
     if "portable_command_stdin" in metadata and (
         type(metadata["portable_command_stdin"]) is not int or metadata["portable_command_stdin"] != 1
@@ -270,6 +272,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "publication_backup": 3,
                 "publication_input": 1,
                 "portable_command_stdin": 1,
+                "portable_module_max_bytes": PORTABLE_MODULE_BYTES,
                 "native_tree_input": 1,
                 "offline_goal_policy": 1,
                 "native_publisher_key": 1}
@@ -565,7 +568,7 @@ def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=F
         if any("\0" in value for value in command_args):
             raise ValueError("WASI command arguments must be NUL-free")
         module = command.resolve()
-        data = read_limited(module, 512)
+        data = read_limited(module, portable_module_limit(receipt["build"]))
         if not data.startswith(b"\0asm\x01\0\0\0") or sha256(data).hexdigest() != command_pin:
             raise ValueError("the WASI command differs from its approved module pin")
         checksum = command_pin

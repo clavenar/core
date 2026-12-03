@@ -17,6 +17,10 @@ panic = "abort"
 [profile.release]
 panic = "abort"
 
+# The same interpreter must fit in the SDK's 64 KiB native program image.
+[profile.release.package.clv-wasm]
+opt-level = "z"
+
 [profile.netd]
 inherits = "release"
 opt-level = "z"

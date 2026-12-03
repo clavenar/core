@@ -915,7 +915,7 @@ a malformed ELF disables its own slot. [CPIO format](https://docs.kernel.org/dri
 
 The same archive can contain up to six regular files directly under
 `wasm/`. Boot copies them into read-only `/initrd` under their
-basenames. A file can hold up to 512 bytes. Names contain up to
+basenames. A file can hold up to 1 KiB. Names contain up to
 64 ASCII letters, digits, dots, underscores or hyphens. Use
 `goal grant-file --directory /initrd` for scoped reads. An oversized
 asset, reserved basename or invalid path invalidates the archive.
@@ -1010,7 +1010,7 @@ The example passes 1 to an exported function that adds 41. The module's
 result of 42 appears as exit status `0x000000000000002a`.
 
 The example links the allocation-free `clv-wasm` interpreter into the worker.
-An agent launch accepts up to 64 module bytes inline or 512 bytes from a
+An agent launch accepts up to 64 module bytes inline or 1 KiB from a
 file under a directory grant. The launch selects one of two entry points.
 
 | Entry | Arguments | Outcome |
