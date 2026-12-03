@@ -646,6 +646,8 @@ For offline verification against approved firmware, supply the relevant
 `--uefi-code-sha256`, `--uefi-vars-sha256`, `--rv64-uboot-sha256` or
 `--rv64-opensbi-sha256` digests. The saved report must contain matching
 measurements for each supplied pin.
+During offline verification, `--rv64-qemu-sha256` and
+`--amd64-qemu-sha256` check the saved WASI emulator measurements.
 The verifier runs the packaged quantized and floating-point models when
 present and checks both scores on the native targets and Hosted modes.
 Paired qualification runs both models from the AMD64 release archive on

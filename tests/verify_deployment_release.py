@@ -75,9 +75,10 @@ def verify_qualification(path, publisher_key, identity, *, previous_hosted_pin=N
     return report | {"qualification_publisher_key_sha256": sha256(publisher_key.encode("ascii")).hexdigest()}
 
 
-def verify_saved_firmware_pins(report, options):
+def verify_saved_boot_pins(report, options):
+    qemu_pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
     if not any((options.uefi_code_sha256, options.uefi_vars_sha256,
-                options.rv64_uboot_sha256, options.rv64_opensbi_sha256)):
+                options.rv64_uboot_sha256, options.rv64_opensbi_sha256, *qemu_pins.values())):
         return
     acceptance = report.get("acceptance")
     if not isinstance(acceptance, dict):
@@ -90,6 +91,8 @@ def verify_saved_firmware_pins(report, options):
 
     samples = [acceptance[name] for name in ("wasi_command", *PORTABLE_SCORE_INPUTS)
                if isinstance(acceptance.get(name), dict)]
+    direct = [run for sample in samples if isinstance(sample.get("native"), list)
+              for run in sample["native"] if isinstance(run, dict)]
     uboot = [sample["rv64_uboot"] for sample in samples if isinstance(sample.get("rv64_uboot"), dict)]
     if options.rv64_uboot_sha256 is not None and (not uboot or any(
         not isinstance(run.get("firmware"), dict) or run["firmware"].get("code_sha256") != options.rv64_uboot_sha256
@@ -97,11 +100,22 @@ def verify_saved_firmware_pins(report, options):
     )):
         raise ValueError("the signed RV64 U-Boot firmware differs from its approval")
     if options.rv64_opensbi_sha256 is not None:
-        direct = [run for sample in samples if isinstance(sample.get("native"), list)
-                  for run in sample["native"] if isinstance(run, dict) and run.get("architecture") == "rv64"]
-        runs = direct + uboot
+        runs = [run for run in direct if run.get("architecture") == "rv64"] + uboot
         if not runs or any(run.get("opensbi_sha256") != options.rv64_opensbi_sha256 for run in runs):
             raise ValueError("the signed RV64 OpenSBI firmware differs from its approval")
+    for arch, pin in qemu_pins.items():
+        if pin is None:
+            continue
+        runs = [run for run in direct if run.get("architecture") == arch]
+        if arch == "rv64":
+            runs.extend(uboot)
+        else:
+            for sample in samples:
+                runs.extend(sample[name] for name in ("amd64_uefi", "hosted_kvm") if isinstance(sample.get(name), dict))
+                if isinstance(media := sample.get("amd64_uefi_media"), dict):
+                    runs.extend(media.values())
+        if not runs or any(not isinstance(run, dict) or run.get("qemu_sha256") != pin for run in runs):
+            raise ValueError(f"the signed {arch} WASI runs differ from the approved QEMU executable")
 
 
 def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None, expected_version=None, *,
@@ -1138,8 +1152,8 @@ def main():
     if options.rv64_opensbi_firmware is not None and not (options.wasi_command or options.qualify_paired):
         parser.error("the RV64 OpenSBI pin requires --wasi-command or --qualify-paired")
     if (options.rv64_qemu_sha256 is not None or options.amd64_qemu_sha256 is not None) and not (
-            options.wasi_command or options.qualify_paired):
-        parser.error("QEMU pins require --wasi-command or --qualify-paired")
+            options.wasi_command or options.qualify_paired or reviewing):
+        parser.error("QEMU pins require --wasi-command, --qualify-paired or --verify-qualification")
     if options.wasi_uefi and not (options.wasi_command and options.uefi_code and options.uefi_vars
                                  and options.uefi_code_sha256 and options.uefi_vars_sha256):
         parser.error("--wasi-uefi requires the WASI command and pinned OVMF code and variable files")
@@ -1230,7 +1244,7 @@ def main():
             publisher = load_publisher_key(options.qualification_publisher_key)
             verified = verify_qualification(options.verify_qualification, publisher, report,
                                             previous_hosted_pin=options.previous_hosted_sha256)
-            verify_saved_firmware_pins(verified, options)
+            verify_saved_boot_pins(verified, options)
             print(json.dumps(verified, sort_keys=True))
             return
         if options.native_network_receipt:
