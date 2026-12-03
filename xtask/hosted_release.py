@@ -32,7 +32,7 @@ from boot_bundle import (
     APPROVED_WASI_COMMAND, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
     PORTABLE_STDIN_BYTES, RELEASE_SIGNATURE, boot_bundle,
     load_publisher_key, portable_fuel_limit, portable_module_limit, portable_stdin_limit, read_approved_command, read_limited,
-    validate_compatible_abi_versions,
+    native_bundle_directory, validate_compatible_abi_versions, verify_release_files,
 )
 from machine_goal import WASI_COMMAND_GOAL, wasi_command_steps
 from machine_record import sync_directory
@@ -667,6 +667,24 @@ def verify_hosted_qualification(release, report):
     return qualification_digest(report)
 
 
+def retain_release(bundle, releases, pin, verify):
+    destination = releases / pin
+    if destination.is_symlink():
+        raise ValueError("the installed release path is a symbolic link")
+    if destination.exists():
+        owner_directory(destination)
+        verify(destination, pin)
+    else:
+        with TemporaryDirectory(prefix=".hosted-install-", dir=releases) as directory:
+            copied = Path(directory) / "bundle"
+            copytree(bundle, copied)
+            verify(copied, pin)
+            durable_release(copied)
+            copied.rename(destination)
+            sync_directory(releases)
+    return destination
+
+
 def install_bundle(bundle, prefix, expected, *, activate=False, expected_current=None, state=None, backup=None,
                    publisher_key=None, qualification=None, withdrawals=None):
     bundle = bundle.resolve()
@@ -678,20 +696,8 @@ def install_bundle(bundle, prefix, expected, *, activate=False, expected_current
         if activate:
             current, previous = read_selection(prefix)
             verify_selection(current, expected_current)
-        destination = releases / pin
-        if destination.is_symlink():
-            raise ValueError("the installed release path is a symbolic link")
-        if destination.exists():
-            owner_directory(destination)
-            verify_bundle(destination, pin, publisher_key=publisher_key)
-        else:
-            with TemporaryDirectory(prefix=".hosted-install-", dir=releases) as directory:
-                copied = Path(directory) / "bundle"
-                copytree(bundle, copied)
-                verify_bundle(copied, pin, publisher_key=publisher_key)
-                durable_release(copied)
-                copied.rename(destination)
-                sync_directory(releases)
+        destination = retain_release(bundle, releases, pin,
+                                     lambda path, digest: verify_bundle(path, digest, publisher_key=publisher_key))
         if activate:
             release["previous_manifest_sha256"] = activate_release(prefix, release, current, previous, state, backup)
             release.update(backup_approval_report(release, backup))
@@ -752,6 +758,13 @@ def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=F
             "worker": {"file": str(worker), "sha256": digest(worker)},
             "module": {"file": str(module), "sha256": checksum},
             "arguments": arguments, **input_limit}
+
+
+def machine_qualification(path, publisher_key):
+    path = path.resolve()
+    data = read_limited(path, MAX_QUALIFICATION_BYTES)
+    report = decode_signed_qualification(data, publisher_key)
+    return report, {"report": {"file": str(path), "sha256": sha256(data).hexdigest()}, "publisher_key": publisher_key}
 
 
 def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None, wasi_command=False, wasi_stdin=False,
@@ -825,15 +838,8 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
     if qualification is not None:
         if receipt["build"].get("native_qualification") != 1:
             raise ValueError("the packaged Goal Machine does not support native deployment qualifications")
-        path, qualification_key = qualification
-        path = path.resolve()
-        data = read_limited(path, MAX_QUALIFICATION_BYTES)
-        report = decode_signed_qualification(data, qualification_key)
-        profile["qualification"] = {
-            "report": {"file": str(path), "sha256": sha256(data).hexdigest()},
-            "report_sha256": verify_native_qualification(release, report),
-            "publisher_key": qualification_key,
-        }
+        report, approval = qualification
+        profile["qualification"] = approval | {"report_sha256": verify_native_qualification(release, report)}
         if qemu_from_qualification:
             qemu_pin = qualified_qemu_digest(report, "hosted-kvm")
     if qemu_pin is not None:
@@ -851,6 +857,25 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
     if wasi_module is not None:
         profile["wasi_module"] = {"file": str(wasi_module), "sha256": module_pin}
     return profile
+
+
+def archived_machine_profile(bundle, expected, native, native_pin, store, require_archive, *,
+                             qualification=None, publisher_key=None, **options):
+    if native.is_dir():
+        raise ValueError("--native-store requires a compressed native release archive")
+    if store.resolve().is_relative_to(bundle.resolve()):
+        raise ValueError("the native store must be outside the Hosted package")
+    with ExitStack() as sources:
+        if require_archive:
+            work = Path(sources.enter_context(TemporaryDirectory(prefix="clv-native-archive-")))
+            native, _, _ = stage_qualified_archive(native, work / "release.tar.gz", qualification[0], ("amd64",))
+        directory = sources.enter_context(native_bundle_directory(native, expected=native_pin))
+        profile = machine_profile(bundle, expected, directory, native_pin, qualification=qualification,
+                                  publisher_key=publisher_key, **options)
+        with installation(store, create=True) as (_, releases):
+            destination = retain_release(directory, releases, native_pin,
+                                         lambda path, digest: verify_release_files(path, digest, publisher_key=publisher_key))
+        return profile | {"bundle": str(destination)}
 
 
 @contextmanager
@@ -883,11 +908,16 @@ def run_release_command(args):
         raise ValueError("--signing-key requires --bundle-dir")
     if (args.qualification is None) != (args.qualification_publisher_key is None):
         raise ValueError("--qualification and --qualification-publisher-key are used together")
-    if args.require_archive_digest and (args.qualification is None or (args.install is None and args.verify is None)):
-        raise ValueError("--require-archive-digest requires --qualification with --install or --verify")
+    if args.require_archive_digest:
+        if args.machine_profile is not None:
+            if args.native_store is None or args.native_qualification is None:
+                raise ValueError("--require-archive-digest requires --native-store and --native-qualification with --machine-profile")
+        elif args.qualification is None or (args.install is None and args.verify is None):
+            raise ValueError("--require-archive-digest requires --qualification with --install or --verify")
     if args.machine_profile is None and any(
             value is not None for value in (args.native_bundle, args.native_sha256, args.native_publisher_key,
-                                            args.qemu_sha256, args.native_qualification, args.native_qualification_publisher_key)):
+                                            args.native_store, args.qemu_sha256, args.native_qualification,
+                                            args.native_qualification_publisher_key)):
         raise ValueError("native release options require --machine-profile")
     if (args.native_qualification is None) != (args.native_qualification_publisher_key is None):
         raise ValueError("--native-qualification and --native-qualification-publisher-key are used together")
@@ -949,17 +979,20 @@ def run_release_command(args):
         key = load_publisher_key(args.native_publisher_key) if args.native_publisher_key is not None else None
         native_qualification = None
         if args.native_qualification is not None:
-            native_qualification = args.native_qualification, load_publisher_key(args.native_qualification_publisher_key)
+            native_qualification = machine_qualification(args.native_qualification,
+                                                         load_publisher_key(args.native_qualification_publisher_key))
         wasi_goal = {name: value for name, value in (("arguments", args.wasi_arg or None),
                      ("fuel", args.wasi_fuel), ("reply_bytes", args.wasi_reply_bytes),
                      ("packaged_sample", args.wasi_sample),
                      ("expected_result_sha256", args.wasi_result_sha256)) if value is not None}
-        return machine_profile(args.machine_profile, pin, args.native_bundle, args.native_sha256,
-                               publisher_key=key, wasi_command=packaged_command,
-                               wasi_stdin=args.wasi_stdin, wasi_goal=wasi_goal,
-                               wasi_module=args.wasi_command, module_pin=args.module_sha256,
-                               qemu_pin=args.qemu_sha256, qemu_from_qualification=args.qemu_from_qualification,
-                               qualification=native_qualification, withdrawals=withdrawals)
+        settings = {"publisher_key": key, "wasi_command": packaged_command, "wasi_stdin": args.wasi_stdin,
+                    "wasi_goal": wasi_goal, "wasi_module": args.wasi_command, "module_pin": args.module_sha256,
+                    "qemu_pin": args.qemu_sha256, "qemu_from_qualification": args.qemu_from_qualification,
+                    "qualification": native_qualification, "withdrawals": withdrawals}
+        if args.native_store is not None:
+            return archived_machine_profile(args.machine_profile, pin, args.native_bundle, args.native_sha256,
+                                            args.native_store, args.require_archive_digest, **settings)
+        return machine_profile(args.machine_profile, pin, args.native_bundle, args.native_sha256, **settings)
     if args.wasm_profile is not None:
         if args.launcher is None or pin is None:
             raise ValueError("--wasm-profile requires --launcher and --manifest-sha256")
@@ -1018,6 +1051,7 @@ def main():
     action.add_argument("--machine-profile", type=Path, help="print a pinned packaged AMD64 Goal Machine profile")
     action.add_argument("--wasm-profile", type=Path, help="print a pinned portable worker profile")
     parser.add_argument("--native-bundle", type=Path)
+    parser.add_argument("--native-store", type=Path, help="retain a verified native guest archive for the machine profile")
     parser.add_argument("--native-sha256")
     parser.add_argument("--native-publisher-key", type=Path, help="trusted publisher key for a native bundle")
     qemu_options = parser.add_mutually_exclusive_group()

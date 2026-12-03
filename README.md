@@ -929,6 +929,12 @@ native machine record before accepting its output.
 Add `--qemu-from-qualification` to use the signed Hosted KVM executable
 digest from the same report. It follows the existing QEMU pin checks.
 
+For a compressed AMD64 guest release, point `--native-bundle` at the
+`.tar.gz` and give `--native-store` a directory for the verified guest files.
+The generated profile refers to the copy stored under its approved manifest
+digest. With `--native-qualification`, add `--require-archive-digest` to
+check the signed compressed download before retaining the guest files.
+
 ## Build and run the RV64 kernel
 
 Install `rustup` to build Core. The repository selects Rust 1.100.1,
