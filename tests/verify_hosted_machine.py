@@ -227,10 +227,13 @@ def verify(bundle, hosted_bundle=None, *, native_pin=None, hosted_pin=None, publ
             archive = recover_machine_publication(runtime, daemon, goal, approval, output, audit)
         if publisher_key is not None:
             reject_changed_signature(runtime, profile, config, daemon)
-        return {"goal": goal, "bundle_sha256": config["bundle_sha256"],
+        evidence = {"goal": goal, "bundle_sha256": config["bundle_sha256"],
                 "result_sha256": proof["goal"]["result_sha256"], "cpu_usec": usage["usage"]["cpu_usec"],
                 "audit_sha256": audit["sha256"], "launcher_manifest_sha256": backend.get("launcher_manifest_sha256"),
                 "publication_archive": archive}
+        if publisher_pin is not None:
+            evidence["publisher_key_sha256"] = publisher_pin
+        return evidence
 
 
 if __name__ == "__main__":

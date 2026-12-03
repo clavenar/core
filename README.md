@@ -444,6 +444,12 @@ python3 -B tests/verify_deployment_release.py \
   --bubblewrap "$(command -v bwrap)"
 ```
 
+For signed packages, add `--native-publisher-key "$native_publisher_key"`
+and `--hosted-publisher-key "$hosted_publisher_key"`. The paired verifier
+checks the signatures before any workload runs and records the publisher
+digests alongside the package measurements. With `--hosted-kvm`, the
+native publisher is also checked in the Goal Machine receipt.
+
 Native bundles advertise offline goal support in their measured metadata.
 The launcher confirms `egress=offline` for managed local goals before launch
 and records the confirmed policy in the machine receipt. The protected local

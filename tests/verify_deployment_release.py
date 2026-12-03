@@ -10,15 +10,16 @@ import sys
 
 from test_clavenard import ROOT
 from boot_images import digest_argument
-from boot_bundle import boot_bundle
+from boot_bundle import boot_bundle, load_publisher_key
 
 sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import verify_bundle
 
 
 def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None, expected_version=None, *,
-                   rv64_pin=None, amd64_pin=None, require_reproducible=False):
-    hosted_receipt = verify_bundle(hosted, manifest_sha256)
+                   rv64_pin=None, amd64_pin=None, require_reproducible=False,
+                   native_publisher=None, hosted_publisher=None):
+    hosted_receipt = verify_bundle(hosted, manifest_sha256, publisher_key=hosted_publisher)
     build = hosted_receipt["build"]
     if require_reproducible and build.get("rebuild_verified") is not True:
         raise ValueError("Hosted lacks an independently verified rebuild")
@@ -41,7 +42,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     network_cases = build.get("native_network_cases_sha256")
     identities = {}
     for expected, bundle, approved in (("rv64", rv64, rv64_pin), ("amd64", amd64, amd64_pin)):
-        native = boot_bundle(bundle, approved, verify_files=True)
+        native = boot_bundle(bundle, approved, verify_files=True, publisher_key=native_publisher)
         release = native.identity
         if require_reproducible and release.get("rebuild_verified") is not True:
             raise ValueError(f"{expected} lacks an independently verified rebuild")
@@ -68,6 +69,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             raise ValueError(f"{expected} network case roster differs from the Hosted release")
         identity = {"manifest_sha256": release["manifest_sha256"], "kernel_sha256": native.kernel_sha256,
                     "initrd_sha256": native.initrd_sha256}
+        if "publisher_key_sha256" in release:
+            identity["publisher_key_sha256"] = release["publisher_key_sha256"]
         if stream is not None:
             identity["wasi_stream_input_sha256"] = release["wasi_stream"]["input"]["sha256"]
         if "goal_create_layouts" in release:
@@ -81,7 +84,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         raise ValueError("the native releases have different sealed stdio inputs")
     launcher_manifest = build.get("launcher_manifest_sha256")
     publication_backup = build.get("publication_backup")
-    return {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],
+    report = {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],
             "hosted_manifest_sha256": hosted_receipt["manifest_sha256"], "module_sha256": module,
             "core_abi_version": abi, "abi_source_sha256": abi_source,
             "native_policy_cases_sha256": case_set, "native_network_cases_sha256": network_cases,
@@ -90,6 +93,9 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             "publication_input": build.get("publication_input"), "offline_goal_policy": offline,
             "native_tree_input": build.get("native_tree_input"),
             "publication_backup": publication_backup, "native": identities}
+    if "publisher_key_sha256" in hosted_receipt:
+        report["hosted_publisher_key_sha256"] = hosted_receipt["publisher_key_sha256"]
+    return report
 
 
 def previous_native_identity(report, inputs):
@@ -462,8 +468,10 @@ def run_acceptance(report, options):
     if options.hosted_kvm:
         from verify_hosted_machine import verify as verify_machine
         machine = verify_machine(options.amd64_bundle.resolve(), hosted,
-                                 native_pin=native_pins["amd64"], hosted_pin=options.manifest_sha256)
+                                 native_pin=native_pins["amd64"], hosted_pin=options.manifest_sha256,
+                                 publisher_key=options.native_publisher_key)
         if (machine["bundle_sha256"] != report["native"]["amd64"]["manifest_sha256"]
+                or machine.get("publisher_key_sha256") != report["native"]["amd64"].get("publisher_key_sha256")
                 or machine["result_sha256"] != result_sha256
                 or machine["launcher_manifest_sha256"] != report["launcher_manifest_sha256"]):
             raise ValueError("the Hosted Goal Machine differs from the measured paired deployment")
@@ -501,6 +509,8 @@ def main():
     parser.add_argument("--amd64-sha256", help="pin the AMD64 checksum manifest")
     parser.add_argument("--hosted-bundle", type=Path, required=True)
     parser.add_argument("--manifest-sha256", required=True)
+    parser.add_argument("--native-publisher-key", type=Path, help="trusted publisher key for both native bundles")
+    parser.add_argument("--hosted-publisher-key", type=Path, help="trusted publisher key for the Hosted bundle")
     parser.add_argument("--require-reproducible", action="store_true", help="require independent rebuild evidence from all three packages")
     parser.add_argument("--revision")
     parser.add_argument("--policy-receipt", metavar=("FILE", "SHA256"), nargs=2, action="append",
@@ -573,7 +583,11 @@ def main():
                                 options.rv64_bundle.resolve(), options.amd64_bundle.resolve(),
                                 options.revision, options.core_version,
                                 rv64_pin=options.rv64_sha256, amd64_pin=options.amd64_sha256,
-                                require_reproducible=options.require_reproducible)
+                                require_reproducible=options.require_reproducible,
+                                native_publisher=(load_publisher_key(options.native_publisher_key)
+                                                  if options.native_publisher_key is not None else None),
+                                hosted_publisher=(load_publisher_key(options.hosted_publisher_key)
+                                                  if options.hosted_publisher_key is not None else None))
         if options.previous_native:
             report["previous_native"] = previous_native_identity(report, options.previous_native)
             if options.previous_hosted_bundle is not None:
