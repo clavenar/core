@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from typing import BinaryIO, NamedTuple
 from uuid import uuid4
 
-from boot_bundle import boot_bundle
+from boot_bundle import boot_bundle, load_publisher_key
 from boot_images import digest_argument, snapshot
 from bridge_protocol import (
     BUDGET_EXHAUSTED, CHECKPOINT_LOOKUP, CHECKPOINT_SEARCH, COMBINED_PLAN, COMBINED_TOOL,
@@ -596,6 +596,7 @@ def main() -> int:
     lease_options.add_argument("--artifact-path", type=artifact_path, help="exact committed guest file to retain for review")
     lease_options.add_argument("--bundle", type=Path, help="boot a native release bundle")
     lease_options.add_argument("--bundle-sha256", type=digest_argument, help="pin the release SHA256SUMS file")
+    lease_options.add_argument("--bundle-publisher-key", type=Path, help="verify the release with this OpenSSH public key")
     definitions = lease_options.add_mutually_exclusive_group()
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
     definitions.add_argument("--run-goal", choices=DEFINITIONS, help="execute a native goal unattended")
@@ -842,11 +843,14 @@ def main() -> int:
     release = None
     if args.bundle_sha256 and not args.bundle:
         parser.error("--bundle-sha256 requires --bundle")
+    if args.bundle_publisher_key is not None and args.bundle is None:
+        parser.error("--bundle-publisher-key requires --bundle")
     if args.bundle:
         if any((args.kernel, args.initrd, args.kernel_sha256, args.initrd_sha256)):
             parser.error("--bundle supplies the kernel, initrd and their digests")
         try:
-            bundle = boot_bundle(args.bundle, args.bundle_sha256)
+            publisher = load_publisher_key(args.bundle_publisher_key) if args.bundle_publisher_key else None
+            bundle = boot_bundle(args.bundle, args.bundle_sha256, publisher_key=publisher)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         release = bundle.identity
@@ -1054,6 +1058,8 @@ def main() -> int:
         _, worker_args = lease_options.parse_known_args()
         if args.native_tap is not None or args.uefi_boot:
             worker_args.extend(["--bundle", str(args.bundle), "--bundle-sha256", args.bundle_sha256])
+            if args.bundle_publisher_key is not None:
+                worker_args.extend(["--bundle-publisher-key", str(args.bundle_publisher_key)])
         elif release:
             worker_args.extend(["--arch", args.arch, "--kernel", str(args.kernel), "--kernel-sha256", args.kernel_sha256,
                                 "--initrd", str(args.initrd), "--initrd-sha256", args.initrd_sha256])

@@ -641,6 +641,12 @@ them, and a separate guest process reviews the creation. Check the pending
 candidate before authorizing host export. For a downloaded package, obtain
 the expected manifest digest from the release owner.
 
+For a signed release, add `--bundle-publisher-key "$publisher_public_key"`
+to the launch. The launcher checks the signature and the listed artifacts
+before creating the machine. The lifecycle record includes the verified
+publisher key digest under `release.publisher_key_sha256`.
+[Build and verify a signed native release](../README.md#build-a-distributable-rv64-elf)
+
 ```sh
 cat "$machine/candidate.bin"
 digest=$(sha256sum "$machine/candidate.bin" | cut -d' ' -f1)
