@@ -39,7 +39,7 @@ from hosted_release import hosted_bundle_directory, machine_profile, verify_bund
 from native_release import release_signer
 from release_qualification import (
     NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE, archive_approval, compare_native_device_io,
-    confirm_native_abi_receipt, confirm_native_device_profile,
+    confirm_native_abi_receipt, confirm_native_device_profile, confirm_retained_sdk_result,
     qualification_bytes, qualification_digest, read_signed_qualification,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
@@ -150,15 +150,6 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None):
                                   identity.get("previous_hosted_publisher_key_sha256"))
     if "previous_native" in identity:
         confirm_signed_native_upgrades(identity, acceptance.get("native_upgrade"), acceptance.get("native_abi", {}))
-    if "retained_native_sdk" in identity:
-        measured = acceptance.get("retained_native_sdk")
-        if not isinstance(measured, dict) or measured.keys() != identity["retained_native_sdk"].keys():
-            raise ValueError("the signed report lacks the retained native SDK results")
-        for abi, release in identity["retained_native_sdk"].items():
-            profiles = measured[abi]
-            for arch, accel in native_qemu_profiles(kvm=True):
-                proof = profiles.get(f"{arch}-{accel}") if isinstance(profiles, dict) else None
-                confirm_retained_sdk_result(report, release, arch, accel, proof)
     if "retained_wasi" in identity:
         results = acceptance.get("retained_wasi")
         confirm_retained_wasi_results(report, results)
@@ -1875,25 +1866,6 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
     verify_snapshot_cpu_receipts(results, required=options.pin_snapshot_qemu_cpu)
     verify_snapshot_resource_receipts(results, required=options.snapshot_systemd_resources)
     return results
-
-
-def confirm_retained_sdk_result(report, release, arch, accel, proof):
-    candidate = report["native"][arch]
-    sdk = release["native"][arch]
-    read_grant = {"sha256": sdk["native_read_grant_sha256"]}
-    if release["reader_expectation"] == "abi-version-refused":
-        read_grant["abi_version_refused"] = True
-    else:
-        read_grant.update(read_bytes=18, reply_bytes=18)
-    boot = {"architecture": arch, "accelerator": accel, "kernel_sha256": candidate["kernel_sha256"],
-            "manifest_sha256": candidate["manifest_sha256"], "sdk_manifest_sha256": sdk["manifest_sha256"],
-            "sdk_abi_version": release["abi_version"]}
-    expected = boot | {"abi_version": report["core_abi_version"], "abi_source_sha256": report["abi_source_sha256"],
-                       "sdk_abi_source_sha256": release["abi_source_sha256"], "read_grant": read_grant}
-    if "publication_programs" in sdk:
-        expected["publication"] = boot | {"programs": sdk["publication_programs"]}
-    if not isinstance(proof, dict) or any(proof.get(field) != value for field, value in expected.items()):
-        raise ValueError(f"the retained {release['abi_version']} SDK differs from its approval on {arch} {accel}")
 
 
 def verify_retained_native_sdks(report, options):

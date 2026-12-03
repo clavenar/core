@@ -766,7 +766,9 @@ candidate, including AMD64 KVM with `--kvm`. Specify
 `--expect-retained-sdk-refusal ABI` for an original reader that requires an
 exact ABI version. The report records its early refusal. Supply the same
 inputs during offline review to verify the retained SDK release identities
-and expected reader outcomes.
+and expected reader outcomes. When a signed qualification includes retained
+SDK results, the Native and Hosted release checks also verify those results
+against the recorded SDK and candidate measurements.
 Add `--require-retained-sdk-coverage` to paired qualification or offline
 review to require both retained SDK archives for every compatible ABI
 listed in the candidate's manifests.

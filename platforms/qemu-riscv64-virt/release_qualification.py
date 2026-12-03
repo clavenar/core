@@ -63,6 +63,7 @@ def decode_signed_qualification(data, publisher_key):
             or not PAIRED_CHECKS <= set(checks)):
         raise ValueError("the signed report lacks the paired QEMU and Linux qualification")
     confirm_signed_native_abi(report)
+    confirm_signed_retained_sdks(report)
     confirm_signed_native_device_io(report)
     return report
 
@@ -117,6 +118,49 @@ def confirm_signed_native_abi(report):
         if (not isinstance(required, list) or not required
                 or required != [version for version in supported if version in required]):
             raise ValueError("the signed qualification does not confirm its required native ABI versions")
+
+
+def confirm_retained_sdk_result(report, release, arch, accel, proof):
+    candidate = report["native"][arch]
+    sdk = release["native"][arch]
+    read_grant = {"sha256": sdk["native_read_grant_sha256"]}
+    if release["reader_expectation"] == "abi-version-refused":
+        read_grant["abi_version_refused"] = True
+    else:
+        read_grant.update(read_bytes=18, reply_bytes=18)
+    boot = {"architecture": arch, "accelerator": accel, "kernel_sha256": candidate["kernel_sha256"],
+            "manifest_sha256": candidate["manifest_sha256"], "sdk_manifest_sha256": sdk["manifest_sha256"],
+            "sdk_abi_version": release["abi_version"]}
+    expected = boot | {"abi_version": report["core_abi_version"], "abi_source_sha256": report["abi_source_sha256"],
+                       "sdk_abi_source_sha256": release["abi_source_sha256"], "read_grant": read_grant}
+    if "publication_programs" in sdk:
+        expected["publication"] = boot | {"programs": sdk["publication_programs"]}
+    if not isinstance(proof, dict) or any(proof.get(field) != value for field, value in expected.items()):
+        raise ValueError(f"the retained {release['abi_version']} SDK differs from its approval on {arch} {accel}")
+
+
+def confirm_signed_retained_sdks(report):
+    field = "retained_native_sdk"
+    acceptance = report["acceptance"]
+    if field not in report and field not in acceptance and field not in report["qualification"]["checks"]:
+        return
+    approved = report.get(field)
+    measured = acceptance.get(field)
+    compatible = report.get("compatible_abi_versions") or ()
+    if (not isinstance(approved, dict) or not approved or approved.keys() != set(compatible)
+            or not isinstance(measured, dict) or measured.keys() != approved.keys()):
+        raise ValueError("the signed report lacks the retained native SDK results")
+    profiles = {f"{arch}-{accel}": (arch, accel) for arch, accel in NATIVE_ABI_PROFILES.values()}
+    try:
+        for abi, release in approved.items():
+            proofs = measured[abi]
+            if (release["abi_version"] != abi or release["reader_expectation"] not in ("file-grant", "abi-version-refused")
+                    or not isinstance(proofs, dict) or proofs.keys() != profiles.keys()):
+                raise ValueError(f"the signed report lacks the retained {abi} SDK execution profiles")
+            for profile, (arch, accel) in profiles.items():
+                confirm_retained_sdk_result(report, release, arch, accel, proofs[profile])
+    except (KeyError, TypeError) as error:
+        raise ValueError("the signed report has malformed retained native SDK evidence") from error
 
 
 def confirm_native_device_profile(release, sample, arch, accel):
