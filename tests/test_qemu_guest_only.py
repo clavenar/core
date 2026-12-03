@@ -83,20 +83,21 @@ def shell_instruction_clock(shift):
     return "-icount", f"shift={shift},align=off,sleep=on"
 
 
-def build_kernel(target_dir, *, feature=None, profile="release"):
+def build_kernel(target_dir, *, feature=None, profile="release", arch=ARCH):
     env = os.environ.copy()
     env.pop("CLV_NET_PROFILE", None)
+    target = TARGETS[arch]
     args = [
         "cargo", "rustc", "--locked", "--manifest-path", "native/kernel/Cargo.toml",
-        "--target", TARGET, "--target-dir", target_dir, "--profile", profile,
+        "--target", target, "--target-dir", target_dir, "--profile", profile,
     ]
     if feature is not None:
         args.extend(["--features", feature])
-    if ARCH == "rv64":
+    if arch == "rv64":
         args.extend(["--", "-C", f"link-arg=-T{ROOT / 'native/linker/riscv64.ld'}", "-C", "link-arg=--no-relax"])
     run(args, cwd=ROOT, env=env, check=True)
     output = "debug" if profile == "dev" else profile
-    return target_dir / TARGET / output / "clavenar-kernel"
+    return target_dir / target / output / "clavenar-kernel"
 
 
 def build_external_probe(path, *, writable=False, read_file=False, source="tests/fixtures/external_probe.rs"):

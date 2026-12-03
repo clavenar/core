@@ -57,7 +57,8 @@ LAUNCHER_MANIFEST = f"{LAUNCHER_DIRECTORY}/LAUNCHER-SHA256SUMS"
 NATIVE_BRIDGE_FILES = tuple(f"platforms/qemu-riscv64-virt/{name}.py" for name in (
     "boot_bundle", "boot_images", "bundle_archive", "host_bridge", "machine_account",
     "machine_artifact", "machine_checkpoint", "machine_goal", "machine_lease", "machine_record",
-    "machine_resources", "machine_checkpoint_backup", "machine_tree_backup", "native_tap", "qemu_artifacts", "qemu_native",
+    "machine_resources", "machine_checkpoint_backup", "machine_snapshot", "machine_tree_backup", "native_tap",
+    "qemu_artifacts", "qemu_monitor", "qemu_native", "qemu_shell",
     "release_qualification", "release_withdrawals", "replay_backend", "ssh_signatures", "uboot_media", "uefi_media",
 ))
 PORTABLE_ASSETS = {
@@ -404,6 +405,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
         metadata["launcher_manifest_sha256"] = sha256(launcher_catalogue).hexdigest()
         bridge = directory / "platforms/qemu-riscv64-virt/host_bridge.py"
         run([sys.executable, "-EB", bridge, "--help"], cwd=directory, check=True, stdout=DEVNULL)
+        run([sys.executable, "-EB", bridge, "snapshot", "--help"], cwd=directory, check=True, stdout=DEVNULL)
         assets = directory / "assets"
         assets.mkdir()
         for name, field in PORTABLE_ASSETS.items():

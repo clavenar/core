@@ -8,10 +8,10 @@ sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 from machine_snapshot import main as snapshot_main
 
 
-def build_default_kernel():
+def build_default_kernel(arch):
     from test_qemu_guest_only import TARGET_DIR, build_kernel
 
-    return build_kernel(TARGET_DIR)
+    return build_kernel(TARGET_DIR, arch=arch)
 
 
 def main():

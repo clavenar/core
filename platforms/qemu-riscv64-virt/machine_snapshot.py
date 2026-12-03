@@ -408,7 +408,7 @@ def verify_tree_journal(guest, journal):
         raise RuntimeError("The guest did not recover the approved tree journal read-only")
 
 
-def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, uefi=None, uboot=None,
+def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha256=None, opensbi=None, uefi=None, uboot=None,
            journal=None, retain_qemu=False, wasi_sample=None, wasi_result_pin=None, wasi_arguments=(), retain_wasi_reply=False,
            wasi_fuel=None, wasi_reply_bytes=None,
            pin_qemu_libraries=False):
@@ -444,12 +444,13 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
     options = (*QEMU_SANDBOX_ARGS, *qmp_options(source_monitor), *(() if boot_args else initrd_options(directory)))
     emulator = None
     if qemu_sha256 is not None or retain_qemu:
-        emulator = stage_qemu(directory, qemu_sha256)
+        emulator = stage_qemu(directory, qemu_sha256, arch=arch, accel=accel)
     if retain_qemu:
         boot["qemu_executable"] = emulator.name
     disk = directory / TREE_JOURNAL if journal is not None else None
     with closing(QemuShell(disk, read_only=True, kernel=guest_kernel, boot_args=boot_args, qemu_args=options,
-                          qemu_executable=emulator, opensbi=firmware, memory_mib=memory, owned=True)) as source:
+                          arch=arch, accel=accel, qemu_executable=emulator, opensbi=firmware,
+                          memory_mib=memory, owned=True)) as source:
         source.read_prompt("boot the snapshot source")
         if journal is not None:
             verify_tree_journal(source, journal)
@@ -485,13 +486,13 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
     if uboot is not None:
         boot.update(version=5, uboot=uboot)
     snapshot_digest = digest_file(snapshot)
-    recovery = verify_restore(directory, runtime, child[1], opensbi=firmware, uefi=uefi, uboot=uboot,
+    recovery = verify_restore(directory, runtime, child[1], arch=arch, accel=accel, opensbi=firmware, uefi=uefi, uboot=uboot,
                               journal=journal, wasi_sample=sample, pending_wasi_reply=retain_wasi_reply)
     child_field = "wasi_reply_child" if retain_wasi_reply else "suspended_child"
     return {
         **boot,
-        "arch": ARCH,
-        "accel": ACCEL,
+        "arch": arch,
+        "accel": accel,
         "runtime": runtime,
         "kernel_sha256": kernel_digest,
         "snapshot_sha256": snapshot_digest,
@@ -689,10 +690,11 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     report = json.loads(payload)
     if not isinstance(report, dict) or type(report.get("version")) is not int or report["version"] not in (1, 2, 3, 4, 5):
         raise ValueError("Unsupported snapshot manifest version")
-    if verify_only and arch is None:
-        arch, accel = report.get("arch"), report.get("accel")
-        if (arch, accel) not in (("rv64", "tcg"), ("amd64", "tcg"), ("amd64", "kvm")):
-            raise ValueError("The snapshot has an unsupported architecture or accelerator")
+    if verify_only:
+        arch = report.get("arch") if arch is None else arch
+        accel = report.get("accel") if accel is None else accel
+    if (arch, accel) not in (("rv64", "tcg"), ("amd64", "tcg"), ("amd64", "kvm")):
+        raise ValueError("The snapshot has an unsupported architecture or accelerator")
     if report.get("arch") != arch or report.get("accel") != accel:
         raise ValueError("The snapshot architecture or accelerator differs from this invocation")
     release = None
@@ -916,8 +918,10 @@ def restore_qualified(options, directory, withdrawals):
                        "native_snapshot_archive_sha256": report["native_snapshot_archive"]["sha256"]}
 
 
-def main(argv=None, *, build_default_kernel=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None, *, build_default_kernel=None, prog=None):
+    parser = argparse.ArgumentParser(description=__doc__, prog=prog)
+    parser.add_argument("--arch", choices=("rv64", "amd64"), help="Native architecture for the snapshot")
+    parser.add_argument("--accel", choices=("tcg", "kvm"), help="QEMU accelerator for the snapshot")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--kernel", type=Path, help="Prebuilt native kernel for the selected architecture")
     source.add_argument("--bundle", type=Path, help="Native release directory or archive")
@@ -959,6 +963,8 @@ def main(argv=None, *, build_default_kernel=None):
     parser.add_argument("--snapshot-profile", help="Qualified deployment profile to restore, such as amd64-kvm-usb")
     add_withdrawal_options(parser)
     args = parser.parse_args(argv)
+    arch = args.arch or ARCH
+    accel = args.accel or (os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg")
     if args.restore is None and args.bundle is None and args.kernel is None and build_default_kernel is None:
         parser.error("saving a snapshot requires an approved native bundle or a kernel")
     if args.verify_only and args.restore is None:
@@ -978,13 +984,13 @@ def main(argv=None, *, build_default_kernel=None):
         parser.error("--retain-wasi-reply requires --wasi-sample or --wasi-command-result-sha256")
     if (args.opensbi_firmware is None) != (args.opensbi_sha256 is None):
         parser.error("--opensbi-firmware and --opensbi-sha256 are used together")
-    if args.opensbi_firmware is not None and ARCH != "rv64":
+    if args.opensbi_firmware is not None and arch != "rv64":
         parser.error("OpenSBI firmware requires an RV64 snapshot")
     if (args.uboot_firmware is None) != (args.uboot_sha256 is None) or (args.uboot_firmware and (
-            ARCH != "rv64" or args.bundle is None)):
+            arch != "rv64" or args.bundle is None)):
         parser.error("--uboot-firmware requires an RV64 release and --uboot-sha256")
     uefi_inputs = (args.uefi_code, args.uefi_vars, args.uefi_code_sha256, args.uefi_vars_sha256)
-    if args.uefi_boot is not None and (ARCH != "amd64" or args.bundle is None or not all(uefi_inputs)):
+    if args.uefi_boot is not None and (arch != "amd64" or args.bundle is None or not all(uefi_inputs)):
         parser.error("--uefi-boot requires an AMD64 release and both pinned OVMF images")
     if args.uefi_boot is None and any(uefi_inputs):
         parser.error("OVMF inputs require --uefi-boot")
@@ -999,6 +1005,12 @@ def main(argv=None, *, build_default_kernel=None):
                           or SNAPSHOT_PROFILE.fullmatch(args.snapshot_profile) is None
                           or args.manifest_sha256 is not None or args.archive_sha256 is not None):
         parser.error("qualified restore requires --restore, --qualification, its publisher key and a snapshot profile")
+    if args.snapshot_profile:
+        profile_arch, profile_accel, *_ = args.snapshot_profile.split("-")
+        if args.arch not in (None, profile_arch) or args.accel not in (None, profile_accel):
+            parser.error("the architecture or accelerator differs from the signed snapshot profile")
+    elif not args.verify_only and (arch, accel) not in (("rv64", "tcg"), ("amd64", "tcg"), ("amd64", "kvm")):
+        parser.error("the architecture and accelerator combination is unsupported")
     if args.restore is not None and (args.output is not None or args.output_archive is not None
                                      or args.kernel is not None or args.bundle is not None
                                      or args.qemu_sha256 is not None or args.pin_qemu_libraries or args.opensbi_firmware is not None
@@ -1017,12 +1029,13 @@ def main(argv=None, *, build_default_kernel=None):
             if args.qualification is not None:
                 report = restore_qualified(args, directory, withdrawals)
             elif args.restore is not None:
-                arch, accel = (None, None) if args.verify_only else (ARCH, ACCEL)
+                if args.verify_only:
+                    arch, accel = args.arch, args.accel
                 report = restore_input(args.restore, args.manifest_sha256, directory, args.archive_sha256,
                                        arch=arch, accel=accel, withdrawals=withdrawals,
                                        verify_only=args.verify_only, console=args.console)
             elif args.bundle is None:
-                report = verify(args.kernel or build_default_kernel(), directory,
+                report = verify(args.kernel or build_default_kernel(arch), directory, arch=arch, accel=accel,
                                 qemu_sha256=args.qemu_sha256, opensbi=opensbi, retain_qemu=args.retain_qemu,
                                 pin_qemu_libraries=args.pin_qemu_libraries)
             else:
@@ -1031,13 +1044,13 @@ def main(argv=None, *, build_default_kernel=None):
                     bundle = boot_bundle(path, args.bundle_sha256, verify_files=True, publisher_key=publisher)
                     if withdrawals is not None:
                         withdrawals.check(bundle.identity["manifest_sha256"])
-                    if bundle.arch != ARCH:
+                    if bundle.arch != arch:
                         raise ValueError("The release architecture differs from this invocation")
                     uefi = stage_uefi(bundle, directory, args) if args.uefi_boot is not None else None
                     uboot = stage_uboot(bundle, directory, args) if args.uboot_firmware is not None else None
                     journal = (stage_tree_journal(args.tree_journal, directory, args.tree_journal_sha256)
                                if args.tree_journal is not None else None)
-                    report = verify(bundle.kernel, directory, release=bundle,
+                    report = verify(bundle.kernel, directory, arch=arch, accel=accel, release=bundle,
                                     qemu_sha256=args.qemu_sha256, opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal,
                                     retain_qemu=args.retain_qemu, wasi_sample=args.wasi_sample,
                                     wasi_result_pin=args.wasi_command_result_sha256, wasi_arguments=args.wasi_arg,

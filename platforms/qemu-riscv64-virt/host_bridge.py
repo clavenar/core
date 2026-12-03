@@ -608,6 +608,11 @@ def validate_launch_options(args, parser):
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["snapshot"]:
+        from machine_snapshot import main as snapshot_main
+
+        snapshot_main(sys.argv[2:], prog=f"{Path(sys.argv[0]).name} snapshot")
+        return 0
     lease_options = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     lease_options.add_argument("--lease-ms", type=int, help="host wall-clock limit for the VM and its broker")
     delegation = lease_options.add_mutually_exclusive_group()
@@ -666,7 +671,8 @@ def main() -> int:
     checkpoints.add_argument("--scratch-checkpoint", action="store_true", help="attach a disposable local checkpoint journal")
     lease_options.add_argument("--extended-tree", action="store_true", help="use the eight-file format for a blank scratch tree")
     lease_options.add_argument("--scratch-tree", action="store_true", help="attach a blank, private RamFS journal")
-    parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
+    parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False,
+                                     epilog="Use snapshot --help for offline VM snapshot operations.")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--export-artifact", type=Path, help="copy an approved machine artifact")
     parser.add_argument("--output", type=Path, help="host destination for an approved artifact or backup")

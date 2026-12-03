@@ -779,6 +779,15 @@ To snapshot a packaged release, pass `--bundle PATH --bundle-sha256 SHA256`.
 Use the native archive or directory and its approved checksum manifest
 digest. Add `--bundle-publisher-key PUBLIC_KEY` for publisher verification.
 The saved snapshot includes the measured boot archive and release identity.
+The installed launcher also accepts these options through its
+`snapshot` command. Use `--arch amd64 --accel kvm` for AMD64 KVM.
+
+```sh
+python3 -B platforms/qemu-riscv64-virt/host_bridge.py snapshot \
+  --arch rv64 --bundle "$rv64_bundle" --bundle-sha256 "$rv64_manifest_sha256" \
+  --bundle-publisher-key "$publisher_key" --output-archive "$snapshot_archive"
+```
+
 Add `--wasi-sample linear_score` or `--wasi-sample float_score` to suspend
 the measured worker for a packaged model. On automated restore the worker
 resumes with its sealed input and the verifier checks its WASI result and
