@@ -1,8 +1,9 @@
 //! The Hosted sandbox entry point for the shared bounded Wasm interpreter.
 
 use clv_wasm::{
-    DEFAULT_EXECUTION_STEPS, Error, Fuel, MAX_MODULE_BYTES, MAX_PARAMETERS, MAX_STDIN_BYTES,
-    MAX_STDOUT_BYTES, Module, WasiBindings,
+    DEFAULT_EXECUTION_STEPS, Error, Fuel, MAX_INSTRUCTIONS, MAX_LIVE_MEMORY_BYTES,
+    MAX_MEMORY_PAGES, MAX_MODULE_BYTES, MAX_PARAMETERS, MAX_STDIN_BYTES, MAX_STDOUT_BYTES, Module,
+    WasiBindings,
 };
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -49,6 +50,17 @@ struct Outcome {
 
 fn run() -> Result<Outcome, Error> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
+    if arguments == ["--limits"] {
+        let limits = serde_json::json!({
+            "instructions": MAX_INSTRUCTIONS,
+            "memory_pages": MAX_MEMORY_PAGES,
+            "live_memory_bytes": MAX_LIVE_MEMORY_BYTES,
+        });
+        return Ok(Outcome {
+            status: 0,
+            bytes: format!("{limits}\n").into_bytes(),
+        });
+    }
     let (mut fuel, arguments) = fuel_option(&arguments)?;
     let (module, arguments) = match arguments {
         [flag, remaining @ ..] if flag == "--module" => ("/module", remaining),

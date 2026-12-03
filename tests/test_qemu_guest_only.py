@@ -887,14 +887,18 @@ class GuestOnlyShellTest(unittest.TestCase):
             archive = path / "fdstat.cpio"
             archive.write_bytes(newc_archive(((b"wasm/fdstat.wasm", module), (b"wasm/empty.bin", b""))))
             empty_pin = sha256(b"").hexdigest()
+            # Read, seek, set flags, tell, advise, inspect file status and poll.
+            stdin_rights = sum(1 << bit for bit in (1, 2, 3, 5, 7, 21, 27))
+            # Sync data, set flags, sync, write and poll.
+            stdout_rights = sum(1 << bit for bit in (0, 3, 4, 6, 27))
             with self.boot_shell(qemu_args=("-initrd", str(archive))):
                 for bindings, fd, rights in (
-                    ("--wasi-stdout", 1, 134217809),
+                    ("--wasi-stdout", 1, stdout_rights),
                     ("--wasi-stdout", 0, -8),
-                    (f"--wasi-stdin empty.bin --stdin-sha256 {empty_pin}", 0, 136314918),
+                    (f"--wasi-stdin empty.bin --stdin-sha256 {empty_pin}", 0, stdin_rights),
                     ("--wasi-stdin empty.bin", 1, -8),
-                    ("--wasi-stdin empty.bin --wasi-stdout", 0, 136314918),
-                    ("--wasi-stdin empty.bin --wasi-stdout", 1, 134217809),
+                    ("--wasi-stdin empty.bin --wasi-stdout", 0, stdin_rights),
+                    ("--wasi-stdin empty.bin --wasi-stdout", 1, stdout_rights),
                     ("--wasi-stdin empty.bin --wasi-stdout", 3, -8),
                 ):
                     self.create_goal(f"--read-under /initrd --read-bytes {len(module)} --reply-bytes 4")

@@ -108,6 +108,13 @@ def launcher_measurements(checksums):
                    if str(Path(name).parent) == LAUNCHER_DIRECTORY and name.endswith(".py")).encode("ascii")
 
 
+def verify_interpreter_limits(limits):
+    if (not isinstance(limits, dict) or set(limits) != {"instructions", "memory_pages", "live_memory_bytes"}
+            or any(type(value) is not int or value <= 0 for value in limits.values())):
+        raise ValueError("invalid Hosted Wasm interpreter limits")
+    return limits
+
+
 def verify_bundle(directory, expected=None, *, publisher_key=None, qualification=None, withdrawals=None):
     files = package_files(directory)
     manifest_path = files.pop("SHA256SUMS", None)
@@ -257,6 +264,8 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
     if "archive_rebuild_verified" in metadata and (
             metadata["archive_rebuild_verified"] is not True or metadata.get("rebuild_verified") is not True):
         raise ValueError("invalid Hosted archive rebuild evidence")
+    if "portable_interpreter_limits" in metadata:
+        verify_interpreter_limits(metadata["portable_interpreter_limits"])
     if "ledger_schema" in metadata and (type(metadata["ledger_schema"]) is not int
                                         or not 1 <= metadata["ledger_schema"] <= 2**31 - 1):
         raise ValueError("invalid Hosted ledger schema capability")
@@ -331,6 +340,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
     if not version.startswith(f"clavenard {hosted_version} (protocol "):
         raise ValueError("the Hosted binary version differs from its manifest")
     schema = int(check_output([binaries["clavenard"], "--ledger-schema"], text=True).strip())
+    limits = verify_interpreter_limits(json.loads(check_output([binaries["clavenar-wasm-worker"], "--limits"], timeout=5)))
     abi = package_version("crates/clv-abi/Cargo.toml")
     metadata = {"schema": 1, "target": TARGET, "hosted_version": hosted_version,
                 "core_abi_version": abi,
@@ -349,6 +359,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "portable_module_max_bytes": PORTABLE_MODULE_BYTES,
                 "portable_stdin_max_bytes": PORTABLE_STDIN_BYTES,
                 "portable_fuel_max_steps": PORTABLE_MAX_FUEL,
+                "portable_interpreter_limits": limits,
                 "native_tree_input": 1,
                 "offline_goal_policy": 1,
                 "native_publisher_key": 1,
@@ -662,6 +673,8 @@ def verify_hosted_qualification(release, report):
                 "core_abi_version": build.get("core_abi_version"), "abi_source_sha256": build.get("core_abi_source_sha256")}
     if "publisher_key_sha256" in release:
         approved["hosted_publisher_key_sha256"] = release["publisher_key_sha256"]
+    if "portable_interpreter_limits" in build:
+        approved["hosted_wasm_interpreter_limits"] = build["portable_interpreter_limits"]
     if any(report.get(field) != value for field, value in approved.items()):
         raise ValueError("the signed qualification differs from the approved Hosted release")
     return qualification_digest(report)

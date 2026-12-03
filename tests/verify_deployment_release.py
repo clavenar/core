@@ -27,7 +27,7 @@ from machine_record import sync_directory
 from ssh_signatures import sign as sign_ssh
 
 sys.path.insert(0, str(ROOT / "xtask"))
-from hosted_release import hosted_bundle_directory, machine_profile, verify_bundle, wasm_profile
+from hosted_release import hosted_bundle_directory, machine_profile, verify_bundle, verify_interpreter_limits, wasm_profile
 from native_release import release_signer
 from release_archive import package_archive
 from release_qualification import QUALIFICATION_NAMESPACE, archive_approval, qualification_bytes, read_signed_qualification
@@ -70,6 +70,16 @@ def read_pinned_qualification(options):
 def verify_qualification(report, identity, *, previous_hosted_pin=None):
     if any(report.get(field) != value for field, value in identity.items()):
         raise ValueError("the signed qualification differs from the approved deployment")
+    if "hosted_wasm_interpreter_limits" in identity:
+        acceptance = report.get("acceptance")
+        profiles = acceptance.get("native_abi") if isinstance(acceptance, dict) else None
+        limits = identity["hosted_wasm_interpreter_limits"]
+        if not isinstance(acceptance, dict) or acceptance.get("hosted_wasm_interpreter_limits") != limits:
+            raise ValueError("the signed report lacks the approved Hosted Wasm interpreter limits")
+        if (not isinstance(profiles, dict) or set(profiles) != {"rv64", "amd64", "amd64_tcg"}
+                or any(not isinstance(proof, dict) or proof.get("wasm_interpreter_limits") != limits
+                       for proof in profiles.values())):
+            raise ValueError("the signed native ABI probes differ from the Hosted Wasm interpreter limits")
     if previous_hosted_pin is not None:
         acceptance = report.get("acceptance")
         transition = acceptance.get("hosted_upgrade") if isinstance(acceptance, dict) else None
@@ -429,6 +439,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         report["compatible_abi_versions"] = compatible
     if build.get("native_wasi_sample") == 1:
         report["hosted_native_wasi_sample"] = 1
+    if "portable_interpreter_limits" in build:
+        report["hosted_wasm_interpreter_limits"] = build["portable_interpreter_limits"]
     for name, model in score_models.items():
         sdk_checks = {f"native_sdk_{name}_rebuild_verified" in item for item in identities.values()}
         if len(sdk_checks) != 1:
@@ -1125,6 +1137,8 @@ def verify_native_abi(report, options):
     limits = evidence["rv64"].get("wasm_interpreter_limits")
     if any(entry.get("wasm_interpreter_limits") != limits for entry in evidence.values()):
         raise ValueError("the native ABI probes measured different Wasm interpreter limits")
+    if "hosted_wasm_interpreter_limits" in report and limits != report["hosted_wasm_interpreter_limits"]:
+        raise ValueError("the native ABI probes differ from the Hosted Wasm interpreter limits")
     return evidence
 
 
@@ -1354,6 +1368,13 @@ def run_acceptance(report, options, snapshot_directory=None):
     acceptance = {"portable": portable, "installed": installed}
     if "native_abi_probe_sha256" in report["native"]["rv64"]:
         acceptance["native_abi"] = verify_native_abi(report, options)
+    if "hosted_wasm_interpreter_limits" in report:
+        worker = hosted / "bin/clavenar-wasm-worker"
+        measured = run([worker, "--limits"], capture_output=True, check=True, timeout=5)
+        limits = verify_interpreter_limits(decode_json(measured.stdout))
+        if limits != report["hosted_wasm_interpreter_limits"]:
+            raise ValueError("the packaged Hosted Wasm worker differs from its manifest limits")
+        acceptance["hosted_wasm_interpreter_limits"] = limits
     if options.wasi_command is not None:
         acceptance["wasi_command"] = verify_wasi_command(report, options)
     if options.qualify_paired:
