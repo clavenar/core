@@ -510,6 +510,8 @@ Hosted Wasm and KVM, and eight VM snapshots. Its artifacts retain the
 runner's Linux version, measured firmware, release archives and VM
 recovery receipts. The deployment verifier checks the same revision and
 case rosters in the RV64 TCG, AMD64 TCG and AMD64 KVM job receipts.
+When a native job is retried, it reuses completed receipts from the same
+revision and profile after validating the ABI and case rosters.
 It also runs the reviewed native organizer against an isolated TLS peer
 on Linux TAP and checks that each producer invokes the tool once.
 The workflow builds the preceding Core revision, checks native

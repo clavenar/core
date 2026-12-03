@@ -14,9 +14,9 @@ sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 import network_fixture as fixture
 from boot_bundle import read_limited
 from host_json import decode_json
-from native_policy import source_identity
-from qemu_artifacts import valid_policy_case_names
-from verify_native_policy import IDENTITY
+from native_policy import CASES, source_identity
+from qemu_artifacts import policy_cases_sha256, valid_policy_case_names
+from verify_native_policy import IDENTITY, verified_report
 
 CASE_FILE = ROOT / "tests/native_network_cases.txt"
 TCG_MATRIX = {("rv64", "tcg"), ("amd64", "tcg")}
@@ -91,6 +91,41 @@ def qualify(receipts, identity, *, require_kvm=False):
         "roster_sha256": roster_sha256,
         "profiles": [observations[key] for key in sorted(observations)],
     }
+
+
+def reuse_coverage(downloads, output, attempt):
+    identity = source_identity(ROOT)
+    arch, accel = fixture.arch, fixture.accel
+    roster, roster_sha256 = load_roster()
+    case_set = policy_cases_sha256(CASES)
+    directories = [downloads / f"native-coverage-{arch}-{accel}-attempt-{number}"
+                   for number in range(attempt - 1, 0, -1)]
+    # The artifact action extracts a single matching archive directly into the destination.
+    directories.append(downloads)
+    files = {"policy.json": None} | {f"network-{mode}.json": mode for mode, cases in roster.items() if cases}
+    for directory in directories:
+        for name, mode in files.items():
+            path, destination = directory / name, output / name
+            if not path.is_file() or destination.exists():
+                continue
+            try:
+                content = read_limited(path, 32768)
+                pin = sha256(content).hexdigest()
+                if mode is None:
+                    report = verified_report(path, pin, case_set)
+                    if any(report[field] != identity[field] for field in IDENTITY):
+                        raise ValueError("different source revision or ABI")
+                    profile = None, report["architecture"], report["accelerator"]
+                else:
+                    profile, _ = pinned_observation(path, pin, identity, roster, roster_sha256)
+                if profile != (mode, arch, accel):
+                    raise ValueError("different native profile or network mode")
+            except (OSError, ValueError, TypeError) as error:
+                print(f"Rerunning {name} after rejecting a prior receipt: {error}", file=sys.stderr)
+                continue
+            with destination.open("xb") as retained:
+                retained.write(content)
+            print(f"Reused {name} from an earlier attempt")
 
 
 def run_profile(mode):
