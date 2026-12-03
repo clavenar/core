@@ -18,6 +18,7 @@ from test_qemu_guest_only import ACCEL, ARCH, ROOT, TARGET_DIR, QemuShell, build
 from boot_bundle import NATIVE_RELEASE_MAX_FILE_BYTES, boot_bundle, load_publisher_key, native_bundle_directory
 from boot_images import digest_argument, snapshot as copy_boot_input
 from bundle_archive import unpack_release_archive
+from machine_artifact import TREE_MAX_BYTES, load_base
 from machine_record import sync_directory
 from qemu_native import machine, uefi_arguments
 from release_qualification import qualification_digest, read_signed_qualification
@@ -37,9 +38,10 @@ MAX_OVMF_BYTES = 8 << 20
 MAX_SNAPSHOT_ARCHIVE_BYTES = (MAX_KERNEL_BYTES + MAX_SNAPSHOT_BYTES + NATIVE_RELEASE_MAX_FILE_BYTES
                               + MAX_QEMU_BYTES + max(MAX_OPENSBI_BYTES,
                                                      NATIVE_RELEASE_MAX_FILE_BYTES + 2 * MAX_OVMF_BYTES)
-                              + MAX_MANIFEST_BYTES + (1 << 20))
+                              + TREE_MAX_BYTES + MAX_MANIFEST_BYTES + (1 << 20))
 INITRD = "portable.cpio"
 OPENSBI = "opensbi.bin"
+TREE_JOURNAL = "ramfs-tree.img"
 UEFI_IMAGE = "uefi.iso"
 OVMF_CODE = "ovmf-code.fd"
 OVMF_VARS = "ovmf-vars.fd"
@@ -147,7 +149,25 @@ def stage_uefi(release, directory, options):
             "initial_variables_sha256": variables.digest, "efi_loader_sha256": loader}
 
 
-def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, uefi=None, retain_qemu=False):
+def stage_tree_journal(source, directory, digest):
+    journal = copy_boot_input(source, directory / TREE_JOURNAL, digest, maximum=TREE_MAX_BYTES)
+    base = load_base(journal.path, journal.digest)
+    if base.generation == 0:
+        raise ValueError("A snapshot tree journal requires a committed generation")
+    return {"sha256": journal.digest, "format": base.format.name, "generation": base.generation,
+            "revision": base.revision, "read_only": True}
+
+
+def verify_tree_journal(guest, journal):
+    lines = guest.command("goal status --durable").splitlines()
+    status = next((line for line in lines if line.startswith(b"durable_format=")), b"")
+    expected = {f"durable_format={journal['format']}".encode(), b"journal_writes=unavailable",
+                f"generation=0x{journal['generation']:016x}".encode(), f"revision={journal['revision']}".encode()}
+    if not expected.issubset(status.split()):
+        raise RuntimeError("The guest did not recover the approved tree journal read-only")
+
+
+def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, uefi=None, journal=None, retain_qemu=False):
     guest_kernel = directory / "clavenar-kernel"
     boot = {"version": 1}
     if release is None:
@@ -177,9 +197,12 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
         emulator = stage_qemu(directory, qemu_sha256)
     if retain_qemu:
         boot["qemu_executable"] = emulator.name
-    with closing(QemuShell(kernel=guest_kernel, boot_args=boot_args, qemu_args=options,
+    disk = directory / TREE_JOURNAL if journal is not None else None
+    with closing(QemuShell(disk, read_only=True, kernel=guest_kernel, boot_args=boot_args, qemu_args=options,
                           qemu_executable=emulator, opensbi=firmware)) as source:
         source.read_prompt("boot the snapshot source")
+        if journal is not None:
+            verify_tree_journal(source, journal)
         source.command(f"write /snapshot-marker {MARKER.decode('ascii')}")
         expect_line(source, "cat /snapshot-marker", MARKER)
         source.command("goal create --egress offline")
@@ -203,8 +226,10 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
         # QEMU writes pflash separately from the migration stream.
         uefi = uefi | {"variables_sha256": digest_file(directory / OVMF_VARS)}
         boot.update(version=3, uefi=uefi)
+    if journal is not None:
+        boot.update(version=4, tree_journal=journal)
     snapshot_digest = digest_file(snapshot)
-    restored_ns = verify_restore(directory, runtime, child[1], opensbi=firmware, uefi=uefi)
+    restored_ns = verify_restore(directory, runtime, child[1], opensbi=firmware, uefi=uefi, journal=journal)
     return {
         **boot,
         "arch": ARCH,
@@ -220,7 +245,7 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
     }
 
 
-def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi=None, uefi=None):
+def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi=None, uefi=None, journal=None):
     destination_monitor = directory / "destination.qmp"
     boot_args = ()
     if uefi is not None:
@@ -231,7 +256,9 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
     options = (*qmp_options(destination_monitor), *(() if boot_args else initrd_options(directory)),
                "-incoming", "defer", "-S")
     emulator = stage_qemu(directory, approved_qemu_digest(runtime), arch=arch, accel=accel)
-    with closing(QemuShell(kernel=directory / "clavenar-kernel", boot_args=boot_args, qemu_args=options,
+    disk = directory / TREE_JOURNAL if journal is not None else None
+    with closing(QemuShell(disk, read_only=True, kernel=directory / "clavenar-kernel", boot_args=boot_args,
+                          qemu_args=options,
                           arch=arch, accel=accel, qemu_executable=emulator, opensbi=opensbi)) as restored:
         wait_for_monitor(destination_monitor, restored)
         with qmp_session(destination_monitor) as command:
@@ -243,6 +270,8 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
             restored_ns = monotonic_ns() - started
             require_paused(command)
             command("cont")
+        if journal is not None:
+            verify_tree_journal(restored, journal)
         expect_line(restored, "cat /snapshot-marker", MARKER)
         expect_line(restored, "goal status", b"egress=offline")
         expect_line(restored, "agent status", b"Suspended child=" + child)
@@ -257,10 +286,12 @@ def snapshot_files(report):
     files = {"clavenar-kernel": report.get("kernel_sha256"), "vm.state": report.get("snapshot_sha256")}
     if report["version"] >= 2:
         files[INITRD] = report.get("initrd_sha256")
-    if report["version"] == 3:
+    if report["version"] >= 3 and "uefi" in report:
         firmware = report["uefi"]
         files.update({UEFI_IMAGE: firmware["image_sha256"], OVMF_CODE: firmware["code_sha256"],
                       OVMF_VARS: firmware["variables_sha256"]})
+    if report["version"] == 4:
+        files[TREE_JOURNAL] = report["tree_journal"]["sha256"]
     if "opensbi_sha256" in report:
         files[OPENSBI] = report["opensbi_sha256"]
     if "qemu_executable" in report:
@@ -353,7 +384,7 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     if len(payload) > MAX_MANIFEST_BYTES or sha256(payload).hexdigest() != pin:
         raise ValueError("The snapshot manifest does not match the approved digest")
     report = json.loads(payload)
-    if not isinstance(report, dict) or type(report.get("version")) is not int or report["version"] not in (1, 2, 3):
+    if not isinstance(report, dict) or type(report.get("version")) is not int or report["version"] not in (1, 2, 3, 4):
         raise ValueError("Unsupported snapshot manifest version")
     if report.get("arch") != arch or report.get("accel") != accel:
         raise ValueError("The snapshot architecture or accelerator differs from this invocation")
@@ -377,7 +408,7 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     if "qemu_executable" in report and emulator != machine(arch, accel)[0]:
         raise ValueError("The snapshot has an unexpected QEMU executable name")
     uefi = None
-    if report["version"] == 3:
+    if report["version"] == 3 or (report["version"] == 4 and "uefi" in report):
         uefi = report.get("uefi")
         if (arch != "amd64" or "opensbi_sha256" in report or not isinstance(uefi, dict)
                 or uefi.get("medium") not in ("optical", "usb")
@@ -385,6 +416,12 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
                        for field in ("image_sha256", "code_sha256", "variables_sha256",
                                      "initial_variables_sha256", "efi_loader_sha256"))):
             raise ValueError("The snapshot has invalid UEFI boot measurements")
+    journal = None
+    if report["version"] == 4:
+        journal = report.get("tree_journal")
+        digest = journal.get("sha256") if isinstance(journal, dict) else None
+        if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+            raise ValueError("The snapshot lacks its approved tree journal measurement")
     if archived:
         expected_entries = snapshot_files(report).keys() | {"snapshot.json"}
         if {path.name for path in bundle.iterdir()} != expected_entries:
@@ -395,6 +432,11 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     if release is not None:
         checked_copy(bundle / INITRD, directory / INITRD, report.get("initrd_sha256"), NATIVE_RELEASE_MAX_FILE_BYTES)
         boot = {"release": release, "initrd_sha256": report["initrd_sha256"]}
+    if journal is not None:
+        measured = stage_tree_journal(bundle / TREE_JOURNAL, directory, journal["sha256"])
+        if measured != journal:
+            raise ValueError("The tree journal metadata differs from the restored image")
+        boot["tree_journal"] = journal
     if uefi is not None:
         for name, field, limit in ((UEFI_IMAGE, "image_sha256", NATIVE_RELEASE_MAX_FILE_BYTES),
                                    (OVMF_CODE, "code_sha256", MAX_OVMF_BYTES),
@@ -415,7 +457,7 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     checked_copy(bundle / "vm.state", directory / "vm.state",
                  report.get("snapshot_sha256"), size, exact=True)
     restored_ns = verify_restore(directory, report["runtime"], child.encode("ascii"), arch=arch, accel=accel,
-                                 opensbi=opensbi, uefi=uefi)
+                                 opensbi=opensbi, uefi=uefi, journal=journal)
     return {"arch": arch, "accel": accel, "manifest_sha256": pin, **boot,
             "restore_ns": restored_ns, "offline_goal_recovered": True}
 
@@ -531,6 +573,8 @@ def main():
     parser.add_argument("--uefi-code-sha256", type=digest_argument, help="Approved SHA-256 of the OVMF code image")
     parser.add_argument("--uefi-vars", type=Path, help="Initial OVMF variable store for the UEFI snapshot")
     parser.add_argument("--uefi-vars-sha256", type=digest_argument, help="Approved SHA-256 of the initial OVMF variable store")
+    parser.add_argument("--tree-journal", type=Path, help="Retain an approved full-tree journal as a read-only guest disk")
+    parser.add_argument("--tree-journal-sha256", type=digest_argument, help="Approved SHA-256 digest of the tree journal")
     destination = parser.add_mutually_exclusive_group()
     destination.add_argument("--output", type=Path, help="New directory for the verified state and manifest")
     destination.add_argument("--output-archive", type=Path, help="New private compressed archive for the verified snapshot")
@@ -555,6 +599,8 @@ def main():
         parser.error("--uefi-boot requires an AMD64 release and both pinned OVMF images")
     if args.uefi_boot is None and any(uefi_inputs):
         parser.error("OVMF inputs require --uefi-boot")
+    if (args.tree_journal is None) != (args.tree_journal_sha256 is None) or (args.tree_journal and args.bundle is None):
+        parser.error("--tree-journal requires a native release bundle and --tree-journal-sha256")
     if args.archive_sha256 is not None and args.restore is None:
         parser.error("--archive-sha256 requires --restore")
     if args.retain_qemu and args.output is None and args.output_archive is None:
@@ -596,8 +642,11 @@ def main():
                     if bundle.arch != ARCH:
                         raise ValueError("The release architecture differs from this invocation")
                     uefi = stage_uefi(bundle, directory, args) if args.uefi_boot is not None else None
+                    journal = (stage_tree_journal(args.tree_journal, directory, args.tree_journal_sha256)
+                               if args.tree_journal is not None else None)
                     report = verify(bundle.kernel, directory, release=bundle,
-                                    qemu_sha256=args.qemu_sha256, opensbi=opensbi, uefi=uefi, retain_qemu=args.retain_qemu)
+                                    qemu_sha256=args.qemu_sha256, opensbi=opensbi, uefi=uefi, journal=journal,
+                                    retain_qemu=args.retain_qemu)
             if withdrawals is not None:
                 report["release_withdrawals_sha256"] = withdrawals.sha256
             if args.output is not None:

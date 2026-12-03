@@ -733,9 +733,8 @@ Use `CLV_AMD64_ACCEL=kvm` on a Linux host with access to `/dev/kvm`.
 ## Verify an offline VM snapshot
 
 Run the full-machine checkpoint experiment from `core` with QEMU
-support for QMP file migration. It starts a single-vCPU guest with 128 MiB
-of RAM and a serial console. The guest has no NIC, block journal, or host
-service transport.
+support for QMP file migration. It starts a single-vCPU offline guest with
+128 MiB of RAM and a serial console.
 
 ```sh
 python3 -B tests/verify_native_snapshot.py
@@ -771,6 +770,10 @@ To snapshot a packaged release, pass `--bundle PATH --bundle-sha256 SHA256`.
 Use the native archive or directory and its approved checksum manifest
 digest. Add `--bundle-publisher-key PUBLIC_KEY` for publisher verification.
 The saved snapshot includes the measured boot archive and release identity.
+Add `--tree-journal "$approved_tree" --tree-journal-sha256 "$tree_sha256"`
+to attach a committed native RamFS journal. The snapshot retains the exact
+journal bytes and checks the committed generation and revision before save
+and after restore. Both VMs attach the journal read-only.
 
 To save a guest booted through AMD64 UEFI, use a release with UEFI media
 and supply the OVMF code and initial variable store with their approved
