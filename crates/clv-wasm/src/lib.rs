@@ -10,6 +10,7 @@ mod math;
 mod memory;
 mod wasi;
 
+use core::ops::Range;
 use memory::Memory;
 pub use wasi::{
     MAX_COMMAND_ARGUMENT_BYTES, MAX_COMMAND_ARGUMENTS, MAX_STDIN_BYTES, MAX_STDOUT_BYTES,
@@ -260,11 +261,30 @@ impl Table {
             .map(usize::from)
     }
 
-    fn slots(&mut self, start: usize, length: usize) -> Result<&mut [Option<u8>], Error> {
+    fn range(&self, start: usize, length: usize) -> Result<Range<usize>, Error> {
         let end = start.checked_add(length).ok_or(Error::Trap)?;
-        self.entries[..self.length]
-            .get_mut(start..end)
+        (end <= self.length)
+            .then_some(start..end)
             .ok_or(Error::Trap)
+    }
+
+    fn slots(&mut self, start: usize, length: usize) -> Result<&mut [Option<u8>], Error> {
+        let range = self.range(start, length)?;
+        Ok(&mut self.entries[range])
+    }
+
+    fn copy(
+        &mut self,
+        destination: usize,
+        source: usize,
+        length: usize,
+        fuel: &mut Fuel,
+    ) -> Result<(), Error> {
+        let source = self.range(source, length)?;
+        self.range(destination, length)?;
+        fuel.charge(length)?;
+        self.entries.copy_within(source, destination);
+        Ok(())
     }
 }
 
@@ -373,6 +393,8 @@ enum Instruction {
     DataDrop(u8),
     TableInit(u8),
     ElementDrop(u8),
+    TableCopy,
+    TableSize,
     Load {
         offset: u32,
         width: u8,
@@ -1013,6 +1035,25 @@ impl Module {
                     slots.copy_from_slice(references);
                 }
                 Instruction::ElementDrop(segment) => execution.dropped_elements |= 1 << segment,
+                Instruction::TableCopy => {
+                    depth -= 3;
+                    let destination = operands[depth] as u32 as usize;
+                    let source = operands[depth + 1] as u32 as usize;
+                    let count = operands[depth + 2] as u32 as usize;
+                    execution
+                        .table
+                        .as_mut()
+                        .expect("validated table.copy")
+                        .copy(destination, source, count, execution.fuel)?;
+                }
+                Instruction::TableSize => {
+                    operands[depth] = execution
+                        .table
+                        .as_ref()
+                        .expect("validated table.size")
+                        .length as i64;
+                    depth += 1;
+                }
                 Instruction::Load {
                     offset,
                     width,
@@ -1599,6 +1640,19 @@ fn parse_sequence(
                             )
                         }
                     }
+                    14 | 16 => {
+                        if module.table.is_none() || body.leb32(false)? != 0 {
+                            return Err(Error::InvalidModule);
+                        }
+                        if bulk == 14 {
+                            if body.leb32(false)? != 0 {
+                                return Err(Error::InvalidModule);
+                            }
+                            (Instruction::TableCopy, &[I32, I32, I32], None)
+                        } else {
+                            (Instruction::TableSize, &[], Some(I32))
+                        }
+                    }
                     _ => return Err(Error::UnsupportedModule),
                 }
             }
@@ -2179,6 +2233,28 @@ mod tests {
         );
         entry[23] = 0;
         assert_eq!(eval_i32_with_args(&build(&entry, 5), &[1]), Ok(42));
+    }
+
+    #[test]
+    fn table_copy_preserves_overlap_and_charges_before_mutation() {
+        let mut table = Table {
+            length: 3,
+            entries: [None; MAX_TABLE_ELEMENTS],
+        };
+        table.entries[0] = Some(1);
+        table.entries[2] = Some(2);
+        let original = table.entries;
+        let mut fuel = Fuel::new(1).unwrap();
+        assert_eq!(table.copy(2, 0, 2, &mut fuel), Err(Error::Trap));
+        assert_eq!(table.copy(0, 4, 0, &mut fuel), Err(Error::Trap));
+        assert_eq!(fuel.remaining(), 1);
+        assert_eq!(table.copy(1, 0, 2, &mut fuel), Err(Error::FuelExhausted));
+        assert_eq!(table.entries, original);
+
+        let mut fuel = Fuel::new(2).unwrap();
+        assert_eq!(table.copy(1, 0, 2, &mut fuel), Ok(()));
+        assert_eq!(&table.entries[..3], &[Some(1), Some(1), None]);
+        assert_eq!(fuel.remaining(), 0);
     }
 
     #[test]

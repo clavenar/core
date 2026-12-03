@@ -1082,9 +1082,11 @@ cargo test --locked --release -p clv-wasm math::tests::measure_dot_backends -- -
 The interpreter decodes up to 128 instructions and holds up to twelve
 operands. Active element segments can initialize the sixteen-slot function
 table with function indices or `ref.func` and `ref.null` expressions.
-`table.init` copies passive references at one fuel unit per entry plus the
-instruction charge. `elem.drop` makes the segment unavailable for later copies. An indirect
-call to a null slot traps. A function can declare up to eight
+`table.init` and `table.copy` cost one fuel unit per entry plus the
+instruction charge. `table.copy` supports overlapping slices, and
+`table.size` returns the number of slots. `elem.drop` removes the passive
+source for the current run. An indirect call to a null slot traps.
+A function can declare up to eight
 `i32` locals, initialized to zero on each run, and access them with
 `local.get`, `local.set` and `local.tee`.
 An `if` with an `i32` result needs an `else` branch that returns the same
