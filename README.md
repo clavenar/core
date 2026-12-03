@@ -753,8 +753,8 @@ The boot hart also checks the supervisor frame pool against those ranges.
 It prints `Boot frame pool is outside usable firmware RAM` and stops
 before it initializes devices or the allocator if the check fails.
 
-The RV64 console follows `/chosen/stdout-path` to a supported byte-wide
-16550 UART, including a path given through `/aliases`. The selected port
+The RV64 console follows `/chosen/stdout-path` to a byte-wide 16550 or
+SiFive UART, including a path given through `/aliases`. The selected port
 needs a mapped register range and an interrupt routed to the platform's
 PLIC. The kernel accepts physical registers at the root and translates
 one level of bus addresses through firmware `ranges`. Each register
@@ -781,6 +781,26 @@ the Cargo command with `--profile dev`. Pass
 `-kernel` option.
 
 [Boot with a read-only VirtIO block image](docs/qemu-walkthroughs.md#probe-a-virtio-block-device) · [Recover a marker after reboot](docs/qemu-walkthroughs.md#recover-a-virtio-block-marker-after-reboot) · [Recover a previous journal record](docs/qemu-walkthroughs.md#recover-a-previous-journal-record)
+
+### Boot the emulated SiFive HiFive Unleashed
+
+The same RV64 ELF boots on QEMU's `sifive_u` board with the default
+OpenSBI firmware. Use two harts for the firmware core and the application
+core. The kernel enters on supervisor hart 1 and uses the firmware's
+SiFive serial port and supervisor PLIC context.
+[QEMU HiFive Unleashed board](https://www.qemu.org/docs/master/system/riscv/sifive_u.html)
+
+```sh
+qemu-system-riscv64 -machine sifive_u -smp 2 -m 128M -bios default \
+  -kernel target/riscv64gc-unknown-none-elf/release/clavenar-kernel \
+  -nographic -nic none
+```
+
+Once `clsh>` appears, type `cat /hello.txt` to check the console and
+RamFS. The automated test checks for a supervisor external interrupt
+when input arrives.
+
+### Launch an RV64 user program from the boot archive
 
 To launch a separately compiled program on the same kernel, pass its raw
 ELF with QEMU's `-initrd` option and type `run external` at the guest prompt.

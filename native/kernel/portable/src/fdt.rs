@@ -23,7 +23,14 @@ pub struct DeviceTree<'a> {
     reservations: &'a [u8],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UartKind {
+    Ns16550,
+    SiFive,
+}
+
 pub struct ConsoleUart {
+    pub kind: UartKind,
     pub base: u64,
     pub bytes: u64,
     pub register_shift: u32,
@@ -147,7 +154,7 @@ impl<'a> DeviceTree<'a> {
         Some(value)
     }
 
-    /// Resolve a byte-wide 16550 console and translate its register span.
+    /// Resolve a supported console and translate its register span.
     pub fn console_uart(&self) -> Option<ConsoleUart> {
         let path = self.resolve_path(self.property(b"chosen", b"stdout-path")?)?;
         if let Some(input) = self.find_property(b"chosen", b"stdin-path")?
@@ -155,18 +162,30 @@ impl<'a> DeviceTree<'a> {
         {
             return None;
         }
-        if !enabled(self.find_property(path, b"status")?)
-            || !compatible(self.property(path, b"compatible"), b"ns16550a")
-            || self.word_property(path, b"reg-io-width", Some(1))? != 1
-        {
+        if !enabled(self.find_property(path, b"status")?) {
             return None;
         }
+        let types = self.property(path, b"compatible");
+        let shift = self.word_property(path, b"reg-shift", Some(0))?;
+        let kind = if compatible(types, b"ns16550a")
+            && self.word_property(path, b"reg-io-width", Some(1))? == 1
+        {
+            UartKind::Ns16550
+        } else if compatible(types, b"sifive,uart0")
+            && shift == 0
+            && self.word_property(path, b"reg-io-width", Some(4))? == 4
+        {
+            UartKind::SiFive
+        } else {
+            return None;
+        };
         let parent = &path[..path.iter().rposition(|&byte| byte == b'/')?];
         let (base, bytes) = self.mmio_range(parent, self.property(path, b"reg")?)?;
         Some(ConsoleUart {
+            kind,
             base,
             bytes,
-            register_shift: self.word_property(path, b"reg-shift", Some(0))?,
+            register_shift: shift,
             interrupt: self.word_property(path, b"interrupts", None)?,
             interrupt_parent: self.interrupt_parent(path)?,
         })

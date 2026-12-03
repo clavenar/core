@@ -51,15 +51,8 @@ pub(crate) unsafe fn select_console(blob: *const u8) -> Option<()> {
     if console.interrupt_parent != plic::firmware_handle()? {
         return None;
     }
-    // SAFETY: The firmware provided the initialized byte-wide UART.
-    unsafe {
-        uart::configure(
-            console.base,
-            console.bytes,
-            console.register_shift,
-            console.interrupt,
-        )
-    }
+    // SAFETY: The firmware provided the initialized UART and its accessible registers.
+    unsafe { uart::configure(console) }
 }
 
 /// # Safety

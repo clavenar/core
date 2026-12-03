@@ -1315,6 +1315,31 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.assertEqual(b"Console UART selected from firmware" in boot.splitlines(), admitted)
                     self.expect_line("cat /hello.txt", HELLO_TEXT)
 
+    @unittest.skipUnless(ARCH == "rv64", "requires the RV64 SiFive machine")
+    def test_sifive_u_console_wakes_on_the_supervisor_hart(self):
+        feature = "qemu-goal-cancel-reason-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        with TemporaryDirectory(prefix="clavenar-sifive-u-") as directory:
+            trace = Path(directory) / "interrupts.log"
+            args = ("-machine", "sifive_u", "-smp", "2", "-d", "int", "-D", str(trace))
+            with self.boot_shell(kernel=kernel, qemu_args=args) as boot:
+                self.assertRegex(boot, rb"(?m)^Boot HART ID\s+: 1\r?$")
+                self.assertIn(b"Console UART selected from firmware", boot.splitlines())
+                self.expect_line("cat /hello.txt", HELLO_TEXT)
+                self.create_goal("")
+                self.expect_line("goal grant-file /hello.txt", b"file granted")
+                started = self.shell.command("goal run grep")
+                spinning = b"CPU fixture spinning\r\n"
+                if spinning not in started:
+                    self.shell.read_until(spinning, "busy goal child")
+                sleep(0.025)
+                with trace.open("rb") as interrupts:
+                    interrupts.seek(0, os.SEEK_END)
+                    self.expect_line("pwd", b"/")
+                    observed = interrupts.read()
+                self.assertRegex(observed, rb"(?m)hart:1, async:1, .*desc=s_external")
+                self.expect_line("goal cancel", b"goal cancelled")
+
     @unittest.skipUnless(ARCH == "rv64", "requires the RV64 firmware devicetree")
     def test_virtio_translates_the_firmware_bus_address(self):
         with TemporaryDirectory(prefix="clavenar-soc-ranges-") as directory:
