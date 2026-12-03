@@ -629,6 +629,10 @@ starting guests.
 Provide the previous native and Hosted bundles and their pins to recheck
 the recorded upgrade and rollback sources. Include the previous publisher
 keys when the qualification recorded their signatures.
+For offline verification against approved firmware, supply the relevant
+`--uefi-code-sha256`, `--uefi-vars-sha256`, `--rv64-uboot-sha256` or
+`--rv64-opensbi-sha256` digests. The saved report must contain matching
+measurements for each supplied pin.
 The verifier runs the packaged quantized and floating-point models when
 present and checks both scores on the native targets and Hosted modes.
 Paired qualification runs both models from the AMD64 release archive on
