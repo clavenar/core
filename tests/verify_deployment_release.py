@@ -39,9 +39,11 @@ sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import LAUNCHER_DIRECTORY, hosted_bundle_directory, machine_profile, verify_bundle, verify_interpreter_limits, wasm_profile
 from native_release import release_signer
 from release_qualification import (
-    NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE, RETAINED_WASI_RESULT_SHA256, archive_approval, compare_native_device_io,
+    NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE, RETAINED_WASI_RESULT_SHA256, STORAGE_FILESYSTEM,
+    archive_approval, compare_native_device_io,
     confirm_native_abi_receipt, confirm_native_device_profile, confirm_retained_sdk_result, confirm_retained_wasi_results,
-    qualification_bytes, qualification_digest, read_signed_qualification, verify_native_qualification,
+    qualification_bytes, qualification_digest, read_signed_qualification, require_native_journal_filesystems,
+    verify_native_qualification,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 
@@ -211,6 +213,10 @@ def verify_additional_qualifications(primary, identity, archives, options, *,
         seen.add(digest)
         result = {"report_sha256": digest, "verification_host": host,
                   "publisher_key_sha256": sha256(publisher.encode("ascii")).hexdigest()}
+        if options.required_journal_filesystems:
+            result["verified_native_journal_filesystems"] = require_native_journal_filesystems(
+                report["native_device_io"], options.required_journal_filesystems
+            )
         if scoped_pins:
             result["verified_boot_pins"] = scoped_pins
         if path in coverage_directories:
@@ -1337,7 +1343,8 @@ def measure_native_devices(report, options):
         for accelerator in accelerators:
             try:
                 result = verify(directory, boot["manifest_sha256"], accelerator, qemu_pin=qemu_pins[arch],
-                                work_dir=options.native_journal_work_dir)
+                                work_dir=options.native_journal_work_dir,
+                                approved_filesystems=options.required_journal_filesystems)
                 confirm_native_device_profile(report, result, arch, accelerator)
             except (AssertionError, ValueError) as error:
                 raise ValueError(f"native journal measurement failed on {arch}-{accelerator}: {error}") from error
@@ -2300,8 +2307,8 @@ def main():
     parser.add_argument("--wasi-stdin-file", type=Path, help="supply one sealed input for all three runtimes")
     parser.add_argument("--stdin-sha256", type=digest_argument, help="pin the sealed WASI input")
     parser.add_argument("--wasi-result-sha256", type=digest_argument, help="also require an approved binary reply digest")
-    parser.add_argument("--rv64-qemu-sha256", type=digest_argument, help="pin QEMU for RV64 WASI or snapshot checks")
-    parser.add_argument("--amd64-qemu-sha256", type=digest_argument, help="pin QEMU for AMD64 snapshots or WASI, including Hosted KVM")
+    parser.add_argument("--rv64-qemu-sha256", type=digest_argument, help="pin QEMU for RV64 WASI, journal measurements or snapshots")
+    parser.add_argument("--amd64-qemu-sha256", type=digest_argument, help="pin QEMU for AMD64 WASI, journal measurements or snapshots")
     parser.add_argument("--rv64-uboot-firmware", type=Path, help="boot the approved RV64 U-Boot media for WASI or snapshots")
     parser.add_argument("--rv64-uboot-sha256", type=digest_argument, help="pin the U-Boot firmware")
     parser.add_argument("--rv64-opensbi-firmware", type=Path, help="use this OpenSBI binary for RV64 WASI or snapshots")
@@ -2352,7 +2359,13 @@ def main():
                         help="measure native journal I/O across the approved QEMU targets")
     parser.add_argument("--native-journal-work-dir", type=Path,
                         help="directory for temporary native journal images during measurement")
+    parser.add_argument("--require-native-journal-filesystem", action="append", metavar="FILESYSTEM",
+                        dest="required_journal_filesystems", default=[],
+                        help="require every native journal measurement to use an approved filesystem type")
     options = parser.parse_args()
+    if any(STORAGE_FILESYSTEM.fullmatch(value) is None for value in options.required_journal_filesystems):
+        parser.error("--require-native-journal-filesystem expects a Linux filesystem type")
+    options.required_journal_filesystems = sorted(set(options.required_journal_filesystems))
     if options.require_retained_wasi_workers:
         options.require_retained_wasi = True
     if options.expect_retained_wasi_worker_refusal and not options.require_retained_wasi_workers:
@@ -2476,6 +2489,8 @@ def main():
         parser.error("--measure-native-devices requires both native manifest pins")
     if options.native_journal_work_dir is not None and not options.measure_native_devices:
         parser.error("--native-journal-work-dir requires native journal measurement")
+    if options.required_journal_filesystems and not (options.measure_native_devices or reviewing):
+        parser.error("--require-native-journal-filesystem requires native journal measurement or signed review")
     if options.require_policy_kvm and not (options.policy_receipt or options.native_coverage_directory):
         parser.error("--require-policy-kvm requires --policy-receipt")
     if options.qualify_standalone:
@@ -2629,6 +2644,10 @@ def main():
                 result["verified_previous_qualification"] = previous_approval
             if required_abi:
                 result["verified_abi_versions"] = required_abi
+            if options.required_journal_filesystems:
+                result["verified_native_journal_filesystems"] = require_native_journal_filesystems(
+                    qualified["native_device_io"], options.required_journal_filesystems
+                )
             if coverage:
                 result["verified_native_coverage"] = coverage
             if withdrawals is not None:
@@ -2708,6 +2727,8 @@ def main():
                 report["qualification"]["checks"].sort()
                 if required_abi:
                     report["qualification"]["required_abi_versions"] = required_abi
+                if options.required_journal_filesystems:
+                    report["qualification"]["required_native_journal_filesystems"] = options.required_journal_filesystems
         if packed_snapshots is not None:
             package_archive(snapshot_directory, packed_snapshots, {entry.name: entry for entry in snapshot_directory.iterdir()})
             packed_snapshots.chmod(0o600)

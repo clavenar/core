@@ -826,6 +826,14 @@ temporary journal images on a chosen mounted filesystem. `DIR` must exist
 and be writable. The signed journal measurements record the filesystem
 type. The verifier uses its normal temporary directory for the remaining
 release checks.
+
+Repeat `--require-native-journal-filesystem FILESYSTEM` to approve the
+filesystem types used for journal measurements, for example `ext4`.
+Live qualification checks each filesystem before boot and includes the
+requirement in its signed report. Offline review checks the recorded
+filesystem for every native profile in the primary and additional reports.
+Each profile needs a measured filesystem to satisfy this requirement.
+
 For offline verification against approved firmware, supply the relevant
 `--uefi-code-sha256`, `--uefi-vars-sha256`, `--rv64-uboot-sha256` or
 `--rv64-opensbi-sha256` digests. The saved report must contain matching

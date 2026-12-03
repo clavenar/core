@@ -259,6 +259,23 @@ def confirm_native_device_profile(release, sample, arch, accel):
     confirm_journal_metrics(sample)
 
 
+def require_journal_filesystem(profile, filesystem, approved):
+    if filesystem is None:
+        raise ValueError(f"the {profile} journal measurement lacks a storage filesystem")
+    if filesystem not in approved:
+        raise ValueError(f"the {profile} journal uses {filesystem}, outside the approved filesystems {', '.join(approved)}")
+    return filesystem
+
+
+def require_native_journal_filesystems(samples, approved):
+    verified = set()
+    for sample in samples:
+        profile = f"{sample['architecture']}-{sample['accelerator']}"
+        filesystem = sample.get("storage_filesystem") if sample["schema"] == 3 else None
+        verified.add(require_journal_filesystem(profile, filesystem, approved))
+    return sorted(verified)
+
+
 def confirm_signed_native_device_io(report):
     samples = report.get("native_device_io")
     required = NATIVE_DEVICE_PROFILES
@@ -284,6 +301,14 @@ def confirm_signed_native_device_io(report):
     approved = qualification_bytes(report.get("native_device_equivalence"))
     if approved != qualification_bytes(compare_native_device_io(samples)):
         raise ValueError("the signed native journal summary differs from its profile measurements")
+    qualification = report.get("qualification", {})
+    if "required_native_journal_filesystems" in qualification:
+        filesystems = qualification["required_native_journal_filesystems"]
+        if (not isinstance(filesystems, list) or not filesystems
+                or any(not isinstance(value, str) or STORAGE_FILESYSTEM.fullmatch(value) is None for value in filesystems)
+                or filesystems != sorted(set(filesystems))):
+            raise ValueError("the signed qualification has invalid native journal filesystem requirements")
+        require_native_journal_filesystems(samples, filesystems)
 
 
 def compare_native_device_io(samples):

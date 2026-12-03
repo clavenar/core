@@ -19,7 +19,9 @@ from qemu_monitor import block_stats, qmp_connection
 from boot_images import digest_argument
 from machine_artifact import EMPTY_TREE, SECTOR_BYTES
 from machine_snapshot import stage_qemu
-from release_qualification import BLOCK_TRANSPORT, COUNTERS, STORAGE_FILESYSTEM, require_passive, require_persisted
+from release_qualification import (
+    BLOCK_TRANSPORT, COUNTERS, STORAGE_FILESYSTEM, require_journal_filesystem, require_passive, require_persisted,
+)
 
 FAILED_IO_COUNTERS = tuple(
     f"{kind}_{operation}_operations"
@@ -172,12 +174,14 @@ def measure_cancelled_checkpoint(package, disk, boot):
     return {"cancel": cancelled, "journal_sha256": sha256(frozen).hexdigest()}
 
 
-def verify(directory, approved, accelerator, *, qemu_pin=None, work_dir=None):
+def verify(directory, approved, accelerator, *, qemu_pin=None, work_dir=None, approved_filesystems=()):
     package = release(directory, approved)
     with (TemporaryDirectory(prefix="clv-device-io-") as runtime,
           TemporaryDirectory(prefix="clv-journal-", dir=work_dir) as directory):
         root = Path(directory)
         filesystem = storage_filesystem(root)
+        if approved_filesystems:
+            require_journal_filesystem(f"{package.arch}-{accelerator}", filesystem, approved_filesystems)
         qemu = stage_qemu(Path(runtime), qemu_pin, arch=package.arch, accel=accelerator)
         with qemu.open("rb") as emulator:
             qemu_sha256 = file_digest(emulator, "sha256").hexdigest()
