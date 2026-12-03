@@ -79,6 +79,7 @@ WASM_LIMIT_QUERIES = {
     "wasm_module_limits": ("--module-limits", verify_wasm_module_limits, "Wasm module limits"),
     "wasm_launch_limits": ("--launch-limits", verify_wasm_launch_limits, "Wasm launch limits"),
 }
+NATIVE_ABI_PROFILES = {"rv64": ("rv64", "tcg"), "amd64": ("amd64", "kvm"), "amd64_tcg": ("amd64", "tcg")}
 RETAINED_WASI_RESULT_SHA256 = sha256(pack("<Ii", 0, 159)).hexdigest()
 
 
@@ -113,15 +114,44 @@ def read_pinned_qualification(options):
 
 def confirm_native_abi_measurement(acceptance, field, expected, description):
     profiles = acceptance.get("native_abi") if isinstance(acceptance, dict) else None
-    if (not isinstance(profiles, dict) or set(profiles) != {"rv64", "amd64", "amd64_tcg"}
+    if (not isinstance(profiles, dict) or profiles.keys() != NATIVE_ABI_PROFILES.keys()
             or any(not isinstance(proof, dict) or proof.get(field) != expected for proof in profiles.values())):
         raise ValueError(f"the signed native ABI probes differ from {description}")
+
+
+def confirm_native_abi_receipt(report, arch, accel, receipt):
+    approved = report["native"][arch]
+    boot = {"architecture": arch, "accelerator": accel, "kernel_sha256": approved["kernel_sha256"],
+            "manifest_sha256": approved["manifest_sha256"], "sdk_manifest_sha256": approved["manifest_sha256"]}
+    expected = boot | {"probe_sha256": approved["native_abi_probe_sha256"], "abi_version": report["core_abi_version"],
+                       "abi_source_sha256": report["abi_source_sha256"],
+                       "compatible_abi_versions": report.get("compatible_abi_versions"),
+                       "goal_create_support": approved.get("goal_create_support")}
+    if not isinstance(receipt, dict) or any(receipt.get(field) != value for field, value in expected.items()):
+        raise ValueError(f"the {arch} {accel} ABI probe evidence differs from the paired release")
+    if "native_read_grant_sha256" in approved:
+        reader = receipt.get("read_grant")
+        expected_reader = {"sha256": approved["native_read_grant_sha256"], "read_bytes": 18, "reply_bytes": 18}
+        if not isinstance(reader, dict) or any(reader.get(field) != value for field, value in expected_reader.items()):
+            raise ValueError(f"the {arch} {accel} file grant differs from the approved SDK and reply charges")
+    if "publication_programs" in approved:
+        publication = receipt.get("publication")
+        expected_publication = boot | {"programs": approved["publication_programs"], "sdk_abi_version": report["core_abi_version"]}
+        if (not isinstance(publication, dict)
+                or any(publication.get(field) != value for field, value in expected_publication.items())):
+            raise ValueError(f"the {arch} {accel} publication evidence differs from the paired release")
 
 
 def verify_qualification(report, identity, *, previous_hosted_pin=None):
     if any(report.get(field) != value for field, value in identity.items()):
         raise ValueError("the signed qualification differs from the approved deployment")
     acceptance = report.get("acceptance")
+    if "native_abi_probe_sha256" in identity["native"]["rv64"]:
+        profiles = acceptance.get("native_abi") if isinstance(acceptance, dict) else None
+        if not isinstance(profiles, dict) or profiles.keys() != NATIVE_ABI_PROFILES.keys():
+            raise ValueError("the signed qualification lacks the three native ABI execution profiles")
+        for profile, (arch, accel) in NATIVE_ABI_PROFILES.items():
+            confirm_native_abi_receipt(identity, arch, accel, profiles[profile])
     for field, (_, _, description) in WASM_LIMIT_QUERIES.items():
         hosted_field = f"hosted_{field}"
         if hosted_field not in identity:
@@ -1512,23 +1542,9 @@ def verify_native_abi(report, options):
         approved = report["native"][arch]
         bundle = boot_bundle(directory, approved["manifest_sha256"])
         measured = verify_packaged_abi_probe(bundle, accel)
-        if (measured["architecture"] != arch or measured["accelerator"] != accel
-                or measured["probe_sha256"] != approved["native_abi_probe_sha256"]
-                or measured.get("read_grant", {}).get("sha256") != approved.get("native_read_grant_sha256")
-                or measured["abi_version"] != report["core_abi_version"]
-                or measured["abi_source_sha256"] != report["abi_source_sha256"]
-                or measured.get("compatible_abi_versions") != report.get("compatible_abi_versions")
-                or measured.get("goal_create_support") != approved.get("goal_create_support")
-                or measured["kernel_sha256"] != approved["kernel_sha256"]
-                or measured["sdk_manifest_sha256"] != approved["manifest_sha256"]):
-            raise ValueError(f"the {arch} {accel} ABI probe evidence differs from the paired release")
         if "publication_programs" in approved:
-            publication = verify_packaged_publication(bundle, accel)
-            if (publication["programs"] != approved["publication_programs"]
-                    or publication["kernel_sha256"] != approved["kernel_sha256"]
-                    or publication["sdk_manifest_sha256"] != approved["manifest_sha256"]):
-                raise ValueError(f"the {arch} {accel} publication evidence differs from the paired release")
-            measured["publication"] = publication
+            measured["publication"] = verify_packaged_publication(bundle, accel)
+        confirm_native_abi_receipt(report, arch, accel, measured)
         evidence[profile] = measured
     for field, (_, _, description) in WASM_LIMIT_QUERIES.items():
         limits = evidence["rv64"].get(field)

@@ -706,6 +706,8 @@ comparisons use each supplied retained SDK pair as well.
 The candidate also preserves published goal creation layouts, egress
 policies and request capacity from the previous release and retained pairs.
 Offline review evaluates the rule against the supplied approved releases.
+It also checks that the signed native ABI probe, file-grant and publication
+receipts identify the approved kernel and SDK on each execution profile.
 Add `--retained-hosted-migration BUNDLE SHA256` to check a package with an
 earlier ledger schema alongside the preceding release. The signed report
 records the migration, the approved backup used for rollback and the
