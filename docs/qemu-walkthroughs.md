@@ -1481,6 +1481,13 @@ PY
 The sample prints `159`. The machine record retains the module and input
 measurements, read budget usage and the digest of the eight-byte reply.
 
+For a floating-point model, add `--cfg float_model` to the same `rustc`
+command. Pack 32 `f32` weights followed by 32 `f32` features with Python's
+`pack("<64f", *weights, *features)`. The command multiplies and adds each
+pair in order and returns four little-endian `f32` bytes after the WASI
+status. Decode the reply with `unpack("<If", ...)`. Compute fresh module and
+input digests before launching the goal.
+
 #### Run a pinned local search as an independent agent
 
 Boot the `read_grant` ELF from the previous example. Compute its SHA-256
