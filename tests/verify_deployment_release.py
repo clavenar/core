@@ -1241,6 +1241,10 @@ def confirm_native_upgrade_receipt(report, observed, source, target, accelerator
             expected["probe_sha256"] = old_boot["native_abi_probe_sha256"]
             if "compatible_abi_versions" in previous:
                 expected["compatible_abi_versions"] = previous["compatible_abi_versions"]
+            if support := old_boot.get("goal_create_support"):
+                if current.get("goal_create_support") not in (None, support):
+                    raise ValueError("the candidate's goal creation support differs from the retained SDK")
+                expected["goal_create_support"] = support
         else:
             evidence = "retained_sdk_file_grant"
             expected.update(sdk_abi_version=previous["abi_version"], sdk_abi_source_sha256=previous["abi_source_sha256"])
@@ -1540,9 +1544,19 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
             if options.native_publisher_key is not None:
                 launch.extend(["--bundle-publisher-key", options.native_publisher_key.resolve()])
             result = run(launch, capture_output=True, timeout=16)
-            if result.returncode or result.stdout != output:
-                raise ValueError(f"the {name} WASI reply differed from the Hosted result")
-            record = json.loads((directory / "machine.json").read_bytes())
+            record_path = directory / "machine.json"
+            if result.returncode:
+                detail = result.stderr.decode(errors="replace").strip()[-4096:]
+                outcome = f"the {name} WASI launch exited with status {result.returncode}"
+                if record_path.is_file():
+                    stopped = decode_json(read_limited(record_path, 64 * 1024))
+                    outcome += (f" in state {stopped.get('state')} after {stopped.get('lease_elapsed_ns')} ns"
+                                f" with readiness {stopped.get('readiness')}")
+                raise ValueError(f"{outcome}\n{detail}" if detail else outcome)
+            if result.stdout != output:
+                observed = sha256(result.stdout).hexdigest()
+                raise ValueError(f"the {name} WASI reply SHA-256 {observed} differed from the Hosted result {digest}")
+            record = json.loads(record_path.read_bytes())
             guest = record["goal"]
             stock_archive = firmware is not None or packaged_sample is not None
             initrd = expected["initrd_sha256"] if stock_archive else record.get("derived_initrd_sha256")
