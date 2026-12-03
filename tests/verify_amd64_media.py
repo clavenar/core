@@ -246,6 +246,23 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
     plan_path.write_text(json.dumps(plan, sort_keys=True))
     output = scratch / "file-experiment"
     command = [sys.executable, "-B", ROOT / "xtask/rank_experiment.py", plan_path]
+    if measured:
+        key = key_directory / "coordinator"
+        coordinator_key = key.with_suffix(".pub")
+        run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True, timeout=5)
+        run(["ssh-keygen", "-Y", "sign", "-f", key, "-n", "rank-plan-v1@clavenar.com", plan_path],
+            check=True, capture_output=True, timeout=5)
+        command.extend(("--coordinator-key", coordinator_key))
+        with_changed_plan = scratch / "changed-plan.json"
+        with_changed_plan.write_bytes(plan_path.read_bytes() + b"\n")
+        copyfile(plan_path.with_suffix(".json.sig"), with_changed_plan.with_suffix(".json.sig"))
+        wrong_key = signing_keys[executors[0][0]].with_suffix(".pub")
+        for damaged, public in ((with_changed_plan, coordinator_key), (plan_path, wrong_key)):
+            early = [*command[:3], damaged, "--coordinator-key", public,
+                     "--output", output, "--executor", executors[0][0]]
+            denied = run(early, capture_output=True, timeout=10)
+            if denied.returncode == 0 or output.exists() or b"approved coordinator key" not in denied.stderr:
+                raise ValueError("the worker admitted a plan without approval from its coordinator")
     launch = [*command, "--rv64-bundle", rv64.directory, "--amd64-bundle", amd64.directory,
               "--workers", "2", "--tree-from-machine", approved]
     receipts = []
@@ -283,12 +300,19 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
         report = json.loads(check_output(merge, timeout=10))
         if report["signed_shards"] is not True or report["source_shards"] != [pin for _, pin in packages]:
             raise ValueError("the coordinator report differs from the transferred shard packages")
+        normalized_key = " ".join(coordinator_key.read_text(encoding="ascii").split()[:2])
+        if report["coordinator_key_sha256"] != sha256(normalized_key.encode("ascii")).hexdigest():
+            raise ValueError("the merged report lacks the approved coordinator identity")
         reviewer = scratch / "file-experiment-review"
         copytree(output, reviewer)
         recheck = [*command, "--verify-report", reviewer / "report.json", "--report-sha256", report["report_sha256"],
                    "--verify-packages", "--tree-from-machine", source]
         if json.loads(check_output(recheck, timeout=10)) != report:
             raise ValueError("the copied experiment evidence differs from the coordinator report")
+        unchecked = [*command[:-2], *recheck[len(command):]]
+        denied = run(unchecked, capture_output=True, timeout=10)
+        if denied.returncode == 0 or b"differs from the approved experiment" not in denied.stderr:
+            raise ValueError("the reviewer failed to require the coordinator key for signed evidence")
         retained = reviewer / "shard-0.json"
         retained.write_bytes(retained.read_bytes() + b"\n")
         denied = run(recheck, capture_output=True, timeout=10)

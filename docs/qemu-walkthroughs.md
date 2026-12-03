@@ -349,6 +349,21 @@ the first two fields of its OpenSSH public key as the value. With
 same `--merge-shard` command verifies each signature against the key
 approved in the plan. [OpenSSH signing and verification](https://man.openbsd.org/ssh-keygen.1#ALLOWED_SIGNERS)
 
+To authenticate the plan itself, the coordinator signs the exact JSON
+bytes with an Ed25519 key. Set `coordinator_signing_key` to its private
+key and sign after finalizing the trials and executor keys.
+
+```sh
+ssh-keygen -Y sign -f "$coordinator_signing_key" -n rank-plan-v1@clavenar.com "$plan"
+```
+
+Give workers and reviewers the plan and its adjacent `.sig` file. They
+use a separately approved coordinator public key with
+`--coordinator-key PATH` on execution, resume, export, merge and review
+commands. The launcher checks the signature before it admits any trial.
+The reports retain the verified public key's SHA-256, so reviewing a
+signed-plan report also requires the coordinator key.
+
 `--merge-output` retains the exact packages alongside `report.json`.
 Transfer the directory and the printed `report_sha256` to the reviewer.
 On the review host, approve a restore of the pinned input archive and

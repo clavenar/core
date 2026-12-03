@@ -11,7 +11,7 @@ from host_json import decode_json
 from machine_artifact import EMPTY_EXTENDED_TREE
 from machine_checkpoint import EMPTY_CHECKPOINT
 from qemu_native import TARGETS
-from ssh_signatures import MAX_SIGNATURE_BYTES, valid_public_key, verify as verify_ssh
+from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, verify as verify_ssh
 
 RELEASE_SIGNATURE = "SHA256SUMS.sig"
 RELEASE_SIGNATURE_NAMESPACE = "native-release-v1@clavenar.com"
@@ -60,10 +60,8 @@ def verified_network_profile(metadata, kernel_name):
 
 
 def load_publisher_key(path):
-    lines = read_limited(path, 1024).decode("ascii").splitlines()
-    parts = lines[0].split(None, 2) if len(lines) == 1 else ()
-    key = " ".join(parts[:2])
-    if not valid_public_key(key):
+    key = parse_public_key(read_limited(path, 1024))
+    if key is None:
         raise ValueError("the publisher key must be one OpenSSH Ed25519 public key")
     return key
 

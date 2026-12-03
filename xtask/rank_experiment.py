@@ -25,7 +25,7 @@ from host_json import decode_json
 from machine_artifact import approved_tree_seed, install_verified
 from machine_goal import INPUT_METRICS, public_rank_result
 from machine_record import read_status, sync_directory
-from ssh_signatures import MAX_SIGNATURE_BYTES, sign as sign_ssh, valid_public_key, verify as verify_ssh
+from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, sign as sign_ssh, valid_public_key, verify as verify_ssh
 
 MAX_PLAN_BYTES = 8192
 MAX_TRIALS = 8
@@ -34,6 +34,8 @@ MAX_MACHINE_RECORD_BYTES = 16384
 MAX_SHARD_BYTES = 4 * (MAX_TRIALS * ((MAX_MACHINE_RECORD_BYTES + 2) // 3)
                        + (MAX_REPORT_BYTES + 2) // 3 + (MAX_SIGNATURE_BYTES + 2) // 3) + 4096
 SHARD_SIGNATURE_NAMESPACE = "rank-shard-v1@clavenar.com"
+PLAN_SIGNATURE_NAMESPACE = "rank-plan-v1@clavenar.com"
+PLAN_SIGNER = "clavenar-rank-coordinator"
 WORD_COUNTER, MAX_WORD_INPUT_BYTES = INPUT_METRICS["words"]
 HOST_LIMITS = {"pids_max": 32, "memory_bytes": 384 * 1024**2, "swap_bytes": 0, "cpu_percent": 100}
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -114,8 +116,17 @@ def read_regular(path, limit):
     return data
 
 
-def read_plan(path):
-    data = read_regular(path, MAX_PLAN_BYTES)
+def confirm_coordinator(path, data, key_path):
+    public = parse_public_key(read_regular(key_path, 1024))
+    if public is None:
+        raise ValueError("the rank coordinator key must be one OpenSSH Ed25519 public key")
+    signature = read_regular(path.with_name(path.name + ".sig"), MAX_SIGNATURE_BYTES)
+    if not verify_ssh(data, signature, PLAN_SIGNER, public, PLAN_SIGNATURE_NAMESPACE):
+        raise ValueError("the rank plan signature differs from the approved coordinator key")
+    return sha256(public.encode("ascii")).hexdigest()
+
+
+def parse_plan(data):
     value = decode_json(data)
     version = value.get("version") if isinstance(value, dict) else None
     if type(version) is not int or version not in (1, 2, 3, 4, 5):
@@ -589,6 +600,7 @@ def verify_trial_evidence(receipt, pinned_boot, approved_boot):
 def verify_report(confirmed, report, trials, boots=None, source=None):
     if ("measured_resources" in confirmed and confirmed["measured_resources"] is not True
             or confirmed.get("shard") != report.get("shard")
+            or confirmed.get("coordinator_key_sha256") != report.get("coordinator_key_sha256")
             or any(confirmed.get(field) != value for field, value in report.items())):
         raise ValueError("rank report differs from the approved experiment")
     if "source_reports" in confirmed:
@@ -741,6 +753,7 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None, execut
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
+    parser.add_argument("--coordinator-key", type=Path, help="verify the adjacent plan signature against this public key")
     parser.add_argument("--rv64-bundle", type=Path)
     parser.add_argument("--amd64-bundle", type=Path)
     parser.add_argument("--output", type=Path, help="execute into a new private experiment directory")
@@ -790,7 +803,10 @@ def main():
         ("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle),
     ) if path is not None}
     try:
-        plan_sha256, trials, declared, selected, measured, executor_keys = read_plan(options.plan)
+        plan_bytes = read_regular(options.plan, MAX_PLAN_BYTES)
+        coordinator = (confirm_coordinator(options.plan, plan_bytes, options.coordinator_key)
+                       if options.coordinator_key else None)
+        plan_sha256, trials, declared, selected, measured, executor_keys = parse_plan(plan_bytes)
         if executor_keys and options.merge_report:
             raise ValueError("a signed plan requires one signed package from each executor")
         if options.export_shard and bool(options.signing_key) != bool(executor_keys):
@@ -807,6 +823,8 @@ def main():
         if selected is not None and (options.output or options.tree_from_machine):
             source = admit_file(options.tree_from_machine, selected)
         report = {"plan_sha256": plan_sha256}
+        if coordinator is not None:
+            report["coordinator_key_sha256"] = coordinator
         executors = executor_names(trials)
         if executors:
             report["executors"] = executors

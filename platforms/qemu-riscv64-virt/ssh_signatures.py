@@ -22,6 +22,14 @@ def valid_public_key(key):
     return blob.startswith(ED25519_KEY_PREFIX) and len(blob) == len(ED25519_KEY_PREFIX) + 32
 
 
+def parse_public_key(data):
+    """Normalize a single OpenSSH public key and discard its optional comment."""
+    lines = data.decode("ascii").splitlines()
+    parts = lines[0].split(None, 2) if len(lines) == 1 else ()
+    key = " ".join(parts[:2])
+    return key if valid_public_key(key) else None
+
+
 def sign(data, key_path, namespace):
     try:
         result = run(["ssh-keygen", "-Y", "sign", "-f", key_path, "-n", namespace],
