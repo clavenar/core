@@ -39,10 +39,20 @@ def measured_boot(package, disk, accelerator, *, read_only=False, qemu_executabl
             yield guest, qmp
 
 
-def measure(qmp, activity):
+def measure(qmp, activity, *, phase):
     before = block_stats(qmp, "journal")
     start = monotonic_ns()
-    activity()
+    try:
+        activity()
+    except (AssertionError, OSError, RuntimeError, ValueError) as error:
+        elapsed = monotonic_ns() - start
+        try:
+            after = block_stats(qmp, "journal")
+        except (OSError, RuntimeError, StopIteration, ValueError) as query_error:
+            raise ValueError(f"{phase} failed\n{error}\nQEMU counters unavailable ({query_error})") from error
+        delta = {key: after.get(key, 0) - before.get(key, 0) for key in (*COUNTERS, *FAILED_IO_COUNTERS)}
+        measured = {"host_elapsed_ns": elapsed, **delta}
+        raise ValueError(f"{phase} failed\n{error}\nQEMU I/O delta {json.dumps(measured, sort_keys=True)}") from error
     elapsed = monotonic_ns() - start
     after = block_stats(qmp, "journal")
     if any(after.get(key, 0) != before.get(key, 0) for key in FAILED_IO_COUNTERS):
@@ -64,9 +74,9 @@ def measure_publication(package, disk, boot, *, extended=False):
             guest.command("mkdir /work")
             review_file_creation(guest, "sample.txt", "device-io")
 
-        staged = measure(qmp, stage)
+        staged = measure(qmp, stage, phase="publication staging and review")
         require_passive(staged, "staging and review")
-        commit = measure(qmp, lambda: require(guest, "goal commit", b"creation committed"))
+        commit = measure(qmp, lambda: require(guest, "goal commit", b"creation committed"), phase="publication commit")
         require_persisted(commit, "reviewed publication")
         require(guest, "goal close", b"goal closed")
         require(guest, "goal status --durable", b"generation=0x0000000000000001")
@@ -80,7 +90,7 @@ def measure_publication(package, disk, boot, *, extended=False):
             raise ValueError("the read-only boot did not read the publication journal")
         require_passive(recovery, "read-only publication boot")
         require(guest, "goal status --durable", b"writes=unavailable")
-        lookup = measure(qmp, lambda: require(guest, "cat /work/sample.txt", b"device-io"))
+        lookup = measure(qmp, lambda: require(guest, "cat /work/sample.txt", b"device-io"), phase="recovered publication lookup")
         require_passive(lookup, "recovered publication lookup")
     if disk.read_bytes() != frozen:
         raise ValueError("read-only publication recovery changed the recorded journal")
@@ -91,7 +101,7 @@ def measure_publication(package, disk, boot, *, extended=False):
 def measure_checkpoint(package, disk, boot):
     package.new_checkpoint(disk)
     with boot(disk) as (guest, qmp):
-        paused = measure(qmp, lambda: pause_search(guest))
+        paused = measure(qmp, lambda: pause_search(guest), phase="checkpoint pause")
         require_persisted(paused, "paused checkpoint")
     with boot(disk) as (guest, qmp):
         def resume():
@@ -101,7 +111,7 @@ def measure_checkpoint(package, disk, boot):
             require(guest, "goal budget", b"available=0 reserved=0 spent=36")
             require(guest, "goal close", b"goal closed")
 
-        resumed = measure(qmp, resume)
+        resumed = measure(qmp, resume, phase="checkpoint resume")
         require_persisted(resumed, "checkpoint resume")
     frozen = disk.read_bytes()
     with boot(disk, read_only=True) as (guest, qmp):
@@ -109,7 +119,7 @@ def measure_checkpoint(package, disk, boot):
             require(guest, "agent status", b"checkpoint=completed egress=guest-only journal_writes=unavailable")
             require(guest, "recv --show-protected --checkpoint hello", b"read_bytes=18 reply_bytes=36")
 
-        replayed = measure(qmp, replay)
+        replayed = measure(qmp, replay, phase="checkpoint replay")
         require_passive(replayed, "read-only checkpoint replay")
     if disk.read_bytes() != frozen:
         raise ValueError("read-only checkpoint replay changed the recorded journal")
@@ -122,7 +132,8 @@ def measure_cancelled_checkpoint(package, disk, boot):
         pause_search(guest, egress="offline")
         require(guest, "goal status", b"egress=offline")
     with boot(disk) as (guest, qmp):
-        cancelled = measure(qmp, lambda: require(guest, "goal cancel --checkpoint", b"agent checkpoint cancelled"))
+        cancelled = measure(qmp, lambda: require(guest, "goal cancel --checkpoint", b"agent checkpoint cancelled"),
+                            phase="checkpoint cancellation")
         require_persisted(cancelled, "checkpoint cancellation")
     frozen = disk.read_bytes()
     with boot(disk, read_only=True) as (guest, _):
