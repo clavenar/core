@@ -544,6 +544,10 @@ and Hosted upgrade and rollback. Set the optional `previous_revision`
 dispatch input to the full earlier commit SHA to qualify a specific
 upgrade. Offline review checks the signed qualification against both sets
 of compressed archives.
+Set `uefi_replay_run` to the ID of a completed main deployment run to
+replay its signed AMD64 package on Ubuntu with the original optical and
+USB WASI samples. The replay retains the launch state, timing and reply
+digest for each accelerator and boot medium.
 [Paired deployment checks](.github/workflows/deployment.yml)
 
 | Deployment | Reference path | Operations covered |

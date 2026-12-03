@@ -6,16 +6,17 @@ from hashlib import file_digest, sha256
 import os
 import json
 from pathlib import Path
+from struct import pack
 import sys
 import re
 from shutil import copyfile, copytree, which
-from subprocess import check_output, run
+from subprocess import TimeoutExpired, check_output, run
 from tempfile import TemporaryDirectory
 
 from test_amd64 import ROOT, boot_until, pci_disk
 from verify_native_pair import Release, managed, owner_action, review_tree, verify_egress_policy
 from machine_goal import public_rank_result
-from boot_bundle import boot_bundle
+from boot_bundle import boot_bundle, load_publisher_key, native_bundle_directory
 from boot_images import digest_argument, snapshot
 from uefi_media import verify_payloads
 from qemu_native import machine, uefi_arguments
@@ -70,6 +71,67 @@ def verify_journal(image, code, initial_variables, directory, banner, template, 
 def uefi_options(medium, firmware, variables):
     return ("--uefi-boot", medium, "--uefi-code", firmware.path, "--uefi-code-sha256", firmware.digest,
             "--uefi-vars", variables.path, "--uefi-vars-sha256", variables.digest)
+
+
+def replay_packaged_wasi(archive, publisher, revision, code, variables, output):
+    qemu = which("qemu-system-x86_64")
+    if qemu is None:
+        raise ValueError("the UEFI replay requires qemu-system-x86_64")
+    with Path(qemu).open("rb") as executable:
+        qemu_pin = file_digest(executable, "sha256").hexdigest()
+    output.mkdir()
+    samples = (("linear_score", pack("<Ii", 0, 159), None), ("float_score", pack("<If", 0, 22.0), 2047))
+    failures = []
+    with (native_bundle_directory(archive) as directory,
+          TemporaryDirectory(prefix="clv-uefi-replay-") as temporary):
+        bundle = boot_bundle(directory, publisher_key=load_publisher_key(publisher), verify_files=True)
+        if bundle.arch != "amd64" or bundle.identity["revision"] != revision:
+            raise ValueError("the archived AMD64 bundle differs from the selected workflow revision")
+        work = Path(temporary)
+        firmware = snapshot(code, work / "ovmf-code.fd", None, maximum=8 << 20)
+        initial = snapshot(variables, work / "ovmf-vars.fd", None, maximum=8 << 20)
+        for sample, expected, fuel in samples:
+            spec = work / f"{sample}.json"
+            goal = {"schema": 1, "definition": "wasi-command", "packaged_sample": sample, "arguments": [],
+                    "expected_result_sha256": sha256(expected).hexdigest()}
+            if fuel is not None:
+                goal["fuel"] = fuel
+            payload = json.dumps(goal, sort_keys=True).encode("ascii")
+            spec.write_bytes(payload)
+            for accel in ("kvm", "tcg"):
+                for medium in ("optical", "usb"):
+                    name = f"{sample}-{accel}-{medium}"
+                    for lease_ms in (12_000, 30_000):
+                        machine_dir = output / f"{name}-{lease_ms}"
+                        command = [sys.executable, "-B", ROOT / "platforms/qemu-riscv64-virt/host_bridge.py",
+                                   "--arch", "amd64", "--accel", accel, "--standalone", "--bundle", directory,
+                                   "--bundle-sha256", bundle.identity["manifest_sha256"], "--bundle-publisher-key", publisher,
+                                   "--qemu-sha256", qemu_pin, "--wasi-result", "--goal-spec", spec,
+                                   "--goal-sha256", sha256(payload).hexdigest(), "--lease-ms", str(lease_ms),
+                                   "--machine-dir", machine_dir, *uefi_options(medium, firmware, initial)]
+                        try:
+                            result = run(command, capture_output=True, timeout=lease_ms / 1000 + 5)
+                            status, stdout, stderr = result.returncode, result.stdout, result.stderr
+                        except TimeoutExpired as error:
+                            status, stdout = 124, error.stdout or b""
+                            stderr = (error.stderr or b"") + b"\nThe launcher exceeded its outer timeout"
+                        path = machine_dir / "machine.json"
+                        observation = json.loads(path.read_bytes()) if path.is_file() else {}
+                        passed = status == 0 and stdout == expected
+                        receipt = {"case": name, "lease_ms": lease_ms, "status": status, "matched": passed,
+                                   "reply_sha256": sha256(stdout).hexdigest(), "state": observation.get("state"),
+                                   "readiness": observation.get("readiness"), "lease_elapsed_ns": observation.get("lease_elapsed_ns"),
+                                   "stderr": stderr.decode(errors="replace")[-4096:]}
+                        summary = json.dumps(receipt, sort_keys=True)
+                        path = output / f"{name}-{lease_ms}.json"
+                        path.write_text(summary + "\n")
+                        print(summary, flush=True)
+                        if passed:
+                            break
+                        if lease_ms == 12_000:
+                            failures.append(name)
+    if failures:
+        raise ValueError(f"packaged UEFI commands failed their 12-second checks in {', '.join(failures)}")
 
 
 def verify_managed_rank(bundle, scratch, identity, firmware, variables, loader, kernel, initrd, *, usb):

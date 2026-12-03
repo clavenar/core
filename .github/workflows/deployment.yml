@@ -7,16 +7,21 @@ on:
         description: Full commit SHA of the earlier Core release to upgrade from
         required: false
         type: string
+      uefi_replay_run:
+        description: Completed Paired deployment run ID whose AMD64 UEFI bundle should be replayed
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.previous_revision || 'parent' }}
+  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.uefi_replay_run || inputs.previous_revision || 'parent' }}
   cancel-in-progress: true
 
 jobs:
   native:
+    if: ${{ inputs.uefi_replay_run == '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
@@ -398,5 +403,90 @@ jobs:
             ${{ runner.temp }}/deployment/native-coverage/
             ${{ runner.temp }}/deployment/publisher.pub
             ${{ runner.temp }}/deployment/qualifier.pub
+          retention-days: 7
+
+  uefi-replay:
+    if: ${{ inputs.uefi_replay_run != '' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+    env:
+      TMPDIR: /var/tmp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Identify the completed deployment run
+        id: fixture
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIXTURE_RUN_ID: ${{ inputs.uefi_replay_run }}
+        run: |
+          [[ "$FIXTURE_RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FIXTURE_RUN_ID" | python3 -c '
+          import json, os, re, sys
+          run = json.load(sys.stdin)
+          revision = run["head_sha"]
+          if (run["path"] != ".github/workflows/deployment.yml" or run["event"] != "workflow_dispatch"
+              or run["head_repository"]["full_name"] != os.environ["GITHUB_REPOSITORY"]
+              or run["head_branch"] != "main" or run["status"] != "completed"
+              or re.fullmatch(r"[0-9a-f]{40}", revision) is None):
+              raise SystemExit("The replay requires a completed main deployment run from this repository")
+          print(revision, run["run_attempt"])
+          ' > "$RUNNER_TEMP/fixture-run"
+          read -r revision attempt < "$RUNNER_TEMP/fixture-run"
+          git merge-base --is-ancestor "$revision" "$GITHUB_SHA"
+          version=$(git show "${revision}:native/kernel/Cargo.toml" | python3 -c 'import sys,tomllib; print(tomllib.loads(sys.stdin.read())["package"]["version"])')
+          printf 'revision=%s\nattempt=%s\nversion=%s\n' "$revision" "$attempt" "$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.uefi_replay_run }}
+          name: deployment-ubuntu-26.04-attempt-${{ steps.fixture.outputs.attempt }}
+          path: ${{ runner.temp }}/replay-inputs
+      - name: Install QEMU and firmware and replay the signed bundle
+        env:
+          REPLAY_REVISION: ${{ steps.fixture.outputs.revision }}
+          REPLAY_VERSION: ${{ steps.fixture.outputs.version }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends iproute2 mtools ovmf-generic qemu-system-x86 xorriso
+          sudo usermod -aG kvm "$(id -un)"
+          sudo udevadm settle
+          sudo chgrp kvm /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sudo systemctl restart "user@$(id -u).service"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          network="clavenar-replay-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          sudo ip netns add "$network"
+          trap 'sudo ip netns del "$network"' EXIT
+          sudo ip -n "$network" link set lo up
+          inputs="$RUNNER_TEMP/replay-inputs"
+          systemd-run --user --pipe --wait --collect --working-directory="$GITHUB_WORKSPACE" \
+            -p Delegate=yes -p DelegateSubgroup=manager \
+            sudo -n --preserve-env=HOME nsenter --net="/run/netns/$network" -- \
+            setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups \
+            env PATH="$PATH" TMPDIR="$TMPDIR" PYTHONPATH="$PWD/tests" \
+            python3 -Bu - "$inputs/clavenar-amd64-$REPLAY_VERSION-tls-uefi.tar.gz" "$inputs/publisher.pub" \
+              "$REPLAY_REVISION" "$RUNNER_TEMP/uefi-replay" <<'PY'
+          from pathlib import Path
+          import sys
+          from verify_amd64_media import replay_packaged_wasi
+
+          archive, key, revision, output = sys.argv[1:]
+          firmware = Path("/usr/share/OVMF")
+          replay_packaged_wasi(Path(archive), Path(key), revision, firmware / "OVMF_CODE_4M.fd",
+                              firmware / "OVMF_VARS_4M.fd", Path(output))
+          PY
+      - name: Retain the UEFI replay observations
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: uefi-replay-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/uefi-replay/*.json
           retention-days: 7
           if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
