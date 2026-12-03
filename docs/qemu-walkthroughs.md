@@ -272,6 +272,9 @@ same release and boot pins. Run the plan in a delegated cgroup v2 service.
 The `boot` object can also contain `qemu_sha256` for the approved
 QEMU executable. Workers check that pin before starting a VM. Rank
 reports and shard verification retain the confirmed digest.
+RV64 trials can also pin `opensbi_sha256` in the same object. Supply
+the corresponding file with `--opensbi-firmware PATH` on the worker
+command that runs those trials.
 
 Set `plan` to the JSON file, `approved_tree` to the approved restore
 directory and `results` to a new directory. Use the same `rv64_bundle`

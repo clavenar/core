@@ -42,6 +42,7 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 MACHINE_ID = re.compile(r"[a-f0-9]{32}")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 BUNDLE_BOOT_PINS = {"kernel_sha256", "initrd_sha256"}
+WORKER_BOOT_PINS = {"qemu_sha256", "opensbi_sha256"}
 
 
 def valid_counts(counts):
@@ -71,6 +72,10 @@ class Trial:
     @property
     def qemu_sha256(self):
         return self.boot.get("qemu_sha256") if self.boot is not None else None
+
+    @property
+    def opensbi_sha256(self):
+        return self.boot.get("opensbi_sha256") if self.boot is not None else None
 
     @classmethod
     def from_json(cls, value, *, file_input=False, pinned_boot=False, named_executor=False):
@@ -102,9 +107,11 @@ class Trial:
         if not valid_digest(digest):
             raise ValueError("a lowercase native manifest SHA-256 is required")
         boot = value.get("boot")
-        if pinned_boot and (not isinstance(boot, dict) or set(boot) - {"qemu_sha256"} != BUNDLE_BOOT_PINS
+        if pinned_boot and (not isinstance(boot, dict) or set(boot) - WORKER_BOOT_PINS != BUNDLE_BOOT_PINS
                             or not all(valid_digest(pin) for pin in boot.values())):
             raise ValueError("a measured trial requires kernel and initrd SHA-256 pins")
+        if pinned_boot and "opensbi_sha256" in boot and arch != "rv64":
+            raise ValueError("an OpenSBI pin requires an RV64 trial")
         executor = value.get("executor")
         if named_executor and (not isinstance(executor, str) or not NAME.fullmatch(executor)):
             raise ValueError("invalid rank trial executor name")
@@ -227,7 +234,7 @@ def admit_file(directory, selected):
             "words": len(re.findall(rb"[\x21-\xff]+", data)), "approval": approval}
 
 
-def measure(trial, bundle, module, directory, resources, boot, source):
+def measure(trial, bundle, module, directory, resources, boot, source, opensbi):
     record = directory / trial.name
     command = [sys.executable, "-B", PLATFORM / "host_bridge.py",
                "--arch", trial.arch, "--accel", trial.accel, "--standalone",
@@ -237,6 +244,8 @@ def measure(trial, bundle, module, directory, resources, boot, source):
         command.extend(["--board", trial.board])
     if trial.qemu_sha256 is not None:
         command.extend(["--qemu-sha256", trial.qemu_sha256])
+    if trial.opensbi_sha256 is not None:
+        command.extend(["--opensbi-firmware", opensbi, "--opensbi-sha256", trial.opensbi_sha256])
     if source is None:
         command.extend(["--run-goal", "local-rank", "--rank-result", "--rank-counts", *map(str, trial.counts)])
     else:
@@ -323,9 +332,11 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
             raise ValueError("measured machine receipt lacks its original archive identity")
     if boot.get("offline_goal_policy") == 1 and goal.get("egress_policy") != "offline":
         raise ValueError(f"rank trial {trial.name} lacks an offline goal confirmation")
-    qemu = trial.qemu_sha256
-    if qemu is not None and (receipt.get("qemu_request_sha256"), receipt.get("qemu_sha256")) != (qemu, qemu):
-        raise ValueError(f"rank trial {trial.name} differs from the admitted QEMU executable")
+    runtime = {name: pin for name, pin in (trial.boot or {}).items() if name in WORKER_BOOT_PINS}
+    for name, pin in runtime.items():
+        request = name.removesuffix("_sha256") + "_request_sha256"
+        if (receipt.get(request), receipt.get(name)) != (pin, pin):
+            raise ValueError(f"rank trial {trial.name} differs from the admitted {name} measurement")
     if (receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
             or receipt.get("board") != trial.board
             or receipt["release"]["manifest_sha256"] != trial.bundle_sha256
@@ -346,7 +357,6 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
     policy = {"egress": "offline"} if boot.get("offline_goal_policy") == 1 else {}
     limits = {"host_limits": HOST_LIMITS} if resources else {}
     board = {} if trial.board is None else {"board": trial.board}
-    runtime = {} if qemu is None else {"qemu_sha256": receipt["qemu_sha256"]}
     return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel, **board,
             **duration, **policy, **limits, **runtime,
             **workload, "machine_id": receipt["machine_id"],
@@ -391,17 +401,17 @@ def repeated_measurements(entries):
     return results
 
 
-def complete_trial(trial, bundles, module, directory, resources, boots, source):
+def complete_trial(trial, bundles, module, directory, resources, boots, source, opensbi):
     record = directory / trial.name
     if record.exists():
         read_status(record)
         return confirm_record(trial, record, module, resources, None, boots[trial.arch], source)
-    return measure(trial, bundles[trial.arch], module, directory, resources, boots[trial.arch], source)
+    return measure(trial, bundles[trial.arch], module, directory, resources, boots[trial.arch], source, opensbi)
 
 
-def execute(trials, bundles, module, directory, workers, resources, boots, source):
+def execute(trials, bundles, module, directory, workers, resources, boots, source, opensbi):
     def launch(trial):
-        return complete_trial(trial, bundles, module, directory, resources, boots, source)
+        return complete_trial(trial, bundles, module, directory, resources, boots, source, opensbi)
 
     started = monotonic_ns()
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -458,7 +468,8 @@ def run_experiment(options, report, trials, bundles, module, boots, source):
         else:
             write_record(directory, "plan.json", json.dumps(identity, sort_keys=True).encode())
         approved = report.copy()
-        report.update(execute(trials, bundles, module, directory, options.workers, options.resources, boots, source))
+        report.update(execute(trials, bundles, module, directory, options.workers, options.resources,
+                              boots, source, options.opensbi_firmware))
         if report.get("measured_resources") is True:
             report["repeated_measurements"] = repeated_measurements(report["trials"])
         encoded = report_bytes(report)
@@ -765,6 +776,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
     parser.add_argument("--coordinator-key", type=Path, help="verify the adjacent plan signature against this public key")
+    parser.add_argument("--opensbi-firmware", type=Path, help="supply the pinned firmware for selected RV64 trials")
     parser.add_argument("--rv64-bundle", type=Path)
     parser.add_argument("--amd64-bundle", type=Path)
     parser.add_argument("--output", type=Path, help="execute into a new private experiment directory")
@@ -791,6 +803,8 @@ def main():
                        help="verify and merge one transportable package per planned shard")
     parser.add_argument("--merge-output", type=Path, help="retain the merged receipt in a new private directory")
     options = parser.parse_args()
+    if options.opensbi_firmware is not None and options.output is None:
+        parser.error("--opensbi-firmware applies to local trial execution")
     if options.resume and options.output is None:
         parser.error("--resume requires the existing --output directory")
     if bool(options.verify_report) != bool(options.report_sha256) or options.verify_report and options.output:
@@ -875,6 +889,10 @@ def main():
             trials, report["shard"] = shard_trials(trials, *selected_shard)
             if options.export_shard and report["shard"]["total"] < 2:
                 raise ValueError("--export-shard requires a partition of a multi-shard plan")
+        if options.output is not None:
+            pinned_opensbi = any(trial.opensbi_sha256 is not None for trial in trials)
+            if pinned_opensbi != bool(options.opensbi_firmware):
+                raise ValueError("--opensbi-firmware is used exactly when selected RV64 trials have an OpenSBI pin")
         boots = {}
         if options.verify_report is not None and declared is not None and not bundles:
             module = declared

@@ -205,7 +205,7 @@ def measure_firmware_input_in_hosted(hosted, scratch, restored, tree):
     return measurements, source
 
 
-def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
+def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources, rv64_opensbi=None):
     measurements = tree["file_measurements"].get("words")
     if measurements is None:
         raise ValueError("the file experiment needs the paired portable word counter")
@@ -213,6 +213,12 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
     if os.getenv("CLV_AMD64_ACCEL") == "kvm":
         platforms.append((amd64, "kvm"))
     measured = resources and all(bundle.identity.get("offline_goal_policy") == 1 for bundle, _ in platforms)
+    if rv64_opensbi is not None and not measured:
+        raise ValueError("the OpenSBI exercise requires measured file trials")
+    opensbi_pin = None
+    if rv64_opensbi is not None:
+        with rv64_opensbi.open("rb") as binary:
+            opensbi_pin = file_digest(binary, "sha256").hexdigest()
     samples = 2 if measured else 1
     qemu_pins = {}
     trials = []
@@ -231,6 +237,8 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
                         qemu_pins[bundle.arch] = file_digest(binary, "sha256").hexdigest()
                 trial["boot"] = {"kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256,
                                  "qemu_sha256": qemu_pins[bundle.arch]}
+                if opensbi_pin is not None and bundle.arch == "rv64":
+                    trial["boot"]["opensbi_sha256"] = opensbi_pin
                 trial["executor"] = name
             trials.append(trial)
     plan = {"version": 5 if measured else 2, "module_sha256": measurements["module_sha256"],
@@ -285,9 +293,10 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
         packages = []
         for executor, bundle in executors:
             shard = scratch / f"file-shard-{executor}"
+            firmware = ["--opensbi-firmware", rv64_opensbi] if bundle.arch == "rv64" and rv64_opensbi else []
             executed = check_output([*command, f"--{bundle.arch}-bundle", bundle.directory,
                                      "--tree-from-machine", approved, "--workers", "2",
-                                     "--output", shard, "--executor", executor], timeout=50)
+                                     "--output", shard, "--executor", executor, *firmware], timeout=50)
             result = json.loads(executed)
             expected = [trial["name"] for trial in trials if trial["executor"] == executor]
             if [trial["name"] for trial in result["trials"]] != expected:
@@ -313,6 +322,9 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
             raise ValueError("the merged report lacks the approved coordinator identity")
         if any(trial["qemu_sha256"] != qemu_pins[trial["architecture"]] for trial in report["trials"]):
             raise ValueError("the merged report differs from the approved QEMU executables")
+        if any(trial.get("opensbi_sha256") != (opensbi_pin if trial["architecture"] == "rv64" else None)
+               for trial in report["trials"]):
+            raise ValueError("the merged report differs from the approved OpenSBI firmware")
         damaged_report = dict(report)
         damaged_report["trials"] = [report["trials"][0] | {"qemu_sha256": "0" * 64}, *report["trials"][1:]]
         changed = coordinator / "wrong-qemu-report.json"
@@ -380,7 +392,7 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
 def verify_media(directory, code, initial_variables, revision=None, *,
                  require_reproducible=False, usb=False, manifest_sha256=None, check_contents=False,
                  managed_boot=False, rv64_bundle=None, rv64_pin=None, code_pin=None, variables_pin=None,
-                 hosted=None, file_experiment=False, experiment_resources=False):
+                 hosted=None, file_experiment=False, experiment_resources=False, rv64_opensbi=None):
     bundle = boot_bundle(directory, manifest_sha256, verify_files=True)
     identity = bundle.identity
     kernel_pin, initrd_pin = bundle.kernel_sha256, bundle.initrd_sha256
@@ -467,6 +479,7 @@ def verify_media(directory, code, initial_variables, revision=None, *,
             if file_experiment:
                 managed_tree["file_experiment"] = run_file_experiment(
                     rv64, bundle, scratch, restored, managed_tree, resources=experiment_resources,
+                    rv64_opensbi=rv64_opensbi,
                 )
             if hosted is not None:
                 measurements, origin = measure_firmware_input_in_hosted(hosted, scratch, restored, managed_tree)
@@ -501,12 +514,15 @@ if __name__ == "__main__":
     parser.add_argument("--bubblewrap", type=Path, help="use this executable for Hosted file measurement")
     parser.add_argument("--file-experiment", action="store_true", help="compare measured file trials on both native architectures")
     parser.add_argument("--experiment-resources", action="store_true", help="measure each delegated file trial cgroup")
+    parser.add_argument("--rv64-opensbi", type=Path, help="pin the supervisor firmware in the RV64 file trials")
     parser.add_argument("--json", action="store_true", help="print the measured firmware acceptance result")
     args = parser.parse_args()
     if bool(args.rv64_bundle) != bool(args.rv64_sha256):
         parser.error("--rv64-bundle and --rv64-sha256 are used together")
     if args.rv64_bundle and not args.managed:
         parser.error("RV64 recovery requires --managed")
+    if args.rv64_opensbi and not (args.rv64_bundle and args.file_experiment and args.experiment_resources):
+        parser.error("--rv64-opensbi requires a measured RV64 file experiment")
     hosted = None
     hosted_arguments = (args.hosted_bundle, args.hosted_sha256, args.bubblewrap)
     if any(value is not None for value in hosted_arguments):
@@ -518,7 +534,8 @@ if __name__ == "__main__":
                            manifest_sha256=args.manifest_sha256, check_contents=args.check_contents, managed_boot=args.managed,
                            rv64_bundle=args.rv64_bundle, rv64_pin=args.rv64_sha256,
                            code_pin=args.firmware_code_sha256, variables_pin=args.firmware_vars_sha256,
-                           hosted=hosted, file_experiment=args.file_experiment, experiment_resources=args.experiment_resources)
+                           hosted=hosted, file_experiment=args.file_experiment, experiment_resources=args.experiment_resources,
+                           rv64_opensbi=args.rv64_opensbi)
     if args.json:
         print(json.dumps(receipt, sort_keys=True))
     else:
