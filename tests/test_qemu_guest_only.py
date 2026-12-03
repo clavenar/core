@@ -1101,7 +1101,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                     output += self.shell.command("run external2")
                     output += self.expect_line("wait external", b"external exited 0x000000000000002a")
                     output += self.expect_line("wait external2", b"external2 exited 0x000000000000002a")
-                    self.assertIn(b"external data", output.splitlines())
+                    # The child can write while the UART is echoing the next command.
+                    self.assertIn(b"external data", output)
 
             archive.write_bytes(newc_archive(((b"external.elf", b"invalid ELF"), second_entry)))
             with self.boot_shell(qemu_args=args) as boot:

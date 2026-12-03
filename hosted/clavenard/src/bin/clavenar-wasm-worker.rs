@@ -1,9 +1,10 @@
 //! The Hosted sandbox entry point for the shared bounded Wasm interpreter.
 
 use clv_wasm::{
-    DEFAULT_EXECUTION_STEPS, Error, Fuel, MAX_INSTRUCTIONS, MAX_LIVE_MEMORY_BYTES,
-    MAX_MEMORY_PAGES, MAX_MODULE_BYTES, MAX_PARAMETERS, MAX_STDIN_BYTES, MAX_STDOUT_BYTES, Module,
-    WasiBindings,
+    DEFAULT_EXECUTION_STEPS, Error, Fuel, MAX_CALL_FRAMES, MAX_FUNCTIONS, MAX_IMPORTS,
+    MAX_INSTRUCTIONS, MAX_LIVE_MEMORY_BYTES, MAX_LOCALS, MAX_MEMORY_PAGES, MAX_MODULE_BYTES,
+    MAX_NESTING, MAX_OPERANDS, MAX_PARAMETERS, MAX_STDIN_BYTES, MAX_STDOUT_BYTES, MAX_TYPES,
+    Module, WasiBindings,
 };
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -50,12 +51,24 @@ struct Outcome {
 
 fn run() -> Result<Outcome, Error> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    if arguments == ["--limits"] {
-        let limits = serde_json::json!({
+    let limits = match arguments.as_slice() {
+        [option] if option == "--limits" => Some(serde_json::json!({
             "instructions": MAX_INSTRUCTIONS,
             "memory_pages": MAX_MEMORY_PAGES,
             "live_memory_bytes": MAX_LIVE_MEMORY_BYTES,
-        });
+        })),
+        [option] if option == "--module-limits" => Some(serde_json::json!({
+            "imports": MAX_IMPORTS,
+            "functions": MAX_FUNCTIONS,
+            "types": MAX_TYPES,
+            "locals": MAX_LOCALS,
+            "operands": MAX_OPERANDS,
+            "control_blocks": MAX_NESTING,
+            "call_frames": MAX_CALL_FRAMES,
+        })),
+        _ => None,
+    };
+    if let Some(limits) = limits {
         return Ok(Outcome {
             status: 0,
             bytes: format!("{limits}\n").into_bytes(),

@@ -186,6 +186,18 @@ def portable_fuel_limit(metadata):
     return limit
 
 
+WASM_MODULE_LIMIT_FIELDS = ("imports", "functions", "types", "locals", "operands", "control_blocks", "call_frames")
+
+
+def verify_wasm_module_limits(limits):
+    if (not isinstance(limits, dict) or set(limits) != set(WASM_MODULE_LIMIT_FIELDS)
+            or any(type(value) is not int or not 0 <= value <= 255 for value in limits.values())
+            or limits["imports"] > limits["functions"]
+            or not all(limits[name] > 0 for name in ("functions", "types", "call_frames"))):
+        raise ValueError("invalid Wasm module limits")
+    return limits
+
+
 def validate_compatible_abi_versions(versions, current):
     def components(version):
         if not isinstance(version, str) or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) is None:

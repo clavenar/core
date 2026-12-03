@@ -19,6 +19,7 @@ from boot_images import digest_argument, snapshot
 from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_SCORE_INPUTS, boot_bundle, load_publisher_key, portable_fuel_limit,
     native_bundle_directory, portable_module_limit, read_approved_command, read_approved_stdin, read_limited,
+    verify_wasm_module_limits,
 )
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
@@ -36,6 +37,10 @@ from release_withdrawals import add_withdrawal_options, load_withdrawals
 
 SNAPSHOT_RESTORE_FIELDS = ("arch", "accel", "uefi", "uboot", "release", "tree_journal", "manifest_sha256",
                            "archive_sha256", "archive_bytes", "opensbi_sha256")
+WASM_LIMIT_QUERIES = {
+    "wasm_interpreter_limits": ("--limits", verify_interpreter_limits, "Wasm interpreter limits"),
+    "wasm_module_limits": ("--module-limits", verify_wasm_module_limits, "Wasm module limits"),
+}
 
 
 def sign_qualification(report, key_path):
@@ -70,16 +75,18 @@ def read_pinned_qualification(options):
 def verify_qualification(report, identity, *, previous_hosted_pin=None):
     if any(report.get(field) != value for field, value in identity.items()):
         raise ValueError("the signed qualification differs from the approved deployment")
-    if "hosted_wasm_interpreter_limits" in identity:
+    for field, (_, _, description) in WASM_LIMIT_QUERIES.items():
+        hosted_field = f"hosted_{field}"
+        if hosted_field not in identity:
+            continue
         acceptance = report.get("acceptance")
         profiles = acceptance.get("native_abi") if isinstance(acceptance, dict) else None
-        limits = identity["hosted_wasm_interpreter_limits"]
-        if not isinstance(acceptance, dict) or acceptance.get("hosted_wasm_interpreter_limits") != limits:
-            raise ValueError("the signed report lacks the approved Hosted Wasm interpreter limits")
+        limits = identity[hosted_field]
+        if not isinstance(acceptance, dict) or acceptance.get(hosted_field) != limits:
+            raise ValueError(f"the signed report lacks the approved Hosted {description}")
         if (not isinstance(profiles, dict) or set(profiles) != {"rv64", "amd64", "amd64_tcg"}
-                or any(not isinstance(proof, dict) or proof.get("wasm_interpreter_limits") != limits
-                       for proof in profiles.values())):
-            raise ValueError("the signed native ABI probes differ from the Hosted Wasm interpreter limits")
+                or any(not isinstance(proof, dict) or proof.get(field) != limits for proof in profiles.values())):
+            raise ValueError(f"the signed native ABI probes differ from the Hosted {description}")
     if previous_hosted_pin is not None:
         acceptance = report.get("acceptance")
         transition = acceptance.get("hosted_upgrade") if isinstance(acceptance, dict) else None
@@ -441,6 +448,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         report["hosted_native_wasi_sample"] = 1
     if "portable_interpreter_limits" in build:
         report["hosted_wasm_interpreter_limits"] = build["portable_interpreter_limits"]
+    if "portable_module_limits" in build:
+        report["hosted_wasm_module_limits"] = build["portable_module_limits"]
     for name, model in score_models.items():
         sdk_checks = {f"native_sdk_{name}_rebuild_verified" in item for item in identities.values()}
         if len(sdk_checks) != 1:
@@ -1134,14 +1143,13 @@ def verify_native_abi(report, options):
                 raise ValueError(f"the {arch} {accel} publication evidence differs from the paired release")
             measured["publication"] = publication
         evidence[profile] = measured
-    limits = evidence["rv64"].get("wasm_interpreter_limits")
-    if any(entry.get("wasm_interpreter_limits") != limits for entry in evidence.values()):
-        raise ValueError("the native ABI probes measured different Wasm interpreter limits")
-    if "hosted_wasm_interpreter_limits" in report and limits != report["hosted_wasm_interpreter_limits"]:
-        raise ValueError("the native ABI probes differ from the Hosted Wasm interpreter limits")
-    module_limits = evidence["rv64"].get("wasm_module_limits")
-    if any(entry.get("wasm_module_limits") != module_limits for entry in evidence.values()):
-        raise ValueError("the native ABI probes measured different Wasm module limits")
+    for field, (_, _, description) in WASM_LIMIT_QUERIES.items():
+        limits = evidence["rv64"].get(field)
+        if any(entry.get(field) != limits for entry in evidence.values()):
+            raise ValueError(f"the native ABI probes measured different {description}")
+        hosted_field = f"hosted_{field}"
+        if hosted_field in report and limits != report[hosted_field]:
+            raise ValueError(f"the native ABI probes differ from the Hosted {description}")
     return evidence
 
 
@@ -1371,13 +1379,16 @@ def run_acceptance(report, options, snapshot_directory=None):
     acceptance = {"portable": portable, "installed": installed}
     if "native_abi_probe_sha256" in report["native"]["rv64"]:
         acceptance["native_abi"] = verify_native_abi(report, options)
-    if "hosted_wasm_interpreter_limits" in report:
+    for field, (option, verify_limits, description) in WASM_LIMIT_QUERIES.items():
+        hosted_field = f"hosted_{field}"
+        if hosted_field not in report:
+            continue
         worker = hosted / "bin/clavenar-wasm-worker"
-        measured = run([worker, "--limits"], capture_output=True, check=True, timeout=5)
-        limits = verify_interpreter_limits(decode_json(measured.stdout))
-        if limits != report["hosted_wasm_interpreter_limits"]:
-            raise ValueError("the packaged Hosted Wasm worker differs from its manifest limits")
-        acceptance["hosted_wasm_interpreter_limits"] = limits
+        measured = run([worker, option], capture_output=True, check=True, timeout=5)
+        limits = verify_limits(decode_json(measured.stdout))
+        if limits != report[hosted_field]:
+            raise ValueError(f"the packaged Hosted Wasm worker differs from its manifest {description}")
+        acceptance[hosted_field] = limits
     if options.wasi_command is not None:
         acceptance["wasi_command"] = verify_wasi_command(report, options)
     if options.qualify_paired:

@@ -725,7 +725,7 @@ the qualification digest in leased machine records.
 The verifier runs the packaged quantized and floating-point models when
 present and checks both scores on the native targets and Hosted modes.
 It also compares limits measured by the Native ABI probes with the Hosted
-worker's reported instruction, memory page and live byte limits.
+worker's reported limits for instructions, memory and module structure.
 Paired qualification runs both models from the AMD64 release archive on
 optical and USB UEFI media and records the EFI loader for each run.
 With an RV64 bundle built with `--uboot-media`, the paired gate also runs
