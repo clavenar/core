@@ -12,7 +12,8 @@ from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
 from test_qemu_guest_only import QemuShell
-from boot_bundle import boot_bundle
+from verify_native_bundle import verify_external_file_grant
+from boot_bundle import NATIVE_READ_GRANT_ELF, boot_bundle
 from boot_images import snapshot
 from machine_artifact import EMPTY_TREE
 from machine_checkpoint import EMPTY_CHECKPOINT
@@ -526,25 +527,34 @@ def verify_packaged_abi_probe(bundle, accel, *, sdk=None):
     if sdk.arch != bundle.arch or any(sdk.identity[field] != bundle.identity.get(field)
                                       for field in ("abi_version", "abi_source_sha256")):
         raise ValueError("the packaged ABI probe requires the kernel's architecture and ABI")
-    probe = sdk.identity["native_abi_probe"]
+    programs = [sdk.identity["native_abi_probe"]]
+    reader = sdk.identity.get("native_read_grant")
+    if reader is not None:
+        programs.append(reader)
+    evidence = {}
     with TemporaryDirectory(prefix="clv-abi-") as temporary:
         directory = Path(temporary)
         kernel = snapshot(bundle.kernel, directory / "kernel.elf", bundle.kernel_sha256)
-        executable = snapshot(sdk.directory / probe["name"], directory / probe["name"],
-                              probe["sha256"], maximum=128 * 1024)
-        with closing(QemuShell(arch=bundle.arch, accel=accel, kernel=kernel.path,
-                               qemu_args=("-initrd", executable.path))) as guest:
-            banner = f"Clavenar kernel booted (v{bundle.identity['version']})"
-            measurement = f"User ELF measured program=external sha256={executable.digest}"
-            boot = guest.read_prompt("packaged ABI probe").splitlines()
-            if banner.encode() not in boot or measurement.encode() not in boot:
-                raise ValueError(f"the {bundle.arch} packaged ABI probe boot measurements differ")
-            guest.command("run external")
-            status = guest.command("wait external")
-            if b"external exited 0x0000000000000000" not in status.splitlines():
-                raise ValueError(f"the {bundle.arch} packaged ABI probe failed: {status!r}")
+        for program in programs:
+            file = program["name"]
+            executable = snapshot(sdk.directory / file, directory / file, program["sha256"], maximum=128 * 1024)
+            with closing(QemuShell(arch=bundle.arch, accel=accel, kernel=kernel.path,
+                                   qemu_args=("-initrd", executable.path))) as guest:
+                banner = f"Clavenar kernel booted (v{bundle.identity['version']})"
+                measurement = f"User ELF measured program=external sha256={executable.digest}"
+                boot = guest.read_prompt(f"packaged {file}").splitlines()
+                if banner.encode() not in boot or measurement.encode() not in boot:
+                    raise ValueError(f"the {bundle.arch} packaged {file} boot measurements differ")
+                if file == NATIVE_READ_GRANT_ELF:
+                    evidence["read_grant"] = {"sha256": executable.digest, **verify_external_file_grant(guest)}
+                else:
+                    guest.command("run external")
+                    status = guest.command("wait external")
+                    if b"external exited 0x0000000000000000" not in status.splitlines():
+                        raise ValueError(f"the {bundle.arch} packaged ABI probe failed: {status!r}")
+                    evidence["probe_sha256"] = executable.digest
     return {"architecture": bundle.arch, "accelerator": accel, "abi_version": bundle.identity["abi_version"],
-            "abi_source_sha256": bundle.identity["abi_source_sha256"], "probe_sha256": executable.digest,
+            "abi_source_sha256": bundle.identity["abi_source_sha256"], **evidence,
             "kernel_sha256": kernel.digest, "manifest_sha256": bundle.identity["manifest_sha256"],
             "sdk_manifest_sha256": sdk.identity["manifest_sha256"]}
 
@@ -591,6 +601,8 @@ def verify_upgrade(previous, candidate, revision=None):
         accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if candidate.arch == "amd64" else "tcg"
         report["retained_sdk_abi_probe"] = verify_packaged_abi_probe(new_kernel, accel, sdk=old_sdk)
         checks.append("retained-sdk-abi")
+        if "read_grant" in report["retained_sdk_abi_probe"]:
+            checks.append("retained-sdk-file-grant")
     with TemporaryDirectory(prefix="clavenar-upgrade-") as temporary:
         directory = Path(temporary)
         if candidate.metadata.get("goal_create_layouts") == 1:

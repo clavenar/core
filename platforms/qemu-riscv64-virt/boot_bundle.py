@@ -26,6 +26,7 @@ APPROVED_WASI_COMMAND = "approved-command"
 APPROVED_WASI_INPUT = "approved-input.bin"
 PORTABLE_WORKER_ELF = "portable-worker.elf"
 NATIVE_ABI_PROBE_ELF = "abi-probe.elf"
+NATIVE_READ_GRANT_ELF = "read-grant.elf"
 NATIVE_SDK_ARCHIVE = "native-sdk.tar"
 NATIVE_SDK_MAX_BYTES = 2 * 1024 * 1024
 RV64_BOOT_VOLUME = "clavenar-riscv64-uboot.img"
@@ -302,6 +303,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
                 or type(rebuilt) is not bool):
             raise ValueError("the native SDK archive differs from its release metadata")
         release["native_sdk"] = {"name": NATIVE_SDK_ARCHIVE, "sha256": sdk, "rebuild_verified": rebuilt}
+    if NATIVE_READ_GRANT_ELF in sums or "native_read_grant_sha256" in metadata:
+        reader = sums.get(NATIVE_READ_GRANT_ELF)
+        if reader is None or reader != metadata.get("native_read_grant_sha256") or "native_sdk" not in release:
+            raise ValueError("the read-grant executable differs from its native SDK measurement")
+        release["native_read_grant"] = {"name": NATIVE_READ_GRANT_ELF, "sha256": reader}
     if "goal_create_layouts" in metadata:
         capability = metadata["goal_create_layouts"]
         if type(capability) is not int or capability != 1:

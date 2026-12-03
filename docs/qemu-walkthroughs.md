@@ -1088,6 +1088,9 @@ cargo rustc --locked -p clv --example read_grant \
 
 In the QEMU command above, pass
 `target/riscv64gc-unknown-none-elf/release/examples/read_grant` to `-initrd`.
+The signed native bundle also carries the independently rebuilt example
+as `read-grant.elf`. You can pass that file to `-initrd` with its paired
+kernel.
 Start the program in a goal with a file grant.
 
 ```text

@@ -33,7 +33,7 @@ SOURCES = (
 )
 
 
-def build_sdk(root, destination, *, probe_target=None):
+def build_sdk(root, destination, *, example_target=None, examples=()):
     tracked = check_output(["git", "ls-files", "-z", "--", *SOURCES], cwd=root)
     files = [Path(name.decode("utf-8")) for name in tracked.split(b"\0")[:-1]]
     with TemporaryDirectory(prefix="clv-native-sdk-") as temporary:
@@ -51,6 +51,9 @@ def build_sdk(root, destination, *, probe_target=None):
                 entry.mode = 0o644
                 entry.size = len(contents)
                 archive.addfile(entry, BytesIO(contents))
-        if probe_target is not None:
-            probe = build_cargo_example(sdk / "build", "abi_probe", target=probe_target, root=sdk, offline=True)
-            return probe.read_bytes()
+        if example_target is not None:
+            return {
+                name: build_cargo_example(sdk / "build", name, target=example_target,
+                                          root=sdk, offline=True).read_bytes()
+                for name in examples
+            }

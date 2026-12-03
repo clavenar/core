@@ -89,6 +89,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             identity["goal_create_layouts"] = release["goal_create_layouts"]
         if "native_abi_probe" in release:
             identity["native_abi_probe_sha256"] = release["native_abi_probe"]["sha256"]
+        if "native_read_grant" in release:
+            identity["native_read_grant_sha256"] = release["native_read_grant"]["sha256"]
         if "native_sdk" in release:
             sdk = release["native_sdk"]
             if require_reproducible and not sdk["rebuild_verified"]:
@@ -103,6 +105,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         raise ValueError("the native releases have different sealed stdio inputs")
     if len({"native_abi_probe_sha256" in item for item in identities.values()}) != 1:
         raise ValueError("both native releases must publish their ABI probes together")
+    if len({"native_read_grant_sha256" in item for item in identities.values()}) != 1:
+        raise ValueError("both native releases must publish their read-grant executables together")
     native_sdks = {item.get("native_sdk_sha256") for item in identities.values()}
     if len(native_sdks) != 1:
         raise ValueError("the paired native releases must carry the same SDK archive")
@@ -657,6 +661,7 @@ def verify_native_abi(report, options):
         accel = "kvm" if arch == "amd64" and options.kvm else "tcg"
         measured = verify_packaged_abi_probe(bundle, accel)
         if (measured["probe_sha256"] != approved["native_abi_probe_sha256"]
+                or measured.get("read_grant", {}).get("sha256") != approved.get("native_read_grant_sha256")
                 or measured["abi_version"] != report["core_abi_version"]
                 or measured["abi_source_sha256"] != report["abi_source_sha256"]
                 or measured["kernel_sha256"] != approved["kernel_sha256"]

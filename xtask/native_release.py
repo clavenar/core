@@ -23,7 +23,8 @@ sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
 from boot_bundle import (
-    APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, LINEAR_SCORE_INPUT, NATIVE_ABI_PROBE_ELF, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES,
+    APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, LINEAR_SCORE_INPUT, NATIVE_ABI_PROBE_ELF,
+    NATIVE_READ_GRANT_ELF, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES,
     PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, PORTABLE_WORKER_ELF,
     RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key,
     read_approved_command, read_approved_stdin,
@@ -213,9 +214,15 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         metadata["linear_score_input"] = linear_input.name
         metadata["linear_score_input_sha256"] = sha256(linear_input_bytes).hexdigest()
         cargo = Path(staging) / "cargo"
-        abi_probe = build_cargo_example(cargo, "abi_probe", target=TARGETS[arch]).read_bytes()
-        (output / NATIVE_ABI_PROBE_ELF).write_bytes(abi_probe)
-        metadata["native_abi_probe_sha256"] = sha256(abi_probe).hexdigest()
+        sdk_examples = {}
+        for example, file, field in (
+            ("abi_probe", NATIVE_ABI_PROBE_ELF, "native_abi_probe_sha256"),
+            ("read_grant", NATIVE_READ_GRANT_ELF, "native_read_grant_sha256"),
+        ):
+            executable = build_cargo_example(cargo, example, target=TARGETS[arch]).read_bytes()
+            sdk_examples[example] = executable
+            (output / file).write_bytes(executable)
+            metadata[field] = sha256(executable).hexdigest()
         sdk = output / NATIVE_SDK_ARCHIVE
         build_sdk(ROOT, sdk)
         sdk_bytes = sdk.read_bytes()
@@ -261,9 +268,9 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                     raise SystemExit("The portable file counter differs from an independent release build.")
                 rebuilt_cargo = Path(rebuild_dir) / "cargo"
                 rebuilt_sdk = Path(rebuild_dir) / NATIVE_SDK_ARCHIVE
-                rebuilt_probe = build_sdk(ROOT, rebuilt_sdk, probe_target=TARGETS[arch])
-                if rebuilt_probe != abi_probe:
-                    raise SystemExit("The native SDK did not reproduce the packaged ABI probe.")
+                rebuilt_examples = build_sdk(ROOT, rebuilt_sdk, example_target=TARGETS[arch], examples=sdk_examples)
+                if rebuilt_examples != sdk_examples:
+                    raise SystemExit("The native SDK did not reproduce the packaged executables.")
                 if rebuilt_sdk.read_bytes() != sdk_bytes:
                     raise SystemExit("The native SDK differs from an independent release build.")
                 metadata["native_sdk_rebuild_verified"] = True

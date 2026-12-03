@@ -396,30 +396,34 @@ def verify_protected_wasm_reply(guest, worker_pin, bundle, metadata, stdin_bytes
     print("Protected WASI reply verified across goal close.")
 
 
+def verify_external_file_grant(guest):
+    guest.command("run external")
+    result = guest.command("wait external").splitlines()
+    assert b"external exited 0x0000000000000002" in result, result
+
+    created = guest.command("goal create --read-bytes 18 --reply-bytes 18")
+    assert b"goal created 0x" in created, created
+    grant = guest.command("goal grant-file /hello.txt").splitlines()
+    assert b"file granted" in grant, grant
+    launch = guest.command("goal run external")
+    assert b"goal child=0x" in launch, launch
+    result = guest.command("recv external").splitlines()
+    assert HELLO_TEXT in result, result
+    result = guest.command("wait external").splitlines()
+    assert b"external exited 0x0000000000000000" in result, result
+    budget = guest.command("goal budget").splitlines()
+    assert b"read_bytes=18 read_limit_bytes=18 read_remaining_bytes=0" in budget, budget
+    assert b"available=0 reserved=0 spent=18" in budget, budget
+    closed = guest.command("goal close").splitlines()
+    assert b"goal closed" in closed, closed
+    return {"read_bytes": 18, "reply_bytes": 18}
+
+
 def verify_external_grants(kernel, program, program_digest):
     with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", str(program)))) as guest:
         boot = guest.read_prompt("external grant boot")
         assert b" program=external" in boot, boot
-        guest.command("run external")
-        result = guest.command("wait external").splitlines()
-        assert b"external exited 0x0000000000000002" in result, result
-
-        created = guest.command("goal create --read-bytes 18 --reply-bytes 18")
-        assert b"goal created 0x" in created, created
-        grant = guest.command("goal grant-file /hello.txt").splitlines()
-        assert b"file granted" in grant, grant
-        launch = guest.command("goal run external")
-        assert b"goal child=0x" in launch, launch
-        result = guest.command("recv external").splitlines()
-        assert HELLO_TEXT in result, result
-        result = guest.command("wait external").splitlines()
-        assert b"external exited 0x0000000000000000" in result, result
-        budget = guest.command("goal budget").splitlines()
-        assert b"read_bytes=18 read_limit_bytes=18 read_remaining_bytes=0" in budget, budget
-        assert b"available=0 reserved=0 spent=18" in budget, budget
-        closed = guest.command("goal close").splitlines()
-        assert b"goal closed" in closed, closed
-
+        verify_external_file_grant(guest)
         search_goal = "goal create --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 36"
         assert b"goal created 0x" in guest.command(search_goal)
         denied = guest.command("agent run external --mock find-greeting@2")
