@@ -633,6 +633,10 @@ The verifier runs the packaged quantized and floating-point models when
 present and checks both scores on the native targets and Hosted modes.
 Paired qualification runs both models from the AMD64 release archive on
 optical and USB UEFI media and records the EFI loader for each run.
+With an RV64 bundle built with `--uboot-media`, the paired gate also runs
+both models from that boot volume when given `--rv64-uboot-firmware`
+and `--rv64-uboot-sha256`. Use the OpenSBI pin options to record the same
+firmware measurement for direct and U-Boot model runs.
 
 ### Keep a Hosted goal offline
 

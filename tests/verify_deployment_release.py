@@ -621,8 +621,8 @@ def approved_packaged_wasi(report, options, arch, code, data, publisher, *, samp
     return bundle
 
 
-def approved_wasi_uboot(report, options, code, data, publisher):
-    bundle = approved_packaged_wasi(report, options, "rv64", code, data, publisher)
+def approved_wasi_uboot(report, options, code, data, publisher, *, sample=None):
+    bundle = approved_packaged_wasi(report, options, "rv64", code, data, publisher, sample=sample)
     media = bundle.identity.get("uboot_media")
     if media is None or options.require_reproducible and bundle.metadata.get("uboot_media_rebuild_verified") is not True:
         raise ValueError("the RV64 release lacks the required U-Boot media")
@@ -642,7 +642,7 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
     publisher = load_publisher_key(options.hosted_publisher_key) if options.hosted_publisher_key is not None else None
     native_publisher = (load_publisher_key(options.native_publisher_key)
                         if options.native_publisher_key is not None else None)
-    uboot = (approved_wasi_uboot(report, options, code, data, native_publisher)
+    uboot = (approved_wasi_uboot(report, options, code, data, native_publisher, sample=packaged_sample)
              if options.rv64_uboot_firmware is not None else None)
     uefi_modes = ()
     if packaged_sample is not None and options.qualify_paired:
@@ -811,8 +811,6 @@ def verify_packaged_linear_score(report, options, *, name="linear_score", expect
         "wasi_result_sha256": sha256(expected).hexdigest(),
         "wasi_arg": [],
         "wasi_fuel": fuel,
-        "rv64_uboot_firmware": None,
-        "rv64_opensbi_firmware": None,
         "wasi_uefi": None,
     }))
     return verify_wasi_command(report, sample, packaged_sample=name)
@@ -1073,12 +1071,12 @@ def main():
         parser.error("portable command options require --wasi-command")
     if (options.rv64_uboot_firmware is None) != (options.rv64_uboot_sha256 is None):
         parser.error("--rv64-uboot-firmware and --rv64-uboot-sha256 are used together")
-    if options.rv64_uboot_firmware is not None and options.wasi_command is None:
-        parser.error("the RV64 U-Boot check requires --wasi-command")
+    if options.rv64_uboot_firmware is not None and not (options.wasi_command or options.qualify_paired):
+        parser.error("the RV64 U-Boot check requires --wasi-command or --qualify-paired")
     if (options.rv64_opensbi_firmware is None) != (options.rv64_opensbi_sha256 is None):
         parser.error("--rv64-opensbi-firmware and --rv64-opensbi-sha256 are used together")
-    if options.rv64_opensbi_firmware is not None and options.wasi_command is None:
-        parser.error("the RV64 OpenSBI pin requires --wasi-command")
+    if options.rv64_opensbi_firmware is not None and not (options.wasi_command or options.qualify_paired):
+        parser.error("the RV64 OpenSBI pin requires --wasi-command or --qualify-paired")
     if options.wasi_uefi and not (options.wasi_command and options.uefi_code and options.uefi_vars
                                  and options.uefi_code_sha256 and options.uefi_vars_sha256):
         parser.error("--wasi-uefi requires the WASI command and pinned OVMF code and variable files")
@@ -1165,6 +1163,10 @@ def main():
             check_standalone_inputs(report)
         if options.qualify_paired and not (report.get("native_sdk_sha256") and report["wasi_stream_sha256"]):
             raise ValueError("paired qualification requires the packaged native SDK and portable stdio fixture")
+        if (options.qualify_paired and options.wasi_command is None
+                and (options.rv64_uboot_firmware is not None or options.rv64_opensbi_firmware is not None)
+                and not any(name in report for name in PORTABLE_SCORE_INPUTS)):
+            raise ValueError("the deployment lacks a packaged WASI sample for the RV64 firmware check")
         if options.measure_native_devices:
             report["native_device_io"] = measure_native_devices(report, options)
             report["native_device_equivalence"] = compare_native_device_io(report["native_device_io"])
