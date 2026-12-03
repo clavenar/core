@@ -76,6 +76,7 @@ pub(crate) enum Import {
     PathOpen,
     ReadDirectory,
     PathFileStat,
+    PathReadLink,
     ArgSizes,
     Args,
     EnvSizes,
@@ -105,6 +106,7 @@ impl Import {
             b"path_open" => Self::PathOpen,
             b"fd_readdir" => Self::ReadDirectory,
             b"path_filestat_get" => Self::PathFileStat,
+            b"path_readlink" => Self::PathReadLink,
             b"args_sizes_get" => Self::ArgSizes,
             b"args_get" => Self::Args,
             b"environ_sizes_get" => Self::EnvSizes,
@@ -119,6 +121,7 @@ impl Import {
             Self::Read | Self::Write | Self::Poll => (&[I32; 4], Some(I32)),
             Self::Pread | Self::ReadDirectory => (&[I32, I32, I32, I64, I32], Some(I32)),
             Self::PathFileStat => (&[I32; 5], Some(I32)),
+            Self::PathReadLink => (&[I32; 6], Some(I32)),
             Self::Seek => (&[I32, I64, I32, I32], Some(I32)),
             Self::Advise => (&[I32, I64, I64, I32], Some(I32)),
             Self::SetRights => (&[I32, I64, I64], Some(I32)),
@@ -154,7 +157,7 @@ impl Import {
     pub(crate) fn opens_input_directory(self) -> bool {
         matches!(
             self,
-            Self::PathOpen | Self::ReadDirectory | Self::PathFileStat
+            Self::PathOpen | Self::ReadDirectory | Self::PathFileStat | Self::PathReadLink
         )
     }
 
@@ -194,6 +197,7 @@ impl Import {
             | Self::PathOpen
             | Self::ReadDirectory
             | Self::PathFileStat
+            | Self::PathReadLink
                 if entry == EntryKind::Command => {}
             _ => return Err(Error::UnsupportedModule),
         }
@@ -307,7 +311,8 @@ impl Import {
             | Self::PrestatName
             | Self::PathOpen
             | Self::ReadDirectory
-            | Self::PathFileStat => match preopen.as_mut() {
+            | Self::PathFileStat
+            | Self::PathReadLink => match preopen.as_mut() {
                 Some(directory) => match self {
                     Self::Prestat => directory.prestat(fd, arguments[1], memory, fuel)?,
                     Self::PrestatName => {
@@ -323,6 +328,13 @@ impl Import {
                         arguments
                             .try_into()
                             .expect("validated path_filestat_get signature"),
+                        memory,
+                        fuel,
+                    )?,
+                    Self::PathReadLink => directory.read_link(
+                        arguments
+                            .try_into()
+                            .expect("validated path_readlink signature"),
                         memory,
                         fuel,
                     )?,

@@ -1502,6 +1502,9 @@ virtual inode numbers. The `input` directory entry, path lookup and open
 descriptors for the sealed bytes report the same inode. `fd_filestat_get`
 represents captured stdout as an anonymous output descriptor with a zero
 file size.
+Portable path resolvers can call `path_readlink` within the sealed directory.
+The regular file and directory return `INVAL`, while absent names return
+`NOENT`. The probe leaves the result buffer intact.
 [WASI libc open flags and descriptor rights](https://github.com/WebAssembly/wasi-libc/blob/main/libc-bottom-half/cloudlibc/src/libc/fcntl/openat.c)
 Commands without a bound input receive an empty preopen table.
 `fd_prestat_get` and `fd_prestat_dir_name` return `BADF` without copying

@@ -11,8 +11,10 @@ const FIRST_OPEN_FD: i32 = 4;
 const MAX_OPEN_DESCRIPTORS: usize = 4;
 const PATH_OPEN: u64 = 1 << 13;
 const FD_READDIR: u64 = 1 << 14;
+const PATH_READLINK: u64 = 1 << 15;
 const PATH_FILESTAT_GET: u64 = 1 << 18;
-const DIRECTORY_RIGHTS: u64 = PATH_OPEN | FD_READDIR | PATH_FILESTAT_GET | FD_FILESTAT_GET;
+const DIRECTORY_RIGHTS: u64 =
+    PATH_OPEN | FD_READDIR | PATH_READLINK | PATH_FILESTAT_GET | FD_FILESTAT_GET;
 const ISDIR: i32 = 31;
 const MFILE: i32 = 33;
 const NAMETOOLONG: i32 = 37;
@@ -300,6 +302,31 @@ impl<'a> Preopen<'a> {
             PathLookup::Rejected(error) => Ok(error),
         }
     }
+
+    pub(super) fn read_link(
+        &self,
+        [fd, path, length, output, capacity, result]: [i32; 6],
+        memory: &Memory,
+        fuel: &mut Fuel,
+    ) -> Result<i32, Error> {
+        let status = self.status(fd, PATH_READLINK);
+        if status != SUCCESS {
+            return Ok(status);
+        }
+        if memory
+            .check_range(output as u32, capacity as u32 as usize)
+            .is_err()
+            || memory.check_range(result as u32, size_of::<u32>()).is_err()
+        {
+            return Ok(FAULT);
+        }
+        Ok(
+            match lookup_path(path as u32, length as u32, memory, fuel)? {
+                PathLookup::Input | PathLookup::Directory => INVAL,
+                PathLookup::Rejected(error) => error,
+            },
+        )
+    }
 }
 
 enum PathLookup {
@@ -492,6 +519,41 @@ mod tests {
             directory.path_filestat(stat, &mut memory, &mut fuel),
             Ok(NOTCAPABLE)
         );
+    }
+
+    #[test]
+    fn probes_only_the_sealed_directory_for_symbolic_links() {
+        let mut memory = Memory::new(Some(MemoryLimits {
+            initial: 1,
+            maximum: 1,
+        }));
+        memory.write(0, 0, b"inputmissing").unwrap();
+        memory.write(32, 0, b"keepthis").unwrap();
+        let mut directory = Preopen::new(b"safe");
+        let mut fuel = Fuel::new(32).unwrap();
+        let read = [DIRECTORY_FD, 0, 5, 32, 4, 36];
+        assert_eq!(directory.read_link(read, &memory, &mut fuel), Ok(INVAL));
+        assert_eq!(
+            directory.read_link([DIRECTORY_FD, 5, 7, 32, 4, 36], &memory, &mut fuel),
+            Ok(NOENT)
+        );
+        assert_eq!(
+            directory.read_link([DIRECTORY_FD, 0, 5, -1, 4, 36], &memory, &mut fuel),
+            Ok(FAULT)
+        );
+        assert_eq!(
+            directory.read_link([0, 0, 5, 32, 4, 36], &memory, &mut fuel),
+            Ok(BADF)
+        );
+        assert_eq!(directory.descriptor.attenuate(PATH_OPEN, 0), SUCCESS);
+        assert_eq!(
+            directory.read_link(read, &memory, &mut fuel),
+            Ok(NOTCAPABLE)
+        );
+        assert_eq!(fuel.remaining(), 20);
+        let mut output = [0; 8];
+        memory.read(32, 0, &mut output).unwrap();
+        assert_eq!(&output, b"keepthis");
     }
 
     #[test]
