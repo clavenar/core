@@ -96,6 +96,8 @@ pub struct Module {
     globals: [Global; MAX_GLOBALS],
     global_count: usize,
     memory: Option<Memory>,
+    passive_data: [u8; MAX_MODULE_BYTES],
+    passive_ranges: [[u16; 2]; MAX_DATA_SEGMENTS],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -207,6 +209,7 @@ struct Execution<'a> {
     stdout: Option<Stdout>,
     stdin: Option<Stdin<'a>>,
     command_arguments: wasi::ArgumentList<'a>,
+    dropped_data: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -261,6 +264,8 @@ enum Instruction {
     MemoryGrow,
     MemoryCopy,
     MemoryFill,
+    MemoryInit(u8),
+    DataDrop(u8),
     Load {
         offset: u32,
         width: u8,
@@ -380,6 +385,8 @@ impl Module {
             globals: [Global::default(); MAX_GLOBALS],
             global_count: 0,
             memory: None,
+            passive_data: [0; MAX_MODULE_BYTES],
+            passive_ranges: [[0; 2]; MAX_DATA_SEGMENTS],
         };
         for function in &mut decoded.functions[imported..function_count] {
             let index = functions.leb32(false)? as usize;
@@ -410,6 +417,13 @@ impl Module {
         decoded.entry = decoded.read_exports(&mut exports)?;
         exports.finish()?;
 
+        let declared_data = if let Some(mut count) = module.optional_section(12)? {
+            let segments = count.count(MAX_DATA_SEGMENTS)?;
+            count.finish()?;
+            Some(segments)
+        } else {
+            None
+        };
         let mut code = module.section(10)?;
         if code.leb32(false)? as usize != defined {
             return Err(Error::InvalidModule);
@@ -432,6 +446,7 @@ impl Module {
                 &mut labels,
                 0,
                 signature.result,
+                declared_data,
             )?
             .expect_end()?;
             labels[0].resolve(&mut decoded);
@@ -444,10 +459,22 @@ impl Module {
             };
         }
         code.finish()?;
+        let mut data_count = 0;
         if let Some(mut data) = module.optional_section(11)? {
-            for _ in 0..data.count(MAX_DATA_SEGMENTS)? {
+            data_count = data.count(MAX_DATA_SEGMENTS)?;
+            let mut used = 0;
+            for range in &mut decoded.passive_ranges[..data_count] {
                 match data.leb32(false)? {
                     0 => {}
+                    1 => {
+                        let bytes = data.vector()?;
+                        let end = used + bytes.len();
+                        // The total passive payload fits within the bounded module.
+                        decoded.passive_data[used..end].copy_from_slice(bytes);
+                        *range = [used as u16, end as u16];
+                        used = end;
+                        continue;
+                    }
                     2 if data.leb32(false)? == 0 => {}
                     2 => return Err(Error::InvalidModule),
                     _ => return Err(Error::UnsupportedModule),
@@ -458,6 +485,9 @@ impl Module {
                 memory.write(offset, 0, bytes)?;
             }
             data.finish()?;
+        }
+        if declared_data.is_some_and(|count| count != data_count) {
+            return Err(Error::InvalidModule);
         }
         if module.next_section()?.is_some() {
             return Err(Error::UnsupportedModule);
@@ -625,6 +655,7 @@ impl Module {
                 .map(Stdin::new)
                 .transpose()?,
             command_arguments,
+            dropped_data: 0,
         };
         let mut operands = [0; MAX_PARAMETERS];
         for (slot, &argument) in operands.iter_mut().zip(arguments) {
@@ -747,6 +778,23 @@ impl Module {
                         execution.memory.fill(destination, value as u8, count)?;
                     }
                 }
+                Instruction::MemoryInit(segment) => {
+                    depth -= 3;
+                    let destination = operands[depth] as u32;
+                    let source = operands[depth + 1] as u32 as usize;
+                    let count = operands[depth + 2] as u32 as usize;
+                    let [start, end] = self.passive_ranges[usize::from(segment)];
+                    let data = if execution.dropped_data & (1 << segment) == 0 {
+                        &self.passive_data[usize::from(start)..usize::from(end)]
+                    } else {
+                        &[]
+                    };
+                    let end = source.checked_add(count).ok_or(Error::Trap)?;
+                    let bytes = data.get(source..end).ok_or(Error::Trap)?;
+                    execution.fuel.charge(count)?;
+                    execution.memory.write(destination, 0, bytes)?;
+                }
+                Instruction::DataDrop(segment) => execution.dropped_data |= 1 << segment,
                 Instruction::Load {
                     offset,
                     width,
@@ -988,6 +1036,7 @@ fn parse_sequence(
     labels: &mut [Label; MAX_NESTING + 1],
     nesting: usize,
     result: Option<OperandType>,
+    data_count: Option<usize>,
 ) -> Result<Terminator, Error> {
     let mut stack = Operands::new(usize::from(labels[nesting].base));
     loop {
@@ -1073,7 +1122,7 @@ fn parse_sequence(
                     if opcode == 0x03 {
                         labels[inner].continue_at = Some(module.length as u8);
                     }
-                    parse_sequence(body, module, locals, labels, inner, result_type)?
+                    parse_sequence(body, module, locals, labels, inner, result_type, data_count)?
                         .expect_end()?;
                     if let Some(result) = result_type {
                         stack.push(result)?;
@@ -1084,7 +1133,8 @@ fn parse_sequence(
                 stack.pop(I32)?;
                 let condition = module.push_instruction(Instruction::If(0))?;
                 labels[inner] = Label::new(stack.depth, result_type);
-                let terminator = parse_sequence(body, module, locals, labels, inner, result_type)?;
+                let terminator =
+                    parse_sequence(body, module, locals, labels, inner, result_type, data_count)?;
                 match terminator {
                     Terminator::End if result_type.is_none() => {
                         module.instructions[condition] = Instruction::If(module.length as u8);
@@ -1092,8 +1142,16 @@ fn parse_sequence(
                     Terminator::Else => {
                         let jump = module.push_instruction(Instruction::Jump(0))?;
                         module.instructions[condition] = Instruction::If(module.length as u8);
-                        parse_sequence(body, module, locals, labels, inner, result_type)?
-                            .expect_end()?;
+                        parse_sequence(
+                            body,
+                            module,
+                            locals,
+                            labels,
+                            inner,
+                            result_type,
+                            data_count,
+                        )?
+                        .expect_end()?;
                         module.instructions[jump] = Instruction::Jump(module.length as u8);
                     }
                     Terminator::End => return Err(Error::InvalidModule),
@@ -1237,18 +1295,38 @@ fn parse_sequence(
             0x7c..=0x8a => (Instruction::Binary(opcode), &[I64, I64], Some(I64)),
             0xac..=0xad => (Instruction::Unary(opcode), &[I32], Some(I64)),
             0xfc => {
-                let instruction = match body.leb32(false)? {
-                    10 => Instruction::MemoryCopy,
-                    11 => Instruction::MemoryFill,
+                let bulk = body.leb32(false)?;
+                match bulk {
+                    8 | 9 => {
+                        let index = body.leb32(false)? as usize;
+                        if !data_count.is_some_and(|count| index < count) {
+                            return Err(Error::InvalidModule);
+                        }
+                        if bulk == 9 {
+                            (Instruction::DataDrop(index as u8), &[], None)
+                        } else {
+                            if module.memory.is_none() || body.leb32(false)? != 0 {
+                                return Err(Error::InvalidModule);
+                            }
+                            (Instruction::MemoryInit(index as u8), &[I32, I32, I32], None)
+                        }
+                    }
+                    10 | 11 => {
+                        if module.memory.is_none()
+                            || body.leb32(false)? != 0
+                            || bulk == 10 && body.leb32(false)? != 0
+                        {
+                            return Err(Error::InvalidModule);
+                        }
+                        let instruction = if bulk == 10 {
+                            Instruction::MemoryCopy
+                        } else {
+                            Instruction::MemoryFill
+                        };
+                        (instruction, &[I32, I32, I32], None)
+                    }
                     _ => return Err(Error::UnsupportedModule),
-                };
-                if module.memory.is_none()
-                    || body.leb32(false)? != 0
-                    || matches!(instruction, Instruction::MemoryCopy) && body.leb32(false)? != 0
-                {
-                    return Err(Error::InvalidModule);
                 }
-                (instruction, &[I32, I32, I32], None)
             }
             _ => return Err(Error::UnsupportedModule),
         };
@@ -2257,6 +2335,37 @@ mod tests {
         let out_of_bounds =
             with_memory(&[0x41, 0x7f, 0x41, 0, 0x41, 0, 0xfc, 11, 0, 0x41, 42, 0x0b]);
         assert_eq!(eval_i32(&out_of_bounds), Err(Error::Trap));
+    }
+
+    #[test]
+    fn passive_data_init_is_metered_and_drop_is_local_to_each_evaluation() {
+        let init_and_read = [
+            0x41, 16, 0x41, 1, 0x41, 1, 0xfc, 8, 0, 0, 0xfc, 9, 0, 0x41, 16, 0x2d, 0, 0, 0x0b,
+        ];
+        let mut bytes = with_memory(&init_and_read);
+        bytes.extend([11, 6, 1, 1, 3, 5, 42, 99]);
+        assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
+        bytes.splice(33..33, [12, 1, 1]);
+        let compiled = Module::parse(&bytes).unwrap();
+        let mut fuel = Fuel::new(8).unwrap();
+        assert_eq!(compiled.run_i32_metered(&[], &mut fuel), Ok(42));
+        assert_eq!(fuel.remaining(), 0);
+        assert_eq!(compiled.run_i32(), Ok(42));
+        let mut short_fuel = Fuel::new(7).unwrap();
+        assert_eq!(
+            compiled.run_i32_metered(&[], &mut short_fuel),
+            Err(Error::FuelExhausted)
+        );
+        bytes[35] = 2;
+        assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
+
+        let dropped = [
+            0xfc, 9, 0, 0x41, 16, 0x41, 0, 0x41, 1, 0xfc, 8, 0, 0, 0x41, 42, 0x0b,
+        ];
+        let mut bytes = with_memory(&dropped);
+        bytes.splice(33..33, [12, 1, 1]);
+        bytes.extend([11, 4, 1, 1, 1, 42]);
+        assert_eq!(eval_i32(&bytes), Err(Error::Trap));
     }
 
     fn stdio_module(name: &[u8], tail: &[u8]) -> Vec<u8> {
