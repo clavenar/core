@@ -923,6 +923,8 @@ Add `--native-qualification REPORT --native-qualification-publisher-key PUBLIC_K
 when generating a profile for an approved native release. The daemon pins a
 private copy of the report and checks the qualification digest in the
 native machine record before accepting its output.
+Add `--qemu-from-qualification` to use the signed Hosted KVM executable
+digest from the same report. It follows the existing QEMU pin checks.
 
 ## Build and run the RV64 kernel
 
@@ -1080,6 +1082,9 @@ For a reproducible emulator selection, pass `--qemu-sha256` with the
 approved digest of the installed QEMU executable for the selected
 architecture. The launcher executes a private copy and records its
 digest as `qemu_sha256` before the goal starts.
+When booting with `--qualification` and `--qualification-publisher-key`,
+use `--qemu-from-qualification` to take the digest from the signed snapshot
+for the selected architecture, accelerator and boot medium.
 
 For an explicit RV64 supervisor firmware, pass `--opensbi-firmware PATH`
 and its approved digest with `--opensbi-sha256`. The receipt records the

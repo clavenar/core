@@ -46,7 +46,9 @@ from ollama_backend import (
     TokenUsage, choose_action,
 )
 from qemu_native import TARGETS, kernel_path, machine, uboot_arguments, uefi_arguments, virtio, worker_console
-from release_qualification import read_signed_qualification, stage_qualified_archive, verify_native_qualification
+from release_qualification import (
+    qualified_qemu_digest, read_signed_qualification, stage_qualified_archive, verify_native_qualification,
+)
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot
 from uefi_media import verify_payloads
@@ -623,6 +625,9 @@ def main() -> int:
     lease_options.add_argument("--qualification", type=Path, help="require a signed paired deployment report before boot")
     lease_options.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the deployment report")
     lease_options.add_argument("--require-archive-digest", action="store_true", help="match the compressed release to its signed measurement")
+    qemu_options = lease_options.add_mutually_exclusive_group()
+    qemu_options.add_argument("--qemu-sha256", type=digest_argument, help="execute a private copy of the pinned QEMU binary")
+    qemu_options.add_argument("--qemu-from-qualification", action="store_true", help="use the QEMU digest from the signed boot profile")
     add_withdrawal_options(lease_options)
     definitions = lease_options.add_mutually_exclusive_group()
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
@@ -686,7 +691,6 @@ def main() -> int:
     parser.add_argument("--native-tap", type=tap_name, help="attach an existing TAP to a pinned standalone TLS bundle")
     parser.add_argument("--arch", choices=TARGETS, help="native guest architecture")
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg", help="QEMU accelerator")
-    parser.add_argument("--qemu-sha256", type=digest_argument, help="execute a private copy of the pinned QEMU binary")
     parser.add_argument("--opensbi-firmware", type=Path, help="use a measured RV64 OpenSBI firmware image")
     parser.add_argument("--opensbi-sha256", type=digest_argument, help="pin the RV64 OpenSBI firmware")
     parser.add_argument("--board", choices=("sifive_u",), help="emulated board for a standalone RV64 guest")
@@ -734,6 +738,8 @@ def run_command(parser, lease_options, args, boot_sources):
         parser.error("qualification checks require --bundle")
     if args.require_archive_digest and args.qualification is None:
         parser.error("--require-archive-digest requires --qualification")
+    if args.qemu_from_qualification and (args.qualification is None or args.board is not None):
+        parser.error("--qemu-from-qualification requires a signed reference boot profile")
     if ((args.release_withdrawals is not None or args.release_withdrawals_publisher_key is not None)
             and args.bundle is None):
         parser.error("release withdrawal checks require --bundle")
@@ -950,6 +956,12 @@ def run_command(parser, lease_options, args, boot_sources):
             if qualified is not None:
                 qualification_sha256 = verify_native_qualification(bundle, qualified)
                 args.bundle_sha256 = bundle.identity["manifest_sha256"]
+                if args.qemu_from_qualification:
+                    profile = f"{bundle.arch}-{args.accel}"
+                    medium = args.uefi_boot or ("uboot" if args.uboot_firmware else None)
+                    if medium:
+                        profile = f"{profile}-{medium}"
+                    args.qemu_sha256 = qualified_qemu_digest(qualified, profile)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         release = bundle.identity
@@ -1173,6 +1185,8 @@ def run_command(parser, lease_options, args, boot_sources):
             goal.expect_native_inspection(checkpoint_source,
                                           require_failure_status=release.get("native_checkpoint_status") == 1)
         _, worker_args = lease_options.parse_known_args()
+        if args.qemu_sha256 is not None:
+            worker_args.extend(["--qemu-sha256", args.qemu_sha256])
         if args.native_tap is not None or args.uefi_boot or args.uboot_firmware:
             worker_args.extend(["--bundle", str(args.bundle), "--bundle-sha256", args.bundle_sha256])
             if args.bundle_publisher_key is not None:
