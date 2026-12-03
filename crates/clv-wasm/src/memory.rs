@@ -2,7 +2,7 @@ use crate::{Error, MemoryLimits};
 
 const PAGE_BYTES: u32 = 65_536;
 const CHUNK_BYTES: usize = 32;
-const MAX_CHUNKS: usize = 8;
+const MAX_CHUNKS: usize = 32;
 const UNUSED: u16 = u16::MAX;
 
 #[derive(Clone, Copy)]
@@ -169,5 +169,23 @@ mod tests {
         assert_eq!(&output[..3], &[1, 2, 3]);
         assert_eq!(&output[3..35], &[0; 32]);
         assert_eq!(&output[35..], &[4, 5, 6]);
+    }
+
+    #[test]
+    fn a_full_working_set_reuses_chunks_cleared_to_zero() {
+        let mut memory = Memory::new(Some(MemoryLimits {
+            initial: 1,
+            maximum: 1,
+        }));
+        memory.fill(0, 0x37, CHUNK_BYTES * MAX_CHUNKS).unwrap();
+        assert_eq!(memory.byte(1023), 0x37);
+        assert_eq!(memory.byte(4096), 0);
+        memory.write(4096, 0, &[0]).unwrap();
+        assert_eq!(memory.write(4096, 0, &[1]), Err(Error::Trap));
+
+        memory.fill(0, 0, CHUNK_BYTES).unwrap();
+        memory.write(4096, 0, &[42]).unwrap();
+        assert_eq!(memory.byte(0), 0);
+        assert_eq!(memory.byte(4096), 42);
     }
 }
