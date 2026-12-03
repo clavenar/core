@@ -599,8 +599,11 @@ machine settings loads the snapshot while paused. After the verifier
 resumes it, the shell reads the original marker and confirms the same
 suspended child and egress policy. The child then resumes and exits.
 The report includes the kernel and snapshot digests, snapshot size and
-host elapsed time for each transfer. The temporary snapshot is deleted
-when the experiment ends.
+host elapsed time for each transfer. It also measures the running QEMU
+executable and checks the machine settings of both processes.
+Use `--output PATH` to retain the verified kernel, state and manifest
+in a new private directory. The report prints the retained manifest's
+SHA-256 digest. The experiment removes its temporary files at exit.
 [QEMU file migration](https://www.qemu.org/docs/master/devel/migration/main.html#transports)
 
 ## Run a disposable goal from a release

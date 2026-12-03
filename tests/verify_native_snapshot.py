@@ -4,9 +4,10 @@ import argparse
 from contextlib import closing
 from hashlib import file_digest
 import json
+import os
 from pathlib import Path
 import re
-from shutil import copyfile
+from shutil import copyfile, copyfileobj
 from tempfile import TemporaryDirectory
 from time import monotonic, monotonic_ns, sleep
 
@@ -57,6 +58,16 @@ def sha256(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
+def runtime_identity(guest, command):
+    executable = Path("/proc") / str(guest.guest.pid) / "exe"
+    args = guest.guest.args
+    return {
+        "qemu_sha256": sha256(executable),
+        "qemu_version": command("query-version"),
+        "machine_arguments": args[1:args.index("-kernel")],
+    }
+
+
 def verify(kernel, directory):
     guest_kernel = directory / "clavenar-kernel"
     copyfile(kernel, guest_kernel)
@@ -79,6 +90,7 @@ def verify(kernel, directory):
         expect_line(source, "agent status", suspended)
         expect_line(source, "goal status", b"egress=offline")
         with qmp_session(source_monitor) as command:
+            runtime = runtime_identity(source, command)
             command("stop")
             require_paused(command)
             started = monotonic_ns()
@@ -92,6 +104,8 @@ def verify(kernel, directory):
     with closing(QemuShell(kernel=guest_kernel, qemu_args=options)) as restored:
         wait_for_monitor(destination_monitor, restored)
         with qmp_session(destination_monitor) as command:
+            if runtime_identity(restored, command) != runtime:
+                raise RuntimeError("The destination QEMU runtime differs from the source")
             started = monotonic_ns()
             command("migrate-incoming", uri=uri)
             wait_for_migration(command)
@@ -106,24 +120,71 @@ def verify(kernel, directory):
         expect_line(restored, "goal close", b"goal closed")
 
     return {
+        "version": 1,
         "arch": ARCH,
         "accel": ACCEL,
+        "runtime": runtime,
         "kernel_sha256": kernel_digest,
         "snapshot_sha256": snapshot_digest,
         "snapshot_bytes": snapshot.stat().st_size,
+        "suspended_child": child[1].decode("ascii"),
         "save_ns": saved_ns,
         "restore_ns": restored_ns,
         "offline_goal_recovered": True,
     }
 
 
+def retain(directory, destination, report):
+    destination.mkdir(mode=0o700)
+    created = []
+    try:
+        for name, digest in (
+            ("clavenar-kernel", report["kernel_sha256"]),
+            ("vm.state", report["snapshot_sha256"]),
+        ):
+            target = destination / name
+            with (directory / name).open("rb") as source, target.open("xb") as output:
+                created.append(target)
+                os.fchmod(output.fileno(), 0o600)
+                copyfileobj(source, output)
+                output.flush()
+                os.fsync(output.fileno())
+            if sha256(target) != digest:
+                raise RuntimeError(f"The retained {name} differs from the verified copy")
+
+        payload = (json.dumps(report, sort_keys=True, indent=2) + "\n").encode()
+        manifest = destination / "snapshot.json"
+        with manifest.open("xb") as output:
+            created.append(manifest)
+            os.fchmod(output.fileno(), 0o600)
+            output.write(payload)
+            output.flush()
+            os.fsync(output.fileno())
+        for path in (destination, destination.parent):
+            descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+        return sha256(manifest)
+    except BaseException:
+        for path in reversed(created):
+            path.unlink()
+        destination.rmdir()
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel", type=Path, help="Prebuilt native kernel for the selected architecture")
+    parser.add_argument("--output", type=Path, help="New directory for the verified state and manifest")
     args = parser.parse_args()
     kernel = args.kernel or build_kernel(TARGET_DIR)
     with TemporaryDirectory(prefix="clavenar-vm-snapshot-") as work:
-        report = verify(kernel, Path(work))
+        directory = Path(work)
+        report = verify(kernel, directory)
+        if args.output is not None:
+            report["manifest_sha256"] = retain(directory, args.output, report)
     print(json.dumps(report, sort_keys=True))
 
 
