@@ -688,6 +688,9 @@ Supply the original `--policy-receipt FILE SHA256` and
 against the signed report. Each supplied roster requires RV64 TCG, AMD64
 TCG and AMD64 KVM receipts. Use the source revision whose roster the
 releases carry when checking archived network receipts.
+The paired deployment artifact includes a `native-coverage` directory.
+Pass it with `--native-coverage-directory DIR` during offline review to
+check both rosters using the profiles and receipt digests in the signed report.
 Paired qualification of `.tar.gz` inputs also records their compressed
 byte counts and SHA-256 digests. Add `--require-archive-digests` during
 offline review to require exact downloads for all supplied bundles. The

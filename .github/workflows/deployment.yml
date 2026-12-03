@@ -295,7 +295,10 @@ jobs:
               printf 'Missing native receipts for %s\n' "$profile" >&2
               exit 1
             fi
-            directory=${attempts[-1]}
+            selected=${attempts[-1]}
+            directory="$output/native-coverage/$profile"
+            mkdir -p "$directory"
+            cp -- "$selected/policy.json" "$selected"/network-*.json "$directory/"
             receipts+=(--policy-receipt "$directory/policy.json" "$(pin "$directory/policy.json")")
             for receipt in "$directory"/network-*.json; do
               receipts+=(--native-network-receipt "$receipt" "$(pin "$receipt")")
@@ -359,7 +362,8 @@ jobs:
             --rv64-opensbi-firmware "$opensbi" --rv64-uboot-firmware "$uboot" \
             --sign-qualification "$qualifier" > "$output/deployment-signed.json"
           test "$(grep -c '^tools/call text.search$' "$output/https.log")" -eq 2
-          python3 -Bu tests/verify_deployment_release.py "${releases[@]}" "${snapshots[@]}" "${receipts[@]}" \
+          python3 -Bu tests/verify_deployment_release.py "${releases[@]}" "${snapshots[@]}" \
+            --native-coverage-directory "$output/native-coverage" \
             --require-archive-digests \
             --verify-qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
             > "$output/deployment.json"
@@ -391,6 +395,7 @@ jobs:
             ${{ runner.temp }}/deployment/*.tar.gz
             ${{ runner.temp }}/deployment/*.json
             ${{ runner.temp }}/deployment/*.log
+            ${{ runner.temp }}/deployment/native-coverage/
             ${{ runner.temp }}/deployment/publisher.pub
             ${{ runner.temp }}/deployment/qualifier.pub
           retention-days: 7

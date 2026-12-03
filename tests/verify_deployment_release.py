@@ -1058,7 +1058,39 @@ def verify_network_receipts(report, options):
     return measured
 
 
+def saved_native_receipt_arguments(directory, qualified):
+    approved_profiles = set(NATIVE_ABI_PROFILES.values())
+    inputs = []
+    for field, roster in (("native_policy", "platforms"), ("native_network", "profiles")):
+        measured = qualified.get(field)
+        rows = measured.get(roster) if isinstance(measured, dict) else None
+        if not isinstance(rows, list) or not rows:
+            raise ValueError(f"the signed report lacks the {field.replace('_', ' ')} receipt inventory")
+        receipts = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("the signed report has an invalid native receipt entry")
+            arch, accel, pin = (row.get(key) for key in ("architecture", "accelerator", "receipt_sha256"))
+            if (not all(isinstance(value, str) for value in (arch, accel, pin)) or (arch, accel) not in approved_profiles
+                    or re.fullmatch(r"[0-9a-f]{64}", pin) is None):
+                raise ValueError("the signed report has an invalid native receipt profile or digest")
+            filename = "policy.json"
+            if field == "native_network":
+                mode = row.get("mode")
+                if not isinstance(mode, str) or re.fullmatch(r"[a-z0-9-]{1,48}", mode) is None:
+                    raise ValueError("the signed report has an invalid native network receipt mode")
+                filename = f"network-{mode}.json"
+            receipts.append((directory / f"{arch}-{accel}" / filename, pin))
+        inputs.append(receipts)
+    return tuple(inputs)
+
+
 def verify_saved_native_coverage(qualified, report, options):
+    if options.native_coverage_directory is not None:
+        options.policy_receipt, options.native_network_receipt = saved_native_receipt_arguments(
+            options.native_coverage_directory, qualified
+        )
+        options.require_policy_kvm = options.require_network_kvm = True
     coverage = (("native_policy", options.policy_receipt, verify_policy_receipts),
                 ("native_network", options.native_network_receipt, verify_network_receipts))
     for field, receipts, verify in coverage:
@@ -2194,6 +2226,8 @@ def main():
     parser.add_argument("--experiment-resources", action="store_true", help="include delegated cgroup usage in the file trials")
     parser.add_argument("--native-network-receipt", action="append", nargs=2, metavar=("FILE", "SHA256"),
                         help="verify a pinned native network fixture receipt")
+    parser.add_argument("--native-coverage-directory", type=Path,
+                        help="verify the archived native job receipts against a signed qualification")
     parser.add_argument("--require-network-kvm", action="store_true", help="require AMD64 KVM network receipts")
     parser.add_argument("--measure-native-devices", action="store_true",
                         help="measure native journal I/O across the approved QEMU targets")
@@ -2205,6 +2239,8 @@ def main():
     reviewing = options.verify_qualification is not None
     if options.additional_qualification and not reviewing:
         parser.error("--additional-qualification requires --verify-qualification")
+    if options.native_coverage_directory is not None and (not reviewing or options.policy_receipt or options.native_network_receipt):
+        parser.error("--native-coverage-directory supplies the native receipts for --verify-qualification")
     if options.require_qualification_distribution:
         if not reviewing:
             parser.error("--require-qualification-distribution requires --verify-qualification")
@@ -2296,11 +2332,11 @@ def main():
     if options.wasi_uefi and not (options.wasi_command and options.uefi_code and options.uefi_vars
                                  and options.uefi_code_sha256 and options.uefi_vars_sha256):
         parser.error("--wasi-uefi requires the WASI command and pinned OVMF code and variable files")
-    if options.require_network_kvm and not options.native_network_receipt:
+    if options.require_network_kvm and not (options.native_network_receipt or options.native_coverage_directory):
         parser.error("--require-network-kvm requires --native-network-receipt")
     if options.measure_native_devices and not (options.rv64_sha256 and options.amd64_sha256):
         parser.error("--measure-native-devices requires both native manifest pins")
-    if options.require_policy_kvm and not options.policy_receipt:
+    if options.require_policy_kvm and not (options.policy_receipt or options.native_coverage_directory):
         parser.error("--require-policy-kvm requires --policy-receipt")
     if options.qualify_standalone:
         if not (options.revision and options.rv64_sha256 and options.amd64_sha256
