@@ -150,7 +150,7 @@ def wasi_source(command, *, external):
                 or type(source["bytes"]) is not int or not 0 <= source["bytes"] <= PORTABLE_STDIN_BYTES):
             raise ValueError("WASI experiment stdin requires a digest and byte count")
     spec = {"schema": 1, "definition": WASI_COMMAND_GOAL, **{key: value for key, value in command.items() if key != "input"}}
-    wasi_command_options(spec)
+    wasi_command_options(spec, hex_arguments=True)
     encoded = report_bytes(spec)
     return {"command": command, "spec": encoded, "spec_sha256": sha256(encoded).hexdigest(), "external": external}
 
@@ -233,6 +233,8 @@ def approve(trials, bundles, source=None):
             native = boot_bundle(bundle, trial.bundle_sha256, verify_files=True)
             if native.arch != trial.arch:
                 raise ValueError("trial bundle architecture differs")
+            if command is not None:
+                wasi_command_options(decode_json(source["spec"]), hex_arguments=native.identity.get("wasi_hex_arguments") == 1)
             if source is not None and source["external"]:
                 if "portable_worker" not in native.identity:
                     raise ValueError(f"{native.arch} release lacks the standalone portable worker")

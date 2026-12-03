@@ -246,6 +246,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
     release = {"manifest_sha256": manifest, "revision": revision, "version": metadata["kernel_version"]}
     if "portable_stdin_max_bytes" in metadata:
         release["portable_stdin_max_bytes"] = stdin_limit
+    if "wasi_hex_arguments" in metadata:
+        value = metadata["wasi_hex_arguments"]
+        if type(value) is not int or value != 1:
+            raise ValueError("unrecognized hex WASI argument capability")
+        release["wasi_hex_arguments"] = value
     if uboot_media is not None:
         release["uboot_media"] = uboot_media
     if publisher_key is not None:

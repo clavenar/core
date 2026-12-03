@@ -579,7 +579,8 @@ impl Children {
         arguments: &[u8],
     ) -> Option<agent::AgentLaunch> {
         let mut module = [0; MESSAGE_MAX_BYTES];
-        let Some((options, program, request)) = agent_run_args(arguments, &mut module) else {
+        let mut command_arguments = [0; clv_abi::wasm::MAX_COMMAND_ARGUMENT_BYTES];
+        let Some((options, program, request)) = agent_run_args(arguments, &mut module, &mut command_arguments) else {
             Entry::AgentRun.usage();
             return None;
         };
@@ -840,6 +841,7 @@ fn completion_label(kind: CompletionKind) -> &'static [u8] {
 fn agent_run_args<'a>(
     arguments: &'a [u8],
     module: &'a mut [u8],
+    command_arguments: &'a mut [u8],
 ) -> Option<(GoalOptions<'a>, Program, Option<agent::RunRequest<'a>>)> {
     let (options, program, rest) = goal_program(arguments, GoalCommand::AgentRun)?;
     let mut request = if rest.is_empty() {
@@ -958,7 +960,7 @@ fn agent_run_args<'a>(
                     let (hex, rest) = split_word(args);
                     (decode_hex(hex, module)?, rest)
                 };
-                wasm_request(input, file, rest)?
+                wasm_request(input, file, rest, command_arguments)?
             }
             _ => return None,
         })
@@ -1003,6 +1005,7 @@ fn wasm_request<'a>(
     input: &'a [u8],
     file: bool,
     mut options: &'a [u8],
+    mut storage: &'a mut [u8],
 ) -> Option<agent::RunRequest<'a>> {
     let mut fuel = None;
     let mut capture_stdout = false;
@@ -1051,6 +1054,14 @@ fn wasm_request<'a>(
             b"--wasi-arg" => {
                 let (literal, remaining) = split_literal(rest)?;
                 *argv.get_mut(argc)? = literal;
+                argc += 1;
+                options = remaining;
+            }
+            b"--wasi-arg-hex" => {
+                let (literal, remaining) = split_literal(rest)?;
+                let (argument, unused) = storage.split_at_mut_checked(literal.len() / 2)?;
+                *argv.get_mut(argc)? = if literal.is_empty() { b"" } else { decode_hex(literal, argument)? };
+                storage = unused;
                 argc += 1;
                 options = remaining;
             }

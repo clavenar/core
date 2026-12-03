@@ -1034,7 +1034,9 @@ Use `--arch amd64` to package the same module for AMD64. The module must fit
 the 1 KiB portable profile. The packager retains the pinned bytes as
 `approved-command.wasm` and installs them under `/initrd` in the boot archive.
 `BOOT.txt` gives the offline goal commands with the worker and module pins
-filled in. Append `--wasi-arg` for each explicit command argument when needed.
+filled in. Append `--wasi-arg` for a literal command argument or
+`--wasi-arg-hex` for exact argument bytes. The managed launcher encodes
+UTF-8 arguments as hex on releases that advertise that capability.
 With `--verify-reproducible`, the two archive builds use the same measured
 module input.
 

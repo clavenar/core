@@ -206,6 +206,7 @@ entries! {
         "  --wasi-stdout" => "Capture WASI stdout in a Wasm reply",
         "  --wasi-command" => "Run a WASI command's _start export",
         "  --wasi-arg <literal>" => "Append one of up to four WASI command arguments",
+        "  --wasi-arg-hex <hex>" => "Append one WASI argument as exact bytes",
         "  --wasi-stdin <path>" => "Read WASI stdin under the module's directory grant",
         "  --stdin-sha256 <hex>" => "Require a SHA-256 for the WASI stdin file",
         "  --module-sha256 <hex>" => "Verify a file-backed Wasm module before evaluation",

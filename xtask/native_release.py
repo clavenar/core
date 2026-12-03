@@ -138,6 +138,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         "portable_initrd": "portable.cpio",
         "portable_module_max_bytes": PORTABLE_MODULE_BYTES,
         "portable_stdin_max_bytes": PORTABLE_STDIN_BYTES,
+        "wasi_hex_arguments": 1,
         "ramfs_journal_template": "ramfs-tree.img",
         "native_checkpoint_status": 1,
         "protected_wasm_reply": 1,

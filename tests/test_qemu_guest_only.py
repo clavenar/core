@@ -682,29 +682,31 @@ class GuestOnlyShellTest(unittest.TestCase):
     def test_wasi_stdin_is_read_under_the_module_directory_grant(self):
         with TemporaryDirectory(prefix="clavenar-wasm-stdin-") as directory:
             module = build_wasm_fixture(Path(directory), "stdin").read_bytes()
-        self.assertLessEqual(len(module), 256)
-        size = len(module)
-        cases = (
-            ("0", size, 1, b"Wasm module rejected", size),
-            ("--wasi-stdin input.bin 0", size + 4, 0, b"Wasm result 69", size + 4),
-            ("--wasi-stdin input.bin 0", size + 3, 1, b"cannot read Wasm stdin", size),
-            ("--wasi-stdin ../outside.bin 0", size + 4, 1, b"cannot read Wasm stdin", size),
-            ("--wasi-stdin large.bin 0", size + 65, 1, b"cannot read Wasm stdin", size + 65),
-        )
-        with self.boot_shell():
-            self.shell.command("mkdir /code")
-            self.shell.command(f"write --hex /code/stdin.wasm {module.hex()}")
-            self.shell.command("write --hex /code/input.bin 41424344")
-            self.shell.command("write --hex /outside.bin 41424344")
-            self.shell.command("write --hex /code/large.bin " + "41" * 65)
-            for arguments, limit, code, result, read in cases:
-                self.create_goal(f"--read-under /code --read-bytes {limit} --reply-bytes 4")
-                self.expect_line("goal grant-file --directory /code", b"file granted")
-                self.launch_agent(f"--wasm-file stdin.wasm --fuel 64 {arguments}")
-                self.expect_line("wait hello", f"hello exited 0x{code:016x}".encode())
-                self.expect_line("recv hello", result)
-                self.expect_line("goal audit --reads", f"read_bytes={read}".encode())
-                self.expect_line("goal close", b"goal closed")
+            archive = Path(directory) / "wasm.cpio"
+            # Boot assets can exceed the 256-byte cap on writable RamFS files.
+            archive.write_bytes(newc_archive((
+                (b"wasm/stdin.wasm", module), (b"wasm/input.bin", b"ABCD"),
+                (b"wasm/full.bin", b"A" * 256), (b"wasm/large.bin", b"A" * 257),
+            )))
+            size = len(module)
+            cases = (
+                ("0", size, 1, b"Wasm module rejected", size),
+                ("--wasi-stdin input.bin 0", size + 4, 0, b"Wasm result 69", size + 4),
+                ("--wasi-stdin input.bin 0", size + 3, 1, b"cannot read Wasm stdin", size),
+                ("--wasi-stdin ../outside.bin 0", size + 4, 1, b"cannot read Wasm stdin", size),
+                ("--wasi-stdin full.bin 0", size + 256, 0, b"Wasm result 69", size + 256),
+                ("--wasi-stdin large.bin 0", size + 257, 1, b"cannot read Wasm stdin", size + 257),
+            )
+            with self.boot_shell(qemu_args=("-initrd", str(archive))):
+                self.shell.command("write --hex /outside.bin 41424344")
+                for arguments, limit, code, result, read in cases:
+                    self.create_goal(f"--read-under /initrd --read-bytes {limit} --reply-bytes 4")
+                    self.expect_line("goal grant-file --directory /initrd", b"file granted")
+                    self.launch_agent(f"--wasm-file stdin.wasm --fuel 64 {arguments}")
+                    self.expect_line("wait hello", f"hello exited 0x{code:016x}".encode())
+                    self.expect_line("recv hello", result)
+                    self.expect_line("goal audit --reads", f"read_bytes={read}".encode())
+                    self.expect_line("goal close", b"goal closed")
 
     def test_wasi_stdin_pin_preserves_guest_only_policy_and_read_accounting(self):
         with TemporaryDirectory(prefix="clavenar-wasm-stdin-pin-") as directory:
@@ -790,6 +792,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 for args, count, size, first in (
                     ("", 0, 0, 0),
                     ('--wasi-arg "demo tool" --wasi-arg "" --wasi-arg payload', 3, 19, ord("d")),
+                    ('--wasi-arg-hex c5bc202227 --wasi-arg-hex "" --wasi-arg payload', 3, 15, 0xc5),
                 ):
                     self.create_goal(f"--read-under /initrd --read-bytes {len(module)} --reply-bytes 4")
                     self.expect_line("goal grant-file --directory /initrd", b"file granted")
@@ -798,6 +801,9 @@ class GuestOnlyShellTest(unittest.TestCase):
                             "--wasi-arg stray",
                             "--wasi-command" + " --wasi-arg x" * 5,
                             "--wasi-command --wasi-arg " + "x" * 64,
+                            "--wasi-command --wasi-arg-hex f",
+                            "--wasi-command --wasi-arg-hex zz",
+                            "--wasi-command --wasi-arg-hex 00",
                             "--wasi-command 1",
                         ):
                             command = f"agent run hello --wasm-file args.wasm {invalid}"

@@ -618,7 +618,7 @@ def public_wasi_result(record):
     return reply
 
 
-def wasi_command_options(spec):
+def wasi_command_options(spec, *, hex_arguments=False):
     if set(spec) - {"arguments", "fuel", "reply_bytes", "expected_result_sha256"} != {"schema", "definition"}:
         raise ValueError("unexpected fields for a WASI command goal")
     fuel = spec.get("fuel", 1024)
@@ -629,11 +629,17 @@ def wasi_command_options(spec):
         raise ValueError("wasi-command reply allowance must be between 4 and 64 bytes")
     arguments = spec.get("arguments", [])
     if (not isinstance(arguments, list) or len(arguments) > 4
-            or any(not isinstance(value, str) or re.fullmatch(r"[ -~]*", value) is None for value in arguments)
-            or sum(len(value) + 1 for value in arguments) > 64):
-        raise ValueError("wasi-command accepts up to four printable ASCII arguments in 64 bytes including terminators")
+            or any(not isinstance(value, str) or "\0" in value for value in arguments)
+            or sum(len(value.encode("utf-8")) + 1 for value in arguments) > 64):
+        raise ValueError("wasi-command accepts up to four NUL-free arguments in 64 bytes including terminators")
     options = []
     for argument in arguments:
+        if hex_arguments:
+            literal = argument.encode("utf-8").hex() or '""'
+            options.append(" --wasi-arg-hex " + literal)
+            continue
+        if re.fullmatch(r"[ -~]*", argument) is None:
+            raise ValueError("this native release requires printable ASCII WASI arguments")
         if argument and " " not in argument and argument[0] not in "\"'":
             literal = argument
         elif '"' not in argument:
@@ -653,7 +659,7 @@ def wasi_command_steps(spec, release):
     command = (release or {}).get("approved_wasi_command")
     if command is None or release.get("offline_goal_policy") != 1:
         raise ValueError("wasi-command requires an offline release with an approved command")
-    fuel, reply_limit, options = wasi_command_options(spec)
+    fuel, reply_limit, options = wasi_command_options(spec, hex_arguments=release.get("wasi_hex_arguments") == 1)
     arity = len(options)
     pin, length, worker = command["sha256"], command["bytes"], command["worker_sha256"]
     measurement = {"module_sha256": pin, "module_bytes": length, "expected_worker_sha256": worker,

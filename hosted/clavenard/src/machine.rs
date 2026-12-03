@@ -88,6 +88,7 @@ struct Build {
     portable_worker_sha256: String,
     #[serde(default = "legacy_stdin_limit")]
     portable_stdin_max_bytes: usize,
+    wasi_hex_arguments: Option<u8>,
     approved_wasi_command: Option<String>,
     approved_wasi_command_sha256: Option<String>,
     approved_wasi_input: Option<String>,
@@ -176,7 +177,7 @@ struct WasiGoalLimits {
 }
 
 impl WasiGoalLimits {
-    fn specification(&self) -> io::Result<Vec<u8>> {
+    fn specification(&self, hex_arguments: bool) -> io::Result<Vec<u8>> {
         if self
             .expected_result_sha256
             .as_deref()
@@ -193,6 +194,9 @@ impl WasiGoalLimits {
                 > clv_wasm::MAX_COMMAND_ARGUMENT_BYTES
             || self.arguments.iter().any(|value| {
                 let bytes = value.as_bytes();
+                if hex_arguments {
+                    return bytes.contains(&0);
+                }
                 let needs_quotes =
                     bytes.contains(&b' ') || matches!(bytes.first(), Some(b'\'' | b'"'));
                 bytes.iter().any(|byte| !(b' '..=b'~').contains(byte))
@@ -370,6 +374,9 @@ impl MachinePlan {
         {
             return Err(invalid("unrecognized native portable stdin size limit"));
         }
+        if build.wasi_hex_arguments.is_some_and(|version| version != 1) {
+            return Err(invalid("unrecognized native hex WASI argument capability"));
+        }
         let boot = MeasuredBoot::from_release(&sums, &build)?;
         if (self.wasi_stdin || self.wasi_module.is_some())
             && sums.get("portable-worker.elf").copied() != Some(&build.portable_worker_sha256)
@@ -405,7 +412,7 @@ impl MachinePlan {
         let wasi_spec = self
             .wasi_goal
             .as_ref()
-            .map(WasiGoalLimits::specification)
+            .map(|spec| spec.specification(build.wasi_hex_arguments == Some(1)))
             .transpose()?;
         let mut policy = Sha256::new();
         if let Some(pin) = &self.launcher_manifest_sha256 {
