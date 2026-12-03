@@ -1,6 +1,6 @@
 [package]
 name = "clavenar-kernel"
-version = "0.10.294"
+version = "0.10.295"
 edition = "2024"
 
 [features]
@@ -23,6 +23,7 @@ qemu-netd-restart-test = ["tls-probe"]
 qemu-organizer-policy-test = []
 qemu-uart-input-test = []
 qemu-scheduler-trace = []
+qemu-journal-poll-test = []
 
 [dependencies]
 # Kernel trap frames preserve integer registers only.

@@ -3733,29 +3733,44 @@ class GuestOnlyShellTest(unittest.TestCase):
                         self.assertIn(recovered, boot)
 
     def test_durable_and_checkpoint_journals_share_a_boot(self):
+        feature = "qemu-journal-poll-test"
+        polling_kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        for kernel, journal_format, magic, sectors in (
+            (KERNEL, b"pair", b"CLVRNM02", 5),
+            (polling_kernel, b"extended-tree", b"CLVRNM08", 17),
+        ):
+            with self.subTest(journal_format=journal_format):
+                self.exercise_shared_journals(kernel, journal_format, magic.ljust(sectors * 512, b"\0"))
+
+    def exercise_shared_journals(self, kernel, journal_format, empty_journal):
         with self.local_checkpoint_journal() as checkpoint:
             durable = checkpoint.with_name("rename.img")
-            durable.write_bytes(b"CLVRNM02".ljust(5 * 512, b"\0"))
+            durable.write_bytes(empty_journal)
             checkpoint_disk = (
                 "-drive", f"file={checkpoint},format=raw,if=none,id=checkpoint,cache=writeback",
                 "-device", virtio(ARCH, "blk", "drive=checkpoint,bus=virtio-mmio-bus.0" if ARCH == "rv64" else "drive=checkpoint"),
             )
-            with self.boot_shell(durable, qemu_args=checkpoint_disk) as boot:
+            with self.boot_shell(durable, qemu_args=checkpoint_disk, kernel=kernel) as boot:
                 self.assertIn(b"durable rename journal ready", boot.splitlines())
                 self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
-                self.expect_line("goal status --durable", b"durable_format=pair journal_writes=available generation=none")
+                self.expect_line("goal status --durable",
+                                 b"durable_format=" + journal_format + b" journal_writes=available generation=none")
                 self.stage_durable_pair()
                 receipt = self.expect_durable_commit()
-                self.expect_durable_receipt(b"pair", receipt, writable=True)
+                status = self.shell.command("goal status --durable")
+                prefix = b"durable_format=" + journal_format + b" journal_writes=available " + receipt
+                matching = [line for line in status.splitlines() if line == prefix or line.startswith(prefix + b" ")]
+                self.assertEqual(len(matching), 1, status)
+                readonly_status = matching[0].replace(b"journal_writes=available", b"journal_writes=unavailable", 1)
                 self.expect_line("goal close", b"goal closed")
                 self.save_local_checkpoint()
             renamed = durable.read_bytes()
             paused = checkpoint.read_bytes()
 
-            with self.boot_shell(durable, read_only=True, qemu_args=checkpoint_disk) as boot:
+            with self.boot_shell(durable, read_only=True, qemu_args=checkpoint_disk, kernel=kernel) as boot:
                 self.assertIn(b"durable rename recovered " + receipt, boot.splitlines())
                 self.expect_line("goal status --durable", b"journal_state=read-only")
-                self.expect_durable_receipt(b"pair", receipt, writable=False)
+                self.expect_line("goal status --durable", readonly_status)
                 self.assertIn(b"durable rename journal writes unavailable", boot.splitlines())
                 self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
                 self.expect_line("cat /final-a.txt", b"alpha")

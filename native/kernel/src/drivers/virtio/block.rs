@@ -374,7 +374,8 @@ impl JournalDisk {
 
     pub(crate) fn enable_interrupt(&self) {
         // Recovery polls at boot. Runtime interrupts advance journal appends.
-        if self.is_writable() {
+        // The QEMU fixture leaves notifications disabled to exercise the timer recheck.
+        if self.is_writable() && !cfg!(feature = "qemu-journal-poll-test") {
             self.block.queue.enable_interrupts();
             self.block.device.set_interrupt(true);
         }

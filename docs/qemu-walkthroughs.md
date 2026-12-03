@@ -7540,8 +7540,9 @@ boot recovers the newer generation and both new names together.
 #### Use both durable journals in one boot
 
 Attach a rename image and a checkpoint image to two modern VirtIO block
-devices with distinct drive IDs. The QEMU check uses the two-file rename
-format and a local search checkpoint.
+devices with distinct drive IDs. The QEMU check uses a local search
+checkpoint, first with a pair journal and then with an eight-sector
+journal and completion notifications disabled.
 
 ```sh
 python3 -B -m unittest discover -s tests -v -k durable_and_checkpoint_journals_share_a_boot
@@ -7550,6 +7551,8 @@ python3 -B -m unittest discover -s tests -v -k durable_and_checkpoint_journals_s
 The fixture commits a rename batch and pauses a search in the same boot.
 After reboot, the read-only rename disk recovers both names. The writable
 checkpoint disk lets the shell resume the search and collect its reply.
+With notifications disabled, the timer rechecks each queue through the
+last sector write and flush.
 
 Run the failure isolation case from the Linux prompt in `core`.
 
