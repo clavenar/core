@@ -406,7 +406,7 @@ def checked_copy(source, target, digest, limit, *, exact=False):
         raise ValueError(f"{source.name} differs from its manifest")
 
 
-def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, withdrawals=None):
+def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, withdrawals=None, verify_only=False):
     with open_regular(bundle / "snapshot.json") as source:
         payload = source.read(MAX_MANIFEST_BYTES + 1)
     if len(payload) > MAX_MANIFEST_BYTES or sha256(payload).hexdigest() != pin:
@@ -414,6 +414,10 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     report = json.loads(payload)
     if not isinstance(report, dict) or type(report.get("version")) is not int or report["version"] not in (1, 2, 3, 4, 5):
         raise ValueError("Unsupported snapshot manifest version")
+    if verify_only and arch is None:
+        arch, accel = report.get("arch"), report.get("accel")
+        if (arch, accel) not in (("rv64", "tcg"), ("amd64", "tcg"), ("amd64", "kvm")):
+            raise ValueError("The snapshot has an unsupported architecture or accelerator")
     if report.get("arch") != arch or report.get("accel") != accel:
         raise ValueError("The snapshot architecture or accelerator differs from this invocation")
     release = None
@@ -432,6 +436,7 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
             or not isinstance(child, str) or re.fullmatch(r"0x[0-9a-f]{16}", child) is None
             or type(size) is not int or not 0 < size <= MAX_SNAPSHOT_BYTES):
         raise ValueError("The manifest does not describe a verified offline snapshot")
+    qemu_pin = approved_qemu_digest(report["runtime"])
     emulator = report.get("qemu_executable")
     if "qemu_executable" in report and emulator != machine(arch, accel)[0]:
         raise ValueError("The snapshot has an unexpected QEMU executable name")
@@ -490,28 +495,33 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
         opensbi = copy_boot_input(bundle / OPENSBI, directory / OPENSBI, expected, maximum=MAX_OPENSBI_BYTES).path
         boot["opensbi_sha256"] = expected
     if emulator is not None:
-        copy_boot_input(bundle / emulator, directory / emulator, approved_qemu_digest(report["runtime"]),
+        copy_boot_input(bundle / emulator, directory / emulator, qemu_pin,
                         maximum=MAX_QEMU_BYTES, executable=True)
         boot["qemu_executable"] = emulator
     checked_copy(bundle / "vm.state", directory / "vm.state",
                  report.get("snapshot_sha256"), size, exact=True)
+    result = {"arch": arch, "accel": accel, "manifest_sha256": pin, **boot}
+    if verify_only:
+        return result | {"snapshot_verified": True, "snapshot_sha256": report["snapshot_sha256"],
+                         "snapshot_bytes": size, "kernel_sha256": report["kernel_sha256"],
+                         "required_qemu_sha256": qemu_pin}
     restored_ns = verify_restore(directory, report["runtime"], child.encode("ascii"), arch=arch, accel=accel,
                                  opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal)
-    return {"arch": arch, "accel": accel, "manifest_sha256": pin, **boot,
-            "restore_ns": restored_ns, "offline_goal_recovered": True}
+    return result | {"restore_ns": restored_ns, "offline_goal_recovered": True}
 
 
-def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL, withdrawals=None):
+def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL, withdrawals=None, verify_only=False):
     if source.is_dir():
         if archive_pin is not None:
             raise ValueError("--archive-sha256 requires a compressed snapshot")
-        return restore(source, pin, directory, arch=arch, accel=accel, withdrawals=withdrawals)
+        return restore(source, pin, directory, arch=arch, accel=accel, withdrawals=withdrawals, verify_only=verify_only)
     packed = copy_boot_input(source, directory / "snapshot.tar.gz", archive_pin, maximum=MAX_SNAPSHOT_ARCHIVE_BYTES)
     expanded = directory / "archive"
     expanded.mkdir()
     bundle = unpack_release_archive(packed.path, expanded, maximum_file_bytes=MAX_SNAPSHOT_BYTES, flat=True,
                                     maximum_archive_bytes=MAX_SNAPSHOT_ARCHIVE_BYTES)
-    restored = restore(bundle, pin, directory, arch=arch, accel=accel, archived=True, withdrawals=withdrawals)
+    restored = restore(bundle, pin, directory, arch=arch, accel=accel, archived=True,
+                       withdrawals=withdrawals, verify_only=verify_only)
     return restored | {"archive_sha256": packed.digest, "archive_bytes": packed.path.stat().st_size}
 
 
@@ -594,7 +604,8 @@ def restore_qualified(options, directory, withdrawals):
         withdrawals.check(release["manifest_sha256"])
     snapshots = open_snapshot_collection(report, options.restore, directory)
     restored = restore_input(snapshots / f"{options.snapshot_profile}.tar.gz", manifest, directory,
-                             saved["archive_sha256"], arch=arch, accel=accel, withdrawals=withdrawals)
+                             saved["archive_sha256"], arch=arch, accel=accel,
+                             withdrawals=withdrawals, verify_only=options.verify_only)
     return restored | {"snapshot_profile": options.snapshot_profile, "qualification_sha256": qualification_digest(report),
                        "native_snapshot_archive_sha256": report["native_snapshot_archive"]["sha256"]}
 
@@ -623,6 +634,7 @@ def main():
     destination.add_argument("--output", type=Path, help="New directory for the verified state and manifest")
     destination.add_argument("--output-archive", type=Path, help="New private compressed archive for the verified snapshot")
     parser.add_argument("--restore", type=Path, help="Verify and restore a retained snapshot directory or archive")
+    parser.add_argument("--verify-only", action="store_true", help="Check the approved snapshot files offline")
     parser.add_argument("--manifest-sha256", help="Approved SHA-256 digest of snapshot.json")
     parser.add_argument("--archive-sha256", type=digest_argument, help="Approved SHA-256 digest of the compressed snapshot")
     parser.add_argument("--qualification", type=Path, help="Signed paired report approving the retained snapshot archive")
@@ -630,6 +642,8 @@ def main():
     parser.add_argument("--snapshot-profile", help="Qualified deployment profile to restore, such as amd64-kvm-usb")
     add_withdrawal_options(parser)
     args = parser.parse_args()
+    if args.verify_only and args.restore is None:
+        parser.error("--verify-only requires --restore")
     if args.restore is None and args.manifest_sha256 is not None:
         parser.error("--manifest-sha256 requires --restore")
     if (args.bundle is None) != (args.bundle_sha256 is None) or (args.bundle_publisher_key is not None and args.bundle is None):
@@ -675,8 +689,9 @@ def main():
             if args.qualification is not None:
                 report = restore_qualified(args, directory, withdrawals)
             elif args.restore is not None:
+                arch, accel = (None, None) if args.verify_only else (ARCH, ACCEL)
                 report = restore_input(args.restore, args.manifest_sha256, directory, args.archive_sha256,
-                                       withdrawals=withdrawals)
+                                       arch=arch, accel=accel, withdrawals=withdrawals, verify_only=args.verify_only)
             elif args.bundle is None:
                 report = verify(args.kernel or build_kernel(TARGET_DIR), directory,
                                 qemu_sha256=args.qemu_sha256, opensbi=opensbi, retain_qemu=args.retain_qemu)

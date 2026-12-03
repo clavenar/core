@@ -829,6 +829,12 @@ python3 -B tests/verify_native_snapshot.py --restore "$snapshot_collection" \
   --snapshot-profile amd64-kvm-usb
 ```
 
+Add `--verify-only` to either restore command to check the retained files
+on a host without QEMU. The verifier uses the recorded architecture and
+accelerator for a manifest-pinned snapshot. It reports `snapshot_verified`,
+the measured state and kernel digests, and the QEMU digest required for a
+future restore. A fresh guest recovery still requires a normal restore.
+
 ## Run a disposable goal from a release
 
 From a clean Core checkout on a Linux AMD64 host with QEMU and access to
