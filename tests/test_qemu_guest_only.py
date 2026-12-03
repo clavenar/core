@@ -713,7 +713,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             # Boot assets can exceed the 256-byte cap on writable RamFS files.
             archive.write_bytes(newc_archive((
                 (b"wasm/stdin.wasm", module), (b"wasm/input.bin", b"ABCD"),
-                (b"wasm/full.bin", b"A" * 256), (b"wasm/large.bin", b"A" * 257),
+                (b"wasm/full.bin", b"A" * 512), (b"wasm/large.bin", b"A" * 513),
             )))
             size = len(module)
             cases = (
@@ -721,8 +721,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                 ("--wasi-stdin input.bin 0", size + 4, 0, b"Wasm result 69", size + 4),
                 ("--wasi-stdin input.bin 0", size + 3, 1, b"cannot read Wasm stdin", size),
                 ("--wasi-stdin ../outside.bin 0", size + 4, 1, b"cannot read Wasm stdin", size),
-                ("--wasi-stdin full.bin 0", size + 256, 0, b"Wasm result 69", size + 256),
-                ("--wasi-stdin large.bin 0", size + 257, 1, b"cannot read Wasm stdin", size + 257),
+                ("--wasi-stdin full.bin 0", size + 512, 0, b"Wasm result 69", size + 512),
+                ("--wasi-stdin large.bin 0", size + 513, 1, b"cannot read Wasm stdin", size + 513),
             )
             with self.boot_shell(qemu_args=("-initrd", str(archive))):
                 self.shell.command("write --hex /outside.bin 41424344")

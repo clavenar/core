@@ -1323,7 +1323,7 @@ command status. The four status bytes and all captured stdout count
 toward the reply budget.
 
 SDK callers can also bind descriptor 0 through `parse_with_wasi` and
-`run_i32_with_wasi`. An explicit input slice supplies up to 256 bytes.
+`run_i32_with_wasi`. An explicit input slice supplies up to 512 bytes.
 `fd_read` checks up to four iovecs before writing to linear memory,
 charges fuel for each byte delivered, and returns zero bytes at EOF.
 `fd_pread` applies the same checks to an explicit unsigned 64-bit offset
@@ -1340,7 +1340,7 @@ units. Device and inode identifiers, link count and timestamps are zero.
 
 Use `--wasi-stdin <relative-path>` after `--wasm-file <module>` to bind
 stdin to a file under the same directory grant. The module and stdin
-reads share the goal's read budget. A 65-byte probe detects an oversize
+reads share the goal's read budget. A 513-byte probe detects an oversize
 stdin file, and any bytes delivered by that read count toward the budget.
 Pair `--stdin-sha256 HEX` with `--wasi-stdin` to verify the whole input
 before delivery. A mismatch returns `cannot read Wasm stdin` and leaves
