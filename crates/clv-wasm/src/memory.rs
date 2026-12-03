@@ -2,7 +2,7 @@ use crate::{Error, MAX_MEMORY_PAGES, MemoryLimits};
 
 const PAGE_BYTES: u32 = 65_536;
 const CHUNK_BYTES: usize = 32;
-const MAX_CHUNKS: usize = 32;
+const MAX_CHUNKS: usize = 64;
 const UNUSED: u16 = u16::MAX;
 const _: () =
     assert!(MAX_MEMORY_PAGES as usize * PAGE_BYTES as usize / CHUNK_BYTES <= UNUSED as usize);
@@ -88,17 +88,27 @@ impl Memory {
     }
 
     pub(crate) fn write(&mut self, base: u32, offset: u32, bytes: &[u8]) -> Result<(), Error> {
-        let start = self.address(base, offset, bytes.len())?;
-        for (address, &byte) in (start..).zip(bytes) {
-            self.write_byte(address, byte)?;
+        let mut address = self.address(base, offset, bytes.len())?;
+        let mut remaining = bytes;
+        while !remaining.is_empty() {
+            let count = (CHUNK_BYTES - address % CHUNK_BYTES).min(remaining.len());
+            let (span, rest) = remaining.split_at(count);
+            self.write_chunk(address, span)?;
+            address += count;
+            remaining = rest;
         }
         Ok(())
     }
 
     pub(crate) fn fill(&mut self, destination: u32, value: u8, count: usize) -> Result<(), Error> {
-        let destination = self.address(destination, 0, count)?;
-        for address in destination..destination + count {
-            self.write_byte(address, value)?;
+        let mut address = self.address(destination, 0, count)?;
+        let mut remaining = count;
+        let filled = [value; CHUNK_BYTES];
+        while remaining != 0 {
+            let span = (CHUNK_BYTES - address % CHUNK_BYTES).min(remaining);
+            self.write_chunk(address, &filled[..span])?;
+            address += span;
+            remaining -= span;
         }
         Ok(())
     }
@@ -130,11 +140,17 @@ impl Memory {
     }
 
     fn write_byte(&mut self, address: usize, byte: u8) -> Result<(), Error> {
+        self.write_chunk(address, core::slice::from_ref(&byte))
+    }
+
+    fn write_chunk(&mut self, address: usize, bytes: &[u8]) -> Result<(), Error> {
         let index = (address / CHUNK_BYTES) as u16;
+        let offset = address % CHUNK_BYTES;
+        let all_zero = bytes.iter().all(|&byte| byte == 0);
         let slot = if let Some(slot) = self.chunks.iter().position(|chunk| chunk.index == index) {
             slot
         } else {
-            if byte == 0 {
+            if all_zero {
                 return Ok(());
             }
             let slot = self
@@ -146,8 +162,8 @@ impl Memory {
             slot
         };
         let chunk = &mut self.chunks[slot];
-        chunk.bytes[address % CHUNK_BYTES] = byte;
-        if byte == 0 && chunk.bytes == [0; CHUNK_BYTES] {
+        chunk.bytes[offset..offset + bytes.len()].copy_from_slice(bytes);
+        if all_zero && chunk.bytes == [0; CHUNK_BYTES] {
             chunk.index = UNUSED;
         }
         Ok(())
@@ -180,7 +196,7 @@ mod tests {
             maximum: 1,
         }));
         memory.fill(0, 0x37, CHUNK_BYTES * MAX_CHUNKS).unwrap();
-        assert_eq!(memory.byte(1023), 0x37);
+        assert_eq!(memory.byte(CHUNK_BYTES * MAX_CHUNKS - 1), 0x37);
         assert_eq!(memory.byte(4096), 0);
         memory.write(4096, 0, &[0]).unwrap();
         assert_eq!(memory.write(4096, 0, &[1]), Err(Error::Trap));
