@@ -337,10 +337,12 @@ def verify(bundle, pin):
         runtime, state = root / "run", root / "state"
         unit = start_service(prefix, runtime, state)
         try:
+            measured_service(unit, prefix, pin)
             features = require(runtime, "features", "features")
             assert features["persistent_goals"] and features["backend"] == "linux", features
             goal = create(runtime, "Installed Hosted service")
             run(["systemctl", "--user", "restart", unit], check=True, timeout=14)
+            measured_service(unit, prefix, pin)
             record = require(runtime, "goal-status", "goal", id=goal)
             assert record["goal"]["state"] == "ready", record
             require(runtime, "goal-close", "goal", id=goal)
@@ -351,10 +353,12 @@ def verify(bundle, pin):
             recovery = json.loads(backup.stdout)
             run([daemon, "restore", snapshot, restored, "--sha256", recovery["manifest_sha256"]],
                 check=True, capture_output=True, timeout=5)
+            schema = ledger_schema(restored)
+            assert schema == ledger_schema(state)
             with serve(runtime, "--state", restored, "--config", config, daemon=daemon):
                 assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == packet
             return {"manifest_sha256": pin, "goal": goal, "audit_sha256": packet["sha256"],
-                    "backup_sha256": recovery["manifest_sha256"]}
+                    "backup_sha256": recovery["manifest_sha256"], "ledger_schema": schema}
         finally:
             stop_service(unit)
 

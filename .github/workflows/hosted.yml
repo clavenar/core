@@ -31,19 +31,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build, verify and start the packaged Hosted release
+      - name: Build and verify the Hosted release archive
+        id: bundle
         run: |
           bundle=$(python3 -B xtask/hosted_release.py --bundle-dir "$RUNNER_TEMP/hosted" --archive --verify-reproducible)
           pin=$(sha256sum "$bundle/SHA256SUMS" | cut -d ' ' -f 1)
-          python3 -B tests/verify_hosted_service.py "$bundle" --manifest-sha256 "$pin" --direct
-      - name: Qualify installed release selection against the stopped ledger
+          echo "path=$bundle" >> "$GITHUB_OUTPUT"
+          echo "pin=$pin" >> "$GITHUB_OUTPUT"
+      - name: Restart the installed systemd service and recover its ledger
+        env:
+          BUNDLE: ${{ steps.bundle.outputs.path }}
+          MANIFEST_SHA256: ${{ steps.bundle.outputs.pin }}
         run: |
-          bundle=$(find "$RUNNER_TEMP/hosted" -mindepth 1 -maxdepth 1 -type d -name 'clavenar-hosted-*' -print -quit)
-          pin=$(sha256sum "$bundle/SHA256SUMS" | cut -d ' ' -f 1)
-          python3 -B tests/verify_hosted_service.py "$bundle" --manifest-sha256 "$pin" --check-state-selection
+          runner_uid=$(id -u)
+          sudo systemctl start "user@$runner_uid.service"
+          export XDG_RUNTIME_DIR="/run/user/$runner_uid"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          python3 -B tests/verify_hosted_service.py "$BUNDLE.tar.gz" --manifest-sha256 "$MANIFEST_SHA256" \
+            > "$RUNNER_TEMP/hosted/systemd-recovery.json"
+      - name: Qualify installed release selection against the stopped ledger
+        env:
+          BUNDLE: ${{ steps.bundle.outputs.path }}
+          MANIFEST_SHA256: ${{ steps.bundle.outputs.pin }}
+        run: |
+          python3 -B tests/verify_hosted_service.py "$BUNDLE" --manifest-sha256 "$MANIFEST_SHA256" --check-state-selection \
+            > "$RUNNER_TEMP/hosted/ledger-selection.json"
       - name: Retain the checked Hosted archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hosted-linux-amd64
-          path: ${{ runner.temp }}/hosted/*.tar.gz
+          path: |
+            ${{ runner.temp }}/hosted/*.tar.gz
+            ${{ runner.temp }}/hosted/*.json
           if-no-files-found: error
