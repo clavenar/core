@@ -1,8 +1,12 @@
+use crate::Error;
 use core::cmp::Ordering::{self, Equal, Greater, Less};
 
 const SIGN: u32 = 1 << 31;
 const INFINITY: u32 = 0x7f80_0000;
 const CANONICAL_NAN: u32 = 0x7fc0_0000;
+const FRACTION_BITS: u32 = 23;
+const IMPLICIT_BIT: u32 = 1 << FRACTION_BITS;
+const EXPONENT_BIAS: u32 = 127;
 
 fn is_nan(bits: u32) -> bool {
     bits & !SIGN > INFINITY
@@ -46,6 +50,84 @@ pub(super) fn binary(opcode: u8, left: u32, right: u32) -> i32 {
         _ => unreachable!("decoded f32 binary instruction"),
     };
     bits as i32
+}
+
+pub(super) fn from_integer(value: i64, signed: bool) -> i64 {
+    let negative = signed && value < 0;
+    let magnitude = if negative {
+        value.unsigned_abs()
+    } else {
+        value as u64
+    };
+    if magnitude == 0 {
+        return 0;
+    }
+    let exponent = magnitude.ilog2();
+    let significand = if exponent > FRACTION_BITS {
+        let shift = exponent - FRACTION_BITS;
+        let kept = magnitude >> shift;
+        let discarded = magnitude & ((1 << shift) - 1);
+        let halfway = 1 << (shift - 1);
+        let round_up = discarded > halfway || discarded == halfway && kept & 1 != 0;
+        (kept + u64::from(round_up)) as u32
+    } else {
+        (magnitude as u32) << (FRACTION_BITS - exponent)
+    };
+    // Include the leading bit in the addition so rounding can carry into the exponent.
+    let bits = (((EXPONENT_BIAS - 1 + exponent) << FRACTION_BITS) + significand)
+        | if negative { SIGN } else { 0 };
+    i64::from(bits as i32)
+}
+
+fn truncated_magnitude(bits: u32) -> Option<u64> {
+    let exponent = (bits & !SIGN) >> FRACTION_BITS;
+    if exponent < EXPONENT_BIAS {
+        return Some(0);
+    }
+    let exponent = exponent - EXPONENT_BIAS;
+    if exponent >= 64 {
+        return None;
+    }
+    let significand = u64::from(IMPLICIT_BIT | (bits & (IMPLICIT_BIT - 1)));
+    Some(if exponent >= FRACTION_BITS {
+        significand << (exponent - FRACTION_BITS)
+    } else {
+        significand >> (FRACTION_BITS - exponent)
+    })
+}
+
+pub(super) fn to_integer(
+    bits: u32,
+    width: u32,
+    signed: bool,
+    saturating: bool,
+) -> Result<i64, Error> {
+    if is_nan(bits) {
+        return if saturating { Ok(0) } else { Err(Error::Trap) };
+    }
+    let negative = bits & SIGN != 0;
+    let maximum = if signed {
+        (1_u64 << (width - 1)) - u64::from(!negative)
+    } else if negative {
+        0
+    } else {
+        u64::MAX >> (64 - width)
+    };
+    let magnitude = match truncated_magnitude(bits) {
+        Some(magnitude) if magnitude <= maximum => magnitude,
+        _ if saturating => maximum,
+        _ => return Err(Error::Trap),
+    };
+    let value = if negative {
+        magnitude.wrapping_neg()
+    } else {
+        magnitude
+    };
+    Ok(if width == 32 {
+        i64::from(value as i32)
+    } else {
+        value as i64
+    })
 }
 
 #[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")))]

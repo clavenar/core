@@ -1050,7 +1050,9 @@ functions and control-flow blocks can return up to two typed values.
 The bounded `f32` profile supports comparison, basic arithmetic and raw
 bit transport through locals, globals and memory. Arithmetic rounds to
 nearest with ties to even and uses a canonical NaN. Native workers check
-the CPU feature query before executing arithmetic. [WebAssembly numerics](https://webassembly.github.io/spec/core/exec/numerics.html)
+the CPU feature query before executing arithmetic. Integer conversions
+support signed and unsigned 32- and 64-bit values, including trapping
+and saturating results when converting from `f32`. [WebAssembly numerics](https://webassembly.github.io/spec/core/exec/numerics.html)
 Globals are initialized fresh for every evaluation.
 Modules can initialize linear memory from passive data with `memory.init`
 and discard those segments with `data.drop` for the current evaluation.

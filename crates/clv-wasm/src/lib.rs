@@ -457,6 +457,15 @@ enum Instruction {
     Unary(u8),
     Binary(u8),
     FloatBinary(u8),
+    FloatFromInteger {
+        source: OperandType,
+        signed: bool,
+    },
+    FloatToInteger {
+        result: OperandType,
+        signed: bool,
+        saturating: bool,
+    },
 }
 
 impl Module {
@@ -1287,6 +1296,24 @@ impl Module {
                     ));
                     depth -= 1;
                 }
+                Instruction::FloatFromInteger { source, signed } => {
+                    let top = &mut operands[depth - 1];
+                    let value = if source == I32 && !signed {
+                        i64::from(*top as u32)
+                    } else {
+                        *top
+                    };
+                    *top = float::from_integer(value, signed);
+                }
+                Instruction::FloatToInteger {
+                    result,
+                    signed,
+                    saturating,
+                } => {
+                    let top = &mut operands[depth - 1];
+                    let width = if result == I32 { 32 } else { 64 };
+                    *top = float::to_integer(*top as u32, width, signed, saturating)?;
+                }
             }
         }
         Ok(FunctionOutcome::Returned([operands[0], operands[1]]))
@@ -1765,6 +1792,30 @@ fn parse_sequence(
                 (Instruction::FloatBinary(opcode), &[F32, F32], Some(F32))
             }
             0xac..=0xad => (Instruction::Unary(opcode), &[I32], Some(I64)),
+            0xa8 | 0xa9 | 0xae | 0xaf => {
+                let result = if opcode <= 0xa9 { I32 } else { I64 };
+                (
+                    Instruction::FloatToInteger {
+                        result,
+                        signed: opcode & 1 == 0,
+                        saturating: false,
+                    },
+                    &[F32],
+                    Some(result),
+                )
+            }
+            0xb2..=0xb5 => {
+                let source = if opcode <= 0xb3 { I32 } else { I64 };
+                let inputs = if source == I32 { &[I32] } else { &[I64] };
+                (
+                    Instruction::FloatFromInteger {
+                        source,
+                        signed: opcode & 1 == 0,
+                    },
+                    inputs,
+                    Some(F32),
+                )
+            }
             0xbc => (Instruction::Unary(opcode), &[F32], Some(I32)),
             0xbe => (Instruction::Unary(opcode), &[I32], Some(F32)),
             0xd0 if body.byte()? == 0x70 => (Instruction::Const(0), &[], Some(FuncRef)),
@@ -1783,6 +1834,18 @@ fn parse_sequence(
             0xfc => {
                 let bulk = body.leb32(false)?;
                 match bulk {
+                    0 | 1 | 4 | 5 => {
+                        let result = if bulk <= 1 { I32 } else { I64 };
+                        (
+                            Instruction::FloatToInteger {
+                                result,
+                                signed: bulk & 1 == 0,
+                                saturating: true,
+                            },
+                            &[F32],
+                            Some(result),
+                        )
+                    }
                     8 | 9 => {
                         let index = body.leb32(false)? as usize;
                         if !data_count.is_some_and(|count| index < count) {
@@ -2747,6 +2810,49 @@ mod tests {
         let compiled = Module::parse(&bytes).unwrap();
         assert!(!compiled.requires_float_arithmetic());
         assert_eq!(compiled.run_i32(), Ok(2));
+    }
+
+    #[test]
+    fn converts_signed_and_unsigned_integer_operands_to_f32() {
+        for (constant, operation, expected) in [
+            (0x41, 0xb2, 0xbf80_0000_u32),
+            (0x41, 0xb3, 0x4f80_0000),
+            (0x42, 0xb4, 0xbf80_0000),
+            (0x42, 0xb5, 0x5f80_0000),
+        ] {
+            let bytes = module(&[constant, 0x7f, operation, 0xbc, 0x0b]);
+            let parsed = Module::parse(&bytes).unwrap();
+            assert!(!parsed.requires_float_arithmetic());
+            assert_eq!(parsed.run_i32(), Ok(expected as i32));
+        }
+        let body = module(&[0x20, 0, 0xb2, 0xbc, 0x0b]);
+        let bytes = with_parameters(body, &[0x7f]);
+        let parsed = Module::parse(&bytes).unwrap();
+        assert_eq!(parsed.run_i32_with_args(&[16_777_217]), Ok(0x4b80_0000));
+        assert_eq!(parsed.run_i32_with_args(&[16_777_219]), Ok(0x4b80_0002));
+    }
+
+    #[test]
+    fn truncates_f32_with_distinct_trapping_and_saturating_limits() {
+        for (operation, bits, expected) in [
+            (&[0xa8][..], 0xc07f_ffff_u32, Ok(-3)),
+            (&[0xa8], 0x4f00_0000, Err(Error::Trap)),
+            (&[0xa9], 0xbf7f_ffff, Ok(0)),
+            (&[0xa9], 0xbf80_0000, Err(Error::Trap)),
+            (&[0xae, 0xa7], 0xdf00_0000, Ok(0)),
+            (&[0xaf, 0xa7], 0x5f80_0000, Err(Error::Trap)),
+            (&[0xfc, 0], 0x7fc0_0000, Ok(0)),
+            (&[0xfc, 0], 0xff80_0000, Ok(i32::MIN)),
+            (&[0xfc, 1], 0x7f80_0000, Ok(-1)),
+            (&[0xfc, 4, 0xa7], 0x7f80_0000, Ok(-1)),
+            (&[0xfc, 5, 0xa7], 0x7f80_0000, Ok(-1)),
+        ] {
+            let mut body = std::vec![0x43];
+            body.extend(bits.to_le_bytes());
+            body.extend(operation);
+            body.push(0x0b);
+            assert_eq!(eval_i32(&module(&body)), expected);
+        }
     }
 
     #[test]
