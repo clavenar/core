@@ -115,9 +115,9 @@ impl EntryKind {
     fn accepts(self, signature: Signature) -> bool {
         match self {
             Self::Function => {
-                signature.result && signature.parameters().iter().all(|&ty| ty == I32)
+                signature.result == Some(I32) && signature.parameters().iter().all(|&ty| ty == I32)
             }
-            Self::Command => signature.arity == 0 && !signature.result,
+            Self::Command => signature.arity == 0 && signature.result.is_none(),
         }
     }
 }
@@ -126,7 +126,7 @@ impl EntryKind {
 struct Signature {
     parameters: [OperandType; MAX_FUNCTION_PARAMETERS],
     arity: u8,
-    result: bool,
+    result: Option<OperandType>,
 }
 
 impl Signature {
@@ -144,8 +144,8 @@ impl Signature {
             *parameter = OperandType::decode(types.byte()?)?;
         }
         let result = match types.leb32(false)? {
-            0 => false,
-            1 if types.byte()? == 0x7f => true,
+            0 => None,
+            1 => Some(OperandType::decode(types.byte()?)?),
             _ => return Err(Error::UnsupportedModule),
         };
         Ok(Self {
@@ -420,7 +420,7 @@ impl Module {
             let count =
                 parameters.len() + parse_locals(&mut body, &mut locals[parameters.len()..])?;
             let start = decoded.length as u8;
-            let mut labels = [Label::new(0, false); MAX_NESTING + 1];
+            let mut labels = [Label::new(0, None); MAX_NESTING + 1];
             labels[0] = Label::new(0, signature.result);
             parse_sequence(
                 &mut body,
@@ -788,7 +788,7 @@ impl Module {
                         return Ok(outcome);
                     };
                     depth = input;
-                    if callee.signature.result {
+                    if callee.signature.result.is_some() {
                         operands[depth] = value;
                         depth += 1;
                     }
@@ -922,9 +922,9 @@ impl Operands {
         self.depth = self.base;
     }
 
-    fn finish(mut self, result: bool) -> Result<(), Error> {
-        if result {
-            self.pop(I32)?;
+    fn finish(mut self, result: Option<OperandType>) -> Result<(), Error> {
+        if let Some(result) = result {
+            self.pop(result)?;
         }
         (self.depth == self.base)
             .then_some(())
@@ -935,7 +935,7 @@ impl Operands {
 #[derive(Clone, Copy)]
 struct Label {
     base: u8,
-    result: bool,
+    result: Option<OperandType>,
     first_branch: u8,
     continue_at: Option<u8>,
 }
@@ -943,7 +943,7 @@ struct Label {
 impl Label {
     const NO_BRANCH: u8 = u8::MAX;
 
-    fn new(base: usize, result: bool) -> Self {
+    fn new(base: usize, result: Option<OperandType>) -> Self {
         Self {
             base: base as u8,
             result,
@@ -957,7 +957,7 @@ impl Label {
         let branch = module.push_instruction(Instruction::Branch {
             target: self.continue_at.unwrap_or(self.first_branch),
             base: self.base,
-            result: self.result,
+            result: self.result.is_some(),
             conditional,
         })?;
         if self.continue_at.is_none() {
@@ -984,7 +984,7 @@ fn parse_sequence(
     locals: &[OperandType],
     labels: &mut [Label; MAX_NESTING + 1],
     nesting: usize,
-    result: bool,
+    result: Option<OperandType>,
 ) -> Result<Terminator, Error> {
     let mut stack = Operands::new(usize::from(labels[nesting].base));
     loop {
@@ -1015,14 +1015,13 @@ fn parse_sequence(
                 if conditional {
                     stack.pop(I32)?;
                 }
-                if label.result {
-                    stack.pop(I32)?;
-                }
-                if conditional {
-                    if label.result {
-                        stack.push(I32)?;
+                if let Some(carried) = label.result {
+                    stack.pop(carried)?;
+                    if conditional {
+                        stack.push(carried)?;
                     }
-                } else {
+                }
+                if !conditional {
                     stack.mark_unreachable();
                 }
                 label.branch(module, conditional)?;
@@ -1048,8 +1047,8 @@ fn parse_sequence(
                     carried = Some(label.result);
                     label.branch(module, false)?;
                 }
-                if carried == Some(true) {
-                    stack.pop(I32)?;
+                if let Some(result) = carried.flatten() {
+                    stack.pop(result)?;
                 }
                 stack.mark_unreachable();
                 continue;
@@ -1058,46 +1057,47 @@ fn parse_sequence(
                 if nesting == MAX_NESTING {
                     return Err(Error::LimitExceeded);
                 }
-                let results = match body.byte()? {
-                    0x40 => false,
-                    0x7f => true,
-                    _ => return Err(Error::UnsupportedModule),
+                let result_type = match body.byte()? {
+                    0x40 => None,
+                    byte => Some(OperandType::decode(byte)?),
                 };
                 let inner = nesting + 1;
                 if opcode != 0x04 {
                     // This profile has no block parameters. A loop branch goes
                     // to the entry and therefore has no carried operands.
-                    labels[inner] = Label::new(stack.depth, opcode == 0x02 && results);
+                    let carried = if opcode == 0x02 { result_type } else { None };
+                    labels[inner] = Label::new(stack.depth, carried);
                     if opcode == 0x03 {
                         labels[inner].continue_at = Some(module.length as u8);
                     }
-                    parse_sequence(body, module, locals, labels, inner, results)?.expect_end()?;
-                    if results {
-                        stack.push(I32)?;
+                    parse_sequence(body, module, locals, labels, inner, result_type)?
+                        .expect_end()?;
+                    if let Some(result) = result_type {
+                        stack.push(result)?;
                     }
                     labels[inner].resolve(module);
                     continue;
                 }
                 stack.pop(I32)?;
                 let condition = module.push_instruction(Instruction::If(0))?;
-                labels[inner] = Label::new(stack.depth, results);
-                let terminator = parse_sequence(body, module, locals, labels, inner, results)?;
+                labels[inner] = Label::new(stack.depth, result_type);
+                let terminator = parse_sequence(body, module, locals, labels, inner, result_type)?;
                 match terminator {
-                    Terminator::End if !results => {
+                    Terminator::End if result_type.is_none() => {
                         module.instructions[condition] = Instruction::If(module.length as u8);
                     }
                     Terminator::Else => {
                         let jump = module.push_instruction(Instruction::Jump(0))?;
                         module.instructions[condition] = Instruction::If(module.length as u8);
-                        parse_sequence(body, module, locals, labels, inner, results)?
+                        parse_sequence(body, module, locals, labels, inner, result_type)?
                             .expect_end()?;
                         module.instructions[jump] = Instruction::Jump(module.length as u8);
                     }
                     Terminator::End => return Err(Error::InvalidModule),
                 }
                 labels[inner].resolve(module);
-                if results {
-                    stack.push(I32)?;
+                if let Some(result) = result_type {
+                    stack.push(result)?;
                 }
                 continue;
             }
@@ -1130,7 +1130,7 @@ fn parse_sequence(
                 (
                     Instruction::Call(index as u8),
                     callee.signature.parameters(),
-                    callee.signature.result.then_some(I32),
+                    callee.signature.result,
                 )
             }
             0x1a => (Instruction::Drop, &[Unknown], None),
@@ -1683,6 +1683,29 @@ mod tests {
         }
         let select = module(&[0x42, 1, 0x42, 2, 0x41, 0, 0x1c, 1, 0x7e, 0xa7, 0x0b]);
         assert_eq!(eval_i32(&select), Ok(2));
+    }
+
+    #[test]
+    fn carries_wide_values_through_internal_calls_and_control_flow() {
+        let types = [2, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7e, 1, 0x7e];
+        let entry = [
+            0, 0x42, 0x80, 0x80, 0x80, 0x80, 0x10, // i64 value at bit 32
+            0x10, 1, 0x42, 32, 0x88, 0xa7, 0x0b,
+        ];
+        let helper = [0, 0x02, 0x7e, 0x20, 0, 0x42, 1, 0x7c, 0x0c, 0, 0x0b, 0x0b];
+        let valid = with_functions(&types, &[0, 1], 0, &[&entry, &helper]);
+        assert_eq!(eval_i32(&valid), Ok(1));
+        let unsupported_entry = with_functions(&types, &[0, 1], 1, &[&entry, &helper]);
+        assert_eq!(eval_i32(&unsupported_entry), Err(Error::UnsupportedModule));
+
+        let conditional = module(&[
+            0x41, 1, 0x04, 0x7e, 0x42, 42, 0x05, 0x42, 3, 0x0b, 0xa7, 0x0b,
+        ]);
+        assert_eq!(eval_i32(&conditional), Ok(42));
+        let incompatible_targets = module(&[
+            0x02, 0x7f, 0x02, 0x7e, 0x42, 1, 0x41, 0, 0x0e, 1, 0, 1, 0x0b, 0xa7, 0x0b, 0x0b,
+        ]);
+        assert_eq!(eval_i32(&incompatible_targets), Err(Error::InvalidModule));
     }
 
     #[test]

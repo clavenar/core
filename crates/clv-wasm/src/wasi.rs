@@ -80,13 +80,13 @@ impl Import {
         })
     }
 
-    pub(crate) fn signature(self) -> (&'static [OperandType], bool) {
+    pub(crate) fn signature(self) -> (&'static [OperandType], Option<OperandType>) {
         match self {
-            Self::Read | Self::Write => (&[I32; 4], true),
-            Self::Pread => (&[I32, I32, I32, I64, I32], true),
-            Self::Seek => (&[I32, I64, I32, I32], true),
-            Self::PrestatName => (&[I32; 3], true),
-            Self::Close | Self::Sync | Self::DataSync => (&[I32], true),
+            Self::Read | Self::Write => (&[I32; 4], Some(I32)),
+            Self::Pread => (&[I32, I32, I32, I64, I32], Some(I32)),
+            Self::Seek => (&[I32, I64, I32, I32], Some(I32)),
+            Self::PrestatName => (&[I32; 3], Some(I32)),
+            Self::Close | Self::Sync | Self::DataSync => (&[I32], Some(I32)),
             Self::Stat
             | Self::FileStat
             | Self::Tell
@@ -94,8 +94,8 @@ impl Import {
             | Self::ArgSizes
             | Self::Args
             | Self::EnvSizes
-            | Self::Env => (&[I32; 2], true),
-            Self::Exit => (&[I32], false),
+            | Self::Env => (&[I32; 2], Some(I32)),
+            Self::Exit => (&[I32], None),
         }
     }
 
