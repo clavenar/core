@@ -25,7 +25,7 @@ from boot_bundle import (
 )
 from boot_images import digest_argument, snapshot as copy_boot_input
 from bundle_archive import package_archive, unpack_release_archive
-from machine_artifact import TREE_MAX_BYTES, load_base
+from machine_artifact import TREE_MAX_BYTES, export_wasi_result, load_base
 from machine_goal import (
     WASI_COMMAND_GOAL, WASI_MAX_REPLY_BYTES, WASI_REPLY_LINE, packaged_wasi_command, wasi_command_options,
     wasi_console_reply, wasi_result_bytes,
@@ -935,13 +935,13 @@ def verify_snapshot_collection(report, source, directory, *, withdrawals=None):
     return profiles
 
 
-def restore_qualified(options, directory, withdrawals):
+def restore_qualified(options, directory, withdrawals, *, require_wasi_reply):
     publisher = load_publisher_key(options.qualification_publisher_key)
     report = read_signed_qualification(options.qualification, publisher)
     snapshots = open_snapshot_collection(report, options.restore, directory)
     restored = restore_snapshot_profile(report, snapshots, directory, options.snapshot_profile,
                                         withdrawals=withdrawals, verify_only=options.verify_only,
-                                        console=options.console, require_wasi_reply=options.wasi_result)
+                                        console=options.console, require_wasi_reply=require_wasi_reply)
     return restored | {"snapshot_profile": options.snapshot_profile, "qualification_sha256": qualification_digest(report),
                        "native_snapshot_archive_sha256": report["native_snapshot_archive"]["sha256"]}
 
@@ -985,6 +985,7 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     operation.add_argument("--verify-only", action="store_true", help="Check the approved snapshot files offline")
     operation.add_argument("--console", action="store_true", help="Inspect the restored guest in a terminal")
     operation.add_argument("--wasi-result", action="store_true", help="Write the recovered typed WASI reply to stdout")
+    operation.add_argument("--export-wasi-result", type=Path, help="Save the recovered typed WASI reply to a private file")
     parser.add_argument("--manifest-sha256", help="Approved SHA-256 digest of snapshot.json")
     parser.add_argument("--archive-sha256", type=digest_argument, help="Approved SHA-256 digest of the compressed snapshot")
     parser.add_argument("--qualification", type=Path, help="Signed paired report approving the retained snapshot archive")
@@ -1000,6 +1001,9 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
         parser.error("--verify-only requires --restore")
     if args.wasi_result and args.restore is None:
         parser.error("--wasi-result requires --restore")
+    if args.export_wasi_result is not None and args.restore is None:
+        parser.error("--export-wasi-result requires --restore")
+    require_wasi_reply = args.wasi_result or args.export_wasi_result is not None
     if args.console and (args.restore is None or not sys.stdin.isatty() or not sys.stdout.isatty()):
         parser.error("--console requires --restore and an interactive terminal")
     if args.restore is None and args.manifest_sha256 is not None:
@@ -1058,13 +1062,13 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
                 opensbi = copy_boot_input(args.opensbi_firmware, directory / OPENSBI, args.opensbi_sha256,
                                           maximum=MAX_OPENSBI_BYTES)
             if args.qualification is not None:
-                report = restore_qualified(args, directory, withdrawals)
+                report = restore_qualified(args, directory, withdrawals, require_wasi_reply=require_wasi_reply)
             elif args.restore is not None:
                 if args.verify_only:
                     arch, accel = args.arch, args.accel
                 report = restore_input(args.restore, args.manifest_sha256, directory, args.archive_sha256,
                                        arch=arch, accel=accel, withdrawals=withdrawals,
-                                       verify_only=args.verify_only, console=args.console, require_wasi_reply=args.wasi_result)
+                                       verify_only=args.verify_only, console=args.console, require_wasi_reply=require_wasi_reply)
             elif args.bundle is None:
                 report = verify(args.kernel or build_default_kernel(arch), directory, arch=arch, accel=accel,
                                 qemu_sha256=args.qemu_sha256, opensbi=opensbi, retain_qemu=args.retain_qemu,
@@ -1093,10 +1097,14 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
                 report["manifest_sha256"] = retain(directory, args.output, report)
             if args.output_archive is not None:
                 report.update(retain_archive(directory, args.output_archive, report))
+            if require_wasi_reply:
+                result = report["wasi_reply"]
+                reply = wasi_result_bytes(result["wasi_status"], result["stdout_hex"])
+                if args.export_wasi_result is not None:
+                    report["wasi_result"] = export_wasi_result(args.export_wasi_result, reply)
     except (OSError, RuntimeError, ValueError, TypeError) as error:
         parser.exit(1, f"{error}\n")
     if args.wasi_result:
-        reply = report["wasi_reply"]
-        sys.stdout.buffer.write(wasi_result_bytes(reply["wasi_status"], reply["stdout_hex"]))
+        sys.stdout.buffer.write(reply)
     else:
         print(json.dumps(report, sort_keys=True))

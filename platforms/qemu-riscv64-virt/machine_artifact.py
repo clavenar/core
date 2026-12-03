@@ -399,6 +399,12 @@ def install_verified(final, data, verify_existing, mode):
     sync_directory(directory)
 
 
+def export_wasi_result(destination, reply):
+    receipt = {"sha256": sha256(reply).hexdigest(), "bytes": len(reply)}
+    install_verified(destination, reply, lambda path: verified_bytes(path, receipt), 0o600)
+    return receipt
+
+
 def review_deadline(milliseconds):
     duration = milliseconds * 1_000_000
     deadline = {"expires_unix_ns": time_ns() + duration}

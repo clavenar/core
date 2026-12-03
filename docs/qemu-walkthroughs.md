@@ -879,6 +879,12 @@ For an automated WASI restore, add `--wasi-result` to read the verified
 reply directly on stdout. Its first four bytes are the little-endian exit
 status and the remaining bytes are the command's stdout.
 
+Use `--export-wasi-result "$reply_file"` on the restore command to save
+the same bytes to a private file and print the recovery receipt as JSON.
+The receipt's `wasi_result` includes the file's SHA-256 and length. A retry
+can reuse an existing file with the same bytes. A different file at that
+path causes the export to fail.
+
 Run the restore command from an interactive terminal with `--console`
 to inspect the restored guest. After the same artifact and runtime checks,
 `agent status` shows the restored goal state. Use `agent resume` for a

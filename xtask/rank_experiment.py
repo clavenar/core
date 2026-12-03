@@ -22,7 +22,7 @@ sys.path.insert(0, str(PLATFORM))
 
 from boot_bundle import PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, boot_bundle, command_boot_archive, portable_fuel_limit
 from host_json import decode_json
-from machine_artifact import approved_tree_seed, install_verified
+from machine_artifact import approved_tree_seed, export_wasi_result, install_verified
 from machine_goal import (
     INPUT_METRICS, WASI_COMMAND_GOAL, packaged_wasi_command, public_rank_result, public_wasi_result,
     wasi_command_options,
@@ -775,15 +775,6 @@ def export_shard(path, report, records, *, signer=None):
 
     install_verified(path, encoded, confirm, 0o600)
     return sha256(encoded).hexdigest()
-
-
-def export_wasi_result(path, reply):
-    def confirm(existing):
-        if read_regular(existing, len(reply)) != reply:
-            raise ValueError("existing file differs from the verified WASI reply")
-
-    install_verified(path, reply, confirm, 0o600)
-    return {"sha256": sha256(reply).hexdigest(), "bytes": len(reply)}
 
 
 def valid_file_result(receipt, selected, source):
