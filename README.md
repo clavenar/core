@@ -752,6 +752,8 @@ If both native releases package the same approved command and sealed
 input, pass `--snapshot-wasi-command-result-sha256 SHA256` to qualify that
 command's VM recovery. Signed offline review checks the command and input
 against both native releases and verifies the recovered reply digest.
+Repeat `--snapshot-wasi-arg VALUE` to approve the arguments in their
+launch order. Signed offline review can require the same argument list.
 Add `--pin-snapshot-qemu-libraries` to measure the QEMU shared libraries
 for each save and restore. Signed offline review can require matching
 library measurements for every snapshot profile.

@@ -295,17 +295,23 @@ def verify_snapshot_tree_receipts(snapshots, expected):
 def snapshot_command_samples(report, options):
     field = "snapshot_wasi_command_result_sha256"
     pin = report.get(field)
-    if field not in report and options.snapshot_wasi_command_result_sha256 is None:
+    if (field not in report and "snapshot_wasi_arguments" not in report
+            and options.snapshot_wasi_command_result_sha256 is None):
         return None
     if (not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None
             or options.snapshot_wasi_command_result_sha256 not in (None, pin)):
         raise ValueError("the deployment lacks the approved WASI command snapshot digest")
     if report.get("offline_goal_policy") != 1:
         raise ValueError("WASI command snapshots require the offline goal policy")
+    arguments = report.get("snapshot_wasi_arguments", [])
+    if not isinstance(arguments, list) or options.snapshot_wasi_arg not in ([], arguments):
+        raise ValueError("the deployment differs from the approved WASI snapshot arguments")
     samples = {}
     for arch, bundle in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle)):
         release = boot_bundle(bundle, report["native"][arch]["manifest_sha256"])
-        samples[arch] = verify_snapshot_sample(packaged_snapshot_sample(release, None, result_pin=pin))
+        samples[arch] = verify_snapshot_sample(
+            packaged_snapshot_sample(release, None, result_pin=pin, arguments=arguments)
+        )
     if any(samples["rv64"][key] != samples["amd64"][key]
            for key in ("module_sha256", "module_bytes", "input_sha256", "input_bytes")):
         raise ValueError("the native bundles differ in their approved WASI command or input")
@@ -1346,6 +1352,7 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             if sample is not None:
                 if command_samples is not None:
                     command.extend(("--wasi-command-result-sha256", sample["result_sha256"]))
+                    command.extend(f"--wasi-arg={argument}" for argument in sample.get("arguments", ()))
                 else:
                     command.extend(("--wasi-sample", sample["name"]))
                 if options.snapshot_wasi_replies:
@@ -1729,6 +1736,8 @@ def main():
                         help="retain or require completed WASI replies in every native snapshot")
     parser.add_argument("--snapshot-wasi-command-result-sha256", type=digest_argument,
                         help="approve the typed reply of the command packaged into both native releases")
+    parser.add_argument("--snapshot-wasi-arg", action="append", default=[],
+                        help="pass or require a literal argument for the approved WASI snapshot command")
     parser.add_argument("--pin-snapshot-qemu-libraries", action="store_true",
                         help="require matching QEMU library measurements for every snapshot")
     parser.add_argument("--tree-journal", type=Path, help="attach an approved read-only native journal to each snapshot")
@@ -1798,6 +1807,8 @@ def main():
         parser.error("--snapshot-wasi-replies requires native snapshots or signed review")
     if options.snapshot_wasi_command_result_sha256 is not None and not (options.native_snapshots or reviewing):
         parser.error("--snapshot-wasi-command-result-sha256 requires native snapshots or signed review")
+    if options.snapshot_wasi_arg and options.snapshot_wasi_command_result_sha256 is None:
+        parser.error("--snapshot-wasi-arg requires --snapshot-wasi-command-result-sha256")
     if options.pin_snapshot_qemu_libraries and not (options.native_snapshots or reviewing):
         parser.error("--pin-snapshot-qemu-libraries requires native snapshots or signed review")
     if options.require_archive_digests and not reviewing:
@@ -2020,6 +2031,8 @@ def main():
         if options.bubblewrap is not None:
             if options.snapshot_wasi_command_result_sha256 is not None:
                 report["snapshot_wasi_command_result_sha256"] = options.snapshot_wasi_command_result_sha256
+                if options.snapshot_wasi_arg:
+                    report["snapshot_wasi_arguments"] = options.snapshot_wasi_arg
             report["acceptance"] = run_acceptance(report, options, snapshot_directory)
         if options.qualify_standalone:
             check_standalone_results(report)
