@@ -17,6 +17,7 @@ RELEASE_SIGNATURE = "SHA256SUMS.sig"
 RELEASE_SIGNATURE_NAMESPACE = "native-release-v1@clavenar.com"
 RELEASE_SIGNER = "clavenar-native-release"
 PORTABLE_MODULE_BYTES = 1024
+RV64_BOOT_VOLUME = "clavenar-riscv64-uboot.img"
 
 
 @dataclass(frozen=True)
@@ -171,6 +172,12 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if (arch != "rv64" or checksum is None or metadata.get("rv64_image")
                 != {"file": raw_image, "format": "riscv-image-v0.2", "sha256": checksum}):
             raise ValueError("the flat RV64 Image differs from its release metadata")
+    if "uboot_media" in metadata or RV64_BOOT_VOLUME in sums:
+        checksum = sums.get(RV64_BOOT_VOLUME)
+        if (arch != "rv64" or raw_image not in sums or checksum is None
+                or metadata.get("uboot_media") != {"file": RV64_BOOT_VOLUME, "format": "extlinux-fat", "sha256": checksum}
+                or type(metadata.get("uboot_media_rebuild_verified", False)) is not bool):
+            raise ValueError("the RV64 U-Boot volume differs from its release metadata")
     revision = metadata.get("git_revision")
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("missing release source revision")

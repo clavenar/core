@@ -15,7 +15,6 @@ import tomllib
 
 
 from amd64_media import build_uefi_media
-from rv64_image import build_rv64_image
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +23,7 @@ from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
 from boot_bundle import PORTABLE_MODULE_BYTES, RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key
 from ssh_signatures import sign as sign_ssh
+from rv64_image import build_rv64_image, build_uboot_media
 from qemu_native import TARGETS, machine, virtio
 from qemu_artifacts import (
     build_cargo_example, build_wasm_fixture, build_wasm_module, native_abi_sha256,
@@ -108,13 +108,14 @@ def bundled_workers(directory, arch, organizer):
             for entry, example in examples.items()}
 
 
-def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_media=False,
+def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_media=False, uboot_media=False,
            signer=None):
     version = package_version("native/kernel/Cargo.toml")
     suffix = "-tls" if network is not None else ""
     label = "riscv64" if arch == "rv64" else arch
     name = f"clavenar-{label}-{version}{suffix}"
-    destination = directory / (name + "-uefi" if uefi_media else name)
+    media_suffix = "-uefi" if uefi_media else "-uboot" if uboot_media else ""
+    destination = directory / (name + media_suffix)
     if destination.exists():
         raise SystemExit(f"Bundle already exists at {destination}")
     directory.mkdir(parents=True, exist_ok=True)
@@ -218,6 +219,21 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                 if archive != newc_archive((*rebuilt_workers.items(), *rebuilt_assets)):
                     raise SystemExit("The portable initrd differs from an independent release build.")
             metadata["portable_initrd_rebuild_verified"] = True
+        if uboot_media:
+            boot_image = elf.with_suffix(".Image")
+            source_date = int(check_output(["git", "show", "-s", "--format=%ct", revision], cwd=ROOT))
+            media_options = {"source_date": source_date, "revision": revision}
+            media = build_uboot_media(output, boot_image, initrd, **media_options)
+            with media.open("rb") as source:
+                digest = file_digest(source, "sha256").hexdigest()
+            metadata["uboot_media"] = {"file": media.name, "format": "extlinux-fat", "sha256": digest}
+            if rebuild_verified:
+                with TemporaryDirectory(prefix="clavenar-media-rebuild-", dir=staging) as rebuild:
+                    second = build_uboot_media(Path(rebuild), boot_image, initrd, **media_options)
+                    with second.open("rb") as source:
+                        if file_digest(source, "sha256").hexdigest() != digest:
+                            raise SystemExit("The RV64 U-Boot volume differs from an independent media build.")
+                metadata["uboot_media_rebuild_verified"] = True
         if uefi_media:
             source_date = int(check_output(["git", "show", "-s", "--format=%ct", revision], cwd=ROOT))
             media_options = {"source_date": source_date, "revision": revision}
@@ -293,6 +309,11 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                 "\nBoot clavenar-amd64-uefi.iso with AMD64 UEFI firmware and a serial console.\n"
                 "See Boot the AMD64 UEFI image in the Core README for a QEMU command.\n"
             )
+        if uboot_media:
+            instructions += (
+                "\nAttach clavenar-riscv64-uboot.img to RV64 U-Boot as a read-only boot volume.\n"
+                "See Boot the RV64 U-Boot volume in the Core README for a QEMU command.\n"
+            )
         if network is not None:
             instructions += (
                 "\nFor native HTTPS, attach VirtIO-net and VirtIO RNG and route the configured peers.\n"
@@ -331,8 +352,9 @@ def main():
     parser.add_argument("--bundle-dir", type=Path, help="directory for the versioned boot bundle")
     parser.add_argument("--network-profile", type=Path, help="TOML profile for a native TLS build")
     parser.add_argument("--uefi-media", action="store_true", help="include an AMD64 UEFI boot ISO in the bundle")
+    parser.add_argument("--uboot-media", action="store_true", help="include a FAT boot volume for RV64 U-Boot")
     parser.add_argument("--verify-reproducible", action="store_true",
-                        help="independently rebuild the ELF and any bundled worker, Wasm modules or UEFI image")
+                        help="independently rebuild the ELF and bundled workers, Wasm modules and boot media")
     parser.add_argument("--signing-key", type=Path, help="OpenSSH Ed25519 key for a boot bundle")
     parser.add_argument("--publisher-key", type=Path, help="Trusted OpenSSH Ed25519 public key")
     parser.add_argument("--verify-bundle", type=Path, help="verify a bundle against its publisher key")
@@ -340,7 +362,7 @@ def main():
     if args.verify_bundle is not None:
         if (args.publisher_key is None or args.bundle_dir is not None or args.signing_key is not None
                 or args.target_dir is not None or args.network_profile is not None
-                or args.uefi_media or args.verify_reproducible):
+                or args.uefi_media or args.uboot_media or args.verify_reproducible):
             parser.error("--verify-bundle requires --publisher-key and takes no build options")
         try:
             verified = boot_bundle(args.verify_bundle, publisher_key=load_publisher_key(args.publisher_key))
@@ -360,6 +382,8 @@ def main():
         parser.error("--publisher-key requires --signing-key or --verify-bundle")
     if args.uefi_media and (args.arch != "amd64" or args.bundle_dir is None):
         parser.error("--uefi-media requires --arch amd64 and --bundle-dir")
+    if args.uboot_media and (args.arch != "rv64" or args.bundle_dir is None):
+        parser.error("--uboot-media requires --arch rv64 and --bundle-dir")
     revision = source_revision() if args.bundle_dir else None
     profile = args.network_profile.absolute() if args.network_profile is not None else None
     network = network_inputs(profile) if profile is not None else None
@@ -376,7 +400,7 @@ def main():
         if args.bundle_dir:
             image = bundle(image, args.bundle_dir.resolve(), revision, network,
                            args.verify_reproducible, args.arch, uefi_media=args.uefi_media,
-                           signer=signer)
+                           uboot_media=args.uboot_media, signer=signer)
     print(image)
 
 

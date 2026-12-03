@@ -828,6 +828,32 @@ U-Boot relocates the image to the supervisor load address. At `clsh>`,
 run `ls /initrd` to see the loaded portable modules.
 [RISC-V Image header](https://docs.kernel.org/arch/riscv/boot-image-header.html) · [U-Boot booti](https://docs.u-boot.org/en/stable/usage/cmd/booti.html)
 
+### Boot the RV64 U-Boot volume
+
+With Mtools available, build a FAT volume containing the flat image,
+the portable archive and an Extlinux entry.
+
+```sh
+out=$(mktemp -d)
+bundle=$(python3 -B xtask/native_release.py --arch rv64 --bundle-dir "$out" --uboot-media)
+volume="$bundle/clavenar-riscv64-uboot.img"
+qemu-system-riscv64 -machine virt -m 256M -smp 1 -bios default -kernel "$uboot" \
+  -nographic -nic none \
+  -drive "if=none,file=$volume,format=raw,id=bootdisk,readonly=on" \
+  -device virtio-blk-device,drive=bootdisk
+```
+
+Interrupt autoboot and enter these commands at the U-Boot console.
+
+```text
+virtio scan
+sysboot virtio 0:0 fat ${scriptaddr} /extlinux/extlinux.conf
+```
+
+The entry uses the firmware's device tree. At `clsh>`, run
+`ls /initrd` to verify the portable modules.
+[U-Boot Extlinux entry](https://docs.u-boot.org/en/stable/develop/bootstd/extlinux.html)
+
 ### Boot the emulated SiFive HiFive Unleashed
 
 The same RV64 ELF boots on QEMU's `sifive_u` board with the default
