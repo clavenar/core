@@ -1528,6 +1528,12 @@ that declares the 2,047-unit fuel limit. With weights repeating
 `[0.5, -0.5, 0.25, -0.25]`, the 32-term and 64-term scores are 11.0 and
 22.0.
 
+On Core 0.10.129 and later, add `--cfg float_dot` with `--cfg float_model`
+to use the `clavenar_math.dot_f32` import. It reads up to 64 pairs and
+charges for both input vectors and two arithmetic operations per pair.
+AMD64 multiplies four values at a time and adds the products in input
+order. RV64 uses the same order and rounding with scalar instructions.
+
 #### Run a pinned local search as an independent agent
 
 Boot the `read_grant` ELF from the previous example. Compute its SHA-256

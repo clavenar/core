@@ -1,30 +1,81 @@
-use crate::{Error, Fuel, Memory};
+use crate::{Error, Fuel, Memory, float};
 
 const MAX_DOT_INPUTS: usize = 64;
 const INPUT_BYTES: usize = size_of::<i16>();
+const FLOAT_BYTES: usize = size_of::<f32>();
 
-pub(super) fn dot_i16(
+fn charge_dot_inputs(
     &[left, right, count]: &[i64; 3],
     memory: &Memory,
     fuel: &mut Fuel,
-) -> Result<i32, Error> {
+    element_bytes: usize,
+    operations: usize,
+) -> Result<usize, Error> {
     let count = count as u32 as usize;
     if count > MAX_DOT_INPUTS {
         return Err(Error::Trap);
     }
 
-    let bytes = count * INPUT_BYTES;
+    let bytes = count * element_bytes;
     memory.check_range(left as u32, bytes)?;
     memory.check_range(right as u32, bytes)?;
-    // Charge for both input loads and one multiply-accumulate per pair.
-    fuel.charge(2 * bytes + count)?;
+    fuel.charge(2 * bytes + count * operations)?;
+    Ok(bytes)
+}
+
+pub(super) fn dot_i16(
+    arguments: &[i64; 3],
+    memory: &Memory,
+    fuel: &mut Fuel,
+) -> Result<i32, Error> {
+    let bytes = charge_dot_inputs(arguments, memory, fuel, INPUT_BYTES, 1)?;
     let mut left_bytes = [0; MAX_DOT_INPUTS * INPUT_BYTES];
     let mut right_bytes = [0; MAX_DOT_INPUTS * INPUT_BYTES];
     let left_bytes = &mut left_bytes[..bytes];
     let right_bytes = &mut right_bytes[..bytes];
-    memory.read(left as u32, 0, left_bytes)?;
-    memory.read(right as u32, 0, right_bytes)?;
+    memory.read(arguments[0] as u32, 0, left_bytes)?;
+    memory.read(arguments[1] as u32, 0, right_bytes)?;
     Ok(dot_bytes(left_bytes, right_bytes))
+}
+
+#[repr(align(4))]
+struct FloatInputs([u8; MAX_DOT_INPUTS * FLOAT_BYTES]);
+
+pub(super) fn dot_f32(
+    arguments: &[i64; 3],
+    memory: &Memory,
+    fuel: &mut Fuel,
+) -> Result<i32, Error> {
+    // Float multiplication and addition round independently.
+    let bytes = charge_dot_inputs(arguments, memory, fuel, FLOAT_BYTES, 2)?;
+    let mut left = FloatInputs([0; MAX_DOT_INPUTS * FLOAT_BYTES]);
+    let mut right = FloatInputs([0; MAX_DOT_INPUTS * FLOAT_BYTES]);
+    let left = &mut left.0[..bytes];
+    let right = &mut right.0[..bytes];
+    memory.read(arguments[0] as u32, 0, left)?;
+    memory.read(arguments[1] as u32, 0, right)?;
+    #[cfg(any(
+        target_arch = "riscv64",
+        all(target_arch = "x86_64", any(target_os = "linux", target_os = "none"))
+    ))]
+    // SAFETY: Both slices are aligned and contain exactly the admitted number of f32 values.
+    // Native workers check floating-point support before evaluating the module.
+    let result =
+        unsafe { clavenar_wasm_dot_f32(left.as_ptr(), right.as_ptr(), bytes / FLOAT_BYTES) };
+    #[cfg(not(any(
+        target_arch = "riscv64",
+        all(target_arch = "x86_64", any(target_os = "linux", target_os = "none"))
+    )))]
+    let result = left
+        .as_chunks::<FLOAT_BYTES>()
+        .0
+        .iter()
+        .zip(right.as_chunks::<FLOAT_BYTES>().0)
+        .fold(0.0_f32, |sum, (&left, &right)| {
+            sum + f32::from_le_bytes(left) * f32::from_le_bytes(right)
+        })
+        .to_bits();
+    Ok(float::f32_result(result))
 }
 
 fn dot_bytes(left: &[u8], right: &[u8]) -> i32 {
@@ -58,6 +109,12 @@ fn scalar_dot(left: &[u8], right: &[u8]) -> i32 {
 unsafe extern "sysv64" {
     /// Reads `vectors` pairs of 16-byte blocks, with at least one pair.
     fn clavenar_wasm_dot_sse2(left: *const u8, right: *const u8, vectors: usize) -> i32;
+    fn clavenar_wasm_dot_f32(left: *const u8, right: *const u8, count: usize) -> u32;
+}
+
+#[cfg(target_arch = "riscv64")]
+unsafe extern "C" {
+    fn clavenar_wasm_dot_f32(left: *const u8, right: *const u8, count: usize) -> u32;
 }
 
 // Keep the vector code behind an integer-only ABI. Rust's freestanding
@@ -90,6 +147,81 @@ clavenar_wasm_dot_sse2:
     movd eax, xmm0
     ret
     .size clavenar_wasm_dot_sse2, . - clavenar_wasm_dot_sse2
+    .popsection
+
+    .pushsection .text.clavenar_wasm_dot_f32, "ax", @progbits
+    .global clavenar_wasm_dot_f32
+    .hidden clavenar_wasm_dot_f32
+    .type clavenar_wasm_dot_f32, @function
+clavenar_wasm_dot_f32:
+    sub rsp, 16
+    stmxcsr [rsp]
+    mov dword ptr [rsp + 4], 0x1f80
+    ldmxcsr [rsp + 4]
+    xorps xmm0, xmm0
+.Ldot_f32_vectors:
+    cmp rdx, 4
+    jb .Ldot_f32_tail
+    movups xmm1, [rdi]
+    movups xmm2, [rsi]
+    mulps xmm1, xmm2
+    # Add the rounded products in the same order as the scalar loop.
+    addss xmm0, xmm1
+    psrldq xmm1, 4
+    addss xmm0, xmm1
+    psrldq xmm1, 4
+    addss xmm0, xmm1
+    psrldq xmm1, 4
+    addss xmm0, xmm1
+    add rdi, 16
+    add rsi, 16
+    sub rdx, 4
+    jmp .Ldot_f32_vectors
+.Ldot_f32_tail:
+    test rdx, rdx
+    jz .Ldot_f32_done
+    movss xmm1, [rdi]
+    mulss xmm1, [rsi]
+    addss xmm0, xmm1
+    add rdi, 4
+    add rsi, 4
+    dec rdx
+    jmp .Ldot_f32_tail
+.Ldot_f32_done:
+    movd eax, xmm0
+    ldmxcsr [rsp]
+    add rsp, 16
+    ret
+    .size clavenar_wasm_dot_f32, . - clavenar_wasm_dot_f32
+    .popsection
+"#
+);
+
+#[cfg(target_arch = "riscv64")]
+core::arch::global_asm!(
+    r#"
+    .pushsection .text.clavenar_wasm_dot_f32, "ax", @progbits
+    .global clavenar_wasm_dot_f32
+    .hidden clavenar_wasm_dot_f32
+    .type clavenar_wasm_dot_f32, @function
+clavenar_wasm_dot_f32:
+    frcsr t0
+    fmv.w.x ft0, zero
+    beqz a2, .Ldot_f32_done
+.Ldot_f32_loop:
+    flw ft1, 0(a0)
+    flw ft2, 0(a1)
+    fmul.s ft1, ft1, ft2, rne
+    fadd.s ft0, ft0, ft1, rne
+    addi a0, a0, 4
+    addi a1, a1, 4
+    addi a2, a2, -1
+    bnez a2, .Ldot_f32_loop
+.Ldot_f32_done:
+    fmv.x.w a0, ft0
+    fscsr t0
+    ret
+    .size clavenar_wasm_dot_f32, . - clavenar_wasm_dot_f32
     .popsection
 "#
 );
@@ -177,5 +309,36 @@ mod tests {
             dot_i16(&[1, 9, 2], &memory, &mut fuel),
             Err(Error::FuelExhausted)
         );
+    }
+
+    #[test]
+    fn float_dot_product_meters_input_and_preserves_accumulation_order() {
+        let mut memory = Memory::new(Some(MemoryLimits {
+            initial: 1,
+            maximum: 1,
+        }));
+        let left = [1.0e20_f32, 1.0, -1.0e20, 1.0, 2.0].map(f32::to_le_bytes);
+        let right = [1.0_f32.to_le_bytes(); 5];
+        memory.write(1, 0, left.as_flattened()).unwrap();
+        memory.write(33, 0, right.as_flattened()).unwrap();
+        let mut fuel = Fuel::new(54).unwrap();
+        assert_eq!(
+            dot_f32(&[1, 65_534, 2], &memory, &mut fuel),
+            Err(Error::Trap)
+        );
+        assert_eq!(dot_f32(&[1, 33, 65], &memory, &mut fuel), Err(Error::Trap));
+        assert_eq!(fuel.remaining(), 54);
+        assert_eq!(
+            dot_f32(&[1, 33, 5], &memory, &mut fuel),
+            Ok(3.0_f32.to_bits() as i32)
+        );
+        assert_eq!(fuel.remaining(), 4);
+        assert_eq!(
+            dot_f32(&[1, 33, 1], &memory, &mut fuel),
+            Err(Error::FuelExhausted)
+        );
+        memory.write(1, 0, &0x7f80_0001_u32.to_le_bytes()).unwrap();
+        let mut fuel = Fuel::new(10).unwrap();
+        assert_eq!(dot_f32(&[1, 33, 1], &memory, &mut fuel), Ok(0x7fc0_0000));
     }
 }

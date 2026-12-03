@@ -51,6 +51,14 @@ impl Format {
         bits & !self.sign > self.infinity
     }
 
+    fn canonicalize(self, bits: u64) -> u64 {
+        if self.is_nan(bits) {
+            self.canonical_nan
+        } else {
+            bits
+        }
+    }
+
     fn ordered_bits(self, bits: u64) -> u64 {
         if bits & self.sign == 0 {
             bits | self.sign
@@ -89,6 +97,10 @@ impl Format {
             (implicit_bit | fraction, exponent_field as i32 - bias)
         }
     }
+}
+
+pub(super) fn f32_result(bits: u32) -> i32 {
+    Format::SINGLE.canonicalize(u64::from(bits)) as i32
 }
 
 pub(super) fn unary(opcode: u8, operand: i64) -> i64 {
@@ -241,11 +253,7 @@ pub(super) fn binary(opcode: u8, left: i64, right: i64) -> i64 {
         0x92..=0x95 | 0xa0..=0xa3 => {
             let operation = u32::from(opcode - format.first_arithmetic) + format.arithmetic_offset;
             let result = arithmetic(operation, left, right) & format.mask();
-            if format.is_nan(result) {
-                format.canonical_nan
-            } else {
-                result
-            }
+            format.canonicalize(result)
         }
         0x96 | 0x97 | 0xa4 | 0xa5 if format.is_nan(left) || format.is_nan(right) => {
             format.canonical_nan

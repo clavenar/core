@@ -2,6 +2,7 @@
 //!
 //! The default build uses 64 little-endian i16 weights and 64 i16 features.
 //! The `float_model` build accepts 32 or 64 little-endian f32 values per vector.
+//! Add `float_dot` to use the interpreter's bounded floating-point dot product.
 //! Stdout carries the four-byte score, in the chosen format's result type.
 
 #![no_std]
@@ -47,7 +48,26 @@ fn score(weights: &[u8], features: &[u8]) -> [u8; 4] {
     .to_le_bytes()
 }
 
-#[cfg(float_model)]
+#[link(wasm_import_module = "clavenar_math")]
+#[cfg(all(float_model, float_dot))]
+unsafe extern "C" {
+    fn dot_f32(weights: *const u8, features: *const u8, count: usize) -> f32;
+}
+
+#[cfg(all(float_model, float_dot))]
+fn score(weights: &[u8], features: &[u8]) -> [u8; 4] {
+    // Both vectors contain the same number of little-endian f32 values.
+    unsafe {
+        dot_f32(
+            weights.as_ptr(),
+            features.as_ptr(),
+            weights.len() / size_of::<f32>(),
+        )
+    }
+    .to_le_bytes()
+}
+
+#[cfg(all(float_model, not(float_dot)))]
 fn score(weights: &[u8], features: &[u8]) -> [u8; 4] {
     let pairs = weights
         .as_chunks::<16>()
@@ -65,7 +85,7 @@ fn score(weights: &[u8], features: &[u8]) -> [u8; 4] {
     result.to_le_bytes()
 }
 
-#[cfg(float_model)]
+#[cfg(all(float_model, not(float_dot)))]
 #[inline(always)]
 fn product<const OFFSET: usize>(weights: &[u8; 16], features: &[u8; 16]) -> f32 {
     let weight = f32::from_le_bytes(weights[OFFSET..OFFSET + 4].try_into().unwrap());

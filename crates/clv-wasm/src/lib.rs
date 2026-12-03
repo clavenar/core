@@ -196,6 +196,7 @@ enum FunctionKind {
     Defined,
     Wasi(wasi::Import),
     DotI16,
+    DotF32,
 }
 
 enum FunctionOutcome {
@@ -531,6 +532,7 @@ impl Module {
         let mut imported = 0;
         let mut required_streams = WasiBindings::default();
         let mut requires_memory = false;
+        let mut requires_float_arithmetic = false;
         let mut preopens_input = false;
         if let Some(mut imports) = module.optional_section(2)? {
             imported = imports.count(MAX_IMPORTS)?;
@@ -550,6 +552,11 @@ impl Module {
                         (b"clavenar_math", b"dot_i16") => {
                             requires_memory = true;
                             (FunctionKind::DotI16, (&[I32; 3], Some(I32)))
+                        }
+                        (b"clavenar_math", b"dot_f32") => {
+                            requires_memory = true;
+                            requires_float_arithmetic = true;
+                            (FunctionKind::DotF32, (&[I32; 3], Some(F32)))
                         }
                         _ => return Err(Error::UnsupportedModule),
                     };
@@ -605,7 +612,7 @@ impl Module {
             memory: None,
             passive_data: [0; MAX_MODULE_BYTES],
             passive_ranges: [[0; 2]; MAX_DATA_SEGMENTS],
-            requires_float_arithmetic: false,
+            requires_float_arithmetic,
         };
         for function in &mut decoded.functions[imported..function_count] {
             let index = functions.leb32(false)? as usize;
@@ -1251,6 +1258,12 @@ impl Module {
                         FunctionKind::Wasi(import) => import.call(arguments, execution),
                         FunctionKind::DotI16 => math::dot_i16(
                             arguments.try_into().expect("validated dot_i16 signature"),
+                            &execution.memory,
+                            execution.fuel,
+                        )
+                        .map(FunctionOutcome::returned_i32),
+                        FunctionKind::DotF32 => math::dot_f32(
+                            arguments.try_into().expect("validated dot_f32 signature"),
                             &execution.memory,
                             execution.fuel,
                         )
