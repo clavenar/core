@@ -363,13 +363,14 @@ jobs:
             setpriv --reuid "$runner_uid" --regid "$runner_gid" --init-groups \
             env PATH="$PATH" TMPDIR="$TMPDIR" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" CARGO_NET_OFFLINE=true \
             DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
-            python3 -Bu tests/verify_deployment_release.py --qualify-paired "${releases[@]}" "${receipts[@]}" "${snapshots[@]}" \
+            python3 -Bu tests/verify_deployment_release.py --qualify-paired --require-native-coverage-host \
+            "${releases[@]}" "${receipts[@]}" "${snapshots[@]}" \
             --bubblewrap /usr/bin/bwrap --native-tap clvtest0 --uefi-code "$code" --uefi-vars "$vars" \
             --rv64-opensbi-firmware "$opensbi" --rv64-uboot-firmware "$uboot" \
             --sign-qualification "$qualifier" > "$output/deployment-signed.json"
           test "$(grep -c '^tools/call text.search$' "$output/https.log")" -eq 2
           python3 -Bu tests/verify_deployment_release.py "${releases[@]}" "${snapshots[@]}" \
-            --native-coverage-directory "$output/native-coverage" \
+            --native-coverage-directory "$output/native-coverage" --require-native-coverage-host \
             --require-archive-digests \
             --verify-qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
             > "$output/deployment.json"

@@ -706,6 +706,9 @@ The paired deployment artifact includes a `native-coverage` directory.
 Each new native receipt records the host system, kernel, CPU architecture
 and Linux distribution when available. The signed deployment report retains
 these measurements alongside its own verification environment.
+The paired workflow uses `--require-native-coverage-host` to check that each
+native receipt came from the qualification's recorded Linux distribution and
+version. Offline reviewers can apply the same check to every supplied report.
 Pass it with `--native-coverage-directory DIR` during offline review to
 check both rosters using the profiles and receipt digests in the signed report.
 Paired qualification of `.tar.gz` inputs also records their compressed

@@ -217,6 +217,8 @@ def verify_additional_qualifications(primary, identity, archives, options, snaps
                 or any(not isinstance(host.get(field), str) or not host[field]
                        for field in ("system", "architecture", "kernel_release"))):
             raise ValueError("the additional qualification lacks a verification host record")
+        if options.require_native_coverage_host:
+            verify_native_coverage_host(report, host)
         seen.add(digest)
         result = {"report_sha256": digest, "verification_host": host,
                   "publisher_key_sha256": sha256(publisher.encode("ascii")).hexdigest()}
@@ -229,18 +231,22 @@ def verify_additional_qualifications(primary, identity, archives, options, snaps
     return results
 
 
+def linux_distribution(host):
+    if not isinstance(host, dict) or host.get("system") != "Linux":
+        return None
+    distribution = host.get("distribution")
+    if not isinstance(distribution, dict):
+        return None
+    identifier, version = distribution.get("id"), distribution.get("version_id")
+    if all(isinstance(value, str) and value for value in (identifier, version)):
+        return identifier, version
+    return None
+
+
 def require_qualification_distributions(primary, additional, required):
     hosts = [primary["qualification"].get("verification_host"),
              *(entry["verification_host"] for entry in additional)]
-    measured = set()
-    for host in hosts:
-        if not isinstance(host, dict) or host.get("system") != "Linux":
-            continue
-        distribution = host.get("distribution")
-        if isinstance(distribution, dict):
-            identifier, version = distribution.get("id"), distribution.get("version_id")
-            if all(isinstance(value, str) and value for value in (identifier, version)):
-                measured.add((identifier, version))
+    measured = {distribution for host in hosts if (distribution := linux_distribution(host)) is not None}
     missing = {tuple(pair) for pair in required} - measured
     if missing:
         names = ", ".join(f"{identifier} {version}" for identifier, version in sorted(missing))
@@ -1100,6 +1106,22 @@ def verify_saved_native_coverage(qualified, report, options):
     for field, receipts, verify in coverage:
         if receipts and qualified.get(field) != verify(report, options):
             raise ValueError(f"the saved {field.replace('_', ' ')} receipts differ from the signed qualification")
+    if options.require_native_coverage_host:
+        verify_native_coverage_host(qualified, qualified["qualification"].get("verification_host"))
+
+
+def verify_native_coverage_host(report, host):
+    expected = linux_distribution(host)
+    if expected is None:
+        raise ValueError("native coverage verification requires a measured Linux distribution and version")
+    distribution = " ".join(expected)
+    for field, roster in (("native_policy", "platforms"), ("native_network", "profiles")):
+        evidence = report.get(field)
+        rows = evidence.get(roster) if isinstance(evidence, dict) else None
+        if (not isinstance(rows, list) or not rows or any(
+                not isinstance(row, dict) or linux_distribution(row.get("verification_host")) != expected
+                for row in rows)):
+            raise ValueError(f"the {field.replace('_', ' ')} receipts must record execution on {distribution}")
 
 
 def verify_firmware(report, result_sha256, options):
@@ -2235,6 +2257,8 @@ def main():
                         help="verify a pinned native network fixture receipt")
     parser.add_argument("--native-coverage-directory", type=Path,
                         help="verify the archived native job receipts against a signed qualification")
+    parser.add_argument("--require-native-coverage-host", action="store_true",
+                        help="require native receipts from each qualification's recorded Linux distribution and version")
     parser.add_argument("--require-network-kvm", action="store_true", help="require AMD64 KVM network receipts")
     parser.add_argument("--measure-native-devices", action="store_true",
                         help="measure native journal I/O across the approved QEMU targets")
@@ -2246,6 +2270,8 @@ def main():
     reviewing = options.verify_qualification is not None
     if options.additional_qualification and not reviewing:
         parser.error("--additional-qualification requires --verify-qualification")
+    if options.require_native_coverage_host and not (options.qualify_paired or reviewing):
+        parser.error("--require-native-coverage-host requires --qualify-paired or --verify-qualification")
     snapshot_archives = {report.resolve(): archive for report, archive in options.additional_snapshot_archive}
     if len(snapshot_archives) != len(options.additional_snapshot_archive):
         parser.error("supply one additional snapshot archive per qualification")
@@ -2502,6 +2528,9 @@ def main():
             report["native_network"] = verify_network_receipts(report, options)
         if options.policy_receipt:
             report["native_policy"] = verify_policy_receipts(report, options)
+        host = verification_host() if options.qualify_paired else None
+        if options.require_native_coverage_host:
+            verify_native_coverage_host(report, host)
         if options.qualify_standalone:
             check_standalone_inputs(report)
         if options.qualify_paired and not (report.get("native_sdk_sha256") and report["wasi_stream_sha256"]):
@@ -2537,7 +2566,7 @@ def main():
             }
             if options.qualify_paired:
                 report["qualification"]["profile"] = "paired-qemu-linux"
-                report["qualification"]["verification_host"] = verification_host()
+                report["qualification"]["verification_host"] = host
                 report["qualification"]["checks"].extend(("native_device_io", "native_network", "native_policy"))
                 report["qualification"]["checks"].sort()
         if packed_snapshots is not None:
