@@ -407,6 +407,24 @@ matched the archive and each contained snapshot to the signed profile.
 [Verify the paired qualification](README.md#verify-one-deployment-revision) ·
 [Restore an offline VM](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot)
 
+## Core 0.10.211 paired qualification
+
+Revision `77962fd4` ships ABI 0.0.222. Each native profile passed 153
+policy cases and 222 network cases on the AMD64 Debian 13 host. AMD64 KVM
+policy and MCP invocation receipts came from separate repeat runs.
+Offline review matched 21 release and SDK archives, eight VM snapshots,
+and the approved QEMU and firmware digests. The report covers upgrades
+from Core 0.10.210 and the retained Hosted schema 14 to 15 migration.
+The original SDK probes cover ABI 0.0.215 through 0.0.221.
+
+The Core 0.10.214 GitHub run independently booted AMD64, checked the
+native policy roster and restored optical and USB UEFI snapshots under
+TCG and KVM. Its receipts cover the AMD64 run on that host. The full
+paired qualification above covers the three reference native profiles on
+the Debian 13 host.
+[Verify the paired qualification](README.md#verify-one-deployment-revision) ·
+[AMD64 CI run](https://github.com/clavenar/core/actions/runs/47128957219)
+
 ## Reference deployment profiles
 
 The paired release gate exercises these profiles on an AMD64 Debian 13

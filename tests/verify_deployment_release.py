@@ -539,6 +539,21 @@ def previous_native_identity(report, inputs, *, publisher_key=None):
     return previous
 
 
+def verify_abi_continuity(candidate, previous):
+    old, new = previous["abi_version"], candidate["core_abi_version"]
+    old_source, new_source = previous["abi_source_sha256"], candidate["abi_source_sha256"]
+    if not all((old, new, old_source, new_source)):
+        raise ValueError("ABI continuity requires versioned ABI sources in both releases")
+    if old == new and old_source != new_source:
+        raise ValueError("the ABI sources changed without an ABI version change")
+    previous_versions = [*previous.get("compatible_abi_versions", ()), old]
+    candidate_versions = {*candidate.get("compatible_abi_versions", ()), new}
+    dropped = [version for version in previous_versions if version not in candidate_versions]
+    if dropped:
+        raise ValueError(f"the candidate drops previously advertised ABI versions {', '.join(dropped)}")
+    return {"previous_abi_version": old, "candidate_abi_version": new, "preserved_abi_versions": previous_versions}
+
+
 def retained_native_identity(report, inputs, *, publisher_key=None, expected_refusals=()):
     groups = {abi: [] for abi in report.get("compatible_abi_versions", ())}
     if not set(expected_refusals) <= groups.keys():
@@ -1614,6 +1629,8 @@ def main():
     parser.add_argument("--previous-native", action="append", nargs=3, metavar=("ARCH", "DIRECTORY", "SHA256"),
                         help="pin one native bundle from the previous paired release")
     parser.add_argument("--previous-native-publisher-key", type=Path, help="verify the previous native release's publisher")
+    parser.add_argument("--require-abi-continuity", action="store_true",
+                        help="require the candidate to retain every ABI version advertised by the previous release")
     parser.add_argument("--retained-native-sdk", action="append", nargs=4, metavar=("ABI", "ARCH", "BUNDLE", "SHA256"),
                         help="verify original SDK programs for an advertised compatible native ABI")
     parser.add_argument("--require-retained-sdk-coverage", action="store_true",
@@ -1737,6 +1754,8 @@ def main():
         parser.error("--previous-hosted-bundle and --previous-hosted-sha256 are used together")
     if options.previous_native_publisher_key is not None and not options.previous_native:
         parser.error("--previous-native-publisher-key requires the previous native bundles")
+    if options.require_abi_continuity and not options.previous_native:
+        parser.error("--require-abi-continuity requires both previous native bundles")
     if options.previous_hosted_publisher_key is not None and options.previous_hosted_bundle is None:
         parser.error("--previous-hosted-publisher-key requires the previous Hosted bundle")
     if options.previous_hosted_bundle is not None and options.bubblewrap is None and options.verify_qualification is None:
@@ -1799,6 +1818,7 @@ def main():
             publisher = (load_publisher_key(options.previous_native_publisher_key)
                          if options.previous_native_publisher_key is not None else None)
             report["previous_native"] = previous_native_identity(report, options.previous_native, publisher_key=publisher)
+        continuity = verify_abi_continuity(report, report["previous_native"]) if options.require_abi_continuity else None
         if options.retained_native_sdk or options.require_retained_sdk_coverage:
             publisher = load_publisher_key(options.native_publisher_key) if options.native_publisher_key is not None else None
             retained = retained_native_identity(report, options.retained_native_sdk or (), publisher_key=publisher,
@@ -1833,10 +1853,14 @@ def main():
                 with TemporaryDirectory(prefix="clv-retained-snapshots-") as work:
                     open_snapshot_collection(qualified, options.native_snapshot_archive, Path(work))
             result = qualified | {"qualification_publisher_key_sha256": qualification_publisher}
+            if continuity is not None:
+                result["abi_continuity"] = continuity
             if options.additional_qualification:
                 result["additional_qualifications"] = verify_additional_qualifications(qualified, report, archives, options)
             print(json.dumps(result, sort_keys=True))
             return
+        if continuity is not None:
+            report["abi_continuity"] = continuity
         if withdrawals is not None:
             report["release_withdrawals_sha256"] = withdrawals.sha256
         if archives:

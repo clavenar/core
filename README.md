@@ -693,6 +693,10 @@ records the matching digest and byte count.
 Provide the previous native and Hosted bundles and their pins to recheck
 the recorded upgrade and rollback sources. Include the previous publisher
 keys when the qualification recorded their signatures.
+Add `--require-abi-continuity` with the previous native pair to require
+every previously advertised ABI version on the candidate. A release that
+reports the same ABI version must carry the same measured ABI sources.
+Offline review evaluates the rule against the supplied approved releases.
 Add `--retained-hosted-migration BUNDLE SHA256` to check a package with an
 earlier ledger schema alongside the preceding release. The signed report
 records the migration, the approved backup used for rollback and the
