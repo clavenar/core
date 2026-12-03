@@ -688,6 +688,10 @@ architecture of the verifier host.
 Provide the previous native and Hosted bundles and their pins to recheck
 the recorded upgrade and rollback sources. Include the previous publisher
 keys when the qualification recorded their signatures.
+Add `--retained-hosted-migration BUNDLE SHA256` to check a package with an
+earlier ledger schema alongside the preceding release. The signed report
+records the migration, the approved backup used for rollback and the
+preserved upgraded ledger. Supply the same bundle during offline review.
 Use `--retained-native-sdk ABI ARCH BUNDLE SHA256` for both architectures
 of each ABI version the candidate advertises as compatible. The verifier
 runs the original SDK readers and any packaged publication programs on the
