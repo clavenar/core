@@ -318,6 +318,13 @@ export. Each worker supplies the bundles for its assigned trials. The
 coordinator checks the executor label against the approved plan and
 orders packages by executor name.
 
+Executors can pin their own QEMU executable and RV64 OpenSBI binary.
+Trials for the same executor and architecture use the same runtime pins.
+Across executors, trials on one architecture share the release, kernel
+and initrd pins. This lets two workers compare the same command using
+approved QEMU builds on different Linux hosts. Timing ranges identify the
+runtime pins when one platform and boot medium use multiple builds.
+
 For a version 3 plan, select the worker's partition with `--shard INDEX TOTAL`.
 For shard 0 of two, set `results` to its output directory and `report_pin`
 to its printed `report_sha256`. Export the exact report and machine records

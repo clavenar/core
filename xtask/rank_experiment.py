@@ -261,12 +261,16 @@ def parse_plan(data):
             raise ValueError("a signed plan requires one distinct Ed25519 public key per executor")
     if measured:
         admitted = {}
+        runtimes = {}
         firmware = {}
         for trial in trials:
-            base_boot = {name: pin for name, pin in trial.boot.items() if name not in FIRMWARE_BOOT_PINS}
+            base_boot = {name: pin for name, pin in trial.boot.items() if name not in OPTIONAL_BOOT_PINS}
             inputs = (trial.bundle_sha256, base_boot)
             if admitted.setdefault(trial.arch, inputs) != inputs:
                 raise ValueError("measured trials on one architecture require identical release and base boot pins")
+            runtime = {name: pin for name, pin in trial.boot.items() if name in WORKER_BOOT_PINS}
+            if runtimes.setdefault((trial.arch, trial.executor), runtime) != runtime:
+                raise ValueError("trials for one executor and architecture require identical QEMU and OpenSBI pins")
             pins = {name: pin for name, pin in trial.boot.items() if name in FIRMWARE_BOOT_PINS and name != "uefi_medium"}
             if pins and firmware.setdefault(trial.arch, pins) != pins:
                 raise ValueError("firmware trials on one architecture require identical firmware and image pins")
@@ -564,13 +568,17 @@ def compare(results):
 def repeated_measurements(entries):
     platforms = {}
     boot_media = {}
+    runtimes = {}
     for entry in entries:
         platform = (entry["architecture"], entry["accelerator"])
         medium = entry.get("uefi_medium", "uboot-extlinux" if "uboot_code_sha256" in entry else "direct-elf")
-        platforms.setdefault((*platform, medium), []).append(entry)
+        runtime = tuple((name, entry[name]) for name in sorted(WORKER_BOOT_PINS & entry.keys()))
+        boot = (*platform, medium)
+        platforms.setdefault((*boot, runtime), []).append(entry)
         boot_media.setdefault(platform, set()).add(medium)
+        runtimes.setdefault(boot, set()).add(runtime)
     results = []
-    for (arch, accel, medium), trials in platforms.items():
+    for (arch, accel, medium, runtime), trials in platforms.items():
         if len(trials) < 2:
             continue
         guest = [trial["guest_cpu_ns"] for trial in trials]
@@ -581,6 +589,8 @@ def repeated_measurements(entries):
                   "host_cpu_usec": [min(host), max(host)]}
         if len(boot_media[arch, accel]) > 1:
             result["boot_medium"] = medium
+        if len(runtimes[arch, accel, medium]) > 1:
+            result["runtime_pins"] = dict(runtime)
         results.append(result)
     return results
 
