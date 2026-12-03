@@ -195,10 +195,11 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None):
             confirm_retained_hosted_migration(report, transitions[pin], migration)
 
 
-def verify_additional_qualifications(primary, identity, archives, options):
+def verify_additional_qualifications(primary, identity, archives, options, snapshot_archives, *, withdrawals=None):
     seen = {qualification_digest(primary)}
     results = []
     for path, key in options.additional_qualification:
+        path = path.resolve()
         publisher = load_publisher_key(key)
         report = read_signed_qualification(path, publisher)
         digest = qualification_digest(report)
@@ -217,8 +218,14 @@ def verify_additional_qualifications(primary, identity, archives, options):
                        for field in ("system", "architecture", "kernel_release"))):
             raise ValueError("the additional qualification lacks a verification host record")
         seen.add(digest)
-        results.append({"report_sha256": digest, "verification_host": host,
-                        "publisher_key_sha256": sha256(publisher.encode("ascii")).hexdigest()})
+        result = {"report_sha256": digest, "verification_host": host,
+                  "publisher_key_sha256": sha256(publisher.encode("ascii")).hexdigest()}
+        if path in snapshot_archives:
+            with TemporaryDirectory(prefix="clv-retained-snapshots-") as work:
+                result["verified_native_snapshot_profiles"] = verify_snapshot_collection(
+                    report, snapshot_archives[path], Path(work), withdrawals=withdrawals
+                )
+        results.append(result)
     return results
 
 
@@ -2165,6 +2172,8 @@ def main():
     parser.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the saved report")
     parser.add_argument("--additional-qualification", action="append", type=Path, nargs=2, metavar=("REPORT", "PUBLIC_KEY"),
                         help="verify another signed qualification for the same deployment")
+    parser.add_argument("--additional-snapshot-archive", action="append", type=Path, nargs=2, default=[],
+                        metavar=("REPORT", "ARCHIVE"), help="verify the saved VM snapshots of an additional qualification")
     parser.add_argument("--require-qualification-distribution", action="append", nargs=2, metavar=("ID", "VERSION"),
                         help="require a signed Linux qualification from this distribution and version")
     add_withdrawal_options(parser)
@@ -2248,6 +2257,11 @@ def main():
     reviewing = options.verify_qualification is not None
     if options.additional_qualification and not reviewing:
         parser.error("--additional-qualification requires --verify-qualification")
+    snapshot_archives = {report.resolve(): archive for report, archive in options.additional_snapshot_archive}
+    if len(snapshot_archives) != len(options.additional_snapshot_archive):
+        parser.error("supply one additional snapshot archive per qualification")
+    if not snapshot_archives.keys() <= {report.resolve() for report, _ in options.additional_qualification or ()}:
+        parser.error("--additional-snapshot-archive requires a matching --additional-qualification report")
     if options.native_coverage_directory is not None and (not reviewing or options.policy_receipt or options.native_network_receipt):
         parser.error("--native-coverage-directory supplies the native receipts for --verify-qualification")
     if options.require_qualification_distribution:
@@ -2481,7 +2495,8 @@ def main():
                 result["abi_continuity"] = continuity
             additional = []
             if options.additional_qualification:
-                additional = verify_additional_qualifications(qualified, report, archives, options)
+                additional = verify_additional_qualifications(qualified, report, archives, options, snapshot_archives,
+                                                              withdrawals=withdrawals)
                 result["additional_qualifications"] = additional
             if options.require_qualification_distribution:
                 result["qualified_distributions"] = require_qualification_distributions(

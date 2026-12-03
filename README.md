@@ -768,6 +768,9 @@ to verify further signed reports for the same deployment. Each report must
 match the approved release and any supplied emulator, firmware and archive
 pins. The result includes each verified report digest, signing key fingerprint
 and recorded verification environment.
+Pair an additional report with `--additional-snapshot-archive REPORT ARCHIVE`
+to verify its saved VM states offline. The result lists the snapshot profiles
+verified for that report. Use `--native-snapshot-archive` for the primary report.
 Repeat `--require-qualification-distribution ID VERSION` to require specific
 Linux environments, such as `debian 13` and `ubuntu 26.04`. Offline review
 matches every supplied compressed archive against each report and records
