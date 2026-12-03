@@ -338,6 +338,14 @@ directory printed or saved from `machine_run`. The classifier runs in
 an offline guest and returns the sample score `09000000`. The daemon
 uses a private copy of the measured launcher for the life of the runtime.
 
+For a native bundle built with `--wasi-command`, add
+`--packaged-wasi-command` to the `--machine-profile` command. The daemon
+runs the packaged command with its sealed stdin when present. `goal result`
+returns four little-endian status bytes followed by captured stdout, and
+the machine receipt also records the WASI status. A completed command can
+return a nonzero WASI status. Add `--native-publisher-key PATH` to pin the
+native bundle's signer.
+
 The package can be staged while the selected service is running. A
 state-checked selection or rollback requires the Hosted ledger lock.
 The installer reports when another process holds that lock. The

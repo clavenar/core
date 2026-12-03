@@ -5,6 +5,7 @@ mod launcher;
 use self::launcher::{LauncherFiles, LauncherSnapshot};
 use crate::cgroup::{Delegation, Domain, ResourceLimits};
 use crate::process::Run;
+use crate::protocol::encode_hex;
 use crate::sandbox::read_regular;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -22,6 +23,7 @@ const KVM_GET_API_VERSION: libc::c_ulong = 0xae00;
 const KVM_API_VERSION: libc::c_int = 12;
 const MAX_PROFILE_BYTES: u64 = 4096;
 const MAX_MANIFEST_BYTES: u64 = 16384;
+const WASI_COMMAND: &str = "wasi-command";
 
 const DEFAULT_COUNTS: [u8; 2] = [4, 1];
 
@@ -42,6 +44,8 @@ pub struct MachinePlan {
     limits: ResourceLimits,
     #[serde(default = "default_counts")]
     counts: [u8; 2],
+    #[serde(default)]
+    wasi_command: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -49,7 +53,8 @@ pub struct MachinePlan {
 pub struct MachineInfo {
     pub profile: String,
     pub accelerator: String,
-    pub counts: [u8; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<[u8; 2]>,
     pub bridge_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher_manifest_sha256: Option<String>,
@@ -68,6 +73,10 @@ struct Build {
     target: String,
     local_rank_model_sha256: String,
     portable_worker_sha256: String,
+    approved_wasi_command: Option<String>,
+    approved_wasi_command_sha256: Option<String>,
+    approved_wasi_input: Option<String>,
+    approved_wasi_input_sha256: Option<String>,
 }
 
 struct MeasuredBoot {
@@ -133,6 +142,66 @@ struct Admission {
     info: MachineInfo,
     boot: MeasuredBoot,
     launcher: Option<LauncherFiles>,
+    wasi: Option<MeasuredWasiCommand>,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+struct MeasuredInput {
+    sha256: String,
+    bytes: usize,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+struct MeasuredWasiCommand {
+    sha256: String,
+    bytes: usize,
+    worker_sha256: String,
+    input: Option<MeasuredInput>,
+}
+
+impl MeasuredWasiCommand {
+    fn read(bundle: &Path, build: &Build, sums: &BTreeMap<&str, &str>) -> io::Result<Self> {
+        let name = "approved-command.wasm";
+        let pin = build.approved_wasi_command_sha256.as_deref();
+        if build.approved_wasi_command.as_deref() != Some(name)
+            || sums.get(name).copied() != pin
+            || pin.is_none()
+        {
+            return Err(invalid("the native release lacks a measured WASI command"));
+        }
+        let code = read_regular(&bundle.join(name), clv_wasm::MAX_MODULE_BYTES as u64)?;
+        let module = sha256(&code);
+        if !code.starts_with(b"\0asm\x01\0\0\0") || Some(module.as_str()) != pin {
+            return Err(invalid(
+                "the WASI command differs from its measured release",
+            ));
+        }
+        let input_name = "approved-input.bin";
+        let input = match (
+            build.approved_wasi_input.as_deref(),
+            build.approved_wasi_input_sha256.as_deref(),
+            sums.get(input_name),
+        ) {
+            (None, None, None) => None,
+            (Some(name), Some(pin), Some(&expected)) if name == input_name && pin == expected => {
+                let data = read_regular(&bundle.join(name), clv_wasm::MAX_STDIN_BYTES as u64)?;
+                if sha256(&data) != pin {
+                    return Err(invalid("the WASI stdin differs from its measured release"));
+                }
+                Some(MeasuredInput {
+                    sha256: pin.into(),
+                    bytes: data.len(),
+                })
+            }
+            _ => return Err(invalid("inconsistent native WASI input metadata")),
+        };
+        Ok(Self {
+            sha256: module,
+            bytes: code.len(),
+            worker_sha256: build.portable_worker_sha256.clone(),
+            input,
+        })
+    }
 }
 
 impl MachinePlan {
@@ -159,6 +228,11 @@ impl MachinePlan {
         if self.counts.iter().any(|&count| count > 127) {
             return Err(invalid("rank counts must be between zero and 127"));
         }
+        if self.wasi_command != (self.version == 4)
+            || self.wasi_command && self.counts != DEFAULT_COUNTS
+        {
+            return Err(invalid("version 4 selects a packaged WASI command profile"));
+        }
         self.limits.validate()?;
         let publisher_key_sha256 = self
             .bundle_publisher_key
@@ -174,7 +248,7 @@ impl MachinePlan {
                 self.check_bridge()?;
                 None
             }
-            (2, Some(pin), None) | (3, Some(pin), Some(_)) => {
+            (2, Some(pin), None) | (3, Some(pin), Some(_)) | (4, Some(pin), _) => {
                 Some(LauncherFiles::read(&self.bridge, pin, &self.bridge_sha256)?)
             }
             _ => {
@@ -205,13 +279,21 @@ impl MachinePlan {
             ));
         }
         let boot = MeasuredBoot::from_release(&sums, &build)?;
+        let wasi = self
+            .wasi_command
+            .then(|| MeasuredWasiCommand::read(&self.bundle, &build, &sums))
+            .transpose()?;
         let mut policy = Sha256::new();
         if let Some(pin) = &self.launcher_manifest_sha256 {
-            if let Some(publisher) = &publisher_key_sha256 {
+            if self.wasi_command {
+                policy.update(b"clavenar-hosted-kvm-wasi-command-v4\0");
+            } else if publisher_key_sha256.is_some() {
                 policy.update(b"clavenar-hosted-kvm-rank-v3\0");
-                policy.update(publisher.as_bytes());
             } else {
                 policy.update(b"clavenar-hosted-kvm-rank-v2\0");
+            }
+            if let Some(publisher) = &publisher_key_sha256 {
+                policy.update(publisher.as_bytes());
             }
             policy.update(pin.as_bytes());
         } else {
@@ -226,11 +308,21 @@ impl MachinePlan {
             policy.update(b"\0counts\0");
             policy.update(self.counts);
         }
+        let workload = if self.wasi_command {
+            WASI_COMMAND
+        } else {
+            "rank"
+        };
+        let module_sha256 = wasi
+            .as_ref()
+            .map_or(build.local_rank_model_sha256, |command| {
+                command.sha256.clone()
+            });
         Ok(Admission {
             info: MachineInfo {
-                profile: format!("amd64-kvm-rank-v{}", self.version),
+                profile: format!("amd64-kvm-{workload}-v{}", self.version),
                 accelerator: "kvm".into(),
-                counts: self.counts,
+                counts: (!self.wasi_command).then_some(self.counts),
                 bridge_sha256: self.bridge_sha256.clone(),
                 launcher_manifest_sha256: self.launcher_manifest_sha256.clone(),
                 bundle_sha256: self.bundle_sha256.clone(),
@@ -238,10 +330,11 @@ impl MachinePlan {
                 policy_sha256: format!("{:x}", policy.finalize()),
                 limits: self.limits,
                 worker_sha256: build.portable_worker_sha256,
-                module_sha256: build.local_rank_model_sha256,
+                module_sha256,
             },
             boot,
             launcher,
+            wasi,
         })
     }
 }
@@ -270,10 +363,17 @@ pub struct MachineReceipt {
     pub launcher_manifest_sha256: Option<String>,
     pub guest_cpu_ns: u64,
     pub output_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasi_status: Option<u32>,
 }
 
 impl MachineReceipt {
     pub fn validates(&self, output_sha256: &str, output_bytes: usize) -> bool {
+        let valid_size = if self.wasi_status.is_some() {
+            (4..=4 + clv_wasm::MAX_STDOUT_BYTES).contains(&output_bytes)
+        } else {
+            output_bytes == 4
+        };
         crate::protocol::valid_id(&self.machine_id)
             && [
                 &self.bundle_sha256,
@@ -289,7 +389,7 @@ impl MachineReceipt {
                 .as_deref()
                 .is_none_or(digest_valid)
             && self.guest_cpu_ns > 0
-            && output_bytes == 4
+            && valid_size
             && self.output_sha256 == output_sha256
     }
 }
@@ -315,6 +415,7 @@ struct NativeRelease {
     manifest_sha256: String,
     publisher_key_sha256: Option<String>,
     local_rank: NativeRank,
+    approved_wasi_command: Option<MeasuredWasiCommand>,
 }
 
 #[derive(Deserialize)]
@@ -328,19 +429,27 @@ struct NativeRank {
 struct NativeGoal {
     state: String,
     definition: String,
-    private: bool,
+    private: Option<bool>,
     spec_sha256: String,
-    score: i32,
+    score: Option<i32>,
+    wasi_status: Option<u32>,
+    stdout_hex: Option<String>,
+    egress_policy: Option<String>,
+    module_sha256: Option<String>,
+    worker_sha256: Option<String>,
+    input_sha256: Option<String>,
+    input_bytes: Option<usize>,
     result_sha256: String,
     cpu_ns: u64,
-    reply_bytes: u16,
-    read_bytes: u16,
+    reply_bytes: usize,
+    read_bytes: usize,
 }
 
 pub struct Machine {
     plan: MachinePlan,
     launcher: Option<LauncherSnapshot>,
     boot: MeasuredBoot,
+    wasi: Option<MeasuredWasiCommand>,
     pub info: MachineInfo,
     pub delegation: Delegation,
     records: PathBuf,
@@ -358,6 +467,7 @@ impl Machine {
             info,
             boot,
             launcher,
+            wasi,
         } = plan.check()?;
         check_kvm()?;
         let delegation = Delegation::discover(info.limits)?;
@@ -371,6 +481,7 @@ impl Machine {
             info,
             delegation,
             boot,
+            wasi,
             launcher,
             records,
         })
@@ -380,13 +491,9 @@ impl Machine {
         let path = self.records.join(id).join("machine.json");
         let record: NativeRecord =
             serde_json::from_slice(&read_regular(&path, MAX_MANIFEST_BYTES)?)?;
-        let [greetings, farewells] = self.info.counts;
-        let spec = format!(
-            r#"{{"definition":"local-rank","farewells":{farewells},"greetings":{greetings},"schema":1}}"#,
-        );
-        let spec_sha256 = sha256(spec.as_bytes());
         let goal = record.goal;
         let release = record.release;
+        let failure = || invalid("the machine result differs from the admitted native release");
         if record.schema != 1
             || record.architecture != "amd64"
             || record.accelerator != "kvm"
@@ -399,23 +506,51 @@ impl Machine {
             || record.initrd_sha256 != self.boot.initrd_sha256
             || release.manifest_sha256 != self.info.bundle_sha256
             || release.publisher_key_sha256 != self.info.publisher_key_sha256
-            || release.local_rank.sha256 != self.info.module_sha256
-            || release.local_rank.worker_sha256 != self.info.worker_sha256
-            || release.local_rank.bytes == 0
-            || release.local_rank.bytes != goal.read_bytes
             || goal.state != "completed"
-            || goal.definition != "local-rank"
-            || goal.private
-            || goal.reply_bytes != 4
+            || goal.reply_bytes != output.len()
             || goal.cpu_ns == 0
-            || goal.spec_sha256 != spec_sha256
-            || output != goal.score.to_le_bytes()
             || sha256(output) != goal.result_sha256
         {
-            return Err(invalid(
-                "the machine result differs from the admitted native release",
-            ));
+            return Err(failure());
         }
+        let wasi_status = if let Some(command) = &self.wasi {
+            let (status, stdout) = output.split_first_chunk::<4>().ok_or_else(failure)?;
+            let status = u32::from_le_bytes(*status);
+            let input = command.input.as_ref();
+            if release.approved_wasi_command.as_ref() != Some(command)
+                || goal.definition != WASI_COMMAND
+                || goal.egress_policy.as_deref() != Some("offline")
+                || goal.module_sha256.as_deref() != Some(&command.sha256)
+                || goal.worker_sha256.as_deref() != Some(&command.worker_sha256)
+                || goal.input_sha256.as_deref() != input.map(|data| data.sha256.as_str())
+                || goal.input_bytes != input.map(|data| data.bytes)
+                || goal.read_bytes != command.bytes + input.map_or(0, |data| data.bytes)
+                || goal.spec_sha256 != sha256(br#"{"definition":"wasi-command","schema":1}"#)
+                || goal.wasi_status != Some(status)
+                || stdout.len() > clv_wasm::MAX_STDOUT_BYTES
+                || goal.stdout_hex.as_deref() != Some(&encode_hex(stdout))
+            {
+                return Err(failure());
+            }
+            Some(status)
+        } else {
+            let [greetings, farewells] = self.plan.counts;
+            let spec = format!(
+                r#"{{"definition":"local-rank","farewells":{farewells},"greetings":{greetings},"schema":1}}"#,
+            );
+            if release.local_rank.sha256 != self.info.module_sha256
+                || release.local_rank.worker_sha256 != self.info.worker_sha256
+                || release.local_rank.bytes == 0
+                || usize::from(release.local_rank.bytes) != goal.read_bytes
+                || goal.definition != "local-rank"
+                || goal.private != Some(false)
+                || goal.spec_sha256 != sha256(spec.as_bytes())
+                || goal.score.is_none_or(|score| output != score.to_le_bytes())
+            {
+                return Err(failure());
+            }
+            None
+        };
         Ok(MachineReceipt {
             machine_id: record.machine_id,
             bundle_sha256: release.manifest_sha256,
@@ -425,6 +560,7 @@ impl Machine {
             launcher_manifest_sha256: self.info.launcher_manifest_sha256.clone(),
             guest_cpu_ns: goal.cpu_ns,
             output_sha256: goal.result_sha256,
+            wasi_status,
         })
     }
 
@@ -453,22 +589,19 @@ impl Machine {
             .env("PATH", "/usr/bin:/bin")
             .args(["-E", "-B"])
             .arg(bridge)
-            .args([
-                "--arch",
-                "amd64",
-                "--accel",
-                "kvm",
-                "--standalone",
-                "--rank-result",
-                "--run-goal",
-                "local-rank",
-                "--bundle",
-            ])
+            .args(["--arch", "amd64", "--accel", "kvm", "--standalone"]);
+        if self.wasi.is_some() {
+            command.args(["--wasi-result", "--run-goal", WASI_COMMAND]);
+        } else {
+            command
+                .args(["--rank-result", "--run-goal", "local-rank", "--rank-counts"])
+                .args(self.plan.counts.map(|count| count.to_string()));
+        }
+        command
+            .arg("--bundle")
             .arg(&self.plan.bundle)
             .arg("--bundle-sha256")
             .arg(&self.plan.bundle_sha256)
-            .arg("--rank-counts")
-            .args(self.info.counts.map(|count| count.to_string()))
             .arg("--lease-ms")
             .arg(timeout_ms.to_string())
             .arg("--machine-dir")
