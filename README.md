@@ -860,6 +860,10 @@ Use `--qemu-sha256` when generating a profile that requires an approved
 QEMU executable. The launcher checks the digest and executes a private
 copy. The daemon includes the pin in its policy digest and checks the
 measured executable before accepting the result.
+Add `--native-qualification REPORT --native-qualification-publisher-key PUBLIC_KEY`
+when generating a profile for an approved native release. The daemon pins a
+private copy of the report and checks the qualification digest in the
+native machine record before accepting its output.
 
 ## Build and run the RV64 kernel
 

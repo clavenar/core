@@ -23,6 +23,7 @@ const KVM_GET_API_VERSION: libc::c_ulong = 0xae00;
 const KVM_API_VERSION: libc::c_int = 12;
 const MAX_PROFILE_BYTES: u64 = 4096;
 const MAX_MANIFEST_BYTES: u64 = 16384;
+const MAX_QUALIFICATION_BYTES: u64 = 1024 * 1024;
 const WASI_COMMAND: &str = "wasi-command";
 const DEFAULT_WASI_GOAL: &[u8] = br#"{"definition":"wasi-command","schema":1}"#;
 
@@ -55,6 +56,7 @@ pub struct MachinePlan {
     bundle_sha256: String,
     bundle_publisher_key: Option<String>,
     qemu_sha256: Option<String>,
+    qualification: Option<MachineQualification>,
     limits: ResourceLimits,
     #[serde(default = "default_counts")]
     counts: [u8; 2],
@@ -64,6 +66,14 @@ pub struct MachinePlan {
     wasi_stdin: bool,
     wasi_goal: Option<WasiGoalLimits>,
     wasi_module: Option<Image>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MachineQualification {
+    report: Image,
+    report_sha256: String,
+    publisher_key: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -174,6 +184,7 @@ struct Admission {
     wasi: Option<MeasuredWasiCommand>,
     wasi_spec: Option<Vec<u8>>,
     wasi_module: Option<Vec<u8>>,
+    qualification_report: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
@@ -432,6 +443,17 @@ impl MachinePlan {
                 "a QEMU SHA-256 pin requires a measured launcher and a valid digest",
             ));
         }
+        let qualification_report = if let Some(approval) = &self.qualification {
+            if launcher.is_none() || !digest_valid(&approval.report_sha256) {
+                return Err(invalid(
+                    "a native qualification requires a measured launcher and report digest",
+                ));
+            }
+            publisher_pin(&approval.publisher_key)?;
+            Some(approval.report.read_checked(MAX_QUALIFICATION_BYTES)?)
+        } else {
+            None
+        };
         let manifest = read_regular(&self.bundle.join("SHA256SUMS"), MAX_MANIFEST_BYTES)?;
         if sha256(&manifest) != self.bundle_sha256 {
             return Err(invalid("native release manifest SHA-256 differs"));
@@ -568,6 +590,12 @@ impl MachinePlan {
             policy.update(b"\0qemu\0");
             policy.update(pin.as_bytes());
         }
+        if let Some(approval) = &self.qualification {
+            policy.update(b"\0qualification\0");
+            policy.update(approval.report.sha256.as_bytes());
+            policy.update(approval.report_sha256.as_bytes());
+            policy.update(sha256(approval.publisher_key.as_bytes()).as_bytes());
+        }
         let workload = if self.wasi_command {
             WASI_COMMAND
         } else {
@@ -601,6 +629,7 @@ impl MachinePlan {
             wasi,
             wasi_spec,
             wasi_module,
+            qualification_report,
         })
     }
 }
@@ -674,6 +703,7 @@ struct NativeRecord {
     initrd_sha256: String,
     derived_initrd_sha256: Option<String>,
     qemu_sha256: Option<String>,
+    qualification_report_sha256: Option<String>,
     release: NativeRelease,
     goal: NativeGoal,
 }
@@ -745,11 +775,17 @@ impl Machine {
             wasi,
             wasi_spec,
             wasi_module,
+            qualification_report,
         } = plan.check()?;
         check_kvm()?;
         let delegation = Delegation::discover(info.limits)?;
         let records = state.join("machines");
         crate::local::ensure_private_directory(&records)?;
+        let qualification = qualification_report.as_deref().zip(
+            plan.qualification
+                .as_ref()
+                .map(|approval| approval.publisher_key.as_str()),
+        );
         let launcher = launcher
             .map(|files| {
                 files.copy_to(
@@ -757,6 +793,7 @@ impl Machine {
                     plan.bundle_publisher_key.as_deref(),
                     wasi_spec.as_deref(),
                     wasi_module.as_deref(),
+                    qualification,
                 )
             })
             .transpose()?;
@@ -811,6 +848,9 @@ impl Machine {
                 .qemu_sha256
                 .as_ref()
                 .is_some_and(|pin| record.qemu_sha256.as_ref() != Some(pin))
+            || self.plan.qualification.as_ref().is_some_and(|approval| {
+                record.qualification_report_sha256.as_ref() != Some(&approval.report_sha256)
+            })
             || goal.state != "completed"
             || goal.reply_bytes != output.len()
             || goal.cpu_ns == 0
@@ -1001,6 +1041,17 @@ impl Machine {
         }
         if let Some(pin) = &self.plan.qemu_sha256 {
             command.arg("--qemu-sha256").arg(pin);
+        }
+        if self.plan.qualification.is_some() {
+            let launcher = self
+                .launcher
+                .as_ref()
+                .ok_or_else(|| invalid("missing measured launcher"))?;
+            command
+                .arg("--qualification")
+                .arg(launcher.qualification())
+                .arg("--qualification-publisher-key")
+                .arg(launcher.qualification_key());
         }
 
         let shutdown_mask = crate::signals::shutdown_mask()?;

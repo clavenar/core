@@ -26,7 +26,11 @@ def qualification_digest(report):
 
 
 def read_signed_qualification(path, publisher_key):
-    envelope = decode_json(read_limited(path, MAX_QUALIFICATION_BYTES))
+    return decode_signed_qualification(read_limited(path, MAX_QUALIFICATION_BYTES), publisher_key)
+
+
+def decode_signed_qualification(data, publisher_key):
+    envelope = decode_json(data)
     if (not isinstance(envelope, dict) or set(envelope) != {"version", "report", "signature"}
             or type(envelope["version"]) is not int or envelope["version"] != 1):
         raise ValueError("expected a signed version 1 deployment qualification")
@@ -48,8 +52,7 @@ def read_signed_qualification(path, publisher_key):
     return report
 
 
-def verify_native_qualification(bundle, path, publisher_key):
-    report = read_signed_qualification(path, publisher_key)
+def verify_native_qualification(bundle, report):
     release = bundle.identity
     expected = {"revision": release["revision"], "core_version": release["version"],
                 "core_abi_version": release.get("abi_version"), "abi_source_sha256": release.get("abi_source_sha256")}

@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 const MANIFEST: &str = "LAUNCHER-SHA256SUMS";
 const ENTRY: &str = "host_bridge.py";
 const PUBLISHER_KEY: &str = "publisher.pub";
+const QUALIFICATION_REPORT: &str = "qualification.json";
+const QUALIFICATION_KEY: &str = "qualification.pub";
 const MAX_FILE_BYTES: u64 = 128 * 1024;
 const MAX_LAUNCHER_BYTES: usize = 512 * 1024;
 const MAX_FILES: usize = 32;
@@ -64,6 +66,7 @@ impl LauncherFiles {
         publisher_key: Option<&str>,
         wasi_spec: Option<&[u8]>,
         wasi_module: Option<&[u8]>,
+        qualification: Option<(&[u8], &str)>,
     ) -> io::Result<LauncherSnapshot> {
         let path = runtime.join(format!(
             ".machine-launcher-{}",
@@ -75,12 +78,19 @@ impl LauncherFiles {
             publisher_key.map(|key| (PUBLISHER_KEY.to_owned(), key.as_bytes().to_vec()));
         let specification = wasi_spec.map(|spec| ("wasi-goal.json".to_owned(), spec.to_vec()));
         let module = wasi_module.map(|code| ("wasi-module.wasm".to_owned(), code.to_vec()));
+        let qualification = qualification.into_iter().flat_map(|(report, key)| {
+            [
+                (QUALIFICATION_REPORT.to_owned(), report.to_vec()),
+                (QUALIFICATION_KEY.to_owned(), key.as_bytes().to_vec()),
+            ]
+        });
         for (name, bytes) in self
             .0
             .into_iter()
             .chain(publisher)
             .chain(specification)
             .chain(module)
+            .chain(qualification)
         {
             let mut file = OpenOptions::new()
                 .write(true)
@@ -110,6 +120,14 @@ impl LauncherSnapshot {
 
     pub(super) fn wasi_module(&self) -> PathBuf {
         self.0.join("wasi-module.wasm")
+    }
+
+    pub(super) fn qualification(&self) -> PathBuf {
+        self.0.join(QUALIFICATION_REPORT)
+    }
+
+    pub(super) fn qualification_key(&self) -> PathBuf {
+        self.0.join(QUALIFICATION_KEY)
     }
 }
 

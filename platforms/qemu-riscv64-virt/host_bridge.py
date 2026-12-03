@@ -46,7 +46,7 @@ from ollama_backend import (
     TokenUsage, choose_action,
 )
 from qemu_native import TARGETS, kernel_path, machine, uboot_arguments, uefi_arguments, virtio, worker_console
-from release_qualification import verify_native_qualification
+from release_qualification import read_signed_qualification, verify_native_qualification
 from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot
 from uefi_media import verify_payloads
 from replay_backend import ReplayJournal, journal_files, load_goal_replay
@@ -915,7 +915,8 @@ def main() -> int:
                                  publisher_key=publisher)
             if args.qualification is not None:
                 qualification_key = load_publisher_key(args.qualification_publisher_key)
-                qualification_sha256 = verify_native_qualification(bundle, args.qualification, qualification_key)
+                report = read_signed_qualification(args.qualification, qualification_key)
+                qualification_sha256 = verify_native_qualification(bundle, report)
                 args.bundle_sha256 = bundle.identity["manifest_sha256"]
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
