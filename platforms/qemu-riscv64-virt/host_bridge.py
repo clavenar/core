@@ -47,7 +47,8 @@ from ollama_backend import (
 )
 from qemu_native import TARGETS, kernel_path, machine, uboot_arguments, uefi_arguments, virtio, worker_console
 from release_qualification import (
-    qualified_qemu_digest, read_signed_qualification, stage_qualified_archive, verify_native_qualification,
+    qualified_qemu_digest, qualified_snapshot_digest, read_signed_qualification, stage_qualified_archive,
+    verify_native_qualification,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot
@@ -625,6 +626,8 @@ def main() -> int:
     lease_options.add_argument("--qualification", type=Path, help="require a signed paired deployment report before boot")
     lease_options.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the deployment report")
     lease_options.add_argument("--require-archive-digest", action="store_true", help="match the compressed release to its signed measurement")
+    lease_options.add_argument("--firmware-from-qualification", action="store_true",
+                               help="use signed boot profile digests for the supplied firmware files")
     qemu_options = lease_options.add_mutually_exclusive_group()
     qemu_options.add_argument("--qemu-sha256", type=digest_argument, help="execute a private copy of the pinned QEMU binary")
     qemu_options.add_argument("--qemu-from-qualification", action="store_true", help="use the QEMU digest from the signed boot profile")
@@ -731,6 +734,19 @@ def main() -> int:
         return run_command(parser, lease_options, args, boot_sources)
 
 
+def qualified_firmware_pins(args, report, profile):
+    pins = {}
+    if args.opensbi_firmware is not None:
+        pins["opensbi_sha256"] = qualified_snapshot_digest(report, profile, "supervisor firmware", "opensbi_sha256")
+    if args.uboot_firmware is not None:
+        pins["uboot_firmware_sha256"] = qualified_snapshot_digest(report, profile, "U-Boot firmware", "uboot", "code_sha256")
+    if args.uefi_boot is not None:
+        pins["uefi_code_sha256"] = qualified_snapshot_digest(report, profile, "UEFI firmware code", "uefi", "code_sha256")
+        pins["uefi_vars_sha256"] = qualified_snapshot_digest(report, profile, "UEFI variables template",
+                                                             "uefi", "initial_variables_sha256")
+    return pins
+
+
 def run_command(parser, lease_options, args, boot_sources):
     if (args.qualification is None) != (args.qualification_publisher_key is None):
         parser.error("--qualification and --qualification-publisher-key are used together")
@@ -740,6 +756,12 @@ def run_command(parser, lease_options, args, boot_sources):
         parser.error("--require-archive-digest requires --qualification")
     if args.qemu_from_qualification and (args.qualification is None or args.board is not None):
         parser.error("--qemu-from-qualification requires a signed reference boot profile")
+    if args.firmware_from_qualification:
+        if (args.qualification is None or args.board is not None
+                or not any((args.opensbi_firmware, args.uboot_firmware, args.uefi_boot))):
+            parser.error("--firmware-from-qualification requires a signed reference boot profile and firmware files")
+        if any((args.opensbi_sha256, args.uboot_firmware_sha256, args.uefi_code_sha256, args.uefi_vars_sha256)):
+            parser.error("--firmware-from-qualification supplies the firmware SHA-256 pins")
     if ((args.release_withdrawals is not None or args.release_withdrawals_publisher_key is not None)
             and args.bundle is None):
         parser.error("release withdrawal checks require --bundle")
@@ -755,20 +777,23 @@ def run_command(parser, lease_options, args, boot_sources):
     if args.uefi_boot:
         if not (pinned_bundle and args.standalone and not args.native_tap):
             parser.error("--uefi-boot requires an offline standalone machine and a pinned AMD64 bundle")
-        if any(value is None for value in firmware_inputs):
-            parser.error("--uefi-boot requires the OVMF code and variables files and both SHA-256 pins")
+        if args.uefi_code is None or args.uefi_vars is None:
+            parser.error("--uefi-boot requires the OVMF code and variables files")
+        if not (args.firmware_from_qualification or args.uefi_code_sha256 and args.uefi_vars_sha256):
+            parser.error("--uefi-boot requires both OVMF SHA-256 pins or --firmware-from-qualification")
     elif any(value is not None for value in firmware_inputs):
         parser.error("OVMF options require --uefi-boot")
     if args.uboot_firmware is not None:
         if not (pinned_bundle and args.standalone and not args.native_tap
-                and args.uboot_firmware_sha256 and not args.uefi_boot and not args.board):
+                and (args.uboot_firmware_sha256 or args.firmware_from_qualification)
+                and not args.uefi_boot and not args.board):
             parser.error("--uboot-firmware requires an offline virt machine, pinned RV64 bundle and firmware SHA-256")
         if any((args.durable_disk, args.checkpoint_disk, args.scratch_tree, args.scratch_checkpoint,
                 args.input_from_machine, args.tree_from_machine, args.checkpoint_from_machine)):
             parser.error("U-Boot boot uses the verified media as its sole disk")
     elif args.uboot_firmware_sha256 is not None:
         parser.error("--uboot-firmware-sha256 requires --uboot-firmware")
-    if bool(args.opensbi_firmware) != bool(args.opensbi_sha256):
+    if not args.firmware_from_qualification and bool(args.opensbi_firmware) != bool(args.opensbi_sha256):
         parser.error("--opensbi-firmware and --opensbi-sha256 are required together")
     if args.input_metric is not None and args.run_goal != MEASURE_INPUT_GOAL:
         parser.error("--input-metric requires --run-goal measure-input")
@@ -923,6 +948,7 @@ def run_command(parser, lease_options, args, boot_sources):
     release = None
     qualification_sha256 = None
     qualified_archive = None
+    firmware_pins = {}
     archive_arch = None
     withdrawals = None
     if args.bundle_sha256 and not args.bundle:
@@ -956,12 +982,17 @@ def run_command(parser, lease_options, args, boot_sources):
             if qualified is not None:
                 qualification_sha256 = verify_native_qualification(bundle, qualified)
                 args.bundle_sha256 = bundle.identity["manifest_sha256"]
-                if args.qemu_from_qualification:
+                if args.qemu_from_qualification or args.firmware_from_qualification:
                     profile = f"{bundle.arch}-{args.accel}"
                     medium = args.uefi_boot or ("uboot" if args.uboot_firmware else None)
                     if medium:
                         profile = f"{profile}-{medium}"
+                if args.qemu_from_qualification:
                     args.qemu_sha256 = qualified_qemu_digest(qualified, profile)
+                if args.firmware_from_qualification:
+                    firmware_pins = qualified_firmware_pins(args, qualified, profile)
+                    for option, pin in firmware_pins.items():
+                        setattr(args, option, pin)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         release = bundle.identity
@@ -1187,6 +1218,8 @@ def run_command(parser, lease_options, args, boot_sources):
         _, worker_args = lease_options.parse_known_args()
         if args.qemu_sha256 is not None:
             worker_args.extend(["--qemu-sha256", args.qemu_sha256])
+        for option, pin in firmware_pins.items():
+            worker_args.extend(["--" + option.replace("_", "-"), pin])
         if args.native_tap is not None or args.uefi_boot or args.uboot_firmware:
             worker_args.extend(["--bundle", str(args.bundle), "--bundle-sha256", args.bundle_sha256])
             if args.bundle_publisher_key is not None:

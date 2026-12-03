@@ -71,17 +71,25 @@ def verify_native_qualification(bundle, report):
     return qualification_digest(report)
 
 
-def qualified_qemu_digest(report, profile):
-    if profile == "hosted-kvm":
-        fields = ("acceptance", "linear_score", "hosted_kvm", "qemu_sha256")
-    else:
-        fields = ("acceptance", "native_snapshots", profile, "snapshot", "runtime", "qemu_sha256")
+def measured_digest(report, description, *fields):
     pin = report
     for field in fields:
         pin = pin.get(field) if isinstance(pin, dict) else None
     if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
-        raise ValueError(f"the signed qualification lacks a QEMU executable digest for {profile}")
+        raise ValueError(f"the signed qualification lacks a {description}")
     return pin
+
+
+def qualified_snapshot_digest(report, profile, artifact, *fields):
+    return measured_digest(report, f"{artifact} digest for {profile}",
+                           "acceptance", "native_snapshots", profile, "snapshot", *fields)
+
+
+def qualified_qemu_digest(report, profile):
+    if profile == "hosted-kvm":
+        return measured_digest(report, "QEMU executable digest for hosted-kvm",
+                               "acceptance", "linear_score", "hosted_kvm", "qemu_sha256")
+    return qualified_snapshot_digest(report, profile, "QEMU executable", "runtime", "qemu_sha256")
 
 
 def archive_approval(archives, label):
