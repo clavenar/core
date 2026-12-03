@@ -8,24 +8,17 @@ pub(crate) const MAX_BOOT_PAYLOAD_BYTES: usize = MAX_EXTERNAL_ELF_BYTES * EXTERN
     + crate::fs::ramfs::INITRD_FILE_COUNT * (clv_abi::wasm::MAX_MODULE_BYTES + 184)
     + 1024; // External names, the directory, trailer and final sector padding.
 
-pub(crate) type BootFiles<'a> = ([Option<&'a [u8]>; EXTERNAL_IMAGE_COUNT], InitrdAssets);
+type ExternalFiles<'a> = [Option<&'a [u8]>; EXTERNAL_IMAGE_COUNT];
+pub(crate) const NO_EXTERNAL_FILES: ExternalFiles<'static> = [None; EXTERNAL_IMAGE_COUNT];
 
-pub(crate) fn empty<'a>() -> BootFiles<'a> {
-    ([None; EXTERNAL_IMAGE_COUNT], InitrdAssets::empty())
-}
-
-pub(crate) fn parse(payload: &[u8]) -> Option<BootFiles<'_>> {
+pub(crate) fn parse<'a>(payload: &'a [u8], assets: &mut InitrdAssets) -> Option<ExternalFiles<'a>> {
+    assets.clear();
     if !cpio::is_newc(payload) {
-        return Some(([Some(payload), None], InitrdAssets::empty()));
+        return Some([Some(payload), None]);
     }
-    initramfs_files(payload)
-}
-
-fn initramfs_files(payload: &[u8]) -> Option<BootFiles<'_>> {
-    let mut external = [None; EXTERNAL_IMAGE_COUNT];
-    let mut assets = InitrdAssets::empty();
+    let mut external: ExternalFiles<'a> = NO_EXTERNAL_FILES;
     let mut wasm_directory = false;
-    cpio::scan(payload, |entry| {
+    let complete = cpio::scan(payload, |entry| {
         if let Some(slot) = EXTERNAL_FILE_NAMES
             .iter()
             .position(|&name| entry.name == name)
@@ -46,8 +39,11 @@ fn initramfs_files(payload: &[u8]) -> Option<BootFiles<'_>> {
             assets.insert(basename, entry.contents)?;
         }
         Some(())
-    })?;
-    Some((external, assets))
+    });
+    if complete.is_none() {
+        assets.clear();
+    }
+    complete.map(|()| external)
 }
 
 pub(crate) fn report_image(name: &[u8], entry: usize, digest: Option<&[u8; 32]>) {

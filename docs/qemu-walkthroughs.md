@@ -983,7 +983,7 @@ and enabled network features.
 The pool, kernel, RV64 supervisor stack and its 4 KiB guard fit within up to
 four contiguous 2 MiB regions. Each leaf maps 4 KiB pages with the permissions
 of its kernel section. The release build reserves a 224 KiB stack.
-The unoptimized build reserves 320 KiB for initramfs and scheduler initialization.
+The unoptimized build reserves 448 KiB for initramfs, journal recovery and scheduler initialization.
 Once Sv39 is active, the shared supervisor page table leaves the page
 below the stack unmapped.
 

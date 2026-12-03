@@ -35,6 +35,10 @@ impl InitrdAssets {
         Self([const { None }; INITRD_FILE_COUNT])
     }
 
+    pub(crate) fn clear(&mut self) {
+        self.0.fill_with(|| None);
+    }
+
     pub(crate) fn insert(&mut self, basename: &[u8], contents: &[u8]) -> Option<()> {
         if !basename
             .iter()
@@ -255,7 +259,7 @@ impl RamFs {
         }
     }
 
-    pub(crate) fn mount_initrd(&mut self, assets: InitrdAssets) -> bool {
+    pub(crate) fn mount_initrd(&mut self, assets: &mut InitrdAssets) -> bool {
         if assets.is_mounted()
             && self
                 .lookup(DirectoryId::Root, INITRD_DIRECTORY_NAME)
@@ -263,7 +267,10 @@ impl RamFs {
         {
             return false;
         }
-        self.initrd = assets;
+        // Move each file into RamFS without an extra archive-sized stack value.
+        for (destination, source) in self.initrd.0.iter_mut().zip(&mut assets.0) {
+            *destination = source.take();
+        }
         true
     }
 

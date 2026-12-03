@@ -25,7 +25,7 @@ pub(super) fn start(
     tasks: [UserEntry; TASK_COUNT],
     digests: [Option<[u8; SHA256_BYTES]>; EXTERNAL_IMAGE_COUNT],
     direct: bool,
-    assets: InitrdAssets,
+    assets: &mut InitrdAssets,
 ) -> ! {
     // Boot owns all task frames and the kernel state until the first IRET.
     let state = unsafe { &mut *(&raw mut STATE) };

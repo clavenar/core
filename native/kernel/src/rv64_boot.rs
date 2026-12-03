@@ -2,12 +2,12 @@ use crate::arch::riscv64::{
     boot_payload, contains_ram, has_double_float, idle, initialize_timer, is_qemu_virt,
     select_console, select_plic, select_virtio, stop_before_console, trap, unix_time_offset,
 };
-use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES};
+use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES, NO_EXTERNAL_FILES};
 use crate::console::write_hex;
 use crate::drivers::virtio::console::{Console, probe_bridge};
 use crate::drivers::virtio::{net, rng};
 use crate::drivers::{plic, uart};
-use crate::fs::ramfs::RamFs;
+use crate::fs::ramfs::{InitrdAssets, RamFs};
 use crate::memory::frame::{FrameAllocator, boot_pool, boot_pool_range};
 use crate::memory::sv39;
 use crate::memory::user_image;
@@ -89,13 +89,14 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
     let bridge = unsafe { Console::discover() };
     // SAFETY: The single boot hart claims the frame pool here once.
     let mut frames = unsafe { boot_pool() };
+    let mut assets = InitrdAssets::empty();
     // SAFETY: OpenSBI passes a readable DTB and QEMU loads the admitted payload in RAM.
-    let (external, assets) = unsafe { boot_payload(dtb, MAX_BOOT_PAYLOAD_BYTES) }.map_or_else(
-        boot_files::empty,
+    let external = unsafe { boot_payload(dtb, MAX_BOOT_PAYLOAD_BYTES) }.map_or_else(
+        || NO_EXTERNAL_FILES,
         |bytes| {
-            boot_files::parse(bytes).unwrap_or_else(|| {
+            boot_files::parse(bytes, &mut assets).unwrap_or_else(|| {
                 uart::write(b"User initramfs archive invalid\r\n");
-                boot_files::empty()
+                NO_EXTERNAL_FILES
             })
         },
     );
@@ -143,7 +144,7 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
     });
     let after_paging = |scheduler: &mut Scheduler, fs: &mut RamFs| {
         scheduler.set_external_elf_digests(measurements);
-        journals.install(scheduler, fs, assets);
+        journals.install(scheduler, fs, &mut assets);
         scheduler.attach_host_bridge(bridge.and_then(probe_bridge));
     };
     // SAFETY: The boot hart installed the trap vector and built every task's address space.

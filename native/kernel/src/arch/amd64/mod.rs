@@ -16,6 +16,8 @@ mod task;
 pub(super) mod timer;
 pub(super) mod trap;
 
+use crate::boot_files::{self, NO_EXTERNAL_FILES};
+use crate::fs::ramfs::InitrdAssets;
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
 use core::panic::PanicInfo;
@@ -48,13 +50,14 @@ extern "C" fn amd64_main(start_info: usize, protocol: u32) -> ! {
     // A standalone ELF is the direct-boot workload. An archive registers programs
     // for explicit launch under the shell or a goal, just as on RV64.
     let direct = matches!(module, Ok(Some(bytes)) if bytes.starts_with(b"\x7fELF"));
-    let payload = module.ok().and_then(|bytes| match bytes {
-        Some(bytes) => crate::boot_files::parse(bytes),
-        None => Some(crate::boot_files::empty()),
+    let mut assets = InitrdAssets::empty();
+    let external = module.ok().and_then(|bytes| match bytes {
+        Some(bytes) => boot_files::parse(bytes, &mut assets),
+        None => Some(NO_EXTERNAL_FILES),
     });
-    let (external, assets) = payload.unwrap_or_else(|| {
+    let external = external.unwrap_or_else(|| {
         serial::write(b"AMD64 boot module rejected\r\n");
-        crate::boot_files::empty()
+        NO_EXTERNAL_FILES
     });
     let (tasks, digests) = images::prepare(&mut frames, external, &devices);
     if paging::enable_protection() {
@@ -111,7 +114,7 @@ extern "C" fn amd64_main(start_info: usize, protocol: u32) -> ! {
     }
     #[cfg(not(feature = "qemu-stack-guard-test"))]
     {
-        task::start(tasks, digests, direct, assets)
+        task::start(tasks, digests, direct, &mut assets)
     }
 }
 

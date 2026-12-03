@@ -17,7 +17,12 @@ impl Storage {
         self.0.iter().flatten().map(block::JournalDevice::base)
     }
 
-    pub(crate) fn install(self, scheduler: &mut Scheduler, fs: &mut RamFs, assets: InitrdAssets) {
+    pub(crate) fn install(
+        self,
+        scheduler: &mut Scheduler,
+        fs: &mut RamFs,
+        assets: &mut InitrdAssets,
+    ) {
         for disk in self.0.into_iter().flatten() {
             if disk.is_checkpoint() {
                 scheduler.attach_checkpoint_disk(disk);

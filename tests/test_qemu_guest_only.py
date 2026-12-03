@@ -432,6 +432,15 @@ class GuestOnlyShellTest(unittest.TestCase):
         kernel = build_kernel(TARGET_DIR, profile="dev")
         with self.boot_shell(kernel=kernel):
             self.expect_line("cat /hello.txt", HELLO_TEXT)
+        with TemporaryDirectory(prefix="clv-unoptimized-initrd-") as work:
+            root = Path(work)
+            journal, archive = root / "tree.img", root / "portable.cpio"
+            journal.write_bytes(b"CLVRNM08".ljust(17 * 512, b"\0"))
+            files = [(f"wasm/sample-{index}.bin".encode("ascii"), b"debug boot\r\n") for index in range(13)]
+            archive.write_bytes(newc_archive(files))
+            with self.boot_shell(journal, kernel=kernel, qemu_args=("-initrd", archive)) as boot:
+                self.assertIn(b"durable rename journal ready", boot.splitlines())
+                self.expect_line("cat /initrd/sample-12.bin", b"debug boot")
 
     @unittest.skipUnless(ARCH == "rv64", "requires the RV64 floating-point context")
     def test_rv64_floating_point_state_survives_preemption_and_relaunch(self):
