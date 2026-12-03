@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = ROOT / "platforms/qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
 
-from boot_bundle import PORTABLE_STDIN_BYTES, boot_bundle
+from boot_bundle import PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, boot_bundle, command_boot_archive
 from host_json import decode_json
 from machine_artifact import approved_tree_seed, install_verified
 from machine_goal import INPUT_METRICS, WASI_COMMAND_GOAL, public_rank_result, public_wasi_result, wasi_command_options
@@ -78,7 +78,8 @@ class Trial:
         return self.boot.get("opensbi_sha256") if self.boot is not None else None
 
     @classmethod
-    def from_json(cls, value, *, rank_counts=True, pinned_boot=False, named_executor=False, board_allowed=True):
+    def from_json(cls, value, *, rank_counts=True, pinned_boot=False, named_executor=False, board_allowed=True,
+                  derived_initrd=False):
         if not isinstance(value, dict):
             raise ValueError("expected a rank trial object")
         fields = {"name", "arch", "accel", "bundle_sha256"}
@@ -107,7 +108,8 @@ class Trial:
         if not valid_digest(digest):
             raise ValueError("a lowercase native manifest SHA-256 is required")
         boot = value.get("boot")
-        if pinned_boot and (not isinstance(boot, dict) or set(boot) - WORKER_BOOT_PINS != BUNDLE_BOOT_PINS
+        required_boot = BUNDLE_BOOT_PINS | ({"derived_initrd_sha256"} if derived_initrd else set())
+        if pinned_boot and (not isinstance(boot, dict) or set(boot) - WORKER_BOOT_PINS != required_boot
                             or not all(valid_digest(pin) for pin in boot.values())):
             raise ValueError("a measured trial requires kernel and initrd SHA-256 pins")
         if pinned_boot and "opensbi_sha256" in boot and arch != "rv64":
@@ -138,7 +140,7 @@ def confirm_coordinator(path, data, key_path):
     return sha256(public.encode("ascii")).hexdigest()
 
 
-def wasi_source(command):
+def wasi_source(command, *, external):
     if (not isinstance(command, dict) or "expected_result_sha256" not in command
             or {"schema", "definition"} & command.keys()):
         raise ValueError("a WASI experiment requires a command and an expected reply digest")
@@ -150,7 +152,7 @@ def wasi_source(command):
     spec = {"schema": 1, "definition": WASI_COMMAND_GOAL, **{key: value for key, value in command.items() if key != "input"}}
     wasi_command_options(spec)
     encoded = report_bytes(spec)
-    return {"command": command, "spec": encoded, "spec_sha256": sha256(encoded).hexdigest()}
+    return {"command": command, "spec": encoded, "spec_sha256": sha256(encoded).hexdigest(), "external": external}
 
 
 def matches_wasi_input(command, model):
@@ -163,10 +165,11 @@ def matches_wasi_input(command, model):
 def parse_plan(data):
     value = decode_json(data)
     version = value.get("version") if isinstance(value, dict) else None
-    if type(version) is not int or version not in (1, 2, 3, 4, 5, 6):
-        raise ValueError("expected a version 1 through 6 experiment plan")
+    if type(version) is not int or version not in (1, 2, 3, 4, 5, 6, 7):
+        raise ValueError("expected a version 1 through 7 experiment plan")
     file_input = 2 <= version <= 5
-    wasm_command = version == 6
+    wasm_command = version >= 6
+    external = version == 7
     measured = version >= 3
     named = version >= 4
     fields = {"version", "trials"}
@@ -182,7 +185,7 @@ def parse_plan(data):
     if keys != fields or not isinstance(value["trials"], list) or not 2 <= len(value["trials"]) <= MAX_TRIALS:
         raise ValueError("expected a rank plan with two to eight trials")
     selected = value.get("input") if file_input else None
-    command = wasi_source(value["command"]) if wasm_command else None
+    command = wasi_source(value["command"], external=external) if wasm_command else None
     if file_input:
         if (not isinstance(selected, dict)
                 or set(selected) - {"backup_sha256"} != {"guest_path", "tree_sha256", "sha256"}
@@ -196,7 +199,7 @@ def parse_plan(data):
     if "module_sha256" in value and not valid_digest(declared):
         raise ValueError("the rank plan module SHA-256 must be lowercase hexadecimal")
     trials = [Trial.from_json(item, rank_counts=not (file_input or wasm_command), pinned_boot=measured,
-                              named_executor=named, board_allowed=not file_input)
+                              named_executor=named, board_allowed=not file_input, derived_initrd=external)
               for item in value["trials"]]
     if len({trial.name for trial in trials}) != len(trials):
         raise ValueError("rank trial names must be distinct")
@@ -218,9 +221,10 @@ def parse_plan(data):
     return sha256(data).hexdigest(), trials, declared, selected, measured, executor_keys, command
 
 
-def approve(trials, bundles, command=None):
+def approve(trials, bundles, source=None):
     checked = {}
     modules = set()
+    command = source["command"] if source is not None else None
     for trial in trials:
         bundle = bundles.get(trial.arch)
         if bundle is None:
@@ -229,16 +233,28 @@ def approve(trials, bundles, command=None):
             native = boot_bundle(bundle, trial.bundle_sha256, verify_files=True)
             if native.arch != trial.arch:
                 raise ValueError("trial bundle architecture differs")
-            workload = ("approved_wasi_command" if command is not None
-                        else WORD_COUNTER if trial.counts is None else "local_rank")
-            model = native.identity.get(workload)
-            if model is None:
-                raise ValueError(f"{native.arch} release lacks the measured {workload} module")
-            if command is not None and not matches_wasi_input(command, model):
-                raise ValueError(f"{native.arch} release does not provide the approved sealed WASI input")
+            if source is not None and source["external"]:
+                if "portable_worker" not in native.identity:
+                    raise ValueError(f"{native.arch} release lacks the standalone portable worker")
+                pin = source["module_sha256"]
+                if "module_path" in source:
+                    archive, model = command_boot_archive(native, source["module_path"], pin, source["input_path"],
+                                                          command.get("input", {}).get("sha256"))
+                    if (not matches_wasi_input(command, model)
+                            or sha256(archive).hexdigest() != trial.boot["derived_initrd_sha256"]):
+                        raise ValueError(f"the derived {native.arch} WASI archive differs from the plan")
+            else:
+                workload = ("approved_wasi_command" if command is not None
+                            else WORD_COUNTER if trial.counts is None else "local_rank")
+                model = native.identity.get(workload)
+                if model is None:
+                    raise ValueError(f"{native.arch} release lacks the measured {workload} module")
+                if command is not None and not matches_wasi_input(command, model):
+                    raise ValueError(f"{native.arch} release does not provide the approved sealed WASI input")
+                pin = model["sha256"]
             checked[native.arch] = native.identity | {"kernel_sha256": native.kernel_sha256,
                                                      "initrd_sha256": native.initrd_sha256}
-            modules.add(model["sha256"])
+            modules.add(pin)
         approved = checked[trial.arch]
         if trial.bundle_sha256 != approved["manifest_sha256"]:
             raise ValueError("trials on one platform must use the approved release")
@@ -280,6 +296,10 @@ def measure(trial, bundle, module, directory, resources, boot, source, opensbi):
         command.extend(["--run-goal", "local-rank", "--rank-result", "--rank-counts", *map(str, trial.counts)])
     elif "command" in source:
         command.extend(["--goal-spec", source["spec_path"], "--goal-sha256", source["spec_sha256"], "--wasi-result"])
+        if source["external"]:
+            command.extend(["--wasi-command", source["module_path"], "--module-sha256", source["module_sha256"]])
+            if source["input_path"] is not None:
+                command.extend(["--wasi-stdin-file", source["input_path"], "--stdin-sha256", source["command"]["input"]["sha256"]])
     else:
         selected = source["input"]
         command.extend(["--run-goal", "measure-input", "--input-metric", "words",
@@ -340,14 +360,22 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
         output = public_wasi_result(receipt)
         command = source["command"]
         expected = command["expected_result_sha256"]
-        model = receipt["release"]["approved_wasi_command"]
+        release = receipt["release"]
+        if source["external"]:
+            worker = release["portable_worker"]["sha256"]
+            module_bytes = goal["module_bytes"]
+            approved = type(module_bytes) is int and 0 < module_bytes <= PORTABLE_MODULE_BYTES
+        else:
+            model = release["approved_wasi_command"]
+            worker, module_bytes = model["worker_sha256"], model["bytes"]
+            approved = (model["sha256"] == module and goal["module_bytes"] == module_bytes
+                        and matches_wasi_input(command, model))
         stdin = command.get("input", {})
-        if (goal["spec_sha256"] != source["spec_sha256"] or goal["result_sha256"] != expected
-                or goal.get("expected_result_sha256") != expected or model["sha256"] != module
-                or goal["module_bytes"] != model["bytes"] or goal["worker_sha256"] != model["worker_sha256"]
-                or not matches_wasi_input(command, model) or goal.get("input_sha256") != stdin.get("sha256")
+        if (not approved or goal["spec_sha256"] != source["spec_sha256"] or goal["result_sha256"] != expected
+                or goal.get("expected_result_sha256") != expected or goal["worker_sha256"] != worker
+                or goal.get("input_sha256") != stdin.get("sha256")
                 or goal.get("input_bytes") != stdin.get("bytes")
-                or goal["read_bytes"] != model["bytes"] + stdin.get("bytes", 0)):
+                or goal["read_bytes"] != module_bytes + stdin.get("bytes", 0)):
             raise ValueError(f"WASI trial {trial.name} differs from the approved command or reply")
         workload = {"goal_spec_sha256": source["spec_sha256"], "wasi_status": goal["wasi_status"],
                     "reply_bytes": len(output)}
@@ -384,11 +412,14 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
         request = name.removesuffix("_sha256") + "_request_sha256"
         if (receipt.get(request), receipt.get(name)) != (pin, pin):
             raise ValueError(f"rank trial {trial.name} differs from the admitted {name} measurement")
+    derived = (trial.boot or {}).get("derived_initrd_sha256")
+    if receipt.get("derived_initrd_sha256") != derived:
+        raise ValueError(f"trial {trial.name} used a different derived initrd")
     if (receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
             or receipt.get("board") != trial.board
             or receipt["release"]["manifest_sha256"] != trial.bundle_sha256
             or receipt["kernel_sha256"] != boot["kernel_sha256"]
-            or receipt["initrd_sha256"] != boot["initrd_sha256"]
+            or receipt["initrd_sha256"] != (derived or boot["initrd_sha256"])
             or goal["module_sha256"] != module or goal["cpu_ns"] <= 0
             or stdout is not None and stdout != output):
         raise ValueError(f"rank trial {trial.name} differs from the admitted plan")
@@ -404,11 +435,12 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
     policy = {"egress": "offline"} if boot.get("offline_goal_policy") == 1 else {}
     limits = {"host_limits": HOST_LIMITS} if resources else {}
     board = {} if trial.board is None else {"board": trial.board}
-    return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel, **board,
+    derived_boot = {"derived_initrd_sha256": derived} if derived is not None else {}
+    return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel, **board, **derived_boot,
             **duration, **policy, **limits, **runtime,
             **workload, "machine_id": receipt["machine_id"],
             "bundle_sha256": trial.bundle_sha256, "kernel_sha256": receipt["kernel_sha256"],
-            "initrd_sha256": receipt["initrd_sha256"],
+            "initrd_sha256": boot["initrd_sha256"],
             "guest_cpu_ns": goal["cpu_ns"], "elapsed_ns": elapsed, "host_usage": host_usage,
             "result_sha256": goal["result_sha256"]}
 
@@ -845,6 +877,8 @@ def main():
     parser.add_argument("--amd64-bundle", type=Path)
     parser.add_argument("--output", type=Path, help="execute into a new private experiment directory")
     parser.add_argument("--tree-from-machine", type=Path, help="use a re-approved native tree in a file experiment")
+    parser.add_argument("--wasi-command", type=Path, help="supply the pinned command when executing a version 7 plan")
+    parser.add_argument("--wasi-stdin-file", type=Path, help="supply the pinned stdin when executing a version 7 plan")
     parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
     parser.add_argument("--resources", action="store_true", help="measure each delegated machine cgroup")
     parser.add_argument("--resume", action="store_true", help="reuse confirmed runs in the exact incomplete experiment")
@@ -909,6 +943,16 @@ def main():
         source = command
         if selected is not None and (options.output or options.tree_from_machine):
             source = admit_file(options.tree_from_machine, selected)
+        if command is not None and command["external"]:
+            command["module_sha256"] = declared
+            if options.output is not None:
+                if options.wasi_command is None or bool(options.wasi_stdin_file) != ("input" in command["command"]):
+                    raise ValueError("supply --wasi-command and the stdin file specified by the version 7 plan")
+                command.update(module_path=options.wasi_command.resolve(),
+                               input_path=options.wasi_stdin_file.resolve() if options.wasi_stdin_file is not None else None)
+        if (options.wasi_command is not None or options.wasi_stdin_file is not None) and (
+                command is None or not command["external"] or options.output is None):
+            raise ValueError("external WASI files apply to execution of version 7 plans")
         report = {"plan_sha256": plan_sha256}
         if coordinator is not None:
             report["coordinator_key_sha256"] = coordinator
@@ -923,6 +967,8 @@ def main():
             report["input"] = selected
         if command is not None:
             report["command"] = command["command"]
+            if command["external"]:
+                report["external_wasi_command"] = True
         if merge_inputs:
             if declared is None:
                 raise ValueError("merging shards requires the approved plan module SHA-256")
@@ -961,7 +1007,7 @@ def main():
         if options.verify_report is not None and declared is not None and not bundles:
             module = declared
         else:
-            module, boots = approve(trials, bundles, command["command"] if command is not None else None)
+            module, boots = approve(trials, bundles, command)
         if declared is not None and declared != module:
             raise ValueError("native release module SHA-256 differs from the rank plan")
         report["module_sha256"] = module

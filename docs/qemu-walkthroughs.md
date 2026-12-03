@@ -402,6 +402,33 @@ report binds each trial to the command specification and records its
 status, reply digest and resource measurements. A reviewer can reconstruct
 the merged report from the signed packages using `--verify-packages`.
 
+Plan version 7 runs an external module with a stock bundle that contains
+the measured `portable-worker.elf`. Keep the version 6 command and add
+`derived_initrd_sha256` to each trial's `boot` object. To measure that
+archive, run this from Core with the approved bundle, module and stdin
+paths and their SHA-256 values.
+
+```sh
+PYTHONPATH="$PWD/platforms/qemu-riscv64-virt" python3 -B - \
+  "$bundle" "$bundle_pin" "$module" "$module_pin" "$input" "$input_pin" <<'PY'
+from hashlib import sha256
+from pathlib import Path
+import sys
+from boot_bundle import boot_bundle, command_boot_archive
+
+bundle, bundle_pin, module, module_pin, input_file, input_pin = sys.argv[1:]
+release = boot_bundle(Path(bundle), bundle_pin, verify_files=True)
+archive, _ = command_boot_archive(release, Path(module), module_pin, Path(input_file), input_pin)
+print(sha256(archive).hexdigest())
+PY
+```
+
+For a command without stdin, pass `None, None` for the final two
+arguments to `command_boot_archive`. Add `--wasi-command "$module"`
+and, when applicable, `--wasi-stdin-file "$input"` to the execution
+command. The signed plan supplies the digests. Both merge and offline
+review verify the actual initrd measurement from the retained receipts.
+
 ## Inspect a native checkpoint without a broker
 
 From the Core root, set `bundle` to an extracted native release bundle.
