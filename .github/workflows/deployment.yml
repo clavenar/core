@@ -1,0 +1,106 @@
+name: Paired deployment checks
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deployment-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recovery:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: "2"
+      TMPDIR: /var/tmp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install firmware and deployment dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            acl bubblewrap grub-common grub-efi-amd64-bin mtools opensbi ovmf-generic \
+            qemu-system-riscv qemu-system-x86 u-boot-qemu xorriso
+          sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+          sudo systemctl start "user@$(id -u).service"
+          rustup show
+      - name: Build and verify the paired release
+        run: |
+          output="$RUNNER_TEMP/deployment"
+          mkdir -p "$output"
+          publisher="$RUNNER_TEMP/deployment-publisher"
+          ssh-keygen -q -t ed25519 -N '' -f "$publisher"
+          cp "$publisher.pub" "$output/publisher.pub"
+
+          pin() { sha256sum "$1" | cut -d ' ' -f 1; }
+          bundle() {
+            local built
+            built=$(python3 -B "$@" --bundle-dir "$output" --archive \
+              --signing-key "$publisher" --verify-reproducible) || return
+            printf '%s\n' "${built%%$'\n'*}"
+          }
+          rv=$(bundle xtask/native_release.py --arch rv64 --uboot-media)
+          amd=$(bundle xtask/native_release.py --arch amd64 --uefi-media)
+          hosted=$(bundle xtask/hosted_release.py)
+
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          code=/usr/share/OVMF/OVMF_CODE_4M.fd
+          vars=/usr/share/OVMF/OVMF_VARS_4M.fd
+          opensbi=/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin
+          uboot=/usr/lib/u-boot/qemu-riscv64_smode/uboot.elf
+          systemd-run --user --pipe --wait --collect --working-directory="$GITHUB_WORKSPACE" \
+            -p Delegate=yes -p DelegateSubgroup=manager --setenv=PATH="$PATH" --setenv=TMPDIR="$TMPDIR" \
+            python3 -Bu tests/verify_deployment_release.py --revision "$GITHUB_SHA" --require-reproducible \
+            --rv64-bundle "$rv.tar.gz" --rv64-sha256 "$(pin "$rv/SHA256SUMS")" \
+            --amd64-bundle "$amd.tar.gz" --amd64-sha256 "$(pin "$amd/SHA256SUMS")" \
+            --hosted-bundle "$hosted.tar.gz" --manifest-sha256 "$(pin "$hosted/SHA256SUMS")" \
+            --native-publisher-key "$output/publisher.pub" --hosted-publisher-key "$output/publisher.pub" \
+            --bubblewrap /usr/bin/bwrap --native-recovery --kvm --hosted-kvm --managed-uefi \
+            --rv64-qemu-sha256 "$(pin "$(command -v qemu-system-riscv64)")" \
+            --amd64-qemu-sha256 "$(pin "$(command -v qemu-system-x86_64)")" \
+            --uefi-code "$code" --uefi-code-sha256 "$(pin "$code")" \
+            --uefi-vars "$vars" --uefi-vars-sha256 "$(pin "$vars")" \
+            --rv64-opensbi-firmware "$opensbi" --rv64-opensbi-sha256 "$(pin "$opensbi")" \
+            --rv64-uboot-firmware "$uboot" --rv64-uboot-sha256 "$(pin "$uboot")" \
+            --native-snapshot-archive "$output/native-snapshots.tar.gz" \
+            --snapshot-wasi-replies --pin-snapshot-qemu-libraries > "$output/deployment.json"
+
+          python3 -B - "$output" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          output = Path(sys.argv[1])
+          report = json.loads((output / "deployment.json").read_bytes())
+          assert report["revision"] == os.environ["GITHUB_SHA"]
+          assert set(report["acceptance"]["native_snapshots"]) == {
+              "rv64-tcg", "rv64-tcg-uboot", "amd64-tcg", "amd64-kvm",
+              "amd64-tcg-optical", "amd64-tcg-usb", "amd64-kvm-optical", "amd64-kvm-usb",
+          }
+          system = os.uname()
+          distribution = os.freedesktop_os_release()
+          host = {
+              "system": system.sysname, "kernel_release": system.release,
+              "architecture": system.machine,
+              "distribution": distribution["ID"], "version": distribution["VERSION_ID"],
+          }
+          (output / "host.json").write_text(json.dumps(host, sort_keys=True) + "\n")
+          PY
+      - name: Retain the verified deployment and snapshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deployment-ubuntu-26.04-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/deployment/*.tar.gz
+            ${{ runner.temp }}/deployment/*.json
+            ${{ runner.temp }}/deployment/publisher.pub
+          retention-days: 7
+          if-no-files-found: error

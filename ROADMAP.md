@@ -467,6 +467,11 @@ The paired release gate exercises these profiles on an AMD64 Debian 13
 host with QEMU 10.0.13. It records the verification host and can sign exact
 download measurements for the current and previous release archives.
 Full paired qualification on additional hosts and physical board validation remain open.
+The manually dispatched Paired deployment checks workflow builds one
+revision on an Ubuntu 26.04 runner and exercises Native recovery,
+Hosted Wasm and KVM, and eight VM snapshots. Its artifacts retain the
+runner's Linux version, measured firmware, release archives and VM
+recovery receipts. [Paired deployment checks](.github/workflows/deployment.yml)
 
 | Deployment | Reference path | Operations covered |
 | --- | --- | --- |
