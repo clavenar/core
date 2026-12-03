@@ -26,8 +26,8 @@ pub const MAX_EXECUTION_STEPS: usize = 2_047;
 // WASI path_open has nine parameters. The caller-facing run ABI stays at four.
 const MAX_FUNCTION_PARAMETERS: usize = 9;
 const MAX_FUNCTION_RESULTS: usize = 2;
-const MAX_INSTRUCTIONS: usize = 192;
-const _: () = assert!(MAX_INSTRUCTIONS < u8::MAX as usize);
+const MAX_INSTRUCTIONS: usize = 512;
+const _: () = assert!(MAX_INSTRUCTIONS < u16::MAX as usize);
 const MAX_OPERANDS: usize = 12;
 const MAX_LOCALS: usize = 16;
 const MAX_NESTING: usize = 4;
@@ -185,8 +185,8 @@ impl Signature {
 #[derive(Clone, Copy, Default)]
 struct Function {
     signature: Signature,
-    start: u8,
-    end: u8,
+    start: u16,
+    end: u16,
     kind: FunctionKind,
 }
 
@@ -411,11 +411,11 @@ enum Instruction {
     Trap,
     Drop,
     Select,
-    If(u8),
-    Jump(u8),
-    BranchTable(u8),
+    If(u16),
+    Jump(u16),
+    BranchTable(u16),
     Branch {
-        target: u8,
+        target: u16,
         base: u8,
         count: u8,
         conditional: bool,
@@ -686,7 +686,7 @@ impl Module {
             locals[..parameters.len()].copy_from_slice(parameters);
             let count =
                 parameters.len() + parse_locals(&mut body, &mut locals[parameters.len()..])?;
-            let start = decoded.length as u8;
+            let start = decoded.length as u16;
             let mut labels = [Label::new(0, &[]); MAX_NESTING + 1];
             labels[0] = Label::new(0, signature.results());
             parse_sequence(
@@ -707,7 +707,7 @@ impl Module {
             decoded.functions[index] = Function {
                 signature,
                 start,
-                end: decoded.length as u8,
+                end: decoded.length as u16,
                 kind: FunctionKind::Defined,
             };
         }
@@ -1486,12 +1486,12 @@ struct Label {
     base: u8,
     carried: [OperandType; MAX_FUNCTION_PARAMETERS],
     count: u8,
-    first_branch: u8,
-    continue_at: Option<u8>,
+    first_branch: u16,
+    continue_at: Option<u16>,
 }
 
 impl Label {
-    const NO_BRANCH: u8 = u8::MAX;
+    const NO_BRANCH: u16 = u16::MAX;
 
     fn new(base: usize, types: &[OperandType]) -> Self {
         let mut carried = [Unknown; MAX_FUNCTION_PARAMETERS];
@@ -1518,7 +1518,7 @@ impl Label {
             conditional,
         })?;
         if self.continue_at.is_none() {
-            self.first_branch = branch as u8;
+            self.first_branch = branch as u16;
         }
         Ok(())
     }
@@ -1530,7 +1530,7 @@ impl Label {
             else {
                 unreachable!("pending label branch");
             };
-            branch = core::mem::replace(target, module.length as u8);
+            branch = core::mem::replace(target, module.length as u16);
         }
     }
 }
@@ -1589,7 +1589,7 @@ fn parse_sequence(
                     return Err(Error::LimitExceeded);
                 }
                 stack.pop(I32)?;
-                module.push_instruction(Instruction::BranchTable(count as u8))?;
+                module.push_instruction(Instruction::BranchTable(count as u16))?;
                 let mut carried = None;
                 // The selected entry is followed by a branch. The final
                 // entry is the default for every out-of-range selector.
@@ -1625,7 +1625,7 @@ fn parse_sequence(
                 let carried = if opcode == 0x03 { parameters } else { results };
                 labels[inner] = Label::new(stack.depth, carried);
                 if opcode == 0x03 {
-                    labels[inner].continue_at = Some(module.length as u8);
+                    labels[inner].continue_at = Some(module.length as u16);
                 }
                 if opcode != 0x04 {
                     parse_sequence(body, module, locals, labels, inner, signature, data_count)?
@@ -1636,16 +1636,16 @@ fn parse_sequence(
                         parse_sequence(body, module, locals, labels, inner, signature, data_count)?;
                     match terminator {
                         Terminator::End if parameters == results => {
-                            module.instructions[condition] = Instruction::If(module.length as u8);
+                            module.instructions[condition] = Instruction::If(module.length as u16);
                         }
                         Terminator::Else => {
                             let jump = module.push_instruction(Instruction::Jump(0))?;
-                            module.instructions[condition] = Instruction::If(module.length as u8);
+                            module.instructions[condition] = Instruction::If(module.length as u16);
                             parse_sequence(
                                 body, module, locals, labels, inner, signature, data_count,
                             )?
                             .expect_end()?;
-                            module.instructions[jump] = Instruction::Jump(module.length as u8);
+                            module.instructions[jump] = Instruction::Jump(module.length as u16);
                         }
                         Terminator::End => return Err(Error::InvalidModule),
                     }
@@ -3406,6 +3406,16 @@ mod tests {
         assert_eq!(compiled.run_i32_with_args(&[0]), Ok(43));
         assert_eq!(compiled.run_i32_with_args(&[1]), Ok(42));
         assert_eq!(compiled.run_i32_with_args(&[-1]), Ok(42));
+
+        let mut wide = std::vec![0x02, 0x7f, 0x41, 42, 0x20, 0, 0x0e];
+        append_leb_count(&mut wide, 256);
+        wide.resize(wide.len() + 255, 0);
+        // The last explicit arm returns. The other arms exit the block.
+        wide.extend([1, 0, 0x0b, 0x41, 1, 0x6a, 0x0b]);
+        let wide = with_parameters(module(&wide), &[0x7f]);
+        let compiled = Module::parse(&wide).unwrap();
+        assert_eq!(compiled.run_i32_with_args(&[255]), Ok(42));
+        assert_eq!(compiled.run_i32_with_args(&[256]), Ok(43));
 
         for invalid in [
             &[

@@ -1200,7 +1200,7 @@ buffers.
 cargo test --locked --release -p clv-wasm math::tests::measure_dot_backends -- --ignored --nocapture
 ```
 
-The interpreter decodes up to 192 instructions and holds up to twelve
+The interpreter decodes up to 512 instructions and holds up to twelve
 operands. Active element segments can initialize the sixteen-slot function
 table with function indices or `ref.func` and `ref.null` expressions.
 `table.init` and `table.copy` cost one fuel unit per entry plus the
