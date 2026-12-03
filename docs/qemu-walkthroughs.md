@@ -1147,7 +1147,7 @@ file under a directory grant. The launch selects one of two entry points.
 | `_start` (`--wasi-command`) | No function parameters. WASI exposes the explicit command arguments through `args_get`. | Unsigned 32-bit exit status, zero on a normal return |
 
 The loader validates every function body before execution. A module can
-have up to six signatures, eight named exports and ten functions total.
+have up to twelve signatures, eight named exports and sixteen functions total.
 Up to nine of those functions can be imports. The launch
 controls which streams the module can use.
 An optional Wasm start function with no parameters or results initializes
@@ -1216,7 +1216,7 @@ returns `1` for null or `0` for an initialized reference.
 `ref.func` makes a reference to a function declared by an element segment,
 global initializer or export. A declarative element segment allows
 function references without initially filling a table slot.
-A function can declare up to eight locals and access them with `local.get`,
+A function can declare up to sixteen locals and access them with `local.get`,
 `local.set` and `local.tee`. Integer locals start at zero and `funcref`
 locals start as null.
 [WebAssembly table instructions](https://webassembly.github.io/spec/core/exec/instructions.html#table-instructions)
