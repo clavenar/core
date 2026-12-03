@@ -245,9 +245,12 @@ python3 -B xtask/hosted_release.py --install "$next_bundle" --prefix "$prefix" \
   --manifest-sha256 "$next_pin"
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/clavenar-hosted"
 systemctl --user stop clavenard.service
-"$prefix/current/bin/clavenard" backup "$state_dir" "$pre_upgrade_backup"
+backup_receipt=$("$prefix/current/bin/clavenard" backup "$state_dir" "$pre_upgrade_backup")
+backup_pin=$(printf '%s' "$backup_receipt" |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["manifest_sha256"])')
 python3 -B xtask/hosted_release.py --select-installed --prefix "$prefix" \
-  --manifest-sha256 "$next_pin" --current-sha256 "$current_pin" --state "$state_dir"
+  --manifest-sha256 "$next_pin" --current-sha256 "$current_pin" --state "$state_dir" \
+  --state-backup "$pre_upgrade_backup" --state-backup-sha256 "$backup_pin"
 systemctl --user start clavenard.service
 ```
 
@@ -256,6 +259,9 @@ atomic update. To roll back, stop the service and select the previous
 package by its exact digest. `--state` holds the offline state lock
 and checks the ledger schema against the selected package's
 `build.ledger_schema` declaration.
+The optional backup arguments verify the approved backup with the selected
+daemon and compare its ledger digest with the stopped state before the
+selection changes. The receipt includes the verified backup manifest digest.
 
 ```sh
 systemctl --user stop clavenard.service

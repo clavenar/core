@@ -13,7 +13,7 @@ import re
 import sqlite3
 import stat
 from shutil import copyfile, copytree
-from subprocess import DEVNULL, check_output, run
+from subprocess import DEVNULL, TimeoutExpired, check_output, run
 import sys
 from tempfile import TemporaryDirectory
 import tomllib
@@ -454,9 +454,9 @@ def installation(prefix, *, create=False):
 
 
 @contextmanager
-def check_ledger(state, maximum) -> Iterator[None]:
+def check_ledger(state, maximum) -> Iterator[Path | None]:
     if state is None:
-        yield
+        yield None
         return
     if maximum is None:
         raise ValueError("the selected Hosted package does not declare ledger compatibility")
@@ -481,7 +481,7 @@ def check_ledger(state, maximum) -> Iterator[None]:
             version, = database.execute("PRAGMA user_version").fetchone()
         if application != int.from_bytes(b"CLV1", "big") or not 1 <= version <= maximum:
             raise ValueError(f"the selected Hosted release cannot open ledger schema {version}")
-        yield
+        yield ledger
 
 
 def read_selection(prefix):
@@ -543,8 +543,11 @@ def installed_release(releases, pin, *, publisher_key=None, qualification=None, 
     return receipt | {"installed": str(directory)}
 
 
-def selection_report(release, previous):
-    return {"current": release, "previous_manifest_sha256": previous}
+def selection_report(release, previous, backup=None):
+    report = {"current": release, "previous_manifest_sha256": previous}
+    if backup is not None:
+        report["state_backup_manifest_sha256"] = backup[1]
+    return report
 
 
 def verify_selection(current, expected):
@@ -564,33 +567,55 @@ def installation_status(prefix, expected=None, *, publisher_key=None, qualificat
         return selection_report(release, previous)
 
 
-def activate_release(prefix, release, current, previous, state):
-    with check_ledger(state, release["build"].get("ledger_schema")):
-        chosen = release["manifest_sha256"]
+def verify_state_backup(daemon, ledger, approval):
+    if ledger is None:
+        raise ValueError("a state backup approval requires the stopped Hosted ledger")
+    directory, expected = approval
+    try:
+        verified = run([daemon, "verify-backup", directory, "--sha256", expected], capture_output=True, timeout=15)
+    except TimeoutExpired as error:
+        raise ValueError("the selected Hosted daemon timed out verifying the state backup") from error
+    if verified.returncode:
+        raise ValueError("the selected Hosted daemon could not verify the state backup")
+    receipt = json.loads(verified.stdout)
+    metadata = receipt.get("backup") if isinstance(receipt, dict) else None
+    with ledger.open("rb") as source:
+        digest = file_digest(source, "sha256").hexdigest()
+    if not isinstance(metadata, dict) or receipt.get("manifest_sha256") != expected or metadata.get("database_sha256") != digest:
+        raise ValueError("the approved state backup differs from the stopped Hosted ledger")
+
+
+def activate_release(prefix, release, current, previous, state, backup=None):
+    chosen = release["manifest_sha256"]
+    with check_ledger(state, release["build"].get("ledger_schema")) as ledger:
+        if backup is not None:
+            verify_state_backup(prefix / "releases" / chosen / "bin/clavenard", ledger, backup)
         if chosen == current:
             return previous
         write_selection(prefix, chosen, current)
     return current
 
 
-def select_installed(prefix, expected, *, expected_current=None, state=None, publisher_key=None, qualification=None, withdrawals=None):
+def select_installed(prefix, expected, *, expected_current=None, state=None, backup=None,
+                     publisher_key=None, qualification=None, withdrawals=None):
     with installation(prefix) as (prefix, releases):
         release = installed_release(releases, expected, publisher_key=publisher_key, qualification=qualification, withdrawals=withdrawals)
         current, previous = read_selection(prefix)
         verify_selection(current, expected_current)
-        previous = activate_release(prefix, release, current, previous, state)
-        return selection_report(release, previous)
+        previous = activate_release(prefix, release, current, previous, state, backup)
+        return selection_report(release, previous, backup)
 
 
-def rollback_installation(prefix, expected, expected_current, *, state=None, publisher_key=None, qualification=None, withdrawals=None):
+def rollback_installation(prefix, expected, expected_current, *, state=None, backup=None,
+                          publisher_key=None, qualification=None, withdrawals=None):
     with installation(prefix) as (prefix, releases):
         current, previous = read_selection(prefix)
         verify_selection(current, expected_current)
         if previous is None or previous != expected:
             raise ValueError("the previous Hosted release differs from the requested rollback manifest")
         release = installed_release(releases, expected, publisher_key=publisher_key, qualification=qualification, withdrawals=withdrawals)
-        previous = activate_release(prefix, release, current, previous, state)
-        return selection_report(release, previous)
+        previous = activate_release(prefix, release, current, previous, state, backup)
+        return selection_report(release, previous, backup)
 
 
 def durable_release(directory):
@@ -625,7 +650,7 @@ def verify_hosted_qualification(release, report):
     return qualification_digest(report)
 
 
-def install_bundle(bundle, prefix, expected, *, activate=False, expected_current=None, state=None,
+def install_bundle(bundle, prefix, expected, *, activate=False, expected_current=None, state=None, backup=None,
                    publisher_key=None, qualification=None, withdrawals=None):
     bundle = bundle.resolve()
     if prefix.resolve().is_relative_to(bundle):
@@ -651,7 +676,9 @@ def install_bundle(bundle, prefix, expected, *, activate=False, expected_current
                 copied.rename(destination)
                 sync_directory(releases)
         if activate:
-            release["previous_manifest_sha256"] = activate_release(prefix, release, current, previous, state)
+            release["previous_manifest_sha256"] = activate_release(prefix, release, current, previous, state, backup)
+            if backup is not None:
+                release["state_backup_manifest_sha256"] = backup[1]
     return release | {"installed": str(destination), "activated": activate}
 
 
@@ -814,6 +841,12 @@ def run_release_command(args):
     selecting = args.rollback or args.select_installed or args.activate
     if not selecting and (args.state is not None or args.current_sha256 is not None):
         raise ValueError("--state and --current-sha256 require a release selection")
+    backup = None
+    if args.state_backup is not None or args.state_backup_sha256 is not None:
+        if (not selecting or args.state is None or args.state_backup is None
+                or not re.fullmatch(r"[a-f0-9]{64}", args.state_backup_sha256 or "")):
+            raise ValueError("--state-backup requires a release selection, --state and --state-backup-sha256")
+        backup = args.state_backup, args.state_backup_sha256
     if args.bundle_dir is None and (args.archive or args.verify_reproducible):
         raise ValueError("--archive and --verify-reproducible require --bundle-dir")
     if args.signing_key is not None and args.bundle_dir is None:
@@ -904,11 +937,11 @@ def run_release_command(args):
     if args.rollback:
         if pin is None or args.current_sha256 is None:
             raise ValueError("--rollback requires --manifest-sha256 and --current-sha256")
-        return rollback_installation(args.prefix, pin, args.current_sha256, state=args.state, **approval)
+        return rollback_installation(args.prefix, pin, args.current_sha256, state=args.state, backup=backup, **approval)
     if args.select_installed:
         if pin is None:
             raise ValueError("--select-installed requires --manifest-sha256")
-        return select_installed(args.prefix, pin, expected_current=args.current_sha256, state=args.state,
+        return select_installed(args.prefix, pin, expected_current=args.current_sha256, state=args.state, backup=backup,
                                 **approval)
     if args.status:
         return installation_status(args.prefix, pin, **approval)
@@ -917,7 +950,7 @@ def run_release_command(args):
             raise ValueError("--install requires --manifest-sha256")
         with hosted_bundle_directory(args.install) as bundle:
             return install_bundle(bundle, args.prefix, pin, activate=args.activate,
-                                  expected_current=args.current_sha256, state=args.state, **approval)
+                                  expected_current=args.current_sha256, state=args.state, backup=backup, **approval)
     if args.verify is not None:
         with hosted_bundle_directory(args.verify) as bundle:
             return verify_bundle(bundle, pin, **approval)
@@ -971,6 +1004,8 @@ def main():
     parser.add_argument("--wasi-result-sha256", help="require an exact SHA-256 for the WASI machine reply")
     parser.add_argument("--prefix", type=Path)
     parser.add_argument("--state", type=Path, help="verify the stopped goal ledger before selecting a package")
+    parser.add_argument("--state-backup", type=Path, help="require a verified backup of the stopped goal ledger")
+    parser.add_argument("--state-backup-sha256", help="approved SHA-256 of the backup manifest")
     parser.add_argument("--current-sha256", help="pin the installed release being replaced")
     parser.add_argument("--manifest-sha256")
     parser.add_argument("--signing-key", type=Path, help="OpenSSH Ed25519 key for a Hosted bundle")

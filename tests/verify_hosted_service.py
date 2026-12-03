@@ -199,11 +199,13 @@ def verify_switch(bundle, pin, previous, previous_pin, *, publisher_key=None, pr
         if previous_schema is not None and recorded_before != previous_schema:
             raise ValueError("the previous Hosted ledger differs from its declared schema")
         snapshot_pin = None
-        if migration:
+        backup_options = ()
+        if previous_schema is not None and next_schema is not None:
             snapshot = root / "pre-upgrade-backup"
             backup = run([previous_daemon, "backup", state, snapshot], check=True,
                          capture_output=True, timeout=5)
             snapshot_pin = json.loads(backup.stdout)["manifest_sha256"]
+            backup_options = ("--state-backup", snapshot, "--state-backup-sha256", snapshot_pin)
         if next_schema is None:
             install(bundle, prefix, pin, publisher_key=publisher_key)
         else:
@@ -217,16 +219,17 @@ def verify_switch(bundle, pin, previous, previous_pin, *, publisher_key=None, pr
             frozen = sha256(ledger.read_bytes()).digest()
             selected = installation_command("--select-installed", "--prefix", prefix,
                                             "--manifest-sha256", pin, "--current-sha256", previous_pin,
-                                            "--state", state, publisher_key=publisher_key)
+                                            "--state", state, *backup_options, publisher_key=publisher_key)
             selected.check_returncode()
             assert sha256(ledger.read_bytes()).digest() == frozen
             repeated = installation_command("--select-installed", "--prefix", prefix,
                                             "--manifest-sha256", pin, "--current-sha256", pin, "--state", state,
-                                            publisher_key=publisher_key)
+                                            *backup_options, publisher_key=publisher_key)
             repeated.check_returncode()
             selected = json.loads(repeated.stdout)
             assert selected["current"]["manifest_sha256"] == pin
             assert selected["previous_manifest_sha256"] == previous_pin
+            assert selected.get("state_backup_manifest_sha256") == snapshot_pin
             assert sha256(ledger.read_bytes()).digest() == frozen
         current = installation_command("--status", "--prefix", prefix, "--manifest-sha256", pin,
                                        publisher_key=publisher_key)
@@ -299,6 +302,8 @@ def verify_switch(bundle, pin, previous, previous_pin, *, publisher_key=None, pr
         for action, package in (("upgraded", upgraded_package), ("restored", restored_package)):
             if "publisher_key_sha256" in package:
                 result[f"{action}_publisher_key_sha256"] = package["publisher_key_sha256"]
+        if backup_options:
+            result["state_backup_manifest_sha256"] = snapshot_pin
         if migration:
             selected = installation_command("--select-installed", "--prefix", prefix,
                                             "--manifest-sha256", pin, "--current-sha256", previous_pin,
