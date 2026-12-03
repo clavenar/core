@@ -145,13 +145,13 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     return report
 
 
-def previous_native_identity(report, inputs):
+def previous_native_identity(report, inputs, *, publisher_key=None):
     paired = {}
     identities = set()
     for architecture, directory, pin in inputs:
         if architecture not in report["native"] or architecture in paired:
             raise ValueError("expected one previous bundle for each native architecture")
-        bundle = boot_bundle(Path(directory).resolve(), pin, verify_files=True)
+        bundle = boot_bundle(Path(directory).resolve(), pin, verify_files=True, publisher_key=publisher_key)
         if bundle.arch != architecture:
             raise ValueError("the previous native bundle has a different architecture")
         identity = bundle.identity
@@ -165,6 +165,8 @@ def previous_native_identity(report, inputs):
             paired[architecture]["native_abi_probe_sha256"] = identity["native_abi_probe"]["sha256"]
         if "native_read_grant" in identity:
             paired[architecture]["native_read_grant_sha256"] = identity["native_read_grant"]["sha256"]
+        if "publisher_key_sha256" in identity:
+            paired[architecture]["publisher_key_sha256"] = identity["publisher_key_sha256"]
     if paired.keys() != report["native"].keys() or len(identities) != 1:
         raise ValueError("the previous native bundles must come from one paired release")
     (revision, version, abi, abi_source), = identities
@@ -339,6 +341,9 @@ def verify_native_recovery(report, options):
     command = [sys.executable, "-B", ROOT / "tests/verify_native_pair.py", options.rv64_bundle,
                options.amd64_bundle, "--first-sha256", pins["rv64"], "--second-sha256", pins["amd64"],
                "--revision", report["revision"], "--json"]
+    if options.native_publisher_key is not None:
+        command.extend(("--first-publisher-key", options.native_publisher_key,
+                        "--second-publisher-key", options.native_publisher_key))
     accelerator = "kvm" if options.kvm else "tcg"
     environment = os.environ | {"CLV_AMD64_ACCEL": accelerator}
     if options.qualify_standalone:
@@ -347,9 +352,12 @@ def verify_native_recovery(report, options):
     if result.returncode:
         raise ValueError(f"native recovery acceptance failed {result.stderr.decode(errors='replace').strip()}")
     evidence = json.loads(result.stdout)
+    publisher_keys = {arch: entry["publisher_key_sha256"] for arch, entry in report["native"].items()
+                      if "publisher_key_sha256" in entry}
     directions = {(row["source"], row["target"]) for row in evidence["directions"]}
     if (evidence["revision"] != report["revision"] or evidence["core_version"] != report["core_version"]
-            or evidence["manifests"] != pins or evidence["amd64_accelerator"] != accelerator
+            or evidence["manifests"] != pins or evidence.get("publisher_keys", {}) != publisher_keys
+            or evidence["amd64_accelerator"] != accelerator
             or directions != {("rv64", "amd64"), ("amd64", "rv64")}):
         raise ValueError("the native recovery evidence differs from the paired release")
     return evidence
@@ -369,6 +377,10 @@ def verify_native_upgrade(report, options):
         command = [sys.executable, "-B", ROOT / "tests/verify_native_pair.py", old, candidates[target],
                    "--first-sha256", old_pin, "--second-sha256", current["manifest_sha256"],
                    "--revision", report["revision"], "--upgrade", "--json"]
+        if options.previous_native_publisher_key is not None:
+            command.extend(("--first-publisher-key", options.previous_native_publisher_key))
+        if options.native_publisher_key is not None:
+            command.extend(("--second-publisher-key", options.native_publisher_key))
         result = run(command, capture_output=True, timeout=160, env=environment)
         if result.returncode:
             raise ValueError(f"native upgrade acceptance failed {result.stderr.decode(errors='replace').strip()}")
@@ -380,6 +392,7 @@ def verify_native_upgrade(report, options):
                     or identity["core_version"] != release["core_version"]
                     or identity["abi_version"] != release["abi_version" if name == "previous" else "core_abi_version"]
                     or identity["abi_source_sha256"] != release["abi_source_sha256"]
+                    or identity.get("publisher_key_sha256") != boot.get("publisher_key_sha256")
                     or any(identity[key] != boot[key] for key in ("manifest_sha256", "kernel_sha256", "initrd_sha256"))):
                 raise ValueError("native upgrade evidence differs from its pinned boot images")
         if observed["amd64_accelerator"] != accelerator:
@@ -801,9 +814,13 @@ def run_acceptance(report, options):
         acceptance["hosted_kvm"] = machine
     if options.previous_hosted_bundle is not None:
         transition = verify_switch(hosted, options.manifest_sha256, options.previous_hosted_bundle.resolve(),
-                                   options.previous_hosted_sha256)
+                                   options.previous_hosted_sha256,
+                                   publisher_key=options.hosted_publisher_key,
+                                   previous_publisher_key=options.previous_hosted_publisher_key)
         if (transition["upgraded_manifest_sha256"] != report["hosted_manifest_sha256"]
-                or transition["restored_manifest_sha256"] != options.previous_hosted_sha256):
+                or transition["restored_manifest_sha256"] != options.previous_hosted_sha256
+                or transition.get("upgraded_publisher_key_sha256") != report.get("hosted_publisher_key_sha256")
+                or transition.get("restored_publisher_key_sha256") != report.get("previous_hosted_publisher_key_sha256")):
             raise ValueError("the Hosted service upgrade or rollback selected a different package")
         migrated = transition["upgraded_ledger_schema"] > transition["previous_ledger_schema"]
         if migrated:
@@ -859,8 +876,10 @@ def main():
     parser.add_argument("--wasi-uefi", choices=("optical", "usb"), help="also run the packaged WASI command from AMD64 UEFI media")
     parser.add_argument("--previous-native", action="append", nargs=3, metavar=("ARCH", "DIRECTORY", "SHA256"),
                         help="pin one native bundle from the previous paired release")
+    parser.add_argument("--previous-native-publisher-key", type=Path, help="verify the previous native release's publisher")
     parser.add_argument("--previous-hosted-bundle", type=Path, help="verify a systemd upgrade and rollback")
     parser.add_argument("--previous-hosted-sha256", help="pin the previous Hosted checksum manifest")
+    parser.add_argument("--previous-hosted-publisher-key", type=Path, help="verify the previous Hosted release's publisher")
     parser.add_argument("--uefi-code", type=Path, help="check the AMD64 ISO with this OVMF code image")
     parser.add_argument("--uefi-vars", type=Path, help="initial OVMF variable store")
     parser.add_argument("--uefi-code-sha256", type=digest_argument, help="pin the firmware code image")
@@ -933,6 +952,10 @@ def main():
         options.native_recovery = True
     if (options.previous_hosted_bundle is None) != (options.previous_hosted_sha256 is None):
         parser.error("--previous-hosted-bundle and --previous-hosted-sha256 are used together")
+    if options.previous_native_publisher_key is not None and not options.previous_native:
+        parser.error("--previous-native-publisher-key requires the previous native bundles")
+    if options.previous_hosted_publisher_key is not None and options.previous_hosted_bundle is None:
+        parser.error("--previous-hosted-publisher-key requires the previous Hosted bundle")
     if options.previous_hosted_bundle is not None and options.bubblewrap is None:
         parser.error("Hosted upgrade acceptance requires deployment execution with --bubblewrap")
     if (options.uefi_code is None) != (options.uefi_vars is None):
@@ -966,9 +989,18 @@ def main():
                                 hosted_publisher=(load_publisher_key(options.hosted_publisher_key)
                                                   if options.hosted_publisher_key is not None else None))
         if options.previous_native:
-            report["previous_native"] = previous_native_identity(report, options.previous_native)
-            if options.previous_hosted_bundle is not None:
-                host = verify_bundle(options.previous_hosted_bundle.resolve(), options.previous_hosted_sha256)["build"]
+            publisher = (load_publisher_key(options.previous_native_publisher_key)
+                         if options.previous_native_publisher_key is not None else None)
+            report["previous_native"] = previous_native_identity(report, options.previous_native, publisher_key=publisher)
+        if options.previous_hosted_bundle is not None:
+            publisher = (load_publisher_key(options.previous_hosted_publisher_key)
+                         if options.previous_hosted_publisher_key is not None else None)
+            previous_hosted = verify_bundle(options.previous_hosted_bundle.resolve(), options.previous_hosted_sha256,
+                                            publisher_key=publisher)
+            if "publisher_key_sha256" in previous_hosted:
+                report["previous_hosted_publisher_key_sha256"] = previous_hosted["publisher_key_sha256"]
+            if "previous_native" in report:
+                host = previous_hosted["build"]
                 previous = report["previous_native"]
                 if (host["git_revision"] != previous["revision"] or host["core_kernel_version"] != previous["core_version"]
                         or host.get("core_abi_version") != previous["abi_version"]

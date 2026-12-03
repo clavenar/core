@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 from test_qemu_guest_only import QemuShell
 from verify_native_bundle import verify_external_file_grant
-from boot_bundle import NATIVE_READ_GRANT_ELF, boot_bundle
+from boot_bundle import NATIVE_READ_GRANT_ELF, boot_bundle, load_publisher_key
 from boot_images import snapshot
 from machine_artifact import EMPTY_TREE
 from machine_checkpoint import EMPTY_CHECKPOINT
@@ -30,11 +30,13 @@ class Release(NamedTuple):
     manifest_sha256: str
     kernel_sha256: str
     initrd_sha256: str
+    publisher_key_sha256: str | None = None
 
     @classmethod
     def from_bundle(cls, bundle):
         return cls(bundle.arch, bundle.kernel, bundle.initrd, bundle.metadata,
-                   bundle.directory, bundle.identity["manifest_sha256"], bundle.kernel_sha256, bundle.initrd_sha256)
+                   bundle.directory, bundle.identity["manifest_sha256"], bundle.kernel_sha256, bundle.initrd_sha256,
+                   bundle.identity.get("publisher_key_sha256"))
 
     def new_checkpoint(self, destination):
         name = self.metadata.get("local_checkpoint_template")
@@ -47,8 +49,8 @@ class Release(NamedTuple):
                                  qemu_args=args, read_only=read_only))
 
 
-def release(directory, expected=None):
-    return Release.from_bundle(boot_bundle(directory, expected, verify_files=True))
+def release(directory, expected=None, *, publisher_key=None):
+    return Release.from_bundle(boot_bundle(directory, expected, verify_files=True, publisher_key=publisher_key))
 
 
 def require(guest, command, expected):
@@ -585,11 +587,14 @@ def verify_upgrade(previous, candidate, revision=None):
         raise ValueError("native ABI sources changed without an ABI version change")
 
     def identity(bundle):
-        return {"architecture": bundle.arch, "revision": bundle.metadata["git_revision"],
-                "core_version": bundle.metadata["kernel_version"], "abi_version": bundle.metadata["abi_version"],
-                "abi_source_sha256": bundle.metadata.get("abi_source_sha256"),
-                "manifest_sha256": bundle.manifest_sha256, "kernel_sha256": bundle.kernel_sha256,
-                "initrd_sha256": bundle.initrd_sha256}
+        result = {"architecture": bundle.arch, "revision": bundle.metadata["git_revision"],
+                  "core_version": bundle.metadata["kernel_version"], "abi_version": bundle.metadata["abi_version"],
+                  "abi_source_sha256": bundle.metadata.get("abi_source_sha256"),
+                  "manifest_sha256": bundle.manifest_sha256, "kernel_sha256": bundle.kernel_sha256,
+                  "initrd_sha256": bundle.initrd_sha256}
+        if bundle.publisher_key_sha256 is not None:
+            result["publisher_key_sha256"] = bundle.publisher_key_sha256
+        return result
 
     checks = ["tree", "checkpoint-resume", "checkpoint-cancel"]
     for bundle in (previous, candidate):
@@ -683,9 +688,14 @@ def verify_pair(first, second, revision=None):
             directions.append({"source": source.arch, "target": target.arch, "backup": backup,
                                "checkpoint": checkpoint, "interrupted": interrupted,
                                "publication_policy": publication})
-    return {"revision": first.metadata["git_revision"], "core_version": first.metadata["kernel_version"],
-            "amd64_accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg"), "directions": directions,
-            "manifests": {bundle.arch: bundle.manifest_sha256 for bundle in (first, second)}}
+    result = {"revision": first.metadata["git_revision"], "core_version": first.metadata["kernel_version"],
+              "amd64_accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg"), "directions": directions,
+              "manifests": {bundle.arch: bundle.manifest_sha256 for bundle in (first, second)}}
+    publisher_keys = {bundle.arch: bundle.publisher_key_sha256 for bundle in (first, second)
+                      if bundle.publisher_key_sha256 is not None}
+    if publisher_keys:
+        result["publisher_keys"] = publisher_keys
+    return result
 
 
 if __name__ == "__main__":
@@ -694,6 +704,8 @@ if __name__ == "__main__":
     parser.add_argument("second", type=Path)
     parser.add_argument("--first-sha256", help="pin the first release checksum manifest")
     parser.add_argument("--second-sha256", help="pin the second release checksum manifest")
+    parser.add_argument("--first-publisher-key", type=Path, help="verify the first release's publisher")
+    parser.add_argument("--second-publisher-key", type=Path, help="verify the second release's publisher")
     parser.add_argument("--revision", help="expected full source revision of the pair or upgrade candidate")
     parser.add_argument("--upgrade", action="store_true", help="verify the first release as the previous native version")
     parser.add_argument("--json", action="store_true", help="print the measured native recovery evidence")
@@ -701,8 +713,10 @@ if __name__ == "__main__":
     if args.upgrade and (args.first_sha256 is None or args.second_sha256 is None):
         parser.error("native upgrade verification requires both release pins")
     try:
-        first = release(args.first.resolve(), args.first_sha256)
-        second = release(args.second.resolve(), args.second_sha256)
+        first_key = load_publisher_key(args.first_publisher_key) if args.first_publisher_key is not None else None
+        second_key = load_publisher_key(args.second_publisher_key) if args.second_publisher_key is not None else None
+        first = release(args.first.resolve(), args.first_sha256, publisher_key=first_key)
+        second = release(args.second.resolve(), args.second_sha256, publisher_key=second_key)
         if args.upgrade:
             report = verify_upgrade(first, second, args.revision)
         else:

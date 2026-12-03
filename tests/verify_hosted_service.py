@@ -18,18 +18,21 @@ sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import verify_bundle
 
 
-def install(bundle, prefix, pin):
-    installed = run(["python3", "-B", ROOT / "xtask/hosted_release.py", "--install", bundle,
-                     "--prefix", prefix, "--manifest-sha256", pin, "--activate"],
-                    capture_output=True, check=True, timeout=15)
+def install(bundle, prefix, pin, *, publisher_key=None):
+    installed = installation_command("--install", bundle, "--prefix", prefix,
+                                     "--manifest-sha256", pin, "--activate",
+                                     publisher_key=publisher_key)
+    installed.check_returncode()
     receipt = json.loads(installed.stdout)
     assert receipt["activated"] and receipt["manifest_sha256"] == pin, receipt
     return prefix / "current"
 
 
-def installation_command(*arguments):
-    return run(["python3", "-B", ROOT / "xtask/hosted_release.py", *arguments],
-               capture_output=True, timeout=15)
+def installation_command(*arguments, publisher_key=None):
+    command = ["python3", "-B", ROOT / "xtask/hosted_release.py", *arguments]
+    if publisher_key is not None:
+        command.extend(("--publisher-key", publisher_key))
+    return run(command, capture_output=True, timeout=15)
 
 
 def verify_rollback_from_unusable_release(bundle, pin, previous, previous_pin):
@@ -157,7 +160,7 @@ def ledger_schema(state):
         return version
 
 
-def verify_switch(bundle, pin, previous, previous_pin):
+def verify_switch(bundle, pin, previous, previous_pin, *, publisher_key=None, previous_publisher_key=None):
     if pin == previous_pin:
         raise ValueError("use two distinct Hosted release manifests")
     previous_schema = verify_bundle(previous, previous_pin)["build"].get("ledger_schema")
@@ -172,12 +175,14 @@ def verify_switch(bundle, pin, previous, previous_pin):
         root = Path(directory)
         prefix, runtime, state = root / "prefix", root / "run", root / "state"
         upgraded_state = state
-        previous_daemon = install(previous, prefix, previous_pin).resolve() / "bin/clavenard"
+        previous_daemon = install(previous, prefix, previous_pin,
+                                  publisher_key=previous_publisher_key).resolve() / "bin/clavenard"
         unit = start_service(prefix, runtime, state)
         try:
             measured_service(unit, prefix, previous_pin)
             if next_schema is not None:
-                staged = installation_command("--install", bundle, "--prefix", prefix, "--manifest-sha256", pin)
+                staged = installation_command("--install", bundle, "--prefix", prefix, "--manifest-sha256", pin,
+                                              publisher_key=publisher_key)
                 staged.check_returncode()
                 receipt = json.loads(staged.stdout)
                 assert receipt["manifest_sha256"] == pin and receipt["activated"] is False
@@ -200,33 +205,40 @@ def verify_switch(bundle, pin, previous, previous_pin):
                          capture_output=True, timeout=5)
             snapshot_pin = json.loads(backup.stdout)["manifest_sha256"]
         if next_schema is None:
-            install(bundle, prefix, pin)
+            install(bundle, prefix, pin, publisher_key=publisher_key)
         else:
             stale = installation_command("--select-installed", "--prefix", prefix, "--manifest-sha256", pin,
-                                         "--current-sha256", pin, "--state", state)
+                                         "--current-sha256", pin, "--state", state, publisher_key=publisher_key)
             assert stale.returncode != 0 and b"current Hosted release differs" in stale.stderr
-            current = installation_command("--status", "--prefix", prefix, "--manifest-sha256", previous_pin)
+            current = installation_command("--status", "--prefix", prefix, "--manifest-sha256", previous_pin,
+                                           publisher_key=previous_publisher_key)
             current.check_returncode()
             ledger = state / "goals.sqlite3"
             frozen = sha256(ledger.read_bytes()).digest()
             selected = installation_command("--select-installed", "--prefix", prefix,
                                             "--manifest-sha256", pin, "--current-sha256", previous_pin,
-                                            "--state", state)
+                                            "--state", state, publisher_key=publisher_key)
             selected.check_returncode()
             assert sha256(ledger.read_bytes()).digest() == frozen
             repeated = installation_command("--select-installed", "--prefix", prefix,
-                                            "--manifest-sha256", pin, "--current-sha256", pin, "--state", state)
+                                            "--manifest-sha256", pin, "--current-sha256", pin, "--state", state,
+                                            publisher_key=publisher_key)
             repeated.check_returncode()
             selected = json.loads(repeated.stdout)
             assert selected["current"]["manifest_sha256"] == pin
             assert selected["previous_manifest_sha256"] == previous_pin
             assert sha256(ledger.read_bytes()).digest() == frozen
+        current = installation_command("--status", "--prefix", prefix, "--manifest-sha256", pin,
+                                       publisher_key=publisher_key)
+        current.check_returncode()
+        upgraded_package = json.loads(current.stdout)["current"]
         unit = start_service(prefix, runtime, state)
         try:
             upgraded = measured_service(unit, prefix, pin)
             if next_schema is not None:
                 refused = installation_command("--rollback", "--prefix", prefix, "--manifest-sha256", previous_pin,
-                                               "--current-sha256", pin, "--state", state)
+                                               "--current-sha256", pin, "--state", state,
+                                               publisher_key=previous_publisher_key)
                 assert refused.returncode != 0 and b"Hosted goal ledger is locked" in refused.stderr
                 measured_service(unit, prefix, pin)
             assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
@@ -251,9 +263,9 @@ def verify_switch(bundle, pin, previous, previous_pin):
         rollback = ("--rollback", "--prefix", prefix,
                     "--manifest-sha256", previous_pin, "--current-sha256", pin)
         if migration:
-            refused = installation_command(*rollback, "--state", state)
+            refused = installation_command(*rollback, "--state", state, publisher_key=previous_publisher_key)
             assert refused.returncode != 0 and b"cannot open ledger schema" in refused.stderr, refused.stderr
-            status = installation_command("--status", "--prefix", prefix)
+            status = installation_command("--status", "--prefix", prefix, publisher_key=publisher_key)
             status.check_returncode()
             selection = json.loads(status.stdout)
             assert selection["current"]["manifest_sha256"] == pin
@@ -262,9 +274,10 @@ def verify_switch(bundle, pin, previous, previous_pin):
             run([previous_daemon, "restore", snapshot, state, "--sha256", snapshot_pin],
                 check=True, capture_output=True, timeout=5)
         guard = ("--state", state) if previous_schema is not None else ()
-        rolled_back = installation_command(*rollback, *guard)
+        rolled_back = installation_command(*rollback, *guard, publisher_key=previous_publisher_key)
         rolled_back.check_returncode()
-        assert json.loads(rolled_back.stdout)["current"]["manifest_sha256"] == previous_pin
+        restored_package = json.loads(rolled_back.stdout)["current"]
+        assert restored_package["manifest_sha256"] == previous_pin
         unit = start_service(prefix, runtime, state)
         try:
             restored = measured_service(unit, prefix, previous_pin)
@@ -283,10 +296,13 @@ def verify_switch(bundle, pin, previous, previous_pin):
         result = {"upgraded_manifest_sha256": upgraded, "restored_manifest_sha256": restored,
                   "audit_sha256": audit["sha256"], "rollback_state": "in-place",
                   "previous_ledger_schema": recorded_before, "upgraded_ledger_schema": recorded_after}
+        for action, package in (("upgraded", upgraded_package), ("restored", restored_package)):
+            if "publisher_key_sha256" in package:
+                result[f"{action}_publisher_key_sha256"] = package["publisher_key_sha256"]
         if migration:
             selected = installation_command("--select-installed", "--prefix", prefix,
                                             "--manifest-sha256", pin, "--current-sha256", previous_pin,
-                                            "--state", upgraded_state)
+                                            "--state", upgraded_state, publisher_key=publisher_key)
             selected.check_returncode()
             unit = start_service(prefix, runtime, upgraded_state)
             try:

@@ -577,6 +577,14 @@ publication, protected resume and cancellation, and interrupted claims.
 Supply the previous Hosted package with `--previous-hosted-bundle DIRECTORY` and
 `--previous-hosted-sha256 HASH` to exercise a systemd upgrade and rollback.
 When you provide both previous native bundles, use the matching Hosted package.
+Use `--previous-native-publisher-key` and
+`--previous-hosted-publisher-key` to verify their signatures with the
+approved keys for the previous release. The report records those
+publisher digests alongside the previous manifest measurements. Native
+upgrade checks carry both keys through bundle verification. Hosted
+activation and rollback verify the publisher key of the selected package.
+For a direct native pair check, use `--first-publisher-key` and
+`--second-publisher-key` with the corresponding bundle paths.
 
 For the full Phase 15 gate, add `--qualify-standalone` and
 `--native-tap "$native_tap"`. Build both native packages with the same
