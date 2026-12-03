@@ -25,7 +25,7 @@ from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
 from boot_bundle import (
     APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, NATIVE_ABI_PROBE_ELF,
     NATIVE_READ_GRANT_ELF, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES, PORTABLE_SCORE_INPUTS,
-    PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, PORTABLE_WORKER_ELF,
+    PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, PORTABLE_WORKER_ELF, PUBLICATION_PROGRAMS,
     RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key,
     read_approved_command, read_approved_stdin, validate_compatible_abi_versions,
 )
@@ -233,14 +233,16 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
             input_assets.append((f"wasm/{sample.name}".encode("ascii"), data))
         cargo = Path(staging) / "cargo"
         sdk_examples = {}
-        for example, file, field in (
-            ("abi_probe", NATIVE_ABI_PROBE_ELF, "native_abi_probe_sha256"),
-            ("read_grant", NATIVE_READ_GRANT_ELF, "native_read_grant_sha256"),
-        ):
+        sdk_pins = {}
+        examples = {"abi_probe": NATIVE_ABI_PROBE_ELF, "read_grant": NATIVE_READ_GRANT_ELF, **PUBLICATION_PROGRAMS}
+        for example, file in examples.items():
             executable = build_cargo_example(cargo, example, target=TARGETS[arch]).read_bytes()
             sdk_examples[example] = executable
             (output / file).write_bytes(executable)
-            metadata[field] = sha256(executable).hexdigest()
+            sdk_pins[file] = sha256(executable).hexdigest()
+        metadata["native_abi_probe_sha256"] = sdk_pins[NATIVE_ABI_PROBE_ELF]
+        metadata["native_read_grant_sha256"] = sdk_pins[NATIVE_READ_GRANT_ELF]
+        metadata["publication_programs"] = {file: sdk_pins[file] for file in PUBLICATION_PROGRAMS.values()}
         sdk = output / NATIVE_SDK_ARCHIVE
         build_sdk(ROOT, sdk)
         sdk_bytes = sdk.read_bytes()

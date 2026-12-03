@@ -19,7 +19,7 @@ from test_qemu_guest_only import (
     build_external_probe, host_bridge,
     mcp_search_fixture, ollama_plan_fixture, shell_instruction_clock,
 )
-from boot_bundle import read_build_metadata, verify_release_files
+from boot_bundle import PUBLICATION_PROGRAMS, boot_bundle, read_build_metadata, verify_release_files
 from qemu_artifacts import newc_archive
 
 
@@ -157,6 +157,7 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
         raise SystemExit("The bundle does not identify the portable fixtures and their input.")
     if metadata.get("ramfs_journal_template") != "ramfs-tree.img":
         raise SystemExit("The bundle does not identify the RamFS journal template.")
+    publication = boot_bundle(bundle, manifest).identity.get("publication_programs")
 
     version = metadata["kernel_version"]
     banner = f"Clavenar kernel booted (v{version})".encode()
@@ -198,17 +199,21 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
         verify_external_grants(kernel, archive, grant_digest)
         verify_external_checkpoint(kernel, archive, program, grant_digest, Path(directory) / "checkpoint.img")
         verify_external_host_checkpoint(kernel, archive, program, grant_digest, Path(directory))
-        stager = build_cargo_example(target_dir, "stage_rename")
-        stager_archive = Path(directory) / "stager.cpio"
-        stager_archive.write_bytes(newc_archive(((b"external.elf", stager.read_bytes()),)))
-        verify_external_publication(kernel, stager_archive, Path(directory) / "publication.img")
-        reviewer = build_cargo_example(target_dir, "review_publication")
+        stager = (bundle / PUBLICATION_PROGRAMS["stage_rename"] if publication
+                  else build_cargo_example(target_dir, "stage_rename"))
+        reviewer = (bundle / PUBLICATION_PROGRAMS["review_publication"] if publication
+                    else build_cargo_example(target_dir, "review_publication"))
         reviewer_elf, stager_elf = reviewer.read_bytes(), stager.read_bytes()
+        reviewer_digest = sha256(reviewer_elf).hexdigest()
+        stager_digest = sha256(stager_elf).hexdigest()
+        if publication is not None and publication != {stager.name: stager_digest, reviewer.name: reviewer_digest}:
+            raise ValueError("the packaged publication programs changed after verification")
+        stager_archive = Path(directory) / "stager.cpio"
+        stager_archive.write_bytes(newc_archive(((b"external.elf", stager_elf),)))
+        verify_external_publication(kernel, stager_archive, Path(directory) / "publication.img")
         archive.write_bytes(newc_archive((
             (b"external.elf", reviewer_elf), (b"external2.elf", stager_elf),
         )))
-        reviewer_digest = sha256(reviewer_elf).hexdigest()
-        stager_digest = sha256(stager_elf).hexdigest()
         verify_external_review(kernel, archive, reviewer_digest, stager_digest)
         model = ollama_plan_fixture(("search", "search")) if ollama_model is None else nullcontext((ollama_port, None))
         mcp = mcp_search_fixture() if mcp_port is None else nullcontext((mcp_port, None))
@@ -776,9 +781,11 @@ def verify_external_publication(kernel, program, journal):
     assert journal.read_bytes() == durable_image, "The read-only boot changed the journal."
 
 
-def verify_external_review(kernel, archive, reviewer_digest, stager_digest):
-    with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", str(archive)))) as guest:
+def verify_external_review(kernel, archive, reviewer_digest, stager_digest, *, arch=ARCH, accel=None, version=None):
+    with closing(QemuShell(kernel=kernel, arch=arch, accel=accel, qemu_args=("-initrd", str(archive)))) as guest:
         boot = guest.read_prompt("external reviewer boot")
+        if version is not None:
+            assert f"Clavenar kernel booted (v{version})".encode() in boot.splitlines(), boot
         assert any(line.endswith(b" program=external") for line in boot.splitlines()), boot
         assert any(line.endswith(b" program=external2") for line in boot.splitlines()), boot
         assert b"User ELF measured program=external sha256=" + reviewer_digest.encode() in boot.splitlines(), boot

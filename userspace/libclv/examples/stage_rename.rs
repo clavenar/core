@@ -8,13 +8,16 @@ use clv_abi::agent::{
 };
 use clv_abi::goal::FILE_REPLACEMENT_MAX_BYTES;
 use clv_abi::tool::TEXT_SEARCH_V1;
-use clv_abi::{ABI_VERSION, GrantKind, MESSAGE_MAX_BYTES, PATH_MAX_BYTES, ReplyKind, RequestKind};
+use clv_abi::{
+    ABI_COMPATIBILITY_BASELINE, GrantKind, MESSAGE_MAX_BYTES, PATH_MAX_BYTES, ReplyKind,
+    RequestKind,
+};
 use core::panic::PanicInfo;
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.entry")]
 extern "C" fn _start(_task: usize, file: usize, grant: usize, second: usize) -> ! {
-    if clv::running_abi_version() != Some(ABI_VERSION) {
+    if !clv::supports_abi_version(ABI_COMPATIBILITY_BASELINE) {
         clv::exit(3);
     }
 

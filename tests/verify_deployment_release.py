@@ -145,6 +145,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             identity["native_abi_probe_sha256"] = release["native_abi_probe"]["sha256"]
         if "native_read_grant" in release:
             identity["native_read_grant_sha256"] = release["native_read_grant"]["sha256"]
+        if "publication_programs" in release:
+            identity["publication_programs"] = release["publication_programs"]
         if "native_sdk" in release:
             sdk = release["native_sdk"]
             if require_reproducible and not sdk["rebuild_verified"]:
@@ -167,6 +169,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     native_sdks = {item.get("native_sdk_sha256") for item in identities.values()}
     if len(native_sdks) != 1:
         raise ValueError("the paired native releases must carry the same SDK archive")
+    if len({"publication_programs" in entry for entry in identities.values()}) != 1:
+        raise ValueError("the paired native releases must agree on packaged publication programs")
     launcher_manifest = build.get("launcher_manifest_sha256")
     publication_backup = build.get("publication_backup")
     report = {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],
@@ -786,7 +790,7 @@ def verify_packaged_linear_score(report, options, *, name="linear_score", expect
 
 
 def verify_native_abi(report, options):
-    from verify_native_pair import verify_packaged_abi_probe
+    from verify_native_pair import verify_packaged_abi_probe, verify_packaged_publication
 
     amd64_accel = "kvm" if options.kvm else "tcg"
     targets = [("rv64", "rv64", options.rv64_bundle, "tcg"),
@@ -807,6 +811,13 @@ def verify_native_abi(report, options):
                 or measured["kernel_sha256"] != approved["kernel_sha256"]
                 or measured["sdk_manifest_sha256"] != approved["manifest_sha256"]):
             raise ValueError(f"the {arch} {accel} ABI probe evidence differs from the paired release")
+        if "publication_programs" in approved:
+            publication = verify_packaged_publication(bundle, accel)
+            if (publication["programs"] != approved["publication_programs"]
+                    or publication["kernel_sha256"] != approved["kernel_sha256"]
+                    or publication["sdk_manifest_sha256"] != approved["manifest_sha256"]):
+                raise ValueError(f"the {arch} {accel} publication evidence differs from the paired release")
+            measured["publication"] = publication
         evidence[profile] = measured
     return evidence
 

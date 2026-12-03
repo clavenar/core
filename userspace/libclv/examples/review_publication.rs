@@ -10,13 +10,13 @@ use clv_abi::agent::SHA256_BYTES;
 use clv_abi::goal::{
     FILE_CHANGE_BATCH_MAX_BYTES, FILE_REPLACEMENT_MAX_BYTES, FileChange, FileChangeDiff,
 };
-use clv_abi::{ABI_VERSION, RequestKind};
+use clv_abi::{ABI_COMPATIBILITY_BASELINE, RequestKind};
 use core::panic::PanicInfo;
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.entry")]
 extern "C" fn _start() -> ! {
-    if clv::running_abi_version() != Some(ABI_VERSION) {
+    if !clv::supports_abi_version(ABI_COMPATIBILITY_BASELINE) {
         clv::exit(3);
     }
     let mut request_buffer = [0; 1];

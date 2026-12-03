@@ -13,8 +13,8 @@ from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
 from test_qemu_guest_only import QemuShell
-from verify_native_bundle import verify_external_file_grant
-from boot_bundle import NATIVE_READ_GRANT_ELF, boot_bundle, load_publisher_key
+from verify_native_bundle import verify_external_file_grant, verify_external_review
+from boot_bundle import NATIVE_READ_GRANT_ELF, PUBLICATION_PROGRAMS, boot_bundle, load_publisher_key
 from boot_images import snapshot
 from machine_artifact import EMPTY_TREE
 from machine_checkpoint import EMPTY_CHECKPOINT
@@ -580,6 +580,29 @@ def verify_retained_file_grant(bundle, accel, sdk):
                                    allow_abi_refusal=different_abi)
     return evidence | {"sdk_abi_version": sdk.identity["abi_version"],
                        "sdk_abi_source_sha256": sdk.identity["abi_source_sha256"]}
+
+
+def verify_packaged_publication(bundle, accel, *, sdk=None):
+    sdk = bundle if sdk is None else sdk
+    if sdk.arch != bundle.arch:
+        raise ValueError("the packaged publication programs require the kernel's architecture")
+    programs = sdk.identity["publication_programs"]
+    with TemporaryDirectory(prefix="clv-publication-") as work:
+        directory = Path(work)
+        kernel = snapshot(bundle.kernel, directory / "kernel.elf", bundle.kernel_sha256)
+        reviewer = PUBLICATION_PROGRAMS["review_publication"]
+        stager = PUBLICATION_PROGRAMS["stage_rename"]
+        boot_files = []
+        for slot, file in ((b"external.elf", reviewer), (b"external2.elf", stager)):
+            image = snapshot(sdk.directory / file, directory / file, programs[file], maximum=128 * 1024)
+            boot_files.append((slot, image.path.read_bytes()))
+        archive = directory / "publication.cpio"
+        archive.write_bytes(newc_archive(boot_files))
+        verify_external_review(kernel.path, archive, programs[reviewer], programs[stager],
+                               arch=bundle.arch, accel=accel, version=bundle.identity["version"])
+    return {"architecture": bundle.arch, "accelerator": accel, "kernel_sha256": kernel.digest,
+            "manifest_sha256": bundle.identity["manifest_sha256"], "sdk_manifest_sha256": sdk.identity["manifest_sha256"],
+            "programs": programs, "sdk_abi_version": sdk.identity["abi_version"]}
 
 
 def verify_goal_layout_probe(bundle, root):

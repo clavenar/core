@@ -1081,13 +1081,16 @@ tar -xf "$native_bundle/native-sdk.tar" -C native-sdk
 cd native-sdk
 ```
 
-The reproducibility check rebuilds the packaged ABI probe and
-`read-grant.elf` from the standalone SDK without a registry connection.
+The reproducibility check rebuilds the packaged ABI probe, `read-grant.elf`,
+`stage-rename.elf` and `review-publication.elf` from the standalone SDK
+without a registry connection.
 It also compiles `userspace/portable/linear_score.rs` with the SDK's
 toolchain and compares the resulting Wasm bytes with the packaged model.
-The deployment verifier boots both measured executables. The read-grant
+The deployment verifier boots the measured executables. The read-grant
 check confirms that an ungranted run exits, then reads an approved file
-and charges 18 bytes to each of the read and reply budgets.
+and charges 18 bytes to each of the read and reply budgets. The publication
+check runs the stager and reviewer as separate guest programs and verifies
+their decisions, publication and audit.
 [Build a program with libclv](docs/qemu-walkthroughs.md#build-a-rust-program-with-libclv)
 
 The bundle includes `lookup.wasm`, `stdout.wasm`, `stream.wasm`,
