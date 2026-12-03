@@ -185,8 +185,15 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None):
         results = acceptance.get("retained_wasi")
         confirm_retained_wasi_results(report, results)
     if "retained_hosted_migration" in identity:
-        transition = acceptance.get("retained_hosted_migration")
-        confirm_retained_hosted_migration(report, transition)
+        confirm_retained_hosted_migration(report, acceptance.get("retained_hosted_migration"),
+                                          identity["retained_hosted_migration"])
+    if "retained_hosted_migrations" in identity:
+        approved = identity["retained_hosted_migrations"]
+        transitions = acceptance.get("retained_hosted_migrations")
+        if not isinstance(transitions, dict) or transitions.keys() != approved.keys():
+            raise ValueError("the signed report lacks the retained Hosted migrations")
+        for pin, migration in approved.items():
+            confirm_retained_hosted_migration(report, transitions[pin], migration)
 
 
 def verify_additional_qualifications(primary, identity, archives, options):
@@ -271,12 +278,18 @@ def open_deployment_sources(options, sources, *, approved_archives=None):
         options.previous_native = previous
     if options.previous_hosted_bundle is not None:
         options.previous_hosted_bundle = open_bundle("previous-hosted", options.previous_hosted_bundle, hosted_bundle_directory)
-    if options.retained_hosted_migration is not None:
-        bundle, pin = options.retained_hosted_migration
-        if re.fullmatch(r"[a-f0-9]{64}", pin) is None:
-            raise ValueError("a retained Hosted migration requires an approved manifest digest")
-        path = open_bundle("retained-hosted-migration", Path(bundle), hosted_bundle_directory)
-        options.retained_hosted_migration = path, pin
+    if options.retained_hosted_migration:
+        migrations = options.retained_hosted_migration
+        if len({pin for _, pin in migrations}) != len(migrations):
+            raise ValueError("the same retained Hosted manifest was supplied more than once")
+        retained = []
+        for bundle, pin in migrations:
+            if re.fullmatch(r"[a-f0-9]{64}", pin) is None:
+                raise ValueError("a retained Hosted migration requires an approved manifest digest")
+            label = "retained-hosted-migration" if len(migrations) == 1 else f"retained-hosted-migration-{pin}"
+            path = open_bundle(label, Path(bundle), hosted_bundle_directory)
+            retained.append((path, pin))
+        options.retained_hosted_migration = retained
     if options.retained_native_sdk:
         retained = []
         targets = set()
@@ -1865,22 +1878,31 @@ def verify_retained_wasi(report, options):
     return results
 
 
-def retained_hosted_identity(report, options, withdrawals):
-    path, pin = options.retained_hosted_migration
+def hosted_migration_evidence(migrations):
+    if len(migrations) == 1:
+        return {"retained_hosted_migration": next(iter(migrations.values()))}
+    return {"retained_hosted_migrations": migrations}
+
+
+def retained_hosted_identities(report, options, withdrawals):
     key_path = options.retained_hosted_migration_publisher_key
     publisher = load_publisher_key(key_path) if key_path is not None else None
-    previous = verify_bundle(path, pin, publisher_key=publisher, withdrawals=withdrawals)
     candidate = verify_bundle(options.hosted_bundle, report["hosted_manifest_sha256"])["build"]
-    before = previous["build"].get("ledger_schema")
     after = candidate.get("ledger_schema")
-    if type(before) is not int or type(after) is not int or before >= after:
-        raise ValueError("the retained Hosted migration requires a release with an earlier ledger schema")
-    identity = {"manifest_sha256": previous["manifest_sha256"], "revision": previous["build"]["git_revision"],
-                "core_version": previous["build"]["core_kernel_version"], "previous_ledger_schema": before,
-                "candidate_ledger_schema": after, "migration_rehearsal": candidate.get("backup_migration") == 1}
-    if "publisher_key_sha256" in previous:
-        identity["publisher_key_sha256"] = previous["publisher_key_sha256"]
-    return identity
+    migrations = {}
+    for path, pin in options.retained_hosted_migration:
+        previous = verify_bundle(path, pin, publisher_key=publisher, withdrawals=withdrawals)
+        build = previous["build"]
+        before = build.get("ledger_schema")
+        if type(before) is not int or type(after) is not int or before >= after:
+            raise ValueError("a retained Hosted migration requires a release with an earlier ledger schema")
+        identity = {"manifest_sha256": pin, "revision": build["git_revision"], "core_version": build["core_kernel_version"],
+                    "previous_ledger_schema": before, "candidate_ledger_schema": after,
+                    "migration_rehearsal": candidate.get("backup_migration") == 1}
+        if "publisher_key_sha256" in previous:
+            identity["publisher_key_sha256"] = previous["publisher_key_sha256"]
+        migrations[pin] = identity
+    return hosted_migration_evidence(migrations)
 
 
 def confirm_hosted_transition(report, transition, previous_pin, previous_publisher):
@@ -1902,8 +1924,7 @@ def confirm_hosted_transition(report, transition, previous_pin, previous_publish
         raise ValueError("Hosted rollback used a different ledger schema")
 
 
-def confirm_retained_hosted_migration(report, transition):
-    approved = report["retained_hosted_migration"]
+def confirm_retained_hosted_migration(report, transition, approved):
     confirm_hosted_transition(report, transition, approved["manifest_sha256"], approved.get("publisher_key_sha256"))
     if (transition.get("previous_ledger_schema") != approved["previous_ledger_schema"]
             or transition.get("upgraded_ledger_schema") != approved["candidate_ledger_schema"]
@@ -2028,13 +2049,17 @@ def run_acceptance(report, options, snapshot_directory=None):
         confirm_hosted_transition(report, transition, options.previous_hosted_sha256,
                                   report.get("previous_hosted_publisher_key_sha256"))
         acceptance["hosted_upgrade"] = transition
-    if options.retained_hosted_migration is not None:
-        previous, pin = options.retained_hosted_migration
-        transition = verify_switch(hosted, options.manifest_sha256, previous.resolve(), pin,
-                                   publisher_key=options.hosted_publisher_key,
-                                   previous_publisher_key=options.retained_hosted_migration_publisher_key)
-        confirm_retained_hosted_migration(report, transition)
-        acceptance["retained_hosted_migration"] = transition
+    if options.retained_hosted_migration:
+        transitions = {}
+        approved = report.get("retained_hosted_migrations")
+        for previous, pin in options.retained_hosted_migration:
+            transition = verify_switch(hosted, options.manifest_sha256, previous, pin,
+                                       publisher_key=options.hosted_publisher_key,
+                                       previous_publisher_key=options.retained_hosted_migration_publisher_key)
+            migration = approved[pin] if approved is not None else report["retained_hosted_migration"]
+            confirm_retained_hosted_migration(report, transition, migration)
+            transitions[pin] = transition
+        acceptance.update(hosted_migration_evidence(transitions))
     if options.uefi_code is not None:
         acceptance["amd64_uefi"] = verify_firmware(report, result_sha256, options)
     verify_uefi_snapshot_receipts(acceptance)
@@ -2123,7 +2148,7 @@ def main():
     parser.add_argument("--previous-hosted-bundle", type=Path, help="verify a systemd upgrade and rollback")
     parser.add_argument("--previous-hosted-sha256", help="pin the previous Hosted checksum manifest")
     parser.add_argument("--previous-hosted-publisher-key", type=Path, help="verify the previous Hosted release's publisher")
-    parser.add_argument("--retained-hosted-migration", nargs=2, metavar=("BUNDLE", "SHA256"),
+    parser.add_argument("--retained-hosted-migration", action="append", nargs=2, metavar=("BUNDLE", "SHA256"),
                         help="verify migration and rollback from an approved older Hosted ledger schema")
     parser.add_argument("--retained-hosted-migration-publisher-key", type=Path,
                         help="verify the publisher of the retained Hosted migration bundle")
@@ -2355,8 +2380,8 @@ def main():
                     raise ValueError("the previous Hosted and native bundles do not form the same release")
             if continuity is not None:
                 continuity.update(preserve_wasm_limits(report, host))
-        if options.retained_hosted_migration is not None:
-            report["retained_hosted_migration"] = retained_hosted_identity(report, options, withdrawals)
+        if options.retained_hosted_migration:
+            report.update(retained_hosted_identities(report, options, withdrawals))
         if qualified is not None:
             verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256)
             verify_saved_boot_pins(qualified, options)
