@@ -46,6 +46,7 @@ from ollama_backend import (
     TokenUsage, choose_action,
 )
 from qemu_native import TARGETS, kernel_path, machine, uboot_arguments, uefi_arguments, virtio, worker_console
+from qemu_monitor import qemu_cpu_measurement, qmp_connection
 from release_qualification import (
     qualified_qemu_digest, qualified_snapshot_digest, read_signed_qualification, stage_qualified_archive,
     verify_native_qualification,
@@ -490,6 +491,7 @@ def run_qemu(
     boot_files=None,
     memory_mib=128,
     qemu_executable=None,
+    qemu_cpu_sha256=None,
     opensbi_firmware=None,
 ) -> int:
     if boot_files is None:
@@ -515,8 +517,8 @@ def run_qemu(
     # The VMM needs only its private temporary root.
     env = {"PATH": os.defpath, "LC_ALL": "C", "TMPDIR": os.environ["TMPDIR"]} if restricted else None
     if standalone:
-        with tap_descriptor(native_tap) as descriptor:
-            fds = ()
+        with tap_descriptor(native_tap) as descriptor, ExitStack() as controls:
+            fds = []
             if descriptor is not None:
                 command.extend([
                     "-netdev", f"tap,id=native,fd={descriptor}",
@@ -524,11 +526,29 @@ def run_qemu(
                     "-object", "rng-random,id=entropy,filename=/dev/urandom",
                     "-device", virtio(arch, "rng", "rng=entropy"),
                 ])
-                fds = (descriptor,)
+                fds.append(descriptor)
+            monitor = None
+            if qemu_cpu_sha256 is not None:
+                monitor, guest_monitor = socket.socketpair()
+                controls.enter_context(monitor)
+                controls.enter_context(guest_monitor)
+                fd = guest_monitor.fileno()
+                command.extend(["-S", "-chardev", f"socket,id=cpu-check,fd={fd}",
+                                "-mon", "chardev=cpu-check,mode=control"])
+                fds.append(fd)
             with subprocess.Popen(owned_command(command), env=env, pass_fds=fds) as guest:
                 try:
+                    cpu = None
+                    if monitor is not None:
+                        guest_monitor.close()
+                        with qmp_connection(monitor) as query:
+                            cpu = qemu_cpu_measurement(query, arch)
+                            if cpu["sha256"] != qemu_cpu_sha256:
+                                raise ValueError("the QEMU CPU differs from the approved configuration")
+                            query("cont")
+                        monitor.close()
                     if on_ready is not None:
-                        on_ready(None, readiness="vmm-started")
+                        on_ready(None, readiness="vmm-started", qemu_cpu=cpu)
                     return guest.wait()
                 finally:
                     if guest.poll() is None:
@@ -637,6 +657,9 @@ def main() -> int:
     qemu_options = lease_options.add_mutually_exclusive_group()
     qemu_options.add_argument("--qemu-sha256", type=digest_argument, help="execute a private copy of the pinned QEMU binary")
     qemu_options.add_argument("--qemu-from-qualification", action="store_true", help="use the QEMU digest from the signed boot profile")
+    qemu_options.add_argument("--qemu-cpu-from-qualification", action="store_true",
+                              help="use the signed QEMU executable and confirm its CPU configuration before boot")
+    lease_options.add_argument("--qemu-cpu-sha256", type=digest_argument, help="pin the QEMU CPU configuration before boot")
     add_withdrawal_options(lease_options)
     definitions = lease_options.add_mutually_exclusive_group()
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
@@ -763,8 +786,13 @@ def run_command(parser, lease_options, args, boot_sources):
         parser.error("qualification checks require --bundle")
     if args.require_archive_digest and args.qualification is None:
         parser.error("--require-archive-digest requires --qualification")
-    if args.qemu_from_qualification and (args.qualification is None or args.board is not None):
-        parser.error("--qemu-from-qualification requires a signed reference boot profile")
+    qualified_qemu = args.qemu_from_qualification or args.qemu_cpu_from_qualification
+    if qualified_qemu and (args.qualification is None or args.board is not None):
+        parser.error("qualified QEMU pins require a signed reference boot profile")
+    if (args.qemu_cpu_from_qualification or args.qemu_cpu_sha256) and not (args.standalone and args.board is None):
+        parser.error("a QEMU CPU pin requires standalone reference boot")
+    if args.qemu_cpu_sha256 is not None and not (args.qemu_sha256 or qualified_qemu):
+        parser.error("a QEMU CPU pin requires a pinned QEMU executable")
     if args.firmware_from_qualification:
         if (args.qualification is None or args.board is not None
                 or not any((args.opensbi_firmware, args.uboot_firmware, args.uefi_boot))):
@@ -993,13 +1021,18 @@ def run_command(parser, lease_options, args, boot_sources):
             if qualified is not None:
                 qualification_sha256 = verify_native_qualification(bundle, qualified)
                 args.bundle_sha256 = bundle.identity["manifest_sha256"]
-                if args.qemu_from_qualification or args.firmware_from_qualification:
+                if qualified_qemu or args.firmware_from_qualification:
                     profile = f"{bundle.arch}-{args.accel}"
                     medium = args.uefi_boot or ("uboot" if args.uboot_firmware else None)
                     if medium:
                         profile = f"{profile}-{medium}"
-                if args.qemu_from_qualification:
+                if qualified_qemu:
                     args.qemu_sha256 = qualified_qemu_digest(qualified, profile)
+                if args.qemu_cpu_from_qualification:
+                    cpu_pin = qualified_snapshot_digest(qualified, profile, "QEMU CPU", "runtime", "qemu_cpu", "sha256")
+                    if args.qemu_cpu_sha256 not in (None, cpu_pin):
+                        raise ValueError("the signed QEMU CPU differs from the requested configuration")
+                    args.qemu_cpu_sha256 = cpu_pin
                 if args.firmware_from_qualification:
                     firmware_pins = qualified_firmware_pins(args, qualified, profile)
                     for option, pin in firmware_pins.items():
@@ -1229,6 +1262,8 @@ def run_command(parser, lease_options, args, boot_sources):
         _, worker_args = lease_options.parse_known_args()
         if args.qemu_sha256 is not None:
             worker_args.extend(["--qemu-sha256", args.qemu_sha256])
+        if args.qemu_cpu_sha256 is not None:
+            worker_args.extend(["--qemu-cpu-sha256", args.qemu_cpu_sha256])
         for option, pin in firmware_pins.items():
             worker_args.extend(["--" + option.replace("_", "-"), pin])
         if args.native_tap is not None or args.uefi_boot or args.uboot_firmware:
@@ -1253,6 +1288,8 @@ def run_command(parser, lease_options, args, boot_sources):
                 record.update("starting", release_withdrawals_sha256=withdrawals.sha256)
             if args.qemu_sha256 is not None:
                 record.update("starting", qemu_request_sha256=args.qemu_sha256)
+            if args.qemu_cpu_sha256 is not None:
+                record.update("starting", qemu_cpu_request_sha256=args.qemu_cpu_sha256)
             if args.opensbi_sha256 is not None:
                 record.update("starting", opensbi_request_sha256=args.opensbi_sha256)
             if args.board is not None:
@@ -1397,6 +1434,7 @@ def run_command(parser, lease_options, args, boot_sources):
                        native_tap=args.native_tap, boot_files=boot_files,
                        memory_mib=256 if args.uboot_firmware else 128,
                        qemu_executable=qemu.path if qemu else None,
+                       qemu_cpu_sha256=args.qemu_cpu_sha256,
                        opensbi_firmware=opensbi.path if opensbi else None,
                        on_ready=partial(notify_ready, identity, journal=path))
         if args.standalone:

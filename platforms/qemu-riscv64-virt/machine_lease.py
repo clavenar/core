@@ -51,7 +51,7 @@ def exec_child(parent, cgroup_fd, command):
     os.execvp(command[0], command)
 
 
-def notify_ready(identity, session, journal=None, *, readiness="service-handshake"):
+def notify_ready(identity, session, journal=None, *, readiness="service-handshake", qemu_cpu=None):
     value = os.environ.pop("CLV_MACHINE_EVENT_FD", None)
     if value is None:
         return
@@ -64,6 +64,8 @@ def notify_ready(identity, session, journal=None, *, readiness="service-handshak
             receipt["board"] = identity.board
         if identity.qemu_sha256 is not None:
             receipt["qemu_sha256"] = identity.qemu_sha256
+        if qemu_cpu is not None:
+            receipt["qemu_cpu"] = qemu_cpu
         if identity.opensbi_sha256 is not None:
             receipt["opensbi_sha256"] = identity.opensbi_sha256
         if session is not None and journal is not None:
@@ -85,6 +87,8 @@ def record_readiness(events, record):
             raise ValueError("the VM board differs from the admitted platform")
         if record.data.get("qemu_request_sha256") != receipt.get("qemu_sha256"):
             raise ValueError("the VM executable differs from the admitted QEMU pin")
+        if record.data.get("qemu_cpu_request_sha256") != receipt.get("qemu_cpu", {}).get("sha256"):
+            raise ValueError("the VM CPU configuration differs from the admitted QEMU pin")
         if record.data.get("opensbi_request_sha256") != receipt.get("opensbi_sha256"):
             raise ValueError("the supervisor firmware differs from the admitted OpenSBI pin")
         if "derived_initrd_sha256" in record.data and record.data["derived_initrd_sha256"] != receipt.get("initrd_sha256"):

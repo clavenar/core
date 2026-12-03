@@ -1222,6 +1222,10 @@ digest as `qemu_sha256` before the goal starts.
 When booting with `--qualification` and `--qualification-publisher-key`,
 use `--qemu-from-qualification` to take the digest from the signed snapshot
 for the selected architecture, accelerator and boot medium.
+For standalone boot, `--qemu-cpu-from-qualification` also checks the
+snapshot's CPU fingerprint while the VM is paused. The machine receipt
+records the measured CPU before the goal starts. Supply `--qemu-cpu-sha256`
+with `--qemu-sha256` to specify both approved digests directly.
 For a firmware boot, `--firmware-from-qualification` takes the supplied
 OpenSBI, U-Boot or OVMF files' digests from the same signed boot profile.
 Supply the firmware paths as usual. For UEFI, give `--uefi-vars` the

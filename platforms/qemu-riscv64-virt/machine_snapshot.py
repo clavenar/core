@@ -17,7 +17,7 @@ import termios
 from time import monotonic, monotonic_ns, sleep
 import tty
 
-from qemu_monitor import qmp_session
+from qemu_monitor import approved_qemu_cpu, qemu_cpu_measurement, qmp_session
 from boot_bundle import (
     APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, NATIVE_RELEASE_MAX_FILE_BYTES,
     PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES,
@@ -67,7 +67,6 @@ OVMF_VARS = "ovmf-vars.fd"
 UBOOT_ELF = "uboot.elf"
 UBOOT_VOLUME = "uboot.img"
 SNAPSHOT_PROFILE = re.compile(r"rv64-tcg(-uboot)?|amd64-(tcg|kvm)(-(optical|usb))?")
-QEMU_CPU_TARGETS = {"rv64": "riscv64", "amd64": "x86_64"}
 WASI_SNAPSHOT_RESULTS = {"linear_score": pack("<Ii", 0, 159), "float_score": pack("<If", 0, 22.0)}
 
 
@@ -320,45 +319,6 @@ def approved_qemu_libraries(measurement):
             or not isinstance(measurement["sha256"], str) or re.fullmatch(r"[0-9a-f]{64}", measurement["sha256"]) is None):
         raise ValueError("The snapshot has an invalid QEMU shared library measurement")
     return measurement
-
-
-def approved_qemu_cpu(measurement, arch):
-    target = QEMU_CPU_TARGETS.get(arch)
-    if (target is None or not isinstance(measurement, dict) or set(measurement) != {"target", "model", "sha256"}
-            or measurement["target"] != target
-            or not isinstance(measurement["model"], str)
-            or re.fullmatch(r"[a-zA-Z0-9._+-]{1,80}", measurement["model"]) is None
-            or not isinstance(measurement["sha256"], str) or re.fullmatch(r"[0-9a-f]{64}", measurement["sha256"]) is None):
-        raise ValueError("The snapshot has an invalid QEMU CPU measurement")
-    return measurement
-
-
-def qemu_cpu_measurement(command, arch):
-    cpus = command("query-cpus-fast")
-    if len(cpus) != 1 or cpus[0].get("cpu-index") != 0 or cpus[0].get("target") != QEMU_CPU_TARGETS[arch]:
-        raise ValueError("The QEMU monitor did not identify one CPU of the approved architecture")
-    path = cpus[0]["qom-path"]
-
-    def property_value(name):
-        return command("qom-get", path=path, property=name)
-
-    model = property_value("type")
-    if arch == "amd64":
-        identity = {field: property_value(field) for field in ("family", "model", "stepping", "vendor", "level", "xlevel")}
-        words = property_value("feature-words")
-        if not isinstance(words, list) or not words:
-            raise ValueError("The QEMU CPU lacks measured CPUID feature words")
-        identity["feature_words"] = sorted(words, key=lambda word: json.dumps(word, sort_keys=True))
-    else:
-        expanded = command("query-cpu-model-expansion", type="full", model={"name": model.removesuffix("-riscv-cpu")})
-        identity = {"expanded": expanded["model"]["props"],
-                    "privilege_spec": property_value("priv_spec"),
-                    "vector_spec": property_value("vext_spec"),
-                    "vector_bits": property_value("vlen"), "element_bits": property_value("elen"),
-                    "vendor": property_value("mvendorid"), "architecture": property_value("marchid"),
-                    "implementation": property_value("mimpid")}
-    payload = json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
-    return approved_qemu_cpu({"target": cpus[0]["target"], "model": model, "sha256": sha256(payload).hexdigest()}, arch)
 
 
 def runtime_identity(guest, command, opensbi, boot_args, *, pin_libraries=False, cpu_arch=None):
