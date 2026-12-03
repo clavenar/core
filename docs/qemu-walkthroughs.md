@@ -429,6 +429,23 @@ and, when applicable, `--wasi-stdin-file "$input"` to the execution
 command. The signed plan supplies the digests. Both merge and offline
 review verify the actual initrd measurement from the retained receipts.
 
+After approving the merged report's SHA-256, recover its verified reply
+to a file. Use the same coordinator public key and keep the signed
+shard packages next to the report.
+
+```sh
+python3 -B xtask/rank_experiment.py "$plan" \
+  --coordinator-key "$coordinator_key" --verify-packages \
+  --verify-report "$merged/report.json" --report-sha256 "$merged_pin" \
+  --export-wasi-result "$reply"
+```
+
+The file contains the four-byte little-endian WASI status followed by
+stdout. The command prints its `wasi_result` digest and length after
+checking the signatures and confirming the same bytes in every receipt.
+Use those values in a second plan's `command.input` and supply the file
+with `--wasi-stdin-file "$reply"` when executing a version 7 plan.
+
 ## Inspect a native checkpoint without a broker
 
 From the Core root, set `bundle` to an extracted native release bundle.

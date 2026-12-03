@@ -649,6 +649,15 @@ def export_shard(path, report, records, *, signer=None):
     return sha256(encoded).hexdigest()
 
 
+def export_wasi_result(path, reply):
+    def confirm(existing):
+        if read_regular(existing, len(reply)) != reply:
+            raise ValueError("existing file differs from the verified WASI reply")
+
+    install_verified(path, reply, confirm, 0o600)
+    return {"sha256": sha256(reply).hexdigest(), "bytes": len(reply)}
+
+
 def valid_file_result(receipt, selected, source):
     if receipt["input"] != selected:
         return False
@@ -834,6 +843,7 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None, execut
     packages = {}
     seen_machines = set()
     merged = {}
+    wasi_reply = None
     for path, pin in inputs:
         if packaged:
             record, digest, records, encoded = load_shard(Path(path), pin, executor_keys)
@@ -851,6 +861,13 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None, execut
         if packaged:
             verify_machine_records(records, subset, record, source)
             packages[index] = (pin, encoded)
+            if source is not None and "command" in source:
+                # Each receipt already confirmed the plan's result digest.
+                for raw in records.values():
+                    reply = public_wasi_result(decode_json(raw))
+                    if wasi_reply is not None and reply != wasi_reply:
+                        raise ValueError("signed WASI trials returned different reply bytes")
+                    wasi_reply = reply
         pinned[index] = digest
         for result in record["trials"]:
             machine = result["machine_id"]
@@ -867,7 +884,7 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None, execut
     if report.get("measured_resources") is True:
         result["repeated_measurements"] = repeated_measurements(entries)
     verify_report(result, report, trials, source=source)
-    return result, [data for _, data in retained]
+    return result, [data for _, data in retained], wasi_reply
 
 
 def main():
@@ -890,6 +907,8 @@ def main():
                         help="verify the measured machine receipts from this local run directory")
     parser.add_argument("--verify-packages", action="store_true",
                         help="recheck the shard packages retained beside the merged report")
+    parser.add_argument("--export-wasi-result", type=Path,
+                        help="export the exact WASI status and stdout from verified signed packages")
     partition = parser.add_mutually_exclusive_group()
     partition.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "TOTAL"),
                            help="run one deterministic zero-based partition of the plan")
@@ -913,6 +932,8 @@ def main():
         parser.error("--verify-records requires a pinned report")
     if options.verify_packages and options.verify_report is None:
         parser.error("--verify-packages requires a pinned merged report")
+    if options.export_wasi_result and (not options.verify_packages or not options.coordinator_key):
+        parser.error("--export-wasi-result requires --verify-packages and --coordinator-key")
     if options.export_shard and (not options.verify_records or (options.shard is None and not options.executor)):
         parser.error("--export-shard requires a verified partition of a multi-shard plan")
     if options.signing_key and not options.export_shard:
@@ -930,6 +951,8 @@ def main():
         coordinator = (confirm_coordinator(options.plan, plan_bytes, options.coordinator_key)
                        if options.coordinator_key else None)
         plan_sha256, trials, declared, selected, measured, executor_keys, command = parse_plan(plan_bytes)
+        if options.export_wasi_result and (command is None or not executor_keys):
+            raise ValueError("exporting a WASI reply requires a WASI plan with signed shards")
         if executor_keys and options.merge_report:
             raise ValueError("a signed plan requires one signed package from each executor")
         if options.export_shard and bool(options.signing_key) != bool(executor_keys):
@@ -975,8 +998,8 @@ def main():
             if declared is None:
                 raise ValueError("merging shards requires the approved plan module SHA-256")
             report["module_sha256"] = declared
-            merged, retained = merge_reports(merge_inputs, report, trials, packaged=bool(options.merge_shard),
-                                              source=source, executor_keys=executor_keys)
+            merged, retained, _ = merge_reports(merge_inputs, report, trials, packaged=bool(options.merge_shard),
+                                               source=source, executor_keys=executor_keys)
             if options.merge_output:
                 directory = options.merge_output.absolute()
                 directory.mkdir(mode=0o700)
@@ -1017,14 +1040,15 @@ def main():
             encoded = read_pinned_report(options.verify_report, options.report_sha256)
             confirmed = parse_report(encoded)
             verify_report(confirmed, report, trials, boots, source)
+            reply = None
             if options.verify_packages:
                 pins = confirmed.get("source_shards")
                 if pins is None:
                     raise ValueError("the rank report lacks retained shard package pins")
                 inputs = [(options.verify_report.parent / f"shard-{index}.json", pin)
                           for index, pin in enumerate(pins)]
-                rebuilt, _ = merge_reports(inputs, report, trials, packaged=True, source=source,
-                                           executor_keys=executor_keys)
+                rebuilt, _, reply = merge_reports(inputs, report, trials, packaged=True, source=source,
+                                                   executor_keys=executor_keys)
                 if report_bytes(rebuilt) != encoded:
                     raise ValueError("the retained shard packages do not reconstruct the merged report")
             report = confirmed | {"report_sha256": options.report_sha256}
@@ -1036,6 +1060,10 @@ def main():
                     if executor_keys:
                         signer = options.signing_key.absolute(), options.executor, executor_keys[options.executor]
                     report["shard_sha256"] = export_shard(options.export_shard.absolute(), encoded, records, signer=signer)
+            if options.export_wasi_result:
+                if reply is None:
+                    raise ValueError("the verified report lacks a WASI reply")
+                report["wasi_result"] = export_wasi_result(options.export_wasi_result.absolute(), reply)
         elif options.output is None:
             report["trials"] = [trial.name for trial in trials]
         else:
