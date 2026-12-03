@@ -493,6 +493,9 @@ same clean Core revision. Use `--verify-reproducible` in each builder.
 Set `rv64_bundle`, `amd64_bundle` and `bundle` to their paths. Set
 `rv64_pin`, `amd64_pin` and `manifest_digest` to their approved
 checksum manifest SHA-256 values.
+The candidate and previous package paths can also point to release
+archives. The verifier stages those packages while it checks their
+manifests, publisher signatures and deployment evidence.
 
 ```sh
 python3 -B tests/verify_deployment_release.py \

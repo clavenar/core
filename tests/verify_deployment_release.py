@@ -1,6 +1,7 @@
 """Check that the Hosted and two native release bundles share one Core build."""
 
 import argparse
+from contextlib import ExitStack
 from hashlib import sha256
 import json
 import os
@@ -22,8 +23,8 @@ from machine_goal import packaged_wasi_command
 from ssh_signatures import MAX_SIGNATURE_BYTES, sign as sign_ssh, verify as verify_ssh
 
 sys.path.insert(0, str(ROOT / "xtask"))
-from hosted_release import machine_profile, verify_bundle, wasm_profile
-from native_release import release_signer
+from hosted_release import hosted_bundle_directory, machine_profile, verify_bundle, wasm_profile
+from native_release import native_bundle_directory, release_signer
 
 QUALIFICATION_NAMESPACE = "deployment-qualification-v1@clavenar.com"
 QUALIFICATION_SIGNER = "clavenar-qualification"
@@ -464,7 +465,7 @@ def verify_native_recovery(report, options):
     return evidence
 
 
-def verify_native_upgrade(report, options):
+def verify_native_upgrade(report, options, native_abi):
     previous = report["previous_native"]
     roots = {arch: (Path(directory).resolve(), pin) for arch, directory, pin in options.previous_native}
     candidates = {"rv64": options.rv64_bundle, "amd64": options.amd64_bundle}
@@ -521,6 +522,12 @@ def verify_native_upgrade(report, options):
                 evidence = "retained_sdk_file_grant"
                 expected.update(sdk_abi_version=previous["abi_version"], sdk_abi_source_sha256=previous["abi_source_sha256"])
             retained = observed.get(evidence, {})
+            if probe and "wasm_interpreter_limits" in retained:
+                limits = retained["wasm_interpreter_limits"]
+                candidate_limits = native_abi.get(target, {}).get("wasm_interpreter_limits")
+                if limits is None or candidate_limits not in (None, limits):
+                    raise ValueError("the retained SDK probe measured different Wasm interpreter limits")
+                expected["wasm_interpreter_limits"] = limits
             if reader:
                 refused = (previous["abi_version"] != report["core_abi_version"]
                            and retained.get("read_grant", {}).get("abi_version_refused") is True)
@@ -955,7 +962,7 @@ def run_acceptance(report, options):
     if options.native_recovery:
         acceptance["native_recovery"] = verify_native_recovery(report, options)
     if options.previous_native:
-        acceptance["native_upgrade"] = verify_native_upgrade(report, options)
+        acceptance["native_upgrade"] = verify_native_upgrade(report, options, acceptance.get("native_abi", {}))
     if options.hosted_kvm:
         from verify_hosted_machine import verify as verify_machine
         machine = verify_machine(options.amd64_bundle.resolve(), hosted,
@@ -1155,7 +1162,20 @@ def main():
         parser.error("--hosted-kvm requires deployment execution with --bubblewrap")
     if options.kvm and options.bubblewrap is None:
         parser.error("--kvm requires an execution check with --bubblewrap")
+    sources = ExitStack()
     try:
+        options.rv64_bundle = sources.enter_context(native_bundle_directory(options.rv64_bundle,
+                                                                            expected=options.rv64_sha256))
+        options.amd64_bundle = sources.enter_context(native_bundle_directory(options.amd64_bundle,
+                                                                             expected=options.amd64_sha256))
+        options.hosted_bundle = sources.enter_context(hosted_bundle_directory(options.hosted_bundle))
+        if options.previous_native:
+            options.previous_native = [
+                (arch, sources.enter_context(native_bundle_directory(Path(bundle), expected=pin)), pin)
+                for arch, bundle, pin in options.previous_native
+            ]
+        if options.previous_hosted_bundle is not None:
+            options.previous_hosted_bundle = sources.enter_context(hosted_bundle_directory(options.previous_hosted_bundle))
         report = check_identity(options.hosted_bundle.resolve(), options.manifest_sha256,
                                 options.rv64_bundle.resolve(), options.amd64_bundle.resolve(),
                                 options.revision, options.core_version,
@@ -1224,6 +1244,8 @@ def main():
         print(json.dumps(report, sort_keys=True))
     except (OSError, ValueError, TypeError, RecursionError) as error:
         parser.error(str(error))
+    finally:
+        sources.close()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """Build a native release ELF and optionally assemble a boot bundle."""
 
 import argparse
+from contextlib import contextmanager
 from fcntl import LOCK_EX, flock
 from hashlib import file_digest, sha256
 import json
@@ -464,17 +465,26 @@ def release_signer(private_key, publisher_key):
     return private_key.resolve(), load_publisher_key(public)
 
 
-def verify_bundle(path, publisher_key):
+@contextmanager
+def native_bundle_directory(path, *, expected=None):
     if path.is_dir():
-        verified = boot_bundle(path, publisher_key=publisher_key)
-    else:
-        with TemporaryDirectory(prefix="clv-native-verify-") as temporary:
-            directory = unpack_release_archive(path, Path(temporary), maximum_file_bytes=NATIVE_RELEASE_MAX_FILE_BYTES,
-                                               flat=True)
-            verified = boot_bundle(directory, publisher_key=publisher_key)
-            _, sums = release_measurements(directory, verified.identity["manifest_sha256"])
-            if {entry.name for entry in directory.iterdir()} != sums.keys() | {"SHA256SUMS", RELEASE_SIGNATURE}:
-                raise ValueError("the archive contents differ from the signed native bundle")
+        yield path
+        return
+    with TemporaryDirectory(prefix="clv-native-archive-") as temporary:
+        directory = unpack_release_archive(path, Path(temporary), maximum_file_bytes=NATIVE_RELEASE_MAX_FILE_BYTES,
+                                           flat=True)
+        _, sums = release_measurements(directory, expected)
+        admitted = sums.keys() | {"SHA256SUMS"}
+        if (directory / RELEASE_SIGNATURE).is_file():
+            admitted.add(RELEASE_SIGNATURE)
+        if {entry.name for entry in directory.iterdir()} != admitted:
+            raise ValueError("the archive contents differ from the signed native bundle")
+        yield directory
+
+
+def verify_bundle(path, publisher_key):
+    with native_bundle_directory(path) as directory:
+        verified = boot_bundle(directory, publisher_key=publisher_key)
     return {"arch": verified.arch, **verified.identity}
 
 
