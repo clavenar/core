@@ -22,12 +22,13 @@ sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
 from boot_bundle import (
-    APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, NATIVE_ABI_PROBE_ELF,
+    APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, NATIVE_ABI_PROBE_ELF, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES,
     PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, PORTABLE_WORKER_ELF,
     RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key,
     read_approved_command, read_approved_stdin,
 )
 from ssh_signatures import sign as sign_ssh
+from native_sdk import build_sdk
 from rv64_image import build_rv64_image, build_uboot_media
 from qemu_native import TARGETS, machine, virtio
 from qemu_artifacts import (
@@ -200,6 +201,12 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         abi_probe = build_cargo_example(cargo, "abi_probe", target=TARGETS[arch]).read_bytes()
         (output / NATIVE_ABI_PROBE_ELF).write_bytes(abi_probe)
         metadata["native_abi_probe_sha256"] = sha256(abi_probe).hexdigest()
+        sdk = output / NATIVE_SDK_ARCHIVE
+        build_sdk(ROOT, sdk)
+        sdk_bytes = sdk.read_bytes()
+        if len(sdk_bytes) > NATIVE_SDK_MAX_BYTES:
+            raise SystemExit("The native SDK archive exceeds its release limit.")
+        metadata["native_sdk_sha256"] = sha256(sdk_bytes).hexdigest()
         workers = bundled_workers(cargo, arch, network is not None)
         portable_worker = workers[b"external.elf"]
         worker_pin = sha256(portable_worker).hexdigest()
@@ -237,9 +244,13 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                 if repeated_counter.read_bytes() != file_counter.read_bytes():
                     raise SystemExit("The portable file counter differs from an independent release build.")
                 rebuilt_cargo = Path(rebuild_dir) / "cargo"
-                rebuilt_probe = build_cargo_example(rebuilt_cargo, "abi_probe", target=TARGETS[arch])
-                if rebuilt_probe.read_bytes() != abi_probe:
-                    raise SystemExit("The packaged ABI probe differs from an independent release build.")
+                rebuilt_sdk = Path(rebuild_dir) / NATIVE_SDK_ARCHIVE
+                rebuilt_probe = build_sdk(ROOT, rebuilt_sdk, probe_target=TARGETS[arch])
+                if rebuilt_probe != abi_probe:
+                    raise SystemExit("The native SDK did not reproduce the packaged ABI probe.")
+                if rebuilt_sdk.read_bytes() != sdk_bytes:
+                    raise SystemExit("The native SDK differs from an independent release build.")
+                metadata["native_sdk_rebuild_verified"] = True
                 rebuilt_workers = bundled_workers(rebuilt_cargo, arch, network is not None)
                 if workers != rebuilt_workers:
                     raise SystemExit("The packaged workers differ from an independent release build.")

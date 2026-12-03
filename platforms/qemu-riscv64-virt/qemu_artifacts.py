@@ -40,17 +40,17 @@ def policy_cases_sha256(cases):
     return sha256(b"clavenar-native-policy-v1\0" + "\n".join(cases).encode("ascii")).hexdigest()
 
 
-def build_cargo_example(target_dir, example, *, target=TARGET):
+def build_cargo_example(target_dir, example, *, target=TARGET, root=ROOT, offline=False):
     amd64 = target == "x86_64-unknown-none"
     script = "external.ld" if amd64 else "user.ld"
     run([
-        "cargo", "rustc", "--locked", "-p", "clv", "--example", example,
+        "cargo", "rustc", "--locked", *(["--offline"] if offline else []), "-p", "clv", "--example", example,
         "--target", target, "--target-dir", target_dir, "--release", "--",
-        "-C", f"link-arg=-T{ROOT / 'userspace' / script}",
+        "-C", f"link-arg=-T{root / 'userspace' / script}",
         "-C", "link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536",
         *(["-C", "relocation-model=static"] if amd64 else []),
         "-C", "link-arg=--no-relax", "-C", "link-arg=--strip-all",
-    ], cwd=ROOT, check=True)
+    ], cwd=root, check=True)
     return target_dir / target / "release" / "examples" / example
 
 

@@ -79,6 +79,11 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             identity["goal_create_layouts"] = release["goal_create_layouts"]
         if "native_abi_probe" in release:
             identity["native_abi_probe_sha256"] = release["native_abi_probe"]["sha256"]
+        if "native_sdk" in release:
+            sdk = release["native_sdk"]
+            if require_reproducible and not sdk["rebuild_verified"]:
+                raise ValueError(f"{expected} lacks an independently verified native SDK")
+            identity["native_sdk_sha256"] = sdk["sha256"]
         if "native_network" in release:
             identity["network"] = release["native_network"]
         if "native_organizer" in release:
@@ -88,6 +93,9 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         raise ValueError("the native releases have different sealed stdio inputs")
     if len({"native_abi_probe_sha256" in item for item in identities.values()}) != 1:
         raise ValueError("both native releases must publish their ABI probes together")
+    native_sdks = {item.get("native_sdk_sha256") for item in identities.values()}
+    if len(native_sdks) != 1:
+        raise ValueError("the paired native releases must carry the same SDK archive")
     launcher_manifest = build.get("launcher_manifest_sha256")
     publication_backup = build.get("publication_backup")
     report = {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],
@@ -101,6 +109,9 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             "publication_backup": publication_backup, "native": identities}
     if "publisher_key_sha256" in hosted_receipt:
         report["hosted_publisher_key_sha256"] = hosted_receipt["publisher_key_sha256"]
+    sdk, = native_sdks
+    if sdk is not None:
+        report["native_sdk_sha256"] = sdk
     return report
 
 

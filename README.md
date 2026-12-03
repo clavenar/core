@@ -1025,6 +1025,21 @@ During a same-architecture upgrade with the same ABI version, the verifier
 also runs the previous release's packaged probe on the candidate kernel.
 Both release manifests and the exact older probe are recorded in the
 upgrade evidence. Changed ABI sources require a new ABI version.
+
+Each native bundle carries the same `native-sdk.tar` source workspace.
+It includes `libclv`, the shared ABI and Wasm crates, and the linker
+scripts and examples for both targets. After verifying the bundle,
+extract the SDK and use the `libclv` build commands from that directory.
+
+```sh
+mkdir -p native-sdk
+tar -xf "$native_bundle/native-sdk.tar" -C native-sdk
+cd native-sdk
+```
+
+The reproducibility check rebuilds the packaged probe from the standalone
+SDK without a registry connection. [Build a program with libclv](docs/qemu-walkthroughs.md#build-a-rust-program-with-libclv)
+
 The bundle includes `lookup.wasm`, `stdout.wasm`, `stream.wasm`,
 `command.wasm` and the local classifier `text_rank.wasm`. The stream example
 reads the bundled `stdin.bin`. The command example exercises an explicit

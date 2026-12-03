@@ -23,6 +23,8 @@ APPROVED_WASI_COMMAND = "approved-command"
 APPROVED_WASI_INPUT = "approved-input.bin"
 PORTABLE_WORKER_ELF = "portable-worker.elf"
 NATIVE_ABI_PROBE_ELF = "abi-probe.elf"
+NATIVE_SDK_ARCHIVE = "native-sdk.tar"
+NATIVE_SDK_MAX_BYTES = 2 * 1024 * 1024
 RV64_BOOT_VOLUME = "clavenar-riscv64-uboot.img"
 
 
@@ -280,6 +282,13 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
                 or not {"abi_version", "abi_source_sha256"} <= release.keys()):
             raise ValueError("the native ABI probe differs from its release metadata")
         release["native_abi_probe"] = {"name": NATIVE_ABI_PROBE_ELF, "sha256": probe}
+    if NATIVE_SDK_ARCHIVE in sums or {"native_sdk_sha256", "native_sdk_rebuild_verified"} & metadata.keys():
+        sdk = sums.get(NATIVE_SDK_ARCHIVE)
+        rebuilt = metadata.get("native_sdk_rebuild_verified", False)
+        if (sdk is None or sdk != metadata.get("native_sdk_sha256") or "native_abi_probe" not in release
+                or type(rebuilt) is not bool):
+            raise ValueError("the native SDK archive differs from its release metadata")
+        release["native_sdk"] = {"name": NATIVE_SDK_ARCHIVE, "sha256": sdk, "rebuild_verified": rebuilt}
     if "goal_create_layouts" in metadata:
         capability = metadata["goal_create_layouts"]
         if type(capability) is not int or capability != 1:
