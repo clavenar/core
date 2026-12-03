@@ -53,7 +53,8 @@ the repository root. Press `Ctrl+a`, then `x`, to exit.
 
 ```sh
 cargo build --locked -p clavenar-kernel --release --target x86_64-unknown-none
-qemu-system-x86_64 -machine pc -accel tcg -smp 1 -m 128M -nographic -nic none \
+qemu-system-x86_64 -machine pc -accel tcg -smp 1 -m 128M -no-user-config -nodefaults \
+  -display none -serial mon:stdio -nic none \
   -no-reboot -kernel target/x86_64-unknown-none/release/clavenar-kernel
 ```
 
@@ -113,7 +114,8 @@ qemu-system-x86_64 -machine pc -accel tcg -smp 1 -m 128M -nographic -nic none \
   -drive "if=pflash,unit=0,format=raw,readonly=on,file=$ovmf/OVMF_CODE_4M.fd" \
   -drive "if=pflash,unit=1,format=raw,file=$vars" \
   -drive "if=none,id=ueficd,media=cdrom,format=raw,readonly=on,file=$bundle/clavenar-amd64-uefi.iso" \
-  -device ide-cd,bus=ide.1,unit=0,drive=ueficd,bootindex=1
+  -device virtio-scsi-pci,id=ueficd-controller,disable-legacy=on \
+  -device scsi-cd,bus=ueficd-controller.0,drive=ueficd,bootindex=1
 ```
 
 Look for `Multiboot2 usable RAM=` before the `clsh>` prompt. Run

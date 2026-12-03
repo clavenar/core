@@ -27,7 +27,7 @@ def boot_media(image, code, initial_variables, directory, banner, *, commands, d
     copyfile(initial_variables, variables)
     variables.chmod(0o600)
     medium = "usb" if usb else "optical"
-    args = (*uefi_arguments(image, code, variables, medium), *disk)
+    args = ("-no-user-config", "-nodefaults", *uefi_arguments(image, code, variables, medium), *disk)
     interactions = []
     for command, marker in commands:
         interactions.append((b"clsh> ", command.encode("ascii") + b"\n"))

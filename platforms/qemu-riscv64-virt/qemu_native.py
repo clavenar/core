@@ -5,6 +5,7 @@ from subprocess import run
 TARGETS = {"rv64": "riscv64gc-unknown-none-elf", "amd64": "x86_64-unknown-none"}
 QEMU_SANDBOX_ARGS = ("-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny")
 UEFI_OPTICAL_BOOT_INDEX = 1
+UEFI_OPTICAL_CONTROLLER = "virtio-scsi"
 
 
 def kernel_path(arch):
@@ -33,7 +34,8 @@ def dump_virt_dtb(path):
     return path.read_bytes()
 
 
-def uefi_arguments(image, code, variables, medium, *, optical_boot_index=UEFI_OPTICAL_BOOT_INDEX):
+def uefi_arguments(image, code, variables, medium, *, optical_boot_index=UEFI_OPTICAL_BOOT_INDEX,
+                   optical_controller=UEFI_OPTICAL_CONTROLLER):
     if medium not in ("optical", "usb"):
         raise ValueError(f"unsupported UEFI boot medium {medium}")
     code = str(code.resolve()).replace(",", ",,")
@@ -44,8 +46,13 @@ def uefi_arguments(image, code, variables, medium, *, optical_boot_index=UEFI_OP
     if medium == "optical":
         if optical_boot_index is None:
             return (*flash, "-boot", "order=d", "-cdrom", image)
-        return (*flash, "-drive", f"if=none,id=ueficd,file={path},media=cdrom,format=raw,readonly=on",
-                "-device", f"ide-cd,bus=ide.1,unit=0,drive=ueficd,bootindex={optical_boot_index}")
+        disc = (*flash, "-drive", f"if=none,id=ueficd,file={path},media=cdrom,format=raw,readonly=on")
+        if optical_controller == "ide":
+            return (*disc, "-device", f"ide-cd,bus=ide.1,unit=0,drive=ueficd,bootindex={optical_boot_index}")
+        if optical_controller != UEFI_OPTICAL_CONTROLLER:
+            raise ValueError(f"unsupported UEFI optical controller {optical_controller}")
+        return (*disc, "-device", "virtio-scsi-pci,id=ueficd-controller,disable-legacy=on",
+                "-device", f"scsi-cd,bus=ueficd-controller.0,drive=ueficd,bootindex={optical_boot_index}")
     return (*flash, "-drive", f"if=none,id=uefiusb,file={path},format=raw,readonly=on",
             "-device", "qemu-xhci,id=xhci", "-device", "usb-storage,bus=xhci.0,drive=uefiusb,bootindex=1")
 

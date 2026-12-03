@@ -32,7 +32,9 @@ from machine_goal import (
 )
 from machine_record import sync_directory
 from machine_resources import Limits, configured_limits, final_usage, systemd_parent, worker_group
-from qemu_native import QEMU_SANDBOX_ARGS, UEFI_OPTICAL_BOOT_INDEX, machine, uboot_arguments, uefi_arguments
+from qemu_native import (
+    QEMU_SANDBOX_ARGS, UEFI_OPTICAL_BOOT_INDEX, UEFI_OPTICAL_CONTROLLER, machine, uboot_arguments, uefi_arguments,
+)
 from qemu_shell import ARCH, PROMPT, QemuShell
 from release_qualification import qualification_digest, read_signed_qualification
 from release_withdrawals import add_withdrawal_options, load_withdrawals
@@ -420,7 +422,7 @@ def stage_uefi(release, directory, options):
     receipt = {"medium": options.uefi_boot, "image_sha256": image.digest, "code_sha256": code.digest,
                "initial_variables_sha256": variables.digest, "efi_loader_sha256": loader}
     if options.uefi_boot == "optical":
-        receipt["optical_boot_index"] = UEFI_OPTICAL_BOOT_INDEX
+        receipt.update(optical_boot_index=UEFI_OPTICAL_BOOT_INDEX, optical_controller=UEFI_OPTICAL_CONTROLLER)
     return receipt
 
 
@@ -448,7 +450,8 @@ def snapshot_boot_options(directory, uefi, uboot, *, restoring=False):
                                     uefi["variables_sha256"], maximum=MAX_OVMF_BYTES).path
         variables.chmod(0o600)
     return uefi_arguments(directory / UEFI_IMAGE, directory / OVMF_CODE, variables, uefi["medium"],
-                          optical_boot_index=uefi.get("optical_boot_index")), 128
+                          optical_boot_index=uefi.get("optical_boot_index"),
+                          optical_controller=uefi.get("optical_controller", "ide")), 128
 
 
 def stage_tree_journal(source, directory, digest):
@@ -809,6 +812,9 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
         if "optical_boot_index" in uefi and (uefi["medium"] != "optical"
                 or type(uefi["optical_boot_index"]) is not int or uefi["optical_boot_index"] != UEFI_OPTICAL_BOOT_INDEX):
             raise ValueError("The snapshot has an unsupported optical boot index")
+        if "optical_controller" in uefi and ("optical_boot_index" not in uefi
+                or uefi["optical_controller"] != UEFI_OPTICAL_CONTROLLER):
+            raise ValueError("The snapshot has an unsupported UEFI optical controller")
     journal = None
     if report["version"] == 4 or (report["version"] == 5 and "tree_journal" in report):
         journal = report.get("tree_journal")
