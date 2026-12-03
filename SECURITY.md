@@ -34,3 +34,8 @@ It pins the list, signature and publisher key in the Goal Machine profile.
 The daemon retains private copies, and the measured launcher checks the list
 before booting the guest. Generate and load a profile with the current list
 when applying a withdrawal to Hosted Goal Machines.
+
+Supply the same withdrawal options when saving or restoring a Virtual
+snapshot. The verifier checks the selected native release before boot or
+resume and records the applied withdrawal list's digest. This also applies
+when restoring one profile from a signed qualification archive.

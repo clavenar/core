@@ -21,6 +21,7 @@ from bundle_archive import unpack_release_archive
 from machine_record import sync_directory
 from qemu_native import machine, uefi_arguments
 from release_qualification import qualification_digest, read_signed_qualification
+from release_withdrawals import add_withdrawal_options, load_withdrawals
 from uefi_media import verify_payloads
 
 sys.path.insert(0, str(ROOT / "xtask"))
@@ -346,7 +347,7 @@ def checked_copy(source, target, digest, limit, *, exact=False):
         raise ValueError(f"{source.name} differs from its manifest")
 
 
-def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False):
+def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, withdrawals=None):
     with open_regular(bundle / "snapshot.json") as source:
         payload = source.read(MAX_MANIFEST_BYTES + 1)
     if len(payload) > MAX_MANIFEST_BYTES or sha256(payload).hexdigest() != pin:
@@ -356,6 +357,15 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False):
         raise ValueError("Unsupported snapshot manifest version")
     if report.get("arch") != arch or report.get("accel") != accel:
         raise ValueError("The snapshot architecture or accelerator differs from this invocation")
+    release = None
+    if report["version"] >= 2:
+        release = report.get("release")
+        if not isinstance(release, dict) or not re.fullmatch(r"[0-9a-f]{64}", release.get("manifest_sha256", "")):
+            raise ValueError("The snapshot lacks its native release measurement")
+    if withdrawals is not None:
+        if release is None:
+            raise ValueError("Release withdrawals require a snapshot with a native release measurement")
+        withdrawals.check(release["manifest_sha256"])
     child = report.get("suspended_child")
     size = report.get("snapshot_bytes")
     if (report.get("offline_goal_recovered") is not True
@@ -382,10 +392,7 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False):
     checked_copy(bundle / "clavenar-kernel", directory / "clavenar-kernel",
                  report.get("kernel_sha256"), MAX_KERNEL_BYTES)
     boot = {}
-    if report["version"] >= 2:
-        release = report.get("release")
-        if not isinstance(release, dict) or not re.fullmatch(r"[0-9a-f]{64}", release.get("manifest_sha256", "")):
-            raise ValueError("The snapshot lacks its native release measurement")
+    if release is not None:
         checked_copy(bundle / INITRD, directory / INITRD, report.get("initrd_sha256"), NATIVE_RELEASE_MAX_FILE_BYTES)
         boot = {"release": release, "initrd_sha256": report["initrd_sha256"]}
     if uefi is not None:
@@ -413,17 +420,17 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False):
             "restore_ns": restored_ns, "offline_goal_recovered": True}
 
 
-def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL):
+def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL, withdrawals=None):
     if source.is_dir():
         if archive_pin is not None:
             raise ValueError("--archive-sha256 requires a compressed snapshot")
-        return restore(source, pin, directory, arch=arch, accel=accel)
+        return restore(source, pin, directory, arch=arch, accel=accel, withdrawals=withdrawals)
     packed = copy_boot_input(source, directory / "snapshot.tar.gz", archive_pin, maximum=MAX_SNAPSHOT_ARCHIVE_BYTES)
     expanded = directory / "archive"
     expanded.mkdir()
     bundle = unpack_release_archive(packed.path, expanded, maximum_file_bytes=MAX_SNAPSHOT_BYTES, flat=True,
                                     maximum_archive_bytes=MAX_SNAPSHOT_ARCHIVE_BYTES)
-    restored = restore(bundle, pin, directory, arch=arch, accel=accel, archived=True)
+    restored = restore(bundle, pin, directory, arch=arch, accel=accel, archived=True, withdrawals=withdrawals)
     return restored | {"archive_sha256": packed.digest, "archive_bytes": packed.path.stat().st_size}
 
 
@@ -478,7 +485,7 @@ def open_snapshot_collection(report, path, directory):
     return snapshots
 
 
-def restore_qualified(options, directory):
+def restore_qualified(options, directory, withdrawals):
     publisher = load_publisher_key(options.qualification_publisher_key)
     report = read_signed_qualification(options.qualification, publisher)
     arch, accel, *medium = options.snapshot_profile.split("-")
@@ -499,9 +506,11 @@ def restore_qualified(options, directory):
     if (saved.get("release") != release or saved.get("kernel_sha256") != approved.get("kernel_sha256")
             or saved.get("initrd_sha256") != approved.get("initrd_sha256")):
         raise ValueError("the selected snapshot differs from the signed native release")
+    if withdrawals is not None:
+        withdrawals.check(release["manifest_sha256"])
     snapshots = open_snapshot_collection(report, options.restore, directory)
     restored = restore_input(snapshots / f"{options.snapshot_profile}.tar.gz", manifest, directory,
-                             saved["archive_sha256"], arch=arch, accel=accel)
+                             saved["archive_sha256"], arch=arch, accel=accel, withdrawals=withdrawals)
     return restored | {"snapshot_profile": options.snapshot_profile, "qualification_sha256": qualification_digest(report),
                        "native_snapshot_archive_sha256": report["native_snapshot_archive"]["sha256"]}
 
@@ -531,6 +540,7 @@ def main():
     parser.add_argument("--qualification", type=Path, help="Signed paired report approving the retained snapshot archive")
     parser.add_argument("--qualification-publisher-key", type=Path, help="Approved Ed25519 public key for the paired report")
     parser.add_argument("--snapshot-profile", help="Qualified deployment profile to restore, such as amd64-kvm-usb")
+    add_withdrawal_options(parser)
     args = parser.parse_args()
     if args.restore is None and args.manifest_sha256 is not None:
         parser.error("--manifest-sha256 requires --restore")
@@ -560,6 +570,9 @@ def main():
                                      or (args.qualification is None and not re.fullmatch(r"[0-9a-f]{64}", args.manifest_sha256 or ""))):
         parser.error("--restore requires a manifest digest or a signed qualification and supplies its own boot inputs")
     try:
+        withdrawals = load_withdrawals(args.release_withdrawals, args.release_withdrawals_publisher_key)
+        if withdrawals is not None and args.bundle is None and args.restore is None:
+            raise ValueError("Release withdrawals require a native release bundle or a retained release snapshot")
         with TemporaryDirectory(prefix="clavenar-vm-snapshot-") as work:
             directory = Path(work)
             opensbi = None
@@ -567,9 +580,10 @@ def main():
                 opensbi = copy_boot_input(args.opensbi_firmware, directory / OPENSBI, args.opensbi_sha256,
                                           maximum=MAX_OPENSBI_BYTES)
             if args.qualification is not None:
-                report = restore_qualified(args, directory)
+                report = restore_qualified(args, directory, withdrawals)
             elif args.restore is not None:
-                report = restore_input(args.restore, args.manifest_sha256, directory, args.archive_sha256)
+                report = restore_input(args.restore, args.manifest_sha256, directory, args.archive_sha256,
+                                       withdrawals=withdrawals)
             elif args.bundle is None:
                 report = verify(args.kernel or build_kernel(TARGET_DIR), directory,
                                 qemu_sha256=args.qemu_sha256, opensbi=opensbi, retain_qemu=args.retain_qemu)
@@ -577,11 +591,15 @@ def main():
                 publisher = load_publisher_key(args.bundle_publisher_key) if args.bundle_publisher_key else None
                 with native_bundle_directory(args.bundle, expected=args.bundle_sha256) as path:
                     bundle = boot_bundle(path, args.bundle_sha256, verify_files=True, publisher_key=publisher)
+                    if withdrawals is not None:
+                        withdrawals.check(bundle.identity["manifest_sha256"])
                     if bundle.arch != ARCH:
                         raise ValueError("The release architecture differs from this invocation")
                     uefi = stage_uefi(bundle, directory, args) if args.uefi_boot is not None else None
                     report = verify(bundle.kernel, directory, release=bundle,
                                     qemu_sha256=args.qemu_sha256, opensbi=opensbi, uefi=uefi, retain_qemu=args.retain_qemu)
+            if withdrawals is not None:
+                report["release_withdrawals_sha256"] = withdrawals.sha256
             if args.output is not None:
                 report["manifest_sha256"] = retain(directory, args.output, report)
             if args.output_archive is not None:
