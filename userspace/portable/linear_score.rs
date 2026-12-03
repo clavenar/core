@@ -1,6 +1,6 @@
 //! Runs bounded linear inference over sealed WASI stdin.
 //!
-//! The default build uses 64 little-endian i16 weights and up to three
+//! The default build uses 64 little-endian i16 weights and up to five
 //! vectors of 64 i16 features each.
 //! The `float_model` build accepts one or two vectors of 32 little-endian
 //! f32 values, or one vector of 64 values.
@@ -18,7 +18,7 @@ const LARGE_FLOAT_BATCH_BYTES: usize = 5 * (BASE_INPUT_BYTES / 2);
 #[cfg(float_model)]
 const FLOAT_BATCH_INPUT_BYTES: usize = 3 * (BASE_INPUT_BYTES / 2);
 const QUANTIZED_VECTOR_BYTES: usize = 64 * size_of::<i16>();
-const MAX_QUANTIZED_VECTORS: usize = 3;
+const MAX_QUANTIZED_VECTORS: usize = 5;
 const INPUT_CAPACITY: usize = if cfg!(all(float_model, float_dot)) {
     LARGE_FLOAT_BATCH_BYTES
 } else if cfg!(float_model) {
@@ -50,20 +50,13 @@ unsafe extern "C" {
 #[link(wasm_import_module = "clavenar_math")]
 #[cfg(not(float_model))]
 unsafe extern "C" {
-    fn dot_i16(weights: *const u8, features: *const u8, count: usize) -> i32;
-}
-
-#[cfg(not(float_model))]
-fn score(weights: &[u8], features: &[u8]) -> [u8; 4] {
-    // Both vectors contain the same number of little-endian i16 values.
-    unsafe {
-        dot_i16(
-            weights.as_ptr(),
-            features.as_ptr(),
-            weights.len() / size_of::<i16>(),
-        )
-    }
-    .to_le_bytes()
+    fn dot_i16_batch(
+        weights: *const u8,
+        features: *const u8,
+        count: usize,
+        rows: usize,
+        output: *mut u8,
+    );
 }
 
 #[link(wasm_import_module = "clavenar_math")]
@@ -111,8 +104,15 @@ fn scores(input: &[u8], output: &mut [u8; OUTPUT_CAPACITY]) -> Option<usize> {
     if vectors.is_empty() || !remainder.is_empty() {
         return None;
     }
-    for (features, result) in vectors.iter().zip(output.as_chunks_mut::<4>().0) {
-        *result = score(weights, features);
+    // Both slices contain complete vectors and the result fits the output buffer.
+    unsafe {
+        dot_i16_batch(
+            weights.as_ptr(),
+            features.as_ptr(),
+            QUANTIZED_VECTOR_BYTES / size_of::<i16>(),
+            vectors.len(),
+            output.as_mut_ptr(),
+        );
     }
     Some(vectors.len() * 4)
 }

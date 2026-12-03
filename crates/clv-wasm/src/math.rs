@@ -1,9 +1,11 @@
 use crate::{Error, Fuel, Memory, float};
 
 const MAX_DOT_INPUTS: usize = 64;
-const MAX_DOT_BATCH_ROWS: usize = 4;
+const MAX_I16_BATCH_ROWS: usize = 5;
+const MAX_F32_BATCH_ROWS: usize = 4;
 const INPUT_BYTES: usize = size_of::<i16>();
 const FLOAT_BYTES: usize = size_of::<f32>();
+const RESULT_BYTES: usize = size_of::<i32>();
 
 fn charge_dot_inputs(
     &[left, right, count]: &[i64; 3],
@@ -24,6 +26,27 @@ fn charge_dot_inputs(
     Ok(bytes)
 }
 
+fn charge_dot_batch(
+    &[weights, features, count, rows, output]: &[i64; 5],
+    memory: &Memory,
+    fuel: &mut Fuel,
+    element_bytes: usize,
+    operations: usize,
+    maximum_rows: usize,
+) -> Result<(usize, usize), Error> {
+    let count = count as u32 as usize;
+    let rows = rows as u32 as usize;
+    if !(1..=MAX_DOT_INPUTS).contains(&count) || !(1..=maximum_rows).contains(&rows) {
+        return Err(Error::Trap);
+    }
+    let bytes = count * element_bytes;
+    memory.check_range(weights as u32, bytes)?;
+    memory.check_range(features as u32, bytes * rows)?;
+    memory.check_range(output as u32, rows * RESULT_BYTES)?;
+    fuel.charge(bytes + rows * (bytes + count * operations + RESULT_BYTES))?;
+    Ok((bytes, rows))
+}
+
 pub(super) fn dot_i16(
     arguments: &[i64; 3],
     memory: &Memory,
@@ -37,6 +60,31 @@ pub(super) fn dot_i16(
     memory.read(arguments[0] as u32, 0, left_bytes)?;
     memory.read(arguments[1] as u32, 0, right_bytes)?;
     Ok(dot_bytes(left_bytes, right_bytes))
+}
+
+pub(super) fn dot_i16_batch(
+    arguments: &[i64; 5],
+    memory: &mut Memory,
+    fuel: &mut Fuel,
+) -> Result<(), Error> {
+    let (bytes, rows) =
+        charge_dot_batch(arguments, memory, fuel, INPUT_BYTES, 1, MAX_I16_BATCH_ROWS)?;
+    let [weights, features, _, _, output] = *arguments;
+    let output_bytes = rows * RESULT_BYTES;
+    let mut left = [0; MAX_DOT_INPUTS * INPUT_BYTES];
+    let mut right = [0; MAX_DOT_INPUTS * INPUT_BYTES];
+    let left = &mut left[..bytes];
+    let right = &mut right[..bytes];
+    memory.read(weights as u32, 0, left)?;
+    let mut results = [0; MAX_I16_BATCH_ROWS * RESULT_BYTES];
+    for (row, result) in results[..output_bytes]
+        .chunks_exact_mut(RESULT_BYTES)
+        .enumerate()
+    {
+        memory.read(features as u32, (bytes * row) as u32, right)?;
+        result.copy_from_slice(&dot_bytes(left, right).to_le_bytes());
+    }
+    memory.write(output as u32, 0, &results[..output_bytes])
 }
 
 #[repr(align(4))]
@@ -57,28 +105,21 @@ pub(super) fn dot_f32(
 }
 
 pub(super) fn dot_f32_batch(
-    &[weights, features, count, rows, output]: &[i64; 5],
+    arguments: &[i64; 5],
     memory: &mut Memory,
     fuel: &mut Fuel,
 ) -> Result<(), Error> {
-    let count = count as u32 as usize;
-    let rows = rows as u32 as usize;
-    if !(1..=MAX_DOT_INPUTS).contains(&count) || !(1..=MAX_DOT_BATCH_ROWS).contains(&rows) {
-        return Err(Error::Trap);
-    }
-    let bytes = count * FLOAT_BYTES;
-    let output_bytes = rows * FLOAT_BYTES;
-    memory.check_range(weights as u32, bytes)?;
-    memory.check_range(features as u32, bytes * rows)?;
-    memory.check_range(output as u32, output_bytes)?;
-    fuel.charge(bytes + rows * (bytes + 2 * count + FLOAT_BYTES))?;
+    let (bytes, rows) =
+        charge_dot_batch(arguments, memory, fuel, FLOAT_BYTES, 2, MAX_F32_BATCH_ROWS)?;
+    let [weights, features, _, _, output] = *arguments;
+    let output_bytes = rows * RESULT_BYTES;
 
     let mut left = FloatInputs([0; MAX_DOT_INPUTS * FLOAT_BYTES]);
     let mut right = FloatInputs([0; MAX_DOT_INPUTS * FLOAT_BYTES]);
     memory.read(weights as u32, 0, &mut left.0[..bytes])?;
-    let mut results = [0; MAX_DOT_BATCH_ROWS * FLOAT_BYTES];
+    let mut results = [0; MAX_F32_BATCH_ROWS * RESULT_BYTES];
     for (row, result) in results[..output_bytes]
-        .chunks_exact_mut(FLOAT_BYTES)
+        .chunks_exact_mut(RESULT_BYTES)
         .enumerate()
     {
         memory.read(features as u32, (bytes * row) as u32, &mut right.0[..bytes])?;
@@ -414,5 +455,23 @@ mod tests {
             [-10.0_f32, 4.0].map(f32::to_le_bytes).as_flattened()
         );
         assert_eq!(budget.remaining(), 0);
+    }
+
+    #[test]
+    fn integer_batch_reuses_signed_weights_and_meters_each_result() {
+        let mut memory = Memory::new(Some(MemoryLimits {
+            initial: 1,
+            maximum: 1,
+        }));
+        let weights = [-2_i16, 3].map(i16::to_le_bytes);
+        let features = [-4_i16, 5, 1, -1].map(i16::to_le_bytes);
+        memory.write(4, 0, weights.as_flattened()).unwrap();
+        memory.write(20, 0, features.as_flattened()).unwrap();
+        let mut fuel = Fuel::new(24).unwrap();
+        dot_i16_batch(&[4, 20, 2, 2, 4], &mut memory, &mut fuel).unwrap();
+        let mut result = [0; 8];
+        memory.read(4, 0, &mut result).unwrap();
+        assert_eq!(&result, [23_i32, -5].map(i32::to_le_bytes).as_flattened());
+        assert_eq!(fuel.remaining(), 0);
     }
 }

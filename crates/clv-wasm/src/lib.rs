@@ -197,6 +197,7 @@ enum FunctionKind {
     Defined,
     Wasi(wasi::Import),
     DotI16,
+    DotI16Batch,
     DotF32,
     DotF32Batch,
 }
@@ -554,6 +555,10 @@ impl Module {
                         (b"clavenar_math", b"dot_i16") => {
                             requires_memory = true;
                             (FunctionKind::DotI16, (&[I32; 3], Some(I32)))
+                        }
+                        (b"clavenar_math", b"dot_i16_batch") => {
+                            requires_memory = true;
+                            (FunctionKind::DotI16Batch, (&[I32; 5], None))
                         }
                         (b"clavenar_math", b"dot_f32") => {
                             requires_memory = true;
@@ -1269,6 +1274,14 @@ impl Module {
                             execution.fuel,
                         )
                         .map(FunctionOutcome::returned_i32),
+                        FunctionKind::DotI16Batch => math::dot_i16_batch(
+                            arguments
+                                .try_into()
+                                .expect("validated dot_i16_batch signature"),
+                            &mut execution.memory,
+                            execution.fuel,
+                        )
+                        .map(|()| FunctionOutcome::Returned([0; MAX_FUNCTION_RESULTS])),
                         FunctionKind::DotF32 => math::dot_f32(
                             arguments.try_into().expect("validated dot_f32 signature"),
                             &execution.memory,

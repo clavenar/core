@@ -1551,6 +1551,12 @@ The Hosted bundle includes the same pair under `assets/`. The paired
 deployment report checks the module and input digests against both
 native bundles.
 
+Core 0.10.184 uses `clavenar_math.dot_i16_batch` for the quantized model.
+It loads the shared 64 weights once and accepts up to five 64-value feature
+vectors. Pack the weights followed by the vectors as little-endian `i16`
+values. With five vectors, supply the 2,047-unit goal allowance and decode
+the status and scores with `unpack("<Iiiiii", ...)`.
+
 For a floating-point model, add `--cfg float_model` to the same `rustc`
 command. The compiled command accepts 32 or 64 `f32` weights followed by
 the same number of `f32` features. Pack them with
