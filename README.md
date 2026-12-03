@@ -703,6 +703,9 @@ against the signed report. Each supplied roster requires RV64 TCG, AMD64
 TCG and AMD64 KVM receipts. Use the source revision whose roster the
 releases carry when checking archived network receipts.
 The paired deployment artifact includes a `native-coverage` directory.
+Each new native receipt records the host system, kernel, CPU architecture
+and Linux distribution when available. The signed deployment report retains
+these measurements alongside its own verification environment.
 Pass it with `--native-coverage-directory DIR` during offline review to
 check both rosters using the profiles and receipt digests in the signed report.
 Paired qualification of `.tar.gz` inputs also records their compressed

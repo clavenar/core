@@ -11,7 +11,7 @@ PLATFORM = Path(__file__).resolve().parents[1] / "platforms/qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
 from boot_bundle import read_limited
 from host_json import decode_json
-from native_policy import CASES
+from native_policy import CASES, receipt_verification_host
 from qemu_artifacts import policy_cases_sha256, valid_policy_case_names
 
 IDENTITY = ("revision", "core_version", "abi_version", "abi_source_sha256")
@@ -23,10 +23,8 @@ def verified_report(path, expected, expected_cases):
     if sha256(raw).hexdigest() != expected:
         raise ValueError("native policy receipt differs from its manifest pin")
     report = decode_json(raw)
-    if (not isinstance(report, dict)
-            or set(report) != {"schema", *IDENTITY, "architecture", "accelerator", "base_kernel_sha256", "cases"}
-            or type(report["schema"]) is not int or report["schema"] != 1):
-        raise ValueError("native policy receipt has an unexpected schema")
+    receipt_verification_host(report, (*IDENTITY, "architecture", "accelerator", "base_kernel_sha256", "cases"),
+                              "native policy")
     cases = report["cases"]
     if (not isinstance(cases, list) or not valid_policy_case_names(cases)
             or policy_cases_sha256(cases) != expected_cases):
@@ -58,6 +56,8 @@ def qualify(artifacts, *, revision=None, require_kvm=False, expected_cases=None)
             raise ValueError("native policy receipts used different base kernels for one architecture")
         platforms[platform] = {"architecture": platform[0], "accelerator": platform[1],
                                "receipt_sha256": pin, "base_kernel_sha256": report["base_kernel_sha256"]}
+        if "verification_host" in report:
+            platforms[platform]["verification_host"] = report["verification_host"]
     required = MATRIX | ({("amd64", "kvm")} if require_kvm else set())
     if not required <= platforms.keys():
         raise ValueError("native policy receipts do not cover the required platform matrix")

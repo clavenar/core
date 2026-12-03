@@ -7,7 +7,6 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
-from platform import freedesktop_os_release
 import re
 from struct import pack
 from subprocess import run
@@ -32,6 +31,7 @@ from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES, package_archive
 from host_json import decode_json
 from machine_goal import packaged_wasi_command
 from machine_record import sync_directory
+from native_policy import verification_host
 from ssh_signatures import sign as sign_ssh
 
 sys.path.insert(0, str(ROOT / "xtask"))
@@ -310,17 +310,6 @@ def open_deployment_sources(options, sources, *, approved_archives=None):
             retained.append((abi, arch, path, pin))
         options.retained_native_sdk = retained
     return archive_receipts
-
-
-def qualification_host():
-    kernel = os.uname()
-    result = {"system": kernel.sysname, "kernel_release": kernel.release, "architecture": kernel.machine}
-    try:
-        release = freedesktop_os_release()
-    except OSError:
-        return result
-    result["distribution"] = {key.lower(): release[key] for key in ("ID", "VERSION_ID") if key in release}
-    return result
 
 
 def native_qemu_profiles(kvm):
@@ -2548,7 +2537,7 @@ def main():
             }
             if options.qualify_paired:
                 report["qualification"]["profile"] = "paired-qemu-linux"
-                report["qualification"]["verification_host"] = qualification_host()
+                report["qualification"]["verification_host"] = verification_host()
                 report["qualification"]["checks"].extend(("native_device_io", "native_network", "native_policy"))
                 report["qualification"]["checks"].sort()
         if packed_snapshots is not None:

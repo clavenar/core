@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 import network_fixture as fixture
 from boot_bundle import read_limited
 from host_json import decode_json
-from native_policy import CASES, source_identity
+from native_policy import CASES, receipt_verification_host, source_identity, verification_host
 from qemu_artifacts import policy_cases_sha256, valid_policy_case_names
 from verify_native_policy import IDENTITY, verified_report
 
@@ -39,11 +39,8 @@ def pinned_observation(path, pin, identity, roster, roster_sha256):
     if sha256(raw).hexdigest() != pin:
         raise ValueError("the native network receipt differs from its manifest pin")
     report = decode_json(raw)
-    if (not isinstance(report, dict)
-            or set(report) != {"schema", *IDENTITY, "architecture", "accelerator", "mode", "cases",
-                               "booted_kernel_sha256", "roster_sha256"}
-            or type(report["schema"]) is not int or report["schema"] != 1):
-        raise ValueError("the native network receipt has an unexpected schema")
+    host = receipt_verification_host(report, (*IDENTITY, "architecture", "accelerator", "mode", "cases",
+                                             "booted_kernel_sha256", "roster_sha256"), "native network")
     if {key: report[key] for key in IDENTITY} != identity:
         raise ValueError("the native network receipt identifies a different release or ABI")
     if report["roster_sha256"] != roster_sha256:
@@ -63,11 +60,14 @@ def pinned_observation(path, pin, identity, roster, roster_sha256):
             or any(not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest) for digest in images)
             or len(images) != len(set(images))):
         raise ValueError("the native network receipt lacks a valid boot image inventory")
-    return (mode, *profile), {
+    observation = {
         "mode": mode, "architecture": profile[0], "accelerator": profile[1],
         "receipt_sha256": pin, "booted_kernel_sha256": images,
         "observed_cases": len(cases),
     }
+    if host is not None:
+        observation["verification_host"] = host
+    return (mode, *profile), observation
 
 
 def qualify(receipts, identity, *, require_kvm=False):
@@ -158,9 +158,9 @@ def run_profile(mode):
     if missing:
         raise ValueError(f"{mode} did not verify {', '.join(sorted(missing))}")
     return {
-        "schema": 1, **identity, "architecture": architecture, "accelerator": accelerator,
+        "schema": 2, **identity, "architecture": architecture, "accelerator": accelerator,
         "mode": mode, "cases": sorted(cases), "booted_kernel_sha256": sorted(boot_images),
-        "roster_sha256": roster_sha256,
+        "roster_sha256": roster_sha256, "verification_host": verification_host(),
     }
 
 
