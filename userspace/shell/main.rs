@@ -10,6 +10,7 @@ mod help;
 
 use children::Children;
 use clv::print;
+use clv_abi::CONSOLE_WRITE_MAX_BYTES;
 use command::Command;
 use core::panic::PanicInfo;
 use help::Entry;
@@ -194,14 +195,14 @@ fn print_handle(label: &[u8], handle: usize) {
 
 // Buffer short lines in one console call and stream long, escaped audit fields.
 struct ConsoleLine {
-    buffer: [u8; 128],
+    buffer: [u8; CONSOLE_WRITE_MAX_BYTES],
     len: usize,
 }
 
 impl ConsoleLine {
     fn new() -> Self {
         Self {
-            buffer: [0; 128],
+            buffer: [0; CONSOLE_WRITE_MAX_BYTES],
             len: 0,
         }
     }

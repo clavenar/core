@@ -100,11 +100,12 @@ before waiting for the interrupt. It checks that value and its saved
 registers after resuming.
 
 Call 2 writes to the console. It takes a user source address in `a0` and a byte
-count in `a1`. The kernel accepts up to 128 bytes, copies the full range before
+count in `a1`. The kernel accepts up to 256 bytes, copies the full range before
 writing, and returns the byte count in `a0`. An empty write returns 0. An
 oversized write or an unreadable range returns -1 without output.
-The `libclv` print helper uses the same 128-byte limit. A diagnostic that
-fits in one write stays together when another task prints to the console.
+The `libclv` print helper and the shell use the same limit. A delegation
+audit row fits in one write and stays together when another task prints
+to the console.
 
 For live members of a guest-only goal, call 2 records a `console-write`
 denial and returns -1 before copying the buffer or writing to the UART,
