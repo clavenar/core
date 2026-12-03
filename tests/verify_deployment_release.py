@@ -46,7 +46,8 @@ from release_withdrawals import add_withdrawal_options, load_withdrawals
 SNAPSHOT_RESTORE_FIELDS = ("arch", "accel", "uefi", "uboot", "release", "tree_journal", "manifest_sha256",
                            "archive_sha256", "archive_bytes", "opensbi_sha256")
 ABI_REGISTER_SELECTORS = {
-    "lib.rs": rb"PROBE_[A-Z0-9_]+|READ_CONSOLE_WAIT|SPAWN_STDIO",
+    "lib.rs": (rb"PROBE_[A-Z0-9_]+|READ_CONSOLE_WAIT|SPAWN_STDIO|WAIT_SHOW_PROTECTED|"
+               rb"NO_CHILD_HANDLE|NO_RAMFS_HANDLE|SYSCALL_ERROR"),
     "agent.rs": rb"AGENT_STATUS_[A-Z0-9_]+",
     "bridge.rs": rb"SUBMIT|POLL|SUBMIT_TOOL|WAIT_FOR_REPLY",
     "goal.rs": rb"PROBE_[A-Z0-9_]+|GOAL_STATUS_[A-Z0-9_]+|GOAL_CANCEL_CHECKPOINT",
@@ -57,18 +58,21 @@ ABI_REGISTER_SELECTORS = {
 # These fieldless enums encode values in registers, messages and durable records.
 ABI_WIRE_ENUMS = set(b"""
     AgentLaunchError BridgeFailure CancelResult CheckpointCancelError CheckpointResumeError CheckpointState
-    ChildCancelReason CloseResult CommitResult ControlResult DelegationDenial DenialAction DenialWatchPhase
-    DiscardResult EgressDenial EgressOperation EgressPolicy FileGrantAction FileGrantDenial FileSearchExit
+    ChildCancelReason CloseResult CommitResult CompletionKind ControlResult DelegationDenial DenialAction DenialWatchPhase
+    DiscardResult EgressDenial EgressOperation EgressPolicy FileGrantAction FileGrantDenial FileReadError FileSearchExit
     FrameOperation GoalBudgetScope GoalCancelReason GrantKind GrantedFileChange HttpsPeer HttpsRequest
     HttpsStatus JournalWriteState ModuleSource NativeCheckpointFailure PipeStream PlanIntent
     PublicationAuditView PublicationError ReadAuditView ReadLimitScope RenameDenial RenameJournalFormat
     ReplyKind RequestKind
 """.split())
-ABI_INTEGER_LITERAL = rb"(0x[0-9a-fA-F_]+|[0-9][0-9_]*)"
+ABI_INTEGER_LITERAL = rb"(?:0x[0-9a-fA-F_]+|[0-9][0-9_]*)"
+ABI_WORD = rb"(?:usize::MAX|" + ABI_INTEGER_LITERAL + rb")(?:[ \t]*-[ \t]*" + ABI_INTEGER_LITERAL + rb")?"
+ABI_ENUM_REFERENCES = rb"WAIT_EXITED|WAIT_FAULTED|WAIT_CANCELLED|SYSCALL_ERROR"
 ABI_MEASUREMENTS = {
     "syscall_numbers": ("calls", "syscall numbers"),
     "operation_selectors": ("selectors", "operation selectors"),
     "wire_enum_values": ("variants", "ABI enum values or representations"),
+    "program_selectors": ("programs", "native launch selectors"),
 }
 WASM_LIMIT_QUERIES = {
     "wasm_interpreter_limits": ("--limits", verify_interpreter_limits, "Wasm interpreter limits"),
@@ -711,19 +715,27 @@ def abi_integer(literal):
     return int(literal.replace(b"_", b""), 16 if literal.startswith(b"0x") else 10)
 
 
+def abi_word(expression):
+    base, _, offset = expression.partition(b"-")
+    base = base.strip()
+    number = (1 << 64) - 1 if base == b"usize::MAX" else abi_integer(base)
+    return number - (abi_integer(offset.strip()) if offset else 0)
+
+
 def register_constants(data, pattern):
     declaration = rb"(?m)^[ \t]*pub[ \t]+const[ \t]+(" + pattern + rb")\b"
     names = re.findall(declaration, data)
-    entries = re.findall(declaration + rb"[ \t]*:[ \t]*usize[ \t]*=[ \t]*" + ABI_INTEGER_LITERAL + rb"[ \t]*;", data)
-    numbers = {name.decode("ascii"): abi_integer(number) for name, number in entries}
-    if len(names) != len(numbers) or any(number >= 1 << 64 for number in numbers.values()):
+    entries = re.findall(declaration + rb"[ \t]*:[ \t]*usize[ \t]*=[ \t]*(" + ABI_WORD + rb")[ \t]*;", data)
+    numbers = {name.decode("ascii"): abi_word(expression) for name, expression in entries}
+    if len(names) != len(numbers) or any(not 0 <= number < 1 << 64 for number in numbers.values()):
         raise ValueError("the native SDK register values must use unique names and numeric constants")
     return numbers
 
 
 def wire_enum_values(sources):
     declaration = rb"(?m)^#\[repr\((usize|u8|u16|u32|u64)\)\]\s*pub enum (\w+)\s*\{([^{}]*)\}"
-    variant = rb"\s*([A-Z][a-zA-Z0-9_]*)\s*(?:=\s*" + ABI_INTEGER_LITERAL + rb")?\s*"
+    variant = rb"\s*([A-Z][a-zA-Z0-9_]*)\s*(?:=\s*(" + ABI_WORD + rb"|" + ABI_ENUM_REFERENCES + rb"))?\s*"
+    references = register_constants(sources.get("lib.rs", b""), ABI_ENUM_REFERENCES)
     enums, values = set(), {}
     for data in sources.values():
         for representation, name, body in re.findall(declaration, data):
@@ -740,14 +752,38 @@ def wire_enum_values(sources):
                 match = re.fullmatch(variant, entry)
                 if match is None:
                     raise ValueError(f"the native SDK has an unrecognized variant in {enum}")
-                member, literal = match.groups()
-                number = number + 1 if literal is None else abi_integer(literal)
+                member, expression = match.groups()
+                if expression is None:
+                    number += 1
+                else:
+                    reference = references.get(expression.decode("ascii"))
+                    number = abi_word(expression) if reference is None else reference
                 key = f"{enum}::{member.decode('ascii')}"
-                if key in values or number in assigned or number >= 1 << bits:
+                if key in values or number in assigned or not 0 <= number < 1 << bits:
                     raise ValueError(f"the native SDK has an invalid ABI value for {key}")
                 values[key] = (representation, number)
                 assigned.add(number)
     return values
+
+
+def program_selectors(data):
+    tables = re.findall(rb"(?m)^programs!\s*\{([^{}]*)\}", data)
+    if not tables:
+        return {}
+    if len(tables) != 1:
+        raise ValueError("the native SDK declares the program selector table twice")
+    table = re.sub(rb"//[^\r\n]*", b"", tables[0]).strip().removesuffix(b",")
+    selectors, labels = {}, set()
+    for number, row in enumerate(table.split(b",")):
+        match = re.fullmatch(rb'\s*([A-Z][A-Za-z0-9_]*)\s*=>\s*"([a-z0-9_-]+)"\s*', row)
+        if match is None or number >= 256:
+            raise ValueError("the native SDK has an invalid program selector table")
+        variant, label = (item.decode("ascii") for item in match.groups())
+        if variant in selectors or label in labels:
+            raise ValueError(f"the native SDK repeats program {label}")
+        labels.add(label)
+        selectors[variant] = (number, label)
+    return selectors
 
 
 def sdk_abi_contract(bundle, expected):
@@ -758,7 +794,8 @@ def sdk_abi_contract(bundle, expected):
     selectors = {f"{name}::{selector}": value for name, data in sources.items()
                  if name in ABI_REGISTER_SELECTORS
                  for selector, value in register_constants(data, ABI_REGISTER_SELECTORS[name]).items()}
-    return {"syscall_numbers": numbers, "operation_selectors": selectors, "wire_enum_values": wire_enum_values(sources)}
+    return {"syscall_numbers": numbers, "operation_selectors": selectors, "wire_enum_values": wire_enum_values(sources),
+            "program_selectors": program_selectors(sources.get("program.rs", b""))}
 
 
 def paired_sdk_contract(inputs):
@@ -1926,7 +1963,7 @@ def main():
                         help="pin one native bundle from the previous paired release")
     parser.add_argument("--previous-native-publisher-key", type=Path, help="verify the previous native release's publisher")
     parser.add_argument("--require-abi-continuity", action="store_true",
-                        help="preserve the previous release's advertised ABI versions and SDK register values")
+                        help="preserve the previous release's advertised versions and checked SDK ABI values")
     parser.add_argument("--retained-native-sdk", action="append", nargs=4, metavar=("ABI", "ARCH", "BUNDLE", "SHA256"),
                         help="verify original SDK programs for an advertised compatible native ABI")
     parser.add_argument("--require-retained-sdk-coverage", action="store_true",
