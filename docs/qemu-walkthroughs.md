@@ -1138,7 +1138,7 @@ The example passes 1 to an exported function that adds 41. The module's
 result of 42 appears as exit status `0x000000000000002a`.
 
 The example links the allocation-free `clv-wasm` interpreter into the worker.
-An agent launch accepts up to 64 module bytes inline or 2 KiB from a
+An agent launch accepts up to 64 module bytes inline or 4 KiB from a
 file under a directory grant. The launch selects one of two entry points.
 
 | Entry | Arguments | Outcome |

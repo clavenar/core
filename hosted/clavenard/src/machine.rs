@@ -36,6 +36,10 @@ fn legacy_stdin_limit() -> usize {
     64
 }
 
+fn legacy_module_limit() -> usize {
+    512
+}
+
 fn legacy_fuel_limit() -> usize {
     1_024
 }
@@ -90,6 +94,8 @@ struct Build {
     target: String,
     local_rank_model_sha256: String,
     portable_worker_sha256: String,
+    #[serde(default = "legacy_module_limit")]
+    portable_module_max_bytes: usize,
     #[serde(default = "legacy_stdin_limit")]
     portable_stdin_max_bytes: usize,
     #[serde(default = "legacy_fuel_limit")]
@@ -286,7 +292,7 @@ impl MeasuredWasiCommand {
         let input_pin = sums
             .get(input)
             .ok_or_else(|| invalid("native bundle lacks the measured WASI sample input"))?;
-        let code = read_regular(&bundle.join(module), clv_wasm::MAX_MODULE_BYTES as u64)?;
+        let code = read_regular(&bundle.join(module), build.portable_module_max_bytes as u64)?;
         let data = read_regular(&bundle.join(input), build.portable_stdin_max_bytes as u64)?;
         if !code.starts_with(b"\0asm\x01\0\0\0")
             || sha256(&code) != *module_pin
@@ -314,7 +320,7 @@ impl MeasuredWasiCommand {
         {
             return Err(invalid("the native release lacks a measured WASI command"));
         }
-        let code = read_regular(&bundle.join(name), clv_wasm::MAX_MODULE_BYTES as u64)?;
+        let code = read_regular(&bundle.join(name), build.portable_module_max_bytes as u64)?;
         let module = sha256(&code);
         if !code.starts_with(b"\0asm\x01\0\0\0") || Some(module.as_str()) != pin {
             return Err(invalid(
@@ -442,6 +448,16 @@ impl MachinePlan {
         {
             return Err(invalid("unrecognized native portable stdin size limit"));
         }
+        if ![
+            legacy_module_limit(),
+            1_024,
+            2_048,
+            clv_wasm::MAX_MODULE_BYTES,
+        ]
+        .contains(&build.portable_module_max_bytes)
+        {
+            return Err(invalid("unrecognized native portable module size limit"));
+        }
         if ![legacy_fuel_limit(), clv_wasm::MAX_EXECUTION_STEPS]
             .contains(&build.portable_fuel_max_steps)
         {
@@ -459,7 +475,7 @@ impl MachinePlan {
             ));
         }
         let (wasi, wasi_module) = if let Some(module) = &self.wasi_module {
-            let code = module.read_checked(clv_wasm::MAX_MODULE_BYTES as u64)?;
+            let code = module.read_checked(build.portable_module_max_bytes as u64)?;
             if !code.starts_with(b"\0asm\x01\0\0\0") {
                 return Err(invalid(
                     "the pinned WASI command must be a WebAssembly binary module",

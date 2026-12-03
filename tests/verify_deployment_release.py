@@ -15,7 +15,7 @@ from test_clavenard import ROOT
 from boot_images import digest_argument, snapshot
 from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_SCORE_INPUTS, boot_bundle, load_publisher_key, portable_fuel_limit,
-    read_approved_command, read_approved_stdin, read_limited,
+    portable_module_limit, read_approved_command, read_approved_stdin, read_limited,
 )
 from host_json import decode_json
 from ssh_signatures import MAX_SIGNATURE_BYTES, sign as sign_ssh, verify as verify_ssh
@@ -138,6 +138,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             raise ValueError(f"{expected} network case roster differs from the Hosted release")
         if portable_fuel_limit(release) != portable_fuel_limit(build):
             raise ValueError(f"{expected} portable fuel limit differs from the Hosted release")
+        if portable_module_limit(native.metadata) != portable_module_limit(build):
+            raise ValueError(f"{expected} portable module limit differs from the Hosted release")
         identity = {"manifest_sha256": release["manifest_sha256"], "kernel_sha256": native.kernel_sha256,
                     "initrd_sha256": native.initrd_sha256}
         if "publisher_key_sha256" in release:

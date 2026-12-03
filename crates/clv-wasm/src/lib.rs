@@ -19,7 +19,7 @@ pub use wasi::{
 };
 use wasi::{SealedInput, Stdout};
 
-pub const MAX_MODULE_BYTES: usize = 2_048;
+pub const MAX_MODULE_BYTES: usize = 4_096;
 pub const MAX_PARAMETERS: usize = 4;
 pub const DEFAULT_EXECUTION_STEPS: usize = 1_024;
 pub const MAX_EXECUTION_STEPS: usize = 2_047;

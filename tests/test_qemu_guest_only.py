@@ -27,6 +27,7 @@ TARGET_DIR = ROOT / "target"
 HOST_BRIDGE = ROOT / "platforms" / "qemu-riscv64-virt" / "host_bridge.py"
 sys.path.insert(0, str(HOST_BRIDGE.parent))
 from qemu_native import TARGETS, dump_virt_dtb, machine, virtio
+from boot_bundle import PORTABLE_MODULE_BYTES
 
 ARCH = os.getenv("CLV_TEST_ARCH", "rv64")
 ACCEL = os.getenv("CLV_AMD64_ACCEL", "tcg") if ARCH == "amd64" else "tcg"
@@ -1146,7 +1147,7 @@ class GuestOnlyShellTest(unittest.TestCase):
     def test_initrd_wasm_assets_mount_read_only_and_follow_directory_grants(self):
         module = bytes.fromhex(WASM_CONSTANT_MODULE)
         # A custom section fills the asset without changing its result.
-        padding = 2048 - len(module) - 3
+        padding = PORTABLE_MODULE_BYTES - len(module) - 3
         module += bytes((0, (padding & 127) | 128, padding >> 7)) + bytes(padding)
         digest = sha256(module).hexdigest()
         with TemporaryDirectory(prefix="clavenar-initrd-assets-") as directory:
@@ -1191,8 +1192,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             rejected = b"User initramfs archive invalid" if ARCH == "rv64" else b"AMD64 boot module rejected"
             for invalid in (
                 files[:1] + ((b"./wasm/const-v2.wasm", module),),
-                (files[0], (b"wasm/stdin.bin", bytes(2049))),
-                files + ((b"wasm/overflow.bin", b"extra"),),
+                (files[0], (b"wasm/stdin.bin", bytes(PORTABLE_MODULE_BYTES + 1))),
+                files + tuple((f"wasm/overflow-{index}.bin".encode("ascii"), b"extra") for index in range(5)),
                 (files[0], (b"wasm/nested/module.wasm", module)),
                 (files[0], (b"wasm/control\x1b.bin", b"bad name")),
             ):
