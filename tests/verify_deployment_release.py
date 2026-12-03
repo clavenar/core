@@ -770,6 +770,28 @@ def verify_abi_continuity(candidate, previous):
     return result
 
 
+def preserve_wasm_limits(candidate, previous_build):
+    published = {
+        "wasm_interpreter_limits": previous_build.get("portable_interpreter_limits"),
+        "wasm_module_limits": previous_build.get("portable_module_limits"),
+        "wasm_launch_limits": (portable_launch_limits(previous_build)
+                               if "portable_launch_limits_probe" in previous_build else None),
+    }
+    comparisons = {}
+    for field, previous in published.items():
+        if previous is None:
+            continue
+        current = candidate.get(f"hosted_{field}")
+        description = WASM_LIMIT_QUERIES[field][2]
+        if current is None:
+            raise ValueError(f"the candidate drops the published {description}")
+        reduced = [name for name, limit in previous.items() if current[name] < limit]
+        if reduced:
+            raise ValueError(f"the candidate reduces {description}: {', '.join(reduced)}")
+        comparisons[field] = {"previous": previous, "candidate": current}
+    return comparisons
+
+
 def sdk_abi_sources(bundle, expected):
     archive = read_limited(Path(bundle) / NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES)
     if sha256(archive).hexdigest() != expected:
@@ -2290,16 +2312,18 @@ def main():
                          if options.previous_hosted_publisher_key is not None else None)
             previous_hosted = verify_bundle(options.previous_hosted_bundle.resolve(), options.previous_hosted_sha256,
                                             publisher_key=publisher)
+            host = previous_hosted["build"]
             if "publisher_key_sha256" in previous_hosted:
                 report["previous_hosted_publisher_key_sha256"] = previous_hosted["publisher_key_sha256"]
             if "previous_native" in report:
-                host = previous_hosted["build"]
                 previous = report["previous_native"]
                 if (host["git_revision"] != previous["revision"] or host["core_kernel_version"] != previous["core_version"]
                         or host.get("core_abi_version") != previous["abi_version"]
                         or host.get("compatible_abi_versions") != previous.get("compatible_abi_versions")
                         or host.get("core_abi_source_sha256") != previous["abi_source_sha256"]):
                     raise ValueError("the previous Hosted and native bundles do not form the same release")
+            if continuity is not None:
+                continuity.update(preserve_wasm_limits(report, host))
         if options.retained_hosted_migration is not None:
             report["retained_hosted_migration"] = retained_hosted_identity(report, options, withdrawals)
         if qualified is not None:

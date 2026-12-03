@@ -716,6 +716,8 @@ selected enums used in messages, registers and durable records. These
 comparisons use each supplied retained SDK pair as well.
 The candidate also preserves published goal creation layouts, egress
 policies and request capacity from the previous release and retained pairs.
+With the previous Hosted bundle, this check preserves the published Wasm
+interpreter, module and launch capacity across the paired release.
 Offline review evaluates the rule against the supplied approved releases.
 It also checks that the signed native ABI probe, file-grant and publication
 receipts identify the approved kernel and SDK on each execution profile.
