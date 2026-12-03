@@ -23,7 +23,7 @@ SHELL_TIMEOUT = 12
 class QemuShell:
     def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=None,
                  boot_args=(), qemu_args=(), pass_fds=(), env=None, arch=ARCH, accel=None,
-                 qemu_executable=None, opensbi=None, memory_mib=128, owned=False):
+                 qemu_executable=None, opensbi=None, memory_mib=128, owned=False, cgroup_fd=None):
         if accel is None:
             accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg"
         kernel = kernel or TARGET_DIR / TARGETS[arch] / "release" / "clavenar-kernel"
@@ -52,8 +52,11 @@ class QemuShell:
                     "-device", virtio(arch, "blk", "drive=journal"),
                 ])
         self.launch_arguments = args
+        if cgroup_fd is not None:
+            pass_fds = (*pass_fds, cgroup_fd)
+            owned = True
         self.guest = Popen(
-            owned_command(args) if owned else args,
+            owned_command(args, cgroup_fd=cgroup_fd) if owned else args,
             cwd=ROOT,
             stdin=PIPE,
             stdout=PIPE,

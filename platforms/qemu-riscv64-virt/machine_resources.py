@@ -23,6 +23,14 @@ class Limits(NamedTuple):
     cpu_ms: int | None = None
 
 
+def configured_limits(limits):
+    configured = {"pids_max": limits.tasks, "memory_bytes": limits.memory_mib * 1024**2, "swap_bytes": 0,
+                  "cpu_percent": limits.cpu_percent}
+    if limits.cpu_ms is not None:
+        configured["cpu_ms"] = limits.cpu_ms
+    return configured
+
+
 def check_cgroup_parent(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -147,11 +155,7 @@ def worker_group(parent, record, limits):
         (group / "memory.oom.group").write_text("1")
         if record:
             domain.update(state="active", id=node_id(group))
-            configured = {"pids_max": limits.tasks, "memory_bytes": memory_bytes, "swap_bytes": 0,
-                          "cpu_percent": limits.cpu_percent}
-            if limits.cpu_ms is not None:
-                configured["cpu_ms"] = limits.cpu_ms
-            record.update(record.data["state"], resources=configured)
+            record.update(record.data["state"], resources=configured_limits(limits))
         with (group / "cgroup.procs").open("wb", buffering=0) as procs:
             try:
                 yield WorkerDomain(group, procs.fileno())

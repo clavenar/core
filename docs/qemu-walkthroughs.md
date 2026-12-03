@@ -788,6 +788,22 @@ python3 -B platforms/qemu-riscv64-virt/host_bridge.py snapshot \
   --bundle-publisher-key "$publisher_key" --output-archive "$snapshot_archive"
 ```
 
+Run the same command with `--systemd-resources` from a delegated Linux
+service to put both QEMU processes in one cgroup v2 domain.
+
+```sh
+systemd-run --user --pipe --wait --collect --working-directory="$PWD" \
+  -p Delegate=yes -p DelegateSubgroup=manager \
+  python3 -B platforms/qemu-riscv64-virt/host_bridge.py snapshot --systemd-resources \
+    --arch rv64 --bundle "$rv64_bundle" --bundle-sha256 "$rv64_manifest_sha256" \
+    --bundle-publisher-key "$publisher_key" --output-archive "$snapshot_archive"
+```
+
+The domain allows one logical CPU, 512 MiB of memory and 64 tasks, with
+swap disabled. The report records its limits and observed resource use.
+Apply the same option to a later live restore to give that QEMU process
+its own domain. Offline file verification works without delegation.
+
 Add `--wasi-sample linear_score` or `--wasi-sample float_score` to suspend
 the measured worker for a packaged model. On automated restore the worker
 resumes with its sealed input and the verifier checks its WASI result and

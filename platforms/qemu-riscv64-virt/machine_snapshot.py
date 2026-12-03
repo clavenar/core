@@ -31,6 +31,7 @@ from machine_goal import (
     wasi_console_reply, wasi_result_bytes,
 )
 from machine_record import sync_directory
+from machine_resources import Limits, configured_limits, final_usage, systemd_parent, worker_group
 from qemu_native import QEMU_SANDBOX_ARGS, machine, uboot_arguments, uefi_arguments
 from qemu_shell import ARCH, PROMPT, QemuShell
 from release_qualification import qualification_digest, read_signed_qualification
@@ -410,8 +411,7 @@ def verify_tree_journal(guest, journal):
 
 def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha256=None, opensbi=None, uefi=None, uboot=None,
            journal=None, retain_qemu=False, wasi_sample=None, wasi_result_pin=None, wasi_arguments=(), retain_wasi_reply=False,
-           wasi_fuel=None, wasi_reply_bytes=None,
-           pin_qemu_libraries=False):
+           wasi_fuel=None, wasi_reply_bytes=None, pin_qemu_libraries=False, cgroup_fd=None):
     guest_kernel = directory / "clavenar-kernel"
     boot = {"version": 1}
     if release is None:
@@ -450,7 +450,7 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
     disk = directory / TREE_JOURNAL if journal is not None else None
     with closing(QemuShell(disk, read_only=True, kernel=guest_kernel, boot_args=boot_args, qemu_args=options,
                           arch=arch, accel=accel, qemu_executable=emulator, opensbi=firmware,
-                          memory_mib=memory, owned=True)) as source:
+                          memory_mib=memory, owned=True, cgroup_fd=cgroup_fd)) as source:
         source.read_prompt("boot the snapshot source")
         if journal is not None:
             verify_tree_journal(source, journal)
@@ -487,7 +487,7 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
         boot.update(version=5, uboot=uboot)
     snapshot_digest = digest_file(snapshot)
     recovery = verify_restore(directory, runtime, child[1], arch=arch, accel=accel, opensbi=firmware, uefi=uefi, uboot=uboot,
-                              journal=journal, wasi_sample=sample, pending_wasi_reply=retain_wasi_reply)
+                              journal=journal, wasi_sample=sample, pending_wasi_reply=retain_wasi_reply, cgroup_fd=cgroup_fd)
     child_field = "wasi_reply_child" if retain_wasi_reply else "suspended_child"
     return {
         **boot,
@@ -533,7 +533,7 @@ def restored_console(guest):
 
 
 def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi=None, uefi=None, uboot=None,
-                   journal=None, console=False, wasi_sample=None, pending_wasi_reply=False):
+                   journal=None, console=False, wasi_sample=None, pending_wasi_reply=False, cgroup_fd=None):
     destination_monitor = directory / "destination.qmp"
     boot_args, memory = snapshot_boot_options(directory, uefi, uboot, restoring=True)
     options = (*QEMU_SANDBOX_ARGS, *qmp_options(destination_monitor), *(() if boot_args else initrd_options(directory)),
@@ -543,7 +543,7 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
     with closing(QemuShell(disk, read_only=True, kernel=directory / "clavenar-kernel", boot_args=boot_args,
                           qemu_args=options,
                           arch=arch, accel=accel, qemu_executable=emulator, opensbi=opensbi,
-                          memory_mib=memory, owned=True)) as restored:
+                          memory_mib=memory, owned=True, cgroup_fd=cgroup_fd)) as restored:
         wait_for_monitor(destination_monitor, restored)
         with qmp_session(destination_monitor) as command:
             measured = runtime_identity(restored, command, opensbi, boot_args, pin_libraries="qemu_libraries" in runtime)
@@ -682,7 +682,7 @@ def checked_copy(source, target, digest, limit, *, exact=False):
 
 
 def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, withdrawals=None,
-            verify_only=False, console=False, require_wasi_reply=False):
+            verify_only=False, console=False, require_wasi_reply=False, cgroup_fd=None):
     with open_regular(bundle / "snapshot.json") as source:
         payload = source.read(MAX_MANIFEST_BYTES + 1)
     if len(payload) > MAX_MANIFEST_BYTES or sha256(payload).hexdigest() != pin:
@@ -804,18 +804,18 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
                          "required_qemu_sha256": qemu_pin}
     recovery = verify_restore(directory, report["runtime"], child.encode("ascii"), arch=arch, accel=accel,
                               opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal, console=console,
-                              wasi_sample=sample, pending_wasi_reply=pending_wasi_reply)
+                              wasi_sample=sample, pending_wasi_reply=pending_wasi_reply, cgroup_fd=cgroup_fd)
     outcome = "offline_console_opened" if console else "offline_goal_recovered"
     return result | recovery | {"qemu_seccomp": True, outcome: True}
 
 
 def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL, withdrawals=None,
-                  verify_only=False, console=False, require_wasi_reply=False):
+                  verify_only=False, console=False, require_wasi_reply=False, cgroup_fd=None):
     if source.is_dir():
         if archive_pin is not None:
             raise ValueError("--archive-sha256 requires a compressed snapshot")
         return restore(source, pin, directory, arch=arch, accel=accel, withdrawals=withdrawals,
-                       verify_only=verify_only, console=console, require_wasi_reply=require_wasi_reply)
+                       verify_only=verify_only, console=console, require_wasi_reply=require_wasi_reply, cgroup_fd=cgroup_fd)
     packed = copy_boot_input(source, directory / "snapshot.tar.gz", archive_pin, maximum=MAX_SNAPSHOT_ARCHIVE_BYTES)
     expanded = directory / "archive"
     expanded.mkdir()
@@ -823,7 +823,7 @@ def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL
                                     maximum_archive_bytes=MAX_SNAPSHOT_ARCHIVE_BYTES)
     restored = restore(bundle, pin, directory, arch=arch, accel=accel, archived=True,
                        withdrawals=withdrawals, verify_only=verify_only, console=console,
-                       require_wasi_reply=require_wasi_reply)
+                       require_wasi_reply=require_wasi_reply, cgroup_fd=cgroup_fd)
     return restored | {"archive_sha256": packed.digest, "archive_bytes": packed.path.stat().st_size}
 
 
@@ -879,7 +879,7 @@ def open_snapshot_collection(report, path, directory):
 
 
 def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawals=None, verify_only=False,
-                             console=False, require_wasi_reply=False):
+                             console=False, require_wasi_reply=False, cgroup_fd=None):
     arch, accel, *suffix = profile.split("-")
     acceptance = report.get("acceptance")
     receipts = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
@@ -906,7 +906,7 @@ def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawa
     restored = restore_input(snapshots / f"{profile}.tar.gz", manifest, directory,
                              saved["archive_sha256"], arch=arch, accel=accel,
                              withdrawals=withdrawals, verify_only=verify_only, console=console,
-                             require_wasi_reply=require_wasi_reply)
+                             require_wasi_reply=require_wasi_reply, cgroup_fd=cgroup_fd)
     boot_fields = ("initrd_sha256", "opensbi_sha256", "uboot", "uefi", "tree_journal", "qemu_executable")
     if restored.get("release") != release or any(restored.get(field) != saved.get(field) for field in boot_fields):
         raise ValueError("the restored boot assets differ from the signed snapshot receipt")
@@ -948,13 +948,13 @@ def qualified_snapshot_reply(report, profile, snapshot):
     return reply
 
 
-def restore_qualified(options, directory, withdrawals, *, require_wasi_reply):
+def restore_qualified(options, directory, withdrawals, *, require_wasi_reply, cgroup_fd):
     publisher = load_publisher_key(options.qualification_publisher_key)
     report = read_signed_qualification(options.qualification, publisher)
     snapshots = open_snapshot_collection(report, options.restore, directory)
     restored = restore_snapshot_profile(report, snapshots, directory, options.snapshot_profile,
                                         withdrawals=withdrawals, verify_only=options.verify_only,
-                                        console=options.console, require_wasi_reply=require_wasi_reply)
+                                        console=options.console, require_wasi_reply=require_wasi_reply, cgroup_fd=cgroup_fd)
     if options.verify_only and require_wasi_reply:
         restored["wasi_reply"] = qualified_snapshot_reply(report, options.snapshot_profile, restored)
         restored["wasi_reply_source"] = "qualification"
@@ -1007,6 +1007,7 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     parser.add_argument("--qualification", type=Path, help="Signed paired report approving the retained snapshot archive")
     parser.add_argument("--qualification-publisher-key", type=Path, help="Approved Ed25519 public key for the paired report")
     parser.add_argument("--snapshot-profile", help="Qualified deployment profile to restore, such as amd64-kvm-usb")
+    parser.add_argument("--systemd-resources", action="store_true", help="isolate live QEMU in a delegated cgroup v2 domain")
     add_withdrawal_options(parser)
     args = parser.parse_args(argv)
     arch = args.arch or ARCH
@@ -1015,6 +1016,8 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
         parser.error("saving a snapshot requires an approved native bundle or a kernel")
     if args.verify_only and args.restore is None:
         parser.error("--verify-only requires --restore")
+    if args.systemd_resources and (args.verify_only or sys.platform != "linux"):
+        parser.error("--systemd-resources requires live snapshot execution on Linux")
     if args.wasi_result and args.restore is None:
         parser.error("--wasi-result requires --restore")
     if args.export_wasi_result is not None and args.restore is None:
@@ -1076,24 +1079,30 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
                                        expected_sha256=args.release_withdrawals_sha256)
         if withdrawals is not None and args.bundle is None and args.restore is None:
             raise ValueError("Release withdrawals require a native release bundle or a retained release snapshot")
-        with TemporaryDirectory(prefix="clavenar-vm-snapshot-") as work:
+        parent = systemd_parent() if args.systemd_resources else None
+        limits = Limits()
+        with (TemporaryDirectory(prefix="clavenar-vm-snapshot-") as work,
+              worker_group(parent, None, limits) as domain):
             directory = Path(work)
+            cgroup_fd = domain.procs_fd if domain is not None else None
             opensbi = None
             if args.opensbi_firmware is not None:
                 opensbi = copy_boot_input(args.opensbi_firmware, directory / OPENSBI, args.opensbi_sha256,
                                           maximum=MAX_OPENSBI_BYTES)
             if args.qualification is not None:
-                report = restore_qualified(args, directory, withdrawals, require_wasi_reply=require_wasi_reply)
+                report = restore_qualified(args, directory, withdrawals, require_wasi_reply=require_wasi_reply,
+                                           cgroup_fd=cgroup_fd)
             elif args.restore is not None:
                 if args.verify_only:
                     arch, accel = args.arch, args.accel
                 report = restore_input(args.restore, args.manifest_sha256, directory, args.archive_sha256,
                                        arch=arch, accel=accel, withdrawals=withdrawals,
-                                       verify_only=args.verify_only, console=args.console, require_wasi_reply=require_wasi_reply)
+                                       verify_only=args.verify_only, console=args.console, require_wasi_reply=require_wasi_reply,
+                                       cgroup_fd=cgroup_fd)
             elif args.bundle is None:
                 report = verify(args.kernel or build_default_kernel(arch), directory, arch=arch, accel=accel,
                                 qemu_sha256=args.qemu_sha256, opensbi=opensbi, retain_qemu=args.retain_qemu,
-                                pin_qemu_libraries=args.pin_qemu_libraries)
+                                pin_qemu_libraries=args.pin_qemu_libraries, cgroup_fd=cgroup_fd)
             else:
                 publisher = load_publisher_key(args.bundle_publisher_key) if args.bundle_publisher_key else None
                 with native_bundle_directory(args.bundle, expected=args.bundle_sha256) as path:
@@ -1111,7 +1120,10 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
                                     retain_qemu=args.retain_qemu, wasi_sample=args.wasi_sample,
                                     wasi_result_pin=args.wasi_command_result_sha256, wasi_arguments=args.wasi_arg,
                                     wasi_fuel=args.wasi_fuel, wasi_reply_bytes=args.wasi_reply_bytes,
-                                    retain_wasi_reply=args.retain_wasi_reply, pin_qemu_libraries=args.pin_qemu_libraries)
+                                    retain_wasi_reply=args.retain_wasi_reply, pin_qemu_libraries=args.pin_qemu_libraries,
+                                    cgroup_fd=cgroup_fd)
+            if domain is not None:
+                report.update(resources=configured_limits(limits), resource_usage=final_usage(domain.path))
             if withdrawals is not None:
                 report["release_withdrawals_sha256"] = withdrawals.sha256
             if args.output is not None:
