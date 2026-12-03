@@ -1135,6 +1135,9 @@ source for the current run. `table.get` and `table.set` read and write
 `funcref` values. An out-of-range index or an indirect call to a null
 slot traps. `ref.null func` creates a null reference and `ref.is_null`
 returns `1` for null or `0` for an initialized reference.
+`ref.func` makes a reference to a function declared by an element segment,
+global initializer or export. A declarative element segment allows
+function references without initially filling a table slot.
 A function can declare up to eight locals and access them with `local.get`,
 `local.set` and `local.tee`. Integer locals start at zero and `funcref`
 locals start as null.

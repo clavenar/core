@@ -30,6 +30,7 @@ const MAX_LOCALS: usize = 8;
 const MAX_NESTING: usize = 4;
 const MAX_TYPES: usize = 6;
 const MAX_FUNCTIONS: usize = 10;
+const _: () = assert!(MAX_FUNCTIONS <= u16::BITS as usize);
 const MAX_IMPORTS: usize = 9;
 const MAX_CALL_FRAMES: usize = 4;
 const MAX_TABLE_ELEMENTS: usize = 16;
@@ -94,6 +95,7 @@ pub struct Module {
     length: usize,
     functions: [Function; MAX_FUNCTIONS],
     function_count: usize,
+    declared_references: u16,
     signatures: [Signature; MAX_TYPES],
     type_count: usize,
     table: Option<Table>,
@@ -199,14 +201,18 @@ struct Global {
 }
 
 impl Global {
-    fn read(section: &mut Reader<'_>) -> Result<Self, Error> {
+    fn read(section: &mut Reader<'_>, function_count: usize) -> Result<Self, Error> {
         let kind = OperandType::decode(section.byte()?)?;
         let mutable = match section.byte()? {
             0 => false,
             1 => true,
             _ => return Err(Error::InvalidModule),
         };
-        let initial = section.constant_expression(kind)?;
+        let initial = if kind == FuncRef {
+            reference_value(section.reference_expression(function_count)?)
+        } else {
+            section.constant_expression(kind)?
+        };
         Ok(Self {
             initial,
             kind,
@@ -312,6 +318,11 @@ fn reference_index(reference: i64) -> Option<u8> {
     (reference != 0).then(|| (reference - 1) as u8)
 }
 
+fn reference_value(index: Option<u8>) -> i64 {
+    // A zero-initialized local is null. Live references carry index + 1.
+    index.map_or(0, |index| i64::from(index) + 1)
+}
+
 #[derive(Clone, Copy)]
 struct ElementSegment {
     entries: [Option<u8>; MAX_TABLE_ELEMENTS],
@@ -335,23 +346,11 @@ impl ElementSegment {
             ..Self::EMPTY
         };
         for slot in &mut segment.entries[..length] {
-            let index = if expressions {
-                let index = match elements.byte()? {
-                    0xd2 => Some(elements.leb32(false)?),
-                    0xd0 if elements.byte()? == 0x70 => None,
-                    _ => return Err(Error::UnsupportedModule),
-                };
-                if elements.byte()? != 0x0b {
-                    return Err(Error::InvalidModule);
-                }
-                index
+            *slot = if expressions {
+                elements.reference_expression(function_count)?
             } else {
-                Some(elements.leb32(false)?)
+                Some(elements.function_index(function_count)?)
             };
-            if index.is_some_and(|index| index as usize >= function_count) {
-                return Err(Error::InvalidModule);
-            }
-            *slot = index.map(|index| index as u8);
         }
         Ok(segment)
     }
@@ -548,6 +547,7 @@ impl Module {
             length: 0,
             functions: functions_by_index,
             function_count,
+            declared_references: 0,
             signatures,
             type_count,
             table: None,
@@ -591,7 +591,12 @@ impl Module {
         if let Some(mut globals) = module.optional_section(6)? {
             decoded.global_count = globals.count(MAX_GLOBALS)?;
             for global in &mut decoded.globals[..decoded.global_count] {
-                *global = Global::read(&mut globals)?;
+                *global = Global::read(&mut globals, function_count)?;
+                if global.kind == FuncRef
+                    && let Some(index) = reference_index(global.initial)
+                {
+                    decoded.declared_references |= 1 << index;
+                }
             }
             globals.finish()?;
         }
@@ -691,7 +696,7 @@ impl Module {
         Ok(decoded)
     }
 
-    fn read_exports(&self, exports: &mut Reader<'_>) -> Result<usize, Error> {
+    fn read_exports(&mut self, exports: &mut Reader<'_>) -> Result<usize, Error> {
         let count = exports.count(MAX_EXPORTS)?;
         let mut names = [""; MAX_EXPORTS];
         let mut entry = None;
@@ -712,6 +717,9 @@ impl Module {
             };
             if index >= length {
                 return Err(Error::InvalidModule);
+            }
+            if kind == 0 {
+                self.declared_references |= 1 << index;
             }
             if name == self.entry_kind.name() {
                 if kind == 0 && usize::from(self.functions[index].signature.arity) > MAX_PARAMETERS
@@ -753,6 +761,9 @@ impl Module {
                 return Err(Error::UnsupportedModule);
             }
             let segment = ElementSegment::read(elements, expressions, self.function_count)?;
+            for &index in segment.references().iter().flatten() {
+                self.declared_references |= 1 << index;
+            }
             if let Some(start) = offset {
                 let table = self.table.as_mut().ok_or(Error::InvalidModule)?;
                 table
@@ -1111,8 +1122,7 @@ impl Module {
                         .as_ref()
                         .expect("validated table.get")
                         .get(*top as u32 as usize)?;
-                    // A zero-initialized local is null. Live references carry index + 1.
-                    *top = index.map_or(0, |index| i64::from(index) + 1);
+                    *top = reference_value(index);
                 }
                 Instruction::TableSet => {
                     depth -= 2;
@@ -1684,6 +1694,17 @@ fn parse_sequence(
             0xac..=0xad => (Instruction::Unary(opcode), &[I32], Some(I64)),
             0xd0 if body.byte()? == 0x70 => (Instruction::Const(0), &[], Some(FuncRef)),
             0xd1 => (Instruction::RefIsNull, &[FuncRef], Some(I32)),
+            0xd2 => {
+                let index = body.function_index(module.function_count)?;
+                if module.declared_references & (1 << index) == 0 {
+                    return Err(Error::InvalidModule);
+                }
+                (
+                    Instruction::Const(reference_value(Some(index))),
+                    &[],
+                    Some(FuncRef),
+                )
+            }
             0xfc => {
                 let bulk = body.leb32(false)?;
                 match bulk {
@@ -1938,11 +1959,29 @@ impl<'a> Reader<'a> {
         Ok(count)
     }
 
+    fn function_index(&mut self, function_count: usize) -> Result<u8, Error> {
+        let index = self.leb32(false)? as usize;
+        (index < function_count)
+            .then_some(index as u8)
+            .ok_or(Error::InvalidModule)
+    }
+
+    fn reference_expression(&mut self, function_count: usize) -> Result<Option<u8>, Error> {
+        let index = match self.byte()? {
+            0xd0 if self.byte()? == 0x70 => None,
+            0xd2 => Some(self.function_index(function_count)?),
+            _ => return Err(Error::UnsupportedModule),
+        };
+        if self.byte()? != 0x0b {
+            return Err(Error::InvalidModule);
+        }
+        Ok(index)
+    }
+
     fn constant_expression(&mut self, kind: OperandType) -> Result<i64, Error> {
         let value = match (kind, self.byte()?) {
             (I32, 0x41) => i64::from(self.leb32(true)? as i32),
             (I64, 0x42) => self.signed_i64()?,
-            (FuncRef, 0xd0) if self.byte()? == 0x70 => 0,
             _ => return Err(Error::UnsupportedModule),
         };
         if self.byte()? != 0x0b {
@@ -2325,6 +2364,29 @@ mod tests {
         }
         let missing_slot = [0, 0x41, 2, 0x25, 0, 0xd1, 0x0b];
         assert_eq!(eval_i32(&build(&missing_slot)), Err(Error::Trap));
+    }
+
+    #[test]
+    fn ref_func_uses_declarations_outside_function_bodies() {
+        let types = [1, 0x60, 0, 1, 0x7f];
+        let entry = [0, 0x41, 0, 0xd2, 1, 0x26, 0, 0x41, 0, 0x11, 0, 0, 0x0b];
+        let helper = [0, 0x41, 42, 0x0b];
+        let mut bytes = with_functions(&types, &[0, 0], 0, &[&entry, &helper]);
+        bytes.splice(20..20, [4, 4, 1, 0x70, 0, 1]);
+        assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
+
+        let mut declared_by_element = bytes.clone();
+        declared_by_element.splice(35..35, [9, 5, 1, 3, 0, 1, 1]);
+        assert_eq!(eval_i32(&declared_by_element), Ok(42));
+
+        let mut declared_by_global = bytes.clone();
+        declared_by_global.splice(26..26, [6, 6, 1, 0x70, 0, 0xd2, 1, 0x0b]);
+        assert_eq!(eval_i32(&declared_by_global), Ok(42));
+
+        bytes[27] += 4;
+        bytes[28] += 1;
+        bytes.splice(35..35, [1, b'f', 0, 1]);
+        assert_eq!(eval_i32(&bytes), Ok(42));
     }
 
     #[test]
