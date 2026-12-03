@@ -36,7 +36,10 @@ pub extern "C" fn _start() -> ! {
     if clv::running_cpu_features().is_none() {
         clv::exit(5);
     }
-    if running_limits() != Some(WasmLimits::CURRENT) {
+    let Some(launch) = running_limits() else {
+        clv::exit(6);
+    };
+    if launch != WasmLimits::CURRENT {
         clv::exit(6);
     }
     let Some(interpreter) = running_interpreter_limits() else {
@@ -106,6 +109,17 @@ pub extern "C" fn _start() -> ! {
     .is_err()
     {
         clv::exit(11);
+    }
+    clv::print(&line.bytes[..line.length]);
+    line.length = 0;
+    if writeln!(
+        line,
+        "wasm launch limits {} {} {} {}",
+        launch.module_bytes, launch.stdin_bytes, launch.default_fuel, launch.max_fuel
+    )
+    .is_err()
+    {
+        clv::exit(12);
     }
     clv::print(&line.bytes[..line.length]);
     clv::exit(0)

@@ -31,8 +31,9 @@ from release_withdrawals import add_withdrawal_options, load_withdrawals
 from boot_bundle import (
     APPROVED_WASI_COMMAND, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
     PORTABLE_STDIN_BYTES, RELEASE_SIGNATURE, boot_bundle,
-    load_publisher_key, portable_fuel_limit, portable_module_limit, portable_stdin_limit, read_approved_command, read_limited,
-    native_bundle_directory, validate_compatible_abi_versions, verify_release_files, verify_wasm_module_limits,
+    load_publisher_key, portable_fuel_limit, portable_launch_limits, portable_module_limit, portable_stdin_limit,
+    read_approved_command, read_limited, native_bundle_directory, validate_compatible_abi_versions, verify_release_files,
+    verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from machine_goal import WASI_COMMAND_GOAL, wasi_command_steps
 from machine_record import sync_directory
@@ -268,6 +269,9 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
         verify_interpreter_limits(metadata["portable_interpreter_limits"])
     if "portable_module_limits" in metadata:
         verify_wasm_module_limits(metadata["portable_module_limits"])
+    if "portable_launch_limits_probe" in metadata and (
+            type(metadata["portable_launch_limits_probe"]) is not int or metadata["portable_launch_limits_probe"] != 1):
+        raise ValueError("invalid Hosted Wasm launch limits probe capability")
     if "ledger_schema" in metadata and (type(metadata["ledger_schema"]) is not int
                                         or not 1 <= metadata["ledger_schema"] <= 2**31 - 1):
         raise ValueError("invalid Hosted ledger schema capability")
@@ -344,6 +348,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
     schema = int(check_output([binaries["clavenard"], "--ledger-schema"], text=True).strip())
     limits = verify_interpreter_limits(json.loads(check_output([binaries["clavenar-wasm-worker"], "--limits"], timeout=5)))
     module_limits = verify_wasm_module_limits(json.loads(check_output([binaries["clavenar-wasm-worker"], "--module-limits"], timeout=5)))
+    launch_limits = verify_wasm_launch_limits(json.loads(check_output([binaries["clavenar-wasm-worker"], "--launch-limits"], timeout=5)))
     abi = package_version("crates/clv-abi/Cargo.toml")
     metadata = {"schema": 1, "target": TARGET, "hosted_version": hosted_version,
                 "core_abi_version": abi,
@@ -364,6 +369,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "portable_fuel_max_steps": PORTABLE_MAX_FUEL,
                 "portable_interpreter_limits": limits,
                 "portable_module_limits": module_limits,
+                "portable_launch_limits_probe": 1,
                 "native_tree_input": 1,
                 "offline_goal_policy": 1,
                 "native_publisher_key": 1,
@@ -375,6 +381,8 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "native_wasi_goal": 2,
                 "native_wasi_sample": 1,
                 "native_wasi_module": 1}
+    if launch_limits != portable_launch_limits(metadata):
+        raise ValueError("the Hosted Wasm worker launch limits differ from the release configuration")
     if rebuild_verified:
         metadata["rebuild_verified"] = True
     if archive and rebuild_verified:
@@ -681,6 +689,8 @@ def verify_hosted_qualification(release, report):
         approved["hosted_wasm_interpreter_limits"] = build["portable_interpreter_limits"]
     if "portable_module_limits" in build:
         approved["hosted_wasm_module_limits"] = build["portable_module_limits"]
+    if "portable_launch_limits_probe" in build:
+        approved["hosted_wasm_launch_limits"] = portable_launch_limits(build)
     if any(report.get(field) != value for field, value in approved.items()):
         raise ValueError("the signed qualification differs from the approved Hosted release")
     return qualification_digest(report)

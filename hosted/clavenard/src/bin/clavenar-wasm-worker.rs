@@ -1,10 +1,10 @@
 //! The Hosted sandbox entry point for the shared bounded Wasm interpreter.
 
 use clv_wasm::{
-    DEFAULT_EXECUTION_STEPS, Error, Fuel, MAX_CALL_FRAMES, MAX_FUNCTIONS, MAX_IMPORTS,
-    MAX_INSTRUCTIONS, MAX_LIVE_MEMORY_BYTES, MAX_LOCALS, MAX_MEMORY_PAGES, MAX_MODULE_BYTES,
-    MAX_NESTING, MAX_OPERANDS, MAX_PARAMETERS, MAX_STDIN_BYTES, MAX_STDOUT_BYTES, MAX_TYPES,
-    Module, WasiBindings,
+    DEFAULT_EXECUTION_STEPS, Error, Fuel, MAX_CALL_FRAMES, MAX_EXECUTION_STEPS, MAX_FUNCTIONS,
+    MAX_IMPORTS, MAX_INSTRUCTIONS, MAX_LIVE_MEMORY_BYTES, MAX_LOCALS, MAX_MEMORY_PAGES,
+    MAX_MODULE_BYTES, MAX_NESTING, MAX_OPERANDS, MAX_PARAMETERS, MAX_STDIN_BYTES, MAX_STDOUT_BYTES,
+    MAX_TYPES, Module, WasiBindings,
 };
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -65,6 +65,12 @@ fn run() -> Result<Outcome, Error> {
             "operands": MAX_OPERANDS,
             "control_blocks": MAX_NESTING,
             "call_frames": MAX_CALL_FRAMES,
+        })),
+        [option] if option == "--launch-limits" => Some(serde_json::json!({
+            "module_bytes": MAX_MODULE_BYTES,
+            "stdin_bytes": MAX_STDIN_BYTES,
+            "default_fuel": DEFAULT_EXECUTION_STEPS,
+            "max_fuel": MAX_EXECUTION_STEPS,
         })),
         _ => None,
     };

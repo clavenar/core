@@ -24,6 +24,7 @@ PORTABLE_MODULE_BYTES = 4096
 PORTABLE_STDIN_BYTES = 2048
 PORTABLE_DEFAULT_FUEL = 1024
 PORTABLE_MAX_FUEL = 8191
+WASM_LAUNCH_LIMIT_FIELDS = ("module_bytes", "stdin_bytes", "default_fuel", "max_fuel")
 LINEAR_SCORE_INPUT = "linear_score.bin"
 PORTABLE_SCORE_INPUTS = {"linear_score": LINEAR_SCORE_INPUT, "float_score": "float_score.bin"}
 APPROVED_WASI_COMMAND = "approved-command"
@@ -184,6 +185,19 @@ def portable_fuel_limit(metadata):
     if type(limit) is not int or limit not in (PORTABLE_DEFAULT_FUEL, 2047, PORTABLE_MAX_FUEL):
         raise ValueError("unrecognized portable fuel limit")
     return limit
+
+
+def portable_launch_limits(metadata):
+    return {"module_bytes": portable_module_limit(metadata), "stdin_bytes": portable_stdin_limit(metadata),
+            "default_fuel": PORTABLE_DEFAULT_FUEL, "max_fuel": portable_fuel_limit(metadata)}
+
+
+def verify_wasm_launch_limits(limits):
+    if (not isinstance(limits, dict) or set(limits) != set(WASM_LAUNCH_LIMIT_FIELDS)
+            or any(type(value) is not int or value <= 0 for value in limits.values())
+            or limits["default_fuel"] > limits["max_fuel"]):
+        raise ValueError("invalid Wasm launch limits")
+    return limits
 
 
 WASM_MODULE_LIMIT_FIELDS = ("imports", "functions", "types", "locals", "operands", "control_blocks", "call_frames")
@@ -360,6 +374,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if type(capability) is not int or capability != 1 or "native_abi_probe" not in release:
             raise ValueError("invalid native Wasm module limits probe capability")
         release["native_abi_probe"]["measures_wasm_module_limits"] = True
+    if "native_wasm_launch_limits_probe" in metadata:
+        capability = metadata["native_wasm_launch_limits_probe"]
+        if type(capability) is not int or capability != 1 or "native_abi_probe" not in release:
+            raise ValueError("invalid native Wasm launch limits probe capability")
+        release["native_abi_probe"]["measures_wasm_launch_limits"] = True
     if NATIVE_SDK_ARCHIVE in sums or {"native_sdk_sha256", "native_sdk_rebuild_verified"} & metadata.keys():
         sdk = sums.get(NATIVE_SDK_ARCHIVE)
         rebuilt = metadata.get("native_sdk_rebuild_verified", False)

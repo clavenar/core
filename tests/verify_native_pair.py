@@ -15,8 +15,8 @@ from typing import NamedTuple
 from test_qemu_guest_only import QemuShell
 from verify_native_bundle import verify_external_file_grant, verify_external_review
 from boot_bundle import (
-    NATIVE_READ_GRANT_ELF, PUBLICATION_PROGRAMS, WASM_MODULE_LIMIT_FIELDS,
-    boot_bundle, load_publisher_key, verify_wasm_module_limits,
+    NATIVE_READ_GRANT_ELF, PUBLICATION_PROGRAMS, WASM_LAUNCH_LIMIT_FIELDS, WASM_MODULE_LIMIT_FIELDS,
+    boot_bundle, load_publisher_key, verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from boot_images import snapshot
 from machine_artifact import EMPTY_TREE
@@ -577,6 +577,12 @@ def verify_sdk_programs(bundle, accel, sdk, programs, *, allow_abi_refusal=False
                             raise ValueError(f"the {bundle.arch} ABI probe lacks one Wasm module limits measurement")
                         limits = dict(zip(WASM_MODULE_LIMIT_FIELDS, map(int, matches[0].split()[3:])))
                         evidence["wasm_module_limits"] = verify_wasm_module_limits(limits)
+                    if program.get("measures_wasm_launch_limits"):
+                        matches = [line for line in lines if re.fullmatch(rb"wasm launch limits(?: [0-9]+){4}", line)]
+                        if len(matches) != 1:
+                            raise ValueError(f"the {bundle.arch} ABI probe lacks one Wasm launch limits measurement")
+                        limits = dict(zip(WASM_LAUNCH_LIMIT_FIELDS, map(int, matches[0].split()[3:])))
+                        evidence["wasm_launch_limits"] = verify_wasm_launch_limits(limits)
     return {"architecture": bundle.arch, "accelerator": accel, "abi_version": bundle.identity["abi_version"],
             "abi_source_sha256": bundle.identity["abi_source_sha256"], **evidence,
             "kernel_sha256": kernel.digest, "manifest_sha256": bundle.identity["manifest_sha256"],

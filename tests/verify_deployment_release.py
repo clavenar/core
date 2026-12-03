@@ -18,8 +18,8 @@ from verify_native_snapshot import measure_snapshot_archive, open_snapshot_colle
 from boot_images import digest_argument, snapshot
 from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_SCORE_INPUTS, boot_bundle, load_publisher_key, portable_fuel_limit,
-    native_bundle_directory, portable_module_limit, read_approved_command, read_approved_stdin, read_limited,
-    verify_wasm_module_limits,
+    native_bundle_directory, portable_launch_limits, read_approved_command, read_approved_stdin, read_limited,
+    verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
@@ -42,6 +42,7 @@ SNAPSHOT_RESTORE_FIELDS = ("arch", "accel", "uefi", "uboot", "release", "tree_jo
 WASM_LIMIT_QUERIES = {
     "wasm_interpreter_limits": ("--limits", verify_interpreter_limits, "Wasm interpreter limits"),
     "wasm_module_limits": ("--module-limits", verify_wasm_module_limits, "Wasm module limits"),
+    "wasm_launch_limits": ("--launch-limits", verify_wasm_launch_limits, "Wasm launch limits"),
 }
 RETAINED_WASI_RESULT_SHA256 = sha256(pack("<Ii", 0, 159)).hexdigest()
 
@@ -390,6 +391,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     compatible = build.get("compatible_abi_versions")
     case_set = build.get("native_policy_cases_sha256")
     network_cases = build.get("native_network_cases_sha256")
+    launch_limits = portable_launch_limits(build)
     identities = {}
     for expected, bundle, approved in (("rv64", rv64, rv64_pin), ("amd64", amd64, amd64_pin)):
         native = boot_bundle(bundle, approved, verify_files=True, publisher_key=native_publisher)
@@ -424,10 +426,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             raise ValueError(f"{expected} policy case roster differs from the Hosted release")
         if release.get("native_network_cases_sha256") != network_cases:
             raise ValueError(f"{expected} network case roster differs from the Hosted release")
-        if portable_fuel_limit(release) != portable_fuel_limit(build):
-            raise ValueError(f"{expected} portable fuel limit differs from the Hosted release")
-        if portable_module_limit(native.metadata) != portable_module_limit(build):
-            raise ValueError(f"{expected} portable module limit differs from the Hosted release")
+        if portable_launch_limits(native.metadata) != launch_limits:
+            raise ValueError(f"{expected} portable launch limits differ from the Hosted release")
         identity = {"manifest_sha256": release["manifest_sha256"], "kernel_sha256": native.kernel_sha256,
                     "initrd_sha256": native.initrd_sha256}
         if "publisher_key_sha256" in release:
@@ -487,6 +487,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         report["hosted_wasm_interpreter_limits"] = build["portable_interpreter_limits"]
     if "portable_module_limits" in build:
         report["hosted_wasm_module_limits"] = build["portable_module_limits"]
+    if "portable_launch_limits_probe" in build:
+        report["hosted_wasm_launch_limits"] = launch_limits
     for name, model in score_models.items():
         sdk_checks = {f"native_sdk_{name}_rebuild_verified" in item for item in identities.values()}
         if len(sdk_checks) != 1:
