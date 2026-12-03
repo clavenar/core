@@ -472,6 +472,13 @@ upstream approval. Every trial must return the same status and stdout
 for the coordinator to produce a merged report. Approve that report
 before exporting its reply or using it as another trial's input.
 
+If an unfinished shard has an interrupted trial, repeat its execution
+command with the same plan, bundle pins and output directory. Add
+`--resume --retry-trial "$trial_name"`. The retry uses a fresh offline
+lease after the previous cgroup has been released. The worker keeps the
+previous machine directory under `.attempts/` and reuses confirmed results
+from the other trials. The completed report covers the confirmed runs.
+
 ## Inspect a native checkpoint without a broker
 
 From the Core root, set `bundle` to an extracted native release bundle.

@@ -43,6 +43,7 @@ MACHINE_ID = re.compile(r"[a-f0-9]{32}")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 BUNDLE_BOOT_PINS = {"kernel_sha256", "initrd_sha256"}
 WORKER_BOOT_PINS = {"qemu_sha256", "opensbi_sha256"}
+RETRYABLE_TRIAL_STATES = {"cancelled", "expired", "failed", "interrupted"}
 
 
 def valid_counts(counts):
@@ -502,17 +503,45 @@ def repeated_measurements(entries):
     return results
 
 
-def complete_trial(trial, bundles, module, directory, resources, boots, source, opensbi):
+def archive_trial_attempt(record, trial, state):
+    machine = state.get("machine_id")
+    if (state["state"] not in RETRYABLE_TRIAL_STATES or not valid_machine_id(machine)
+            or state.get("transport") != "standalone" or state.get("broker_session") is not None
+            or state.get("cgroup", {}).get("state") != "released"
+            or state.get("architecture") != trial.arch or state.get("accelerator") != trial.accel
+            or state.get("release", {}).get("manifest_sha256") != trial.bundle_sha256):
+        raise ValueError(f"trial {trial.name} lacks a reconciled offline attempt to retry")
+    history = record.parent / ".attempts"
+    history.mkdir(mode=0o700, exist_ok=True)
+    private_directory(history)
+    destination = history / f"{trial.name}-{machine}"
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+    with os.fdopen(os.open(record / "lease.lock", flags), "rb") as owner:
+        if not stat.S_ISREG(os.fstat(owner.fileno()).st_mode):
+            raise ValueError("expected a regular machine lease lock")
+        flock(owner, LOCK_EX | LOCK_NB)
+        if decode_json(read_regular(record / "machine.json", MAX_MACHINE_RECORD_BYTES)) != state:
+            raise ValueError(f"trial {trial.name} changed during reconciliation")
+        if os.path.lexists(destination):
+            raise ValueError(f"an archived attempt already exists for {trial.name}")
+        record.rename(destination)
+        sync_directory(history)
+        sync_directory(record.parent)
+
+
+def complete_trial(trial, bundles, module, directory, resources, boots, source, opensbi, retry):
     record = directory / trial.name
     if record.exists():
-        read_status(record)
-        return confirm_record(trial, record, module, resources, None, boots[trial.arch], source)
+        state = read_status(record)
+        if trial.name != retry or state["state"] == "finished":
+            return confirm_record(trial, record, module, resources, None, boots[trial.arch], source)
+        archive_trial_attempt(record, trial, state)
     return measure(trial, bundles[trial.arch], module, directory, resources, boots[trial.arch], source, opensbi)
 
 
-def execute(trials, bundles, module, directory, workers, resources, boots, source, opensbi):
+def execute(trials, bundles, module, directory, workers, resources, boots, source, opensbi, retry):
     def launch(trial):
-        return complete_trial(trial, bundles, module, directory, resources, boots, source, opensbi)
+        return complete_trial(trial, bundles, module, directory, resources, boots, source, opensbi, retry)
 
     started = monotonic_ns()
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -573,7 +602,7 @@ def run_experiment(options, report, trials, bundles, module, boots, source):
             source = source | {"spec_path": directory / "wasi-goal.json"}
         approved = report.copy()
         report.update(execute(trials, bundles, module, directory, options.workers, options.resources,
-                              boots, source, options.opensbi_firmware))
+                              boots, source, options.opensbi_firmware, options.retry_trial))
         if report.get("measured_resources") is True:
             report["repeated_measurements"] = repeated_measurements(report["trials"])
         encoded = report_bytes(report)
@@ -976,6 +1005,7 @@ def main():
     parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
     parser.add_argument("--resources", action="store_true", help="measure each delegated machine cgroup")
     parser.add_argument("--resume", action="store_true", help="reuse confirmed runs in the exact incomplete experiment")
+    parser.add_argument("--retry-trial", help="retry a named offline WASI trial from a reconciled failed lease")
     parser.add_argument("--verify-report", type=Path, help="verify a saved result against the approved plan")
     parser.add_argument("--report-sha256")
     parser.add_argument("--verify-records", type=Path, action="append",
@@ -1001,6 +1031,8 @@ def main():
         parser.error("--opensbi-firmware applies to local trial execution")
     if options.resume and options.output is None:
         parser.error("--resume requires the existing --output directory")
+    if options.retry_trial is not None and not options.resume:
+        parser.error("--retry-trial requires --resume")
     if bool(options.verify_report) != bool(options.report_sha256) or options.verify_report and options.output:
         parser.error("verify a saved report with its SHA-256 and without --output")
     if options.verify_records and options.verify_report is None:
@@ -1109,6 +1141,8 @@ def main():
             trials, report["shard"] = shard_trials(trials, *selected_shard)
             if options.export_shard and report["shard"]["total"] < 2:
                 raise ValueError("--export-shard requires a partition of a multi-shard plan")
+        if options.retry_trial is not None and (command is None or options.retry_trial not in {trial.name for trial in trials}):
+            raise ValueError("--retry-trial requires one WASI trial assigned to this executor")
         if options.output is not None:
             pinned_opensbi = any(trial.opensbi_sha256 is not None for trial in trials)
             if pinned_opensbi != bool(options.opensbi_firmware):
