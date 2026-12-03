@@ -798,6 +798,9 @@ Both suspended and queued recovery check the approved result.
 Repeat `--wasi-arg VALUE` when the command takes arguments. The approved
 snapshot records up to four arguments within 64 bytes including their
 terminators. The result digest covers the reply from those arguments.
+Use `--wasi-fuel` and `--wasi-reply-bytes` to set the instruction allowance
+and reply capacity for that command. Recovery verifies the recorded fuel
+and the bytes charged against an explicit reply limit.
 Add `--tree-journal "$approved_tree" --tree-journal-sha256 "$tree_sha256"`
 to attach a committed native RamFS journal. The snapshot retains the exact
 journal bytes and checks the committed generation and revision before save
