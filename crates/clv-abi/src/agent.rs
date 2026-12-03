@@ -61,6 +61,8 @@ pub const AGENT_STATUS_CHECKPOINT_EXECUTABLE: usize = 2;
 pub const AGENT_STATUS_CHECKPOINT_NATIVE: usize = 3;
 /// Reads the storage condition of the attached checkpoint journal.
 pub const AGENT_STATUS_CHECKPOINT_HEALTH: usize = 4;
+/// Reads the last unconfirmed checkpoint append and its failure cause.
+pub const AGENT_STATUS_CHECKPOINT_FAILURE: usize = 5;
 
 pub const NATIVE_CHECKPOINT_METADATA_BYTES: usize = SHA256_BYTES + 2 * size_of::<u64>();
 /// Wait for a host checkpoint receipt in SYS_AGENT_RESUME (a1). Zero polls once.

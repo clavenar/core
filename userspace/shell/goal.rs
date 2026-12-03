@@ -950,8 +950,12 @@ fn show_https_status(handle: usize) {
     }
 }
 
-fn print_journal_health(label: &[u8], health: clv_abi::goal::JournalHealth) {
-    use clv_abi::goal::JournalWriteState;
+fn print_journal_health(
+    label: &[u8],
+    health: clv_abi::goal::JournalHealth,
+    read_failure: fn() -> Option<clv_abi::goal::JournalFailure>,
+) {
+    use clv_abi::goal::{JournalFailureCause, JournalWriteState};
     let state: &[u8] = match health.writes {
         JournalWriteState::Ready => b"writable",
         JournalWriteState::ReadOnly => b"read-only",
@@ -976,6 +980,19 @@ fn print_journal_health(label: &[u8], health: clv_abi::goal::JournalHealth) {
         line.write(&hex(attempt.checksum as usize));
     }
     line.finish(&[]);
+    if let Some(attempt) = health.attempt
+        && let Some(failure) = read_failure().filter(|failure| failure.attempt == attempt)
+    {
+        let cause: &[u8] = match failure.cause {
+            JournalFailureCause::Device => b"device-unavailable",
+            JournalFailureCause::Write => b"write-error",
+            JournalFailureCause::Flush => b"flush-error",
+            JournalFailureCause::InvalidCompletion => b"invalid-completion",
+            JournalFailureCause::AppendTimeout => b"append-timeout",
+            JournalFailureCause::FlushTimeout => b"flush-timeout",
+        };
+        print_line(&[b"attempt_failure=", cause]);
+    }
 }
 
 fn show_durable_status() {
@@ -1023,7 +1040,7 @@ fn show_durable_status() {
         line.finish(&[b"none"]);
     }
     if let Some(health) = goal::durable_rename_health() {
-        print_journal_health(b"journal_state=", health);
+        print_journal_health(b"journal_state=", health, goal::durable_rename_failure);
     }
 }
 
@@ -1510,38 +1527,43 @@ fn print_checkpoint_status() {
         NativeCompleted, NativeFailed, NativePending, Paused,
     };
 
-    let Some(status) = agent::checkpoint_status() else {
-        return print(b"no current agent\r\n");
-    };
-    let state: &[u8] = match status.state {
-        Paused => b"paused",
-        Completed => b"completed",
-        Cancelled => b"cancelled",
-        Consumed => b"consumed",
-        HostPending => b"host-pending",
-        HostCompleted => b"host-completed",
-        HostCancelled => b"host-cancelled",
-        NativePending => b"native-pending",
-        NativeCompleted => b"native-completed",
-        NativeFailed => b"native-failed",
-        NativeCancelled => b"native-cancelled",
-    };
-    let policy: &[u8] = match status.egress {
-        Some(goal::EgressPolicy::GuestOnly) => b" egress=guest-only",
-        Some(goal::EgressPolicy::Scoped) => b" egress=grant-controlled",
-        Some(goal::EgressPolicy::Offline) => b" egress=offline",
-        None => b"",
-    };
-    let writes: &[u8] = if status.writable {
-        b"available"
+    let checkpoint = agent::checkpoint_status();
+    if let Some(status) = &checkpoint {
+        let state: &[u8] = match status.state {
+            Paused => b"paused",
+            Completed => b"completed",
+            Cancelled => b"cancelled",
+            Consumed => b"consumed",
+            HostPending => b"host-pending",
+            HostCompleted => b"host-completed",
+            HostCancelled => b"host-cancelled",
+            NativePending => b"native-pending",
+            NativeCompleted => b"native-completed",
+            NativeFailed => b"native-failed",
+            NativeCancelled => b"native-cancelled",
+        };
+        let policy: &[u8] = match status.egress {
+            Some(goal::EgressPolicy::GuestOnly) => b" egress=guest-only",
+            Some(goal::EgressPolicy::Scoped) => b" egress=grant-controlled",
+            Some(goal::EgressPolicy::Offline) => b" egress=offline",
+            None => b"",
+        };
+        let writes: &[u8] = if status.writable {
+            b"available"
+        } else {
+            b"unavailable"
+        };
+        print_line(&[b"checkpoint=", state, policy, b" journal_writes=", writes]);
+        print_line(&[b"checkpoint_generation=", &hex(status.generation as usize)]);
     } else {
-        b"unavailable"
-    };
-    print_line(&[b"checkpoint=", state, policy, b" journal_writes=", writes]);
-    print_line(&[b"checkpoint_generation=", &hex(status.generation as usize)]);
-    if let Some(health) = agent::checkpoint_health() {
-        print_journal_health(b"checkpoint_journal_state=", health);
+        print(b"no current agent\r\n");
     }
+    if let Some(health) = agent::checkpoint_health() {
+        print_journal_health(b"checkpoint_journal_state=", health, agent::checkpoint_failure);
+    }
+    let Some(status) = checkpoint else {
+        return;
+    };
     if let Some(executable) =
         agent::checkpoint_executable().filter(|saved| saved.generation == status.generation)
     {

@@ -847,6 +847,16 @@ unconfirmed write in `a2` and `a3`. Both attempt fields are zero for an
 ordinary confirmed, empty, or write-disabled journal. Use the existing
 status views for the last confirmed generation and receipt.
 
+Read the cause of an unconfirmed append with selector 8 of `goal_status`
+for RamFS or selector 5 of `agent_status` for a checkpoint. Set `a0=0`
+and use the same shell permissions as for the health views. These calls
+return the cause in `a0`, the attempted generation in `a1`, its CRC-32
+in `a2` and zero in `a3`. Cause tags are 1 for an unavailable device,
+2 for a failed write, 3 for a failed flush, 4 for an invalid completion,
+5 for an append deadline and 6 for a pending flush that exceeds the
+deadline. The result is -1 without an unconfirmed append. Boot recovery
+rechecks the on-disk slots independently of this in-memory diagnosis.
+
 
 ### Host bridge requests
 

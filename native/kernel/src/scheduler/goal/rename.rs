@@ -7,21 +7,20 @@ use clv_abi::audit::{
     RenameDenial, RenameRecord, ReplacementRecord,
 };
 use clv_abi::goal::{
-    CommitOutcome, CommitReceipt, CommitResult, DiscardResult, FILE_REPLACEMENT_MAX_BYTES,
-    FileChange, FileChangeCounts, FileChangeKind, GoalDeadline, GoalStatus, MAX_GOAL_RENAMES,
-    PublicationError, RenameJournalStatus, RenameReviewReceipt, ReviewToken, TimedRenameReview,
-    TimedReviewToken,
+    CommitOutcome, CommitResult, DiscardResult, FILE_REPLACEMENT_MAX_BYTES, FileChange,
+    FileChangeCounts, FileChangeKind, GoalDeadline, GoalStatus, MAX_GOAL_RENAMES, PublicationError,
+    RenameJournalStatus, RenameReviewReceipt, ReviewToken, TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::{
     ChildCancelReason, LaunchParent, PATH_MAX_BYTES, Program, ReplyKind, TaskCompletion,
 };
-use core::num::{NonZeroU64, NonZeroUsize};
+use core::num::NonZeroUsize;
 use core::task::Poll;
 
 use super::{Goal, HostStep, MemberRole, Scheduler};
 use crate::arch::{TrapFrame, monotonic_nanos};
 use crate::drivers::uart;
-use crate::drivers::virtio::block::{JournalRecord, JournalSaveError};
+use crate::drivers::virtio::block::{JournalDisk, JournalRecord, JournalSaveError};
 use crate::fs::ramfs::{
     PreparedFileChanges, RamFs, RenamePolicy, StagedFileChange, StagedFileChanges, TaskFs,
 };
@@ -55,13 +54,6 @@ fn with_creation_input<T>(
         return Err(RenameDenial::InvalidBuffer);
     }
     apply(name, data)
-}
-
-fn journal_receipt(record: JournalRecord) -> CommitReceipt {
-    CommitReceipt {
-        generation: NonZeroU64::new(record.generation).expect("journal generation is nonzero"),
-        checksum: record.checksum,
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -421,22 +413,24 @@ impl Scheduler {
         slot == self.current
     }
 
+    fn durable_journal(&self) -> Option<&JournalDisk> {
+        self.is_shell().then_some(self.durable_disk.as_ref()?)
+    }
+
     pub(crate) fn durable_rename_health(&self) -> Option<clv_abi::goal::JournalHealth> {
-        if !self.is_shell() {
-            return None;
-        }
-        Some(self.durable_disk.as_ref()?.health())
+        Some(self.durable_journal()?.health())
+    }
+
+    pub(crate) fn durable_rename_failure(&self) -> Option<clv_abi::goal::JournalFailure> {
+        self.durable_journal()?.failure()
     }
 
     pub(crate) fn durable_rename_status(&self) -> Option<RenameJournalStatus> {
-        if !self.is_shell() {
-            return None;
-        }
-        let disk = self.durable_disk.as_ref()?;
+        let disk = self.durable_journal()?;
         Some(RenameJournalStatus {
             format: disk.rename_format()?,
             writable: disk.is_writable(),
-            receipt: disk.latest_record().map(journal_receipt),
+            receipt: disk.latest_record().map(JournalRecord::receipt),
         })
     }
 
@@ -1025,7 +1019,7 @@ impl Scheduler {
         }
         Some(CommitOutcome {
             result: result?,
-            receipt: record.map(journal_receipt),
+            receipt: record.map(JournalRecord::receipt),
         })
     }
 }

@@ -521,6 +521,19 @@ pub fn checkpoint_health() -> Option<clv_abi::goal::JournalHealth> {
     clv_abi::goal::JournalHealth::from_registers(writes, invalid_slot, generation, checksum)
 }
 
+/// Reads the last unconfirmed checkpoint append and its failure cause.
+pub fn checkpoint_failure() -> Option<clv_abi::goal::JournalFailure> {
+    let (cause, generation, checksum, _) = ecall(
+        SYS_AGENT_STATUS,
+        CURRENT_AGENT,
+        clv_abi::agent::AGENT_STATUS_CHECKPOINT_FAILURE,
+        0,
+        0,
+        0,
+    );
+    clv_abi::goal::JournalFailure::from_registers(cause, generation, checksum)
+}
+
 /// Reads the measured executable identity and boot match for an external checkpoint.
 pub fn checkpoint_executable() -> Option<CheckpointExecutableStatus> {
     let mut digest = [0; SHA256_BYTES];

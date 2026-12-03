@@ -1115,7 +1115,7 @@ The loader accepts static, little-endian ELF64 executables with a
 read/execute segment at `0x00400000`. An external ELF may also supply a
 separate read/write segment. The first instruction at the entry
 must be 16-bit aligned and entirely present in the file-backed segment.
-The build and loader use the same image limits. The RV64 shell gets 108 KiB,
+The build and loader use the same image limits. The RV64 shell gets 112 KiB,
 `hello` 80 KiB, `echo` 16 KiB, `grep` 32 KiB and TLS-enabled `netd` 208 KiB.
 The standard mapped limit is 80 KiB. [Bundled image limits](../native/kernel/src/image_limits.rs)
 
@@ -5648,8 +5648,10 @@ goal and reply unpublished.
 When a flush stays pending past the same deadline, the driver reports
 `virtio block flush timed out`, retires the journal and keeps its DMA
 buffers reserved. The shell can still read files and reports the last
-confirmed generation. If the device later finishes the flush, a read-only
-reboot can validate the previously unconfirmed slot.
+confirmed generation. After closing the goal, `agent status` shows the
+attempted generation and checksum with `attempt_failure=flush-timeout`.
+If the device later finishes the flush, a read-only reboot can validate
+the previously unconfirmed slot.
 
 #### Check the checkpoint read allowance
 
@@ -7872,6 +7874,9 @@ both values with the receipt printed by `goal commit` after reboot.
 An empty journal shows
 `generation=none`. The two journal types can be inspected independently
 with `goal status --durable` and `agent status`.
+An unconfirmed append adds its attempted receipt and an `attempt_failure`
+line during the same boot. A reboot checks the slots on disk and reports
+the recovered generation.
 Boot recovery polls the blocks it reads. Each writable journal then
 enables its own interrupt source for runtime appends.
 

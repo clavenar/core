@@ -34,6 +34,9 @@ pub const GOAL_STATUS_DURABLE_HEALTH: usize = 6;
 /// Selects the goal egress policy in `goal_status`.
 pub const GOAL_STATUS_EGRESS: usize = 7;
 
+/// Reads the rename journal's last unconfirmed append and its failure cause.
+pub const GOAL_STATUS_DURABLE_FAILURE: usize = 8;
+
 /// Select a recovered local checkpoint in a1 of SYS_GOAL_CANCEL with a0 set to zero.
 pub const GOAL_CANCEL_CHECKPOINT: usize = 1;
 
@@ -254,6 +257,49 @@ impl JournalHealth {
             writes,
             invalid_slot_sector: NonZeroU64::new(invalid_slot as u64),
             attempt,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum JournalFailureCause {
+    Device = 1,
+    Write = 2,
+    Flush = 3,
+    InvalidCompletion = 4,
+    AppendTimeout = 5,
+    FlushTimeout = 6,
+}
+
+/// The append whose outcome must be reconciled with the recovered journal.
+pub struct JournalFailure {
+    pub cause: JournalFailureCause,
+    pub attempt: CommitReceipt,
+}
+
+impl JournalFailure {
+    pub fn registers(self) -> (usize, usize, usize) {
+        let (generation, checksum) = self.attempt.registers();
+        (self.cause as usize, generation, checksum)
+    }
+
+    pub fn from_registers(cause: usize, generation: usize, checksum: usize) -> Option<Self> {
+        let cause = match cause {
+            1 => JournalFailureCause::Device,
+            2 => JournalFailureCause::Write,
+            3 => JournalFailureCause::Flush,
+            4 => JournalFailureCause::InvalidCompletion,
+            5 => JournalFailureCause::AppendTimeout,
+            6 => JournalFailureCause::FlushTimeout,
+            _ => return None,
+        };
+        Some(Self {
+            cause,
+            attempt: CommitReceipt {
+                generation: NonZeroU64::new(generation as u64)?,
+                checksum: checksum.try_into().ok()?,
+            },
         })
     }
 }

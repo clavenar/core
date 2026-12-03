@@ -1523,6 +1523,19 @@ pub fn durable_rename_health() -> Option<clv_abi::goal::JournalHealth> {
     clv_abi::goal::JournalHealth::from_registers(writes, invalid_slot, generation, checksum)
 }
 
+/// Reads the last unconfirmed RamFS journal append and its failure cause.
+pub fn durable_rename_failure() -> Option<clv_abi::goal::JournalFailure> {
+    let (cause, generation, checksum, _) = ecall(
+        SYS_GOAL_STATUS,
+        0,
+        clv_abi::goal::GOAL_STATUS_DURABLE_FAILURE,
+        0,
+        0,
+        0,
+    );
+    clv_abi::goal::JournalFailure::from_registers(cause, generation, checksum)
+}
+
 /// Reads the latest confirmed journal receipt and the digest stored with it.
 pub fn durable_batch_digest() -> Option<(CommitReceipt, [u8; SHA256_BYTES])> {
     durable_batch_with_revision().map(|(receipt, digest, _)| (receipt, digest))

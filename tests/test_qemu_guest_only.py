@@ -4290,6 +4290,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal status --durable",
                                  b"journal_state=outcome-unknown attempted_generation=%s attempted_checksum=%s"
                                  % (attempt[1], attempt[2]))
+                self.expect_line("goal status --durable", b"attempt_failure=append-timeout")
                 self.expect_line("cat /draft-a.txt", b"alpha")
                 self.expect_line("cat /draft-b.txt", b"beta")
                 self.expect_line("cat /final-a.txt", b"cannot open path")
@@ -6152,6 +6153,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertEqual((stats["wr_operations"], stats["flush_operations"]), (1, 0), stats)
                 self.expect_line("goal close", b"goal closed")
                 self.expect_checkpoint_status(b"checkpoint=cancelled journal_writes=unavailable", generation=2)
+                self.expect_line("agent status", b"attempt_failure=flush-timeout")
 
                 resume = 'qemu-io journal "resume checkpoint-flush"'
                 self.assertEqual(qmp("human-monitor-command", **{"command-line": resume}).strip(), "")
@@ -6160,9 +6162,11 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.assertLess(monotonic(), deadline, "The released checkpoint flush did not complete")
                     sleep(0.01)
                 self.expect_checkpoint_status(b"checkpoint=cancelled journal_writes=unavailable", generation=2)
+                self.expect_line("agent status", b"attempt_failure=flush-timeout")
 
             with self.boot_shell(journal, read_only=True):
                 self.expect_checkpoint_status(b"checkpoint=paused egress=guest-only journal_writes=unavailable", generation=3)
+                self.assertNotIn(b"attempt_failure=", self.shell.command("agent status"))
 
     def test_checkpoint_resume_storage_wait_live_local(self):
         with self.local_checkpoint_journal() as journal:
@@ -6701,6 +6705,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             attempt = re.search(rb"generation=(0x[0-9a-f]{16}) checksum=(0x[0-9a-f]{16})", output)
             self.expect_line("agent status", b"checkpoint_journal_state=outcome-unknown "
                              b"attempted_generation=%s attempted_checksum=%s" % (attempt[1], attempt[2]))
+            cause = {"write_aio": b"write-error", "flush_to_disk": b"flush-error"}
+            self.expect_line("agent status", b"attempt_failure=" + cause[event])
             self.expect_checkpoint_unavailable(b"checkpoint journal writes unavailable")
 
     def test_recovered_checkpoint_cancellation_write_error(self):
@@ -7752,7 +7758,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertEqual(journal.db.execute(BROKER_REQUESTS_SQL).fetchall(), [("settled", 1, 1)])
 
-    def expect_failed_host_checkpoint_launch(self, launched, peer):
+    def expect_failed_host_checkpoint_launch(self, launched, peer, cause):
         self.assertRegex(
             launched,
             rb"(?m)^agent checkpoint storage outcome unknown "
@@ -7763,6 +7769,9 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.expect_wait_once(2)
         self.expect_line("goal budget", b"available=20 reserved=0 spent=0")
         self.expect_line("goal close", b"goal closed")
+        status = self.expect_line("agent status", b"attempt_failure=" + cause)
+        self.assertIn(b"no current agent", status.splitlines())
+        self.assertIn(b"attempted_generation=0x0000000000000001", status)
         self.expect_checkpoint_unavailable()
         self.assertFalse(select([peer], [], [], 0)[0], "Guest dispatched after an unconfirmed save")
 
@@ -7779,7 +7788,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertFalse(select([peer], [], [], 0)[0], "Guest dispatched before the timeout")
                 launched = self.shell.read_prompt("host checkpoint storage deadline")
                 self.assertGreaterEqual(monotonic() - start, 0.45)
-                self.expect_failed_host_checkpoint_launch(launched, peer)
+                self.expect_failed_host_checkpoint_launch(launched, peer, b"append-timeout")
             self.assertEqual(journal.db.execute(BROKER_REQUESTS_SQL).fetchall(), [])
 
     def test_host_checkpoint_launch_storage_flush_error(self):
@@ -7791,7 +7800,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             ) as (peer, _):
                 self.create_host_search_goal()
                 launched = self.shell.command(HOST_CHECKPOINT_COMMAND)
-                self.expect_failed_host_checkpoint_launch(launched, peer)
+                self.expect_failed_host_checkpoint_launch(launched, peer, b"flush-error")
 
             recovery_args = ("--mode", "recover", "--checkpoint-disk", checkpoint,
                              "--journal", checkpoint.with_name("bridge.sqlite3"))

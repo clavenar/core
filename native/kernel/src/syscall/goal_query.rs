@@ -12,9 +12,9 @@ use clv_abi::budget::{
     READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
 };
 use clv_abi::goal::{
-    GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_DURABLE_HEALTH,
-    GOAL_STATUS_EGRESS, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GOAL_STATUS_HTTPS_FINGERPRINT,
-    GoalMonitorKind,
+    GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_DURABLE_FAILURE,
+    GOAL_STATUS_DURABLE_HEALTH, GOAL_STATUS_EGRESS, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS,
+    GOAL_STATUS_HTTPS_FINGERPRINT, GoalMonitorKind,
 };
 use clv_abi::net::HttpsRequest;
 use clv_abi::{
@@ -163,7 +163,10 @@ pub(super) fn status(
     if goal != 0
         && matches!(
             view,
-            GOAL_STATUS_DURABLE | GOAL_STATUS_DURABLE_HEALTH | GOAL_STATUS_DURABLE_DIGEST
+            GOAL_STATUS_DURABLE
+                | GOAL_STATUS_DURABLE_HEALTH
+                | GOAL_STATUS_DURABLE_DIGEST
+                | GOAL_STATUS_DURABLE_FAILURE
         )
     {
         return SYSCALL_ERROR;
@@ -201,6 +204,10 @@ pub(super) fn status(
         GOAL_STATUS_DURABLE_HEALTH => scheduler
             .durable_rename_health()
             .map(|health| health.registers()),
+        GOAL_STATUS_DURABLE_FAILURE => scheduler.durable_rename_failure().map(|failure| {
+            let (cause, generation, checksum) = failure.registers();
+            (cause, generation, checksum, 0)
+        }),
         GOAL_STATUS_DURABLE_DIGEST => scheduler.durable_rename_status().and_then(|status| {
             let receipt = status.receipt?;
             let (digest, revision) = fs.durable_batch()?;

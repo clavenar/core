@@ -6,7 +6,9 @@ use super::queue::{DEVICE_WRITES, Descriptor, NEXT, Ring, RingMemory};
 use crate::arch::monotonic_nanos;
 use crate::fs::ramfs::RenameJournalFormat;
 use clv_abi::bridge::CheckpointId;
-use clv_abi::goal::{CommitReceipt, JournalHealth, JournalWriteState};
+use clv_abi::goal::{
+    CommitReceipt, JournalFailure, JournalFailureCause, JournalHealth, JournalWriteState,
+};
 use core::num::NonZeroU64;
 use core::task::Poll;
 
@@ -296,7 +298,10 @@ pub(crate) struct JournalDisk {
 
 enum Retirement {
     Failed,
-    Unconfirmed(JournalRecord),
+    Unconfirmed {
+        attempt: JournalRecord,
+        cause: ProbeError,
+    },
 }
 
 pub(crate) enum JournalSaveError {
@@ -320,7 +325,7 @@ impl JournalDisk {
         if let Some(retirement) = &self.retirement {
             return match retirement {
                 Retirement::Failed => JournalWriteState::Failed,
-                Retirement::Unconfirmed(_) => JournalWriteState::Unconfirmed,
+                Retirement::Unconfirmed { .. } => JournalWriteState::Unconfirmed,
             };
         }
         if self.journal.had_read_error {
@@ -344,11 +349,7 @@ impl JournalDisk {
 
     pub(crate) fn health(&self) -> JournalHealth {
         let attempt = match self.retirement {
-            Some(Retirement::Unconfirmed(record)) => Some(CommitReceipt {
-                generation: NonZeroU64::new(record.generation)
-                    .expect("journal generations are nonzero"),
-                checksum: record.checksum,
-            }),
+            Some(Retirement::Unconfirmed { attempt, .. }) => Some(attempt.receipt()),
             _ => None,
         };
         JournalHealth {
@@ -356,6 +357,27 @@ impl JournalDisk {
             invalid_slot_sector: self.invalid_slot_sector().and_then(NonZeroU64::new),
             attempt,
         }
+    }
+
+    pub(crate) fn failure(&self) -> Option<JournalFailure> {
+        let Some(Retirement::Unconfirmed { attempt, cause }) = self.retirement else {
+            return None;
+        };
+        let cause = match cause {
+            ProbeError::Device => JournalFailureCause::Device,
+            ProbeError::Write => JournalFailureCause::Write,
+            ProbeError::Flush => JournalFailureCause::Flush,
+            ProbeError::InvalidCompletion => JournalFailureCause::InvalidCompletion,
+            ProbeError::Timeout => JournalFailureCause::AppendTimeout,
+            ProbeError::FlushTimeout => JournalFailureCause::FlushTimeout,
+            ProbeError::DuplicateJournal { .. } | ProbeError::Empty | ProbeError::Read => {
+                return None;
+            }
+        };
+        Some(JournalFailure {
+            cause,
+            attempt: attempt.receipt(),
+        })
     }
 
     pub(crate) fn exhaust_revision(&mut self) {
@@ -451,7 +473,7 @@ impl JournalDisk {
         Poll::Ready(match outcome {
             JournalUpdate::Flushed(record) => Ok(record),
             JournalUpdate::Unconfirmed(cause, attempt) => {
-                self.retire(Retirement::Unconfirmed(attempt));
+                self.retire(Retirement::Unconfirmed { attempt, cause });
                 Err(JournalSaveError::OutcomeUnknown { attempt, cause })
             }
             _ => unreachable!("a submitted append either flushed or has an unknown outcome"),
@@ -465,6 +487,15 @@ impl JournalDisk {
         self.block.device.set_interrupt(false);
         if !self.block.queue.is_pending() {
             self.block.device.request_reset();
+        }
+    }
+}
+
+impl JournalRecord {
+    pub(crate) fn receipt(self) -> CommitReceipt {
+        CommitReceipt {
+            generation: NonZeroU64::new(self.generation).expect("journal generations are nonzero"),
+            checksum: self.checksum,
         }
     }
 }

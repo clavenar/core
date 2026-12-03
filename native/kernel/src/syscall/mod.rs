@@ -2,15 +2,16 @@ mod goal_query;
 mod network;
 
 use clv_abi::agent::{
-    AGENT_STATUS_CHECKPOINT, AGENT_STATUS_CHECKPOINT_EXECUTABLE, AGENT_STATUS_CHECKPOINT_NATIVE,
-    AgentLaunch, AgentLaunchError, CURRENT_AGENT, CheckpointResumeError, NO_DEFINITION,
-    RECV_CHECKPOINT, RECV_PROTECTED, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT,
-    RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
-    RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_READ_FILE, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
-    RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
-    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, RUN_WASM, RUN_WASM_FILE, RUN_WASM_FILE_METERED,
-    RUN_WASM_FILE_WITH_ARGS, RUN_WASM_METERED, RUN_WASM_WITH_ARGS, SHA256_BYTES,
-    decode_granted_file_pair, decode_rename_pair,
+    AGENT_STATUS_CHECKPOINT, AGENT_STATUS_CHECKPOINT_EXECUTABLE, AGENT_STATUS_CHECKPOINT_FAILURE,
+    AGENT_STATUS_CHECKPOINT_HEALTH, AGENT_STATUS_CHECKPOINT_NATIVE, AgentLaunch, AgentLaunchError,
+    CURRENT_AGENT, CheckpointResumeError, NO_DEFINITION, RECV_CHECKPOINT, RECV_PROTECTED,
+    RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL,
+    RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT,
+    RUN_READ_FILE, RUN_REPLY_LIMIT, RUN_STAGE_CREATION, RUN_STAGE_DELETION,
+    RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT,
+    RUN_SUSPENDED, RUN_WASM, RUN_WASM_FILE, RUN_WASM_FILE_METERED, RUN_WASM_FILE_WITH_ARGS,
+    RUN_WASM_METERED, RUN_WASM_WITH_ARGS, SHA256_BYTES, decode_granted_file_pair,
+    decode_rename_pair,
 };
 use clv_abi::audit::{DelegationDenial, EncodedDenialSnapshot};
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL, WAIT_FOR_REPLY};
@@ -736,15 +737,21 @@ pub(crate) fn dispatch(
                 .delegate(fs, a0, target, a2, argument)
                 .unwrap_or(SYSCALL_ERROR)
         }
-        SYS_AGENT_STATUS
-            if a0 == CURRENT_AGENT && a1 == clv_abi::agent::AGENT_STATUS_CHECKPOINT_HEALTH =>
-        {
+        SYS_AGENT_STATUS if a0 == CURRENT_AGENT && a1 == AGENT_STATUS_CHECKPOINT_HEALTH => {
             scheduler
                 .checkpoint_health()
                 .map_or(SYSCALL_ERROR, |health| {
                     let (writes, sector, generation, checksum) = health.registers();
                     frame.results()[3] = checksum;
                     write_status(frame, (writes, sector, generation))
+                })
+        }
+        SYS_AGENT_STATUS if a0 == CURRENT_AGENT && a1 == AGENT_STATUS_CHECKPOINT_FAILURE => {
+            scheduler
+                .checkpoint_failure()
+                .map_or(SYSCALL_ERROR, |failure| {
+                    frame.results()[3] = 0;
+                    write_status(frame, failure.registers())
                 })
         }
         SYS_AGENT_STATUS if a0 == CURRENT_AGENT && a1 == AGENT_STATUS_CHECKPOINT => scheduler

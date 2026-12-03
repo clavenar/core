@@ -1138,11 +1138,19 @@ impl Scheduler {
         self.cancel_checkpoint()
     }
 
-    pub(crate) fn checkpoint_health(&self) -> Option<clv_abi::goal::JournalHealth> {
+    fn checkpoint_for_status(&self) -> Option<&CheckpointJournal> {
         if !self.is_shell() || self.goal.is_some() {
             return None;
         }
-        Some(self.checkpoint_disk.as_ref()?.disk.health())
+        self.checkpoint_disk.as_ref()
+    }
+
+    pub(crate) fn checkpoint_health(&self) -> Option<clv_abi::goal::JournalHealth> {
+        Some(self.checkpoint_for_status()?.disk.health())
+    }
+
+    pub(crate) fn checkpoint_failure(&self) -> Option<clv_abi::goal::JournalFailure> {
+        self.checkpoint_for_status()?.disk.failure()
     }
 
     pub(crate) fn checkpoint_status(&self) -> Option<CheckpointStatus> {
@@ -1151,10 +1159,7 @@ impl Scheduler {
             NativeCancelled, NativeCompleted, NativeFailed, NativePending, Paused,
         };
 
-        if !self.is_shell() || self.goal.is_some() {
-            return None;
-        }
-        let journal = self.checkpoint_disk.as_ref()?;
+        let journal = self.checkpoint_for_status()?;
         let (state, egress) = match journal.record.as_ref()? {
             CheckpointRecord::Paused(saved) => (Paused, Some(saved.egress)),
             CheckpointRecord::Completed(saved) => (Completed, Some(saved.egress)),
