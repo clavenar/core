@@ -987,6 +987,14 @@ def verify_network_receipts(report, options):
     return measured
 
 
+def verify_saved_native_coverage(qualified, report, options):
+    coverage = (("native_policy", options.policy_receipt, verify_policy_receipts),
+                ("native_network", options.native_network_receipt, verify_network_receipts))
+    for field, receipts, verify in coverage:
+        if receipts and qualified.get(field) != verify(report, options):
+            raise ValueError(f"the saved {field.replace('_', ' ')} receipts differ from the signed qualification")
+
+
 def verify_firmware(report, result_sha256, options):
     amd64 = report["native"]["amd64"]
     command = [sys.executable, "-B", ROOT / "tests/verify_amd64_media.py", options.amd64_bundle,
@@ -2113,13 +2121,15 @@ def main():
         parser.error("--require-retained-wasi requires retained native SDKs and paired qualification or signed review")
     if reviewing:
         if any((options.bubblewrap, options.qualify_paired, options.qualify_standalone,
-                options.policy_receipt, options.native_network_receipt, options.measure_native_devices, options.native_snapshots,
+                options.measure_native_devices, options.native_snapshots,
                 options.uefi_code, options.uefi_vars, options.rv64_uboot_firmware, options.rv64_opensbi_firmware,
                 options.tree_journal)):
-            parser.error("--verify-qualification checks the saved report independently of execution and fixture inputs")
+            parser.error("--verify-qualification checks the saved report without live execution inputs")
         if not (options.revision and options.native_publisher_key and options.hosted_publisher_key):
             parser.error("--verify-qualification requires the revision and bundle publisher keys")
         options.require_reproducible = True
+        options.require_policy_kvm |= bool(options.policy_receipt)
+        options.require_network_kvm |= bool(options.native_network_receipt)
     elif options.manifest_sha256 is None:
         parser.error("--manifest-sha256 is required unless reviewing a signed qualification")
     if not reviewing and ((options.tree_journal is None) != (options.tree_journal_sha256 is None)
@@ -2295,6 +2305,7 @@ def main():
         if qualified is not None:
             verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256)
             verify_saved_boot_pins(qualified, options)
+            verify_saved_native_coverage(qualified, report, options)
             result = qualified | {"qualification_publisher_key_sha256": qualification_publisher}
             if withdrawals is not None:
                 result["reviewed_release_withdrawals_sha256"] = withdrawals.sha256

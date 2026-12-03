@@ -335,7 +335,8 @@ jobs:
             --rv64-opensbi-firmware "$opensbi" --rv64-uboot-firmware "$uboot" \
             --sign-qualification "$qualifier" > "$output/deployment-signed.json"
           test "$(grep -c '^tools/call text.search$' "$output/https.log")" -eq 2
-          python3 -Bu tests/verify_deployment_release.py "${releases[@]}" "${snapshots[@]}" --require-archive-digests \
+          python3 -Bu tests/verify_deployment_release.py "${releases[@]}" "${snapshots[@]}" "${receipts[@]}" \
+            --require-archive-digests \
             --verify-qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
             > "$output/deployment.json"
 

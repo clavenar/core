@@ -683,6 +683,11 @@ manifest digests from the signed qualification before opening the bundles.
 Any supplied manifest digest must also agree with the signed report. The
 check binds the saved QEMU and Linux results to the approved bundles
 without starting guests.
+Supply the original `--policy-receipt FILE SHA256` and
+`--native-network-receipt FILE SHA256` inputs to check the native coverage
+against the signed report. Each supplied roster requires RV64 TCG, AMD64
+TCG and AMD64 KVM receipts. Use the source revision whose roster the
+releases carry when checking archived network receipts.
 Paired qualification of `.tar.gz` inputs also records their compressed
 byte counts and SHA-256 digests. Add `--require-archive-digests` during
 offline review to require exact downloads for all supplied bundles. The
