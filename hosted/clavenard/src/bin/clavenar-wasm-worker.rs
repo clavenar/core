@@ -59,7 +59,7 @@ fn run() -> Result<Outcome, Error> {
     };
     let bytes = read_bounded(module, MAX_MODULE_BYTES).map_err(|_| Error::InvalidModule)?;
     let input = match mode.as_str() {
-        "run-stdin" | "run-stdio" | "command-stdin" => {
+        "run-stdin" | "run-stdio" | "command-stdin" | "command-result-stdin" => {
             if module != "/module" {
                 return Err(Error::MissingStdin);
             }
@@ -86,7 +86,7 @@ fn run() -> Result<Outcome, Error> {
             bytes.extend_from_slice(&capture[..length]);
             Ok(Outcome { status: 0, bytes })
         }
-        "command" | "command-stdin" => {
+        "command" | "command-stdin" | "command-result" | "command-result-stdin" => {
             let arguments: Vec<_> = values.iter().map(|value| value.as_bytes()).collect();
             let bindings = WasiBindings {
                 stdin: input.is_some(),
@@ -100,6 +100,11 @@ fn run() -> Result<Outcome, Error> {
                 input.as_deref(),
                 Some(&mut stdout),
             )?;
+            if matches!(mode.as_str(), "command-result" | "command-result-stdin") {
+                let mut bytes = status.to_le_bytes().to_vec();
+                bytes.extend_from_slice(&stdout[..length]);
+                return Ok(Outcome { status: 0, bytes });
+            }
             let status = u8::try_from(status).map_err(|_| Error::InvalidArgument)?;
             Ok(Outcome {
                 status,

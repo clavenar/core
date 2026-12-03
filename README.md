@@ -312,6 +312,11 @@ goal. The worker passes that input to `_start` on descriptor 0 and
 captures up to 60 bytes from descriptor 1.
 [Hosted Wasm worker profiles](#verify-the-hosted-wasm-worker)
 
+Add `--wasi-result` to place the full four-byte WASI exit status before
+stdout in the goal result. This uses the same binary representation as
+the native Goal Machine. A completed command can return any unsigned
+32-bit status in this mode.
+
 #### Run a packaged AMD64 Goal Machine
 
 Build or obtain a measured AMD64 native bundle and set `amd64_bundle`

@@ -149,6 +149,9 @@ def verify_bundle(directory, expected=None, *, publisher_key=None):
         type(metadata["portable_command_stdin"]) is not int or metadata["portable_command_stdin"] != 1
     ):
         raise ValueError("unrecognized Hosted portable command stdin capability")
+    if "portable_command_result" in metadata and (
+            type(metadata["portable_command_result"]) is not int or metadata["portable_command_result"] != 1):
+        raise ValueError("unrecognized Hosted portable command result capability")
     if "native_tree_input" in metadata and (type(metadata["native_tree_input"]) is not int
                                             or metadata["native_tree_input"] != 1):
         raise ValueError("unrecognized Hosted native tree input capability")
@@ -285,6 +288,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "publication_backup": 3,
                 "publication_input": 1,
                 "portable_command_stdin": 1,
+                "portable_command_result": 1,
                 "portable_module_max_bytes": PORTABLE_MODULE_BYTES,
                 "native_tree_input": 1,
                 "offline_goal_policy": 1,
@@ -569,7 +573,8 @@ def install_bundle(bundle, prefix, expected, *, activate=False, expected_current
 
 
 def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=False,
-                 command=None, command_pin=None, command_args=(), command_stdin=False, publisher_key=None):
+                 command=None, command_pin=None, command_args=(), command_stdin=False, command_result=False,
+                 publisher_key=None):
     bundle = bundle.resolve()
     receipt = verify_bundle(bundle, expected, publisher_key=publisher_key)
     if sum((file_counter, file_words, command is not None)) > 1:
@@ -579,6 +584,8 @@ def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=F
             raise ValueError("a WASI command requires --module-sha256")
         if command_stdin and receipt["build"].get("portable_command_stdin") != 1:
             raise ValueError("the packaged worker does not support sealed WASI command input")
+        if command_result and receipt["build"].get("portable_command_result") != 1:
+            raise ValueError("the packaged worker does not support binary WASI replies")
         if len(command_args) > 4 or sum(len(value.encode("utf-8")) + 1 for value in command_args) > 64:
             raise ValueError("the WASI command accepts up to four arguments in 64 bytes")
         if any("\0" in value for value in command_args):
@@ -588,7 +595,10 @@ def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=F
         if not data.startswith(b"\0asm\x01\0\0\0") or sha256(data).hexdigest() != command_pin:
             raise ValueError("the WASI command differs from its approved module pin")
         checksum = command_pin
-        arguments = ["--module", "command-stdin" if command_stdin else "command", *command_args]
+        mode = "command-result" if command_result else "command"
+        if command_stdin:
+            mode += "-stdin"
+        arguments = ["--module", mode, *command_args]
         input_limit = {"input_max_bytes": 64} if command_stdin else {}
     else:
         if file_words:
@@ -677,8 +687,8 @@ def run_release_command(args):
         args.launcher is not None or args.file_counter or args.file_words or args.wasi_command is not None
     ):
         raise ValueError("launcher and portable workload options require --wasm-profile")
-    if args.wasi_command is None and args.module_sha256 is not None:
-        raise ValueError("--module-sha256 requires --wasi-command")
+    if args.wasi_command is None and (args.module_sha256 is not None or args.wasi_result):
+        raise ValueError("--module-sha256 and --wasi-result require --wasi-command")
     if args.wasi_arg and args.wasi_command is None and not args.packaged_wasi_command:
         raise ValueError("--wasi-arg requires --wasi-command or --packaged-wasi-command")
     if any(value is not None for value in (args.wasi_fuel, args.wasi_reply_bytes, args.wasi_result_sha256)) and not args.packaged_wasi_command:
@@ -713,7 +723,8 @@ def run_release_command(args):
         return wasm_profile(args.wasm_profile, pin, args.launcher,
                             file_counter=args.file_counter, file_words=args.file_words,
                             command=args.wasi_command, command_pin=args.module_sha256,
-                            command_args=args.wasi_arg, command_stdin=args.wasi_stdin, publisher_key=publisher)
+                            command_args=args.wasi_arg, command_stdin=args.wasi_stdin,
+                            command_result=args.wasi_result, publisher_key=publisher)
     if args.rollback:
         if pin is None or args.current_sha256 is None:
             raise ValueError("--rollback requires --manifest-sha256 and --current-sha256")
@@ -773,6 +784,7 @@ def main():
     parser.add_argument("--module-sha256", help="pin the exact WASI command module")
     parser.add_argument("--wasi-arg", action="append", default=[], help="append one explicit WASI command argument")
     parser.add_argument("--wasi-stdin", action="store_true", help="bind the approved goal input to command stdin")
+    parser.add_argument("--wasi-result", action="store_true", help="return binary WASI status and stdout from the Linux worker")
     parser.add_argument("--wasi-fuel", type=int, help="limit the packaged WASI command's instruction fuel")
     parser.add_argument("--wasi-reply-bytes", type=int, help="limit the packaged WASI command's total reply bytes")
     parser.add_argument("--wasi-result-sha256", help="require an exact SHA-256 for the packaged WASI reply")
