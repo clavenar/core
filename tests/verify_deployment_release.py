@@ -48,10 +48,14 @@ SNAPSHOT_RESTORE_FIELDS = ("arch", "accel", "uefi", "uboot", "release", "tree_jo
                            "archive_sha256", "archive_bytes", "opensbi_sha256")
 ABI_REGISTER_SELECTORS = {
     "lib.rs": (rb"PROBE_[A-Z0-9_]+|READ_CONSOLE_WAIT|SPAWN_STDIO|WAIT_SHOW_PROTECTED|"
-               rb"NO_CHILD_HANDLE|NO_RAMFS_HANDLE|SYSCALL_ERROR"),
+               rb"NO_CHILD_HANDLE|NO_RAMFS_HANDLE|SYSCALL_ERROR|OPEN_[A-Z0-9_]+|"
+               rb"READ_SHOW_PROTECTED|READ_VERIFY_SHA256"),
     "agent.rs": rb"AGENT_STATUS_[A-Z0-9_]+",
     "bridge.rs": rb"SUBMIT|POLL|SUBMIT_TOOL|WAIT_FOR_REPLY",
-    "goal.rs": rb"PROBE_[A-Z0-9_]+|GOAL_STATUS_[A-Z0-9_]+|GOAL_CANCEL_CHECKPOINT",
+    "goal.rs": (rb"PROBE_[A-Z0-9_]+|GOAL_STATUS_[A-Z0-9_]+|GOAL_CANCEL_CHECKPOINT|"
+                rb"FILE_BATCH_DIGEST|COMMIT_EXPECTED_DIGEST|GRANT_[A-Z0-9_]+|"
+                rb"(?:APPROVE|PREVIEW|READ|REJECT|STAGE)_GRANTED_[A-Z0-9_]+|"
+                rb"STAGE_FILE_[A-Z0-9_]+|STAGE_PROPOSED_REPLACEMENT|DISCARDED_[A-Z0-9_]+"),
     "net.rs": (rb"READ_UNIX_TIME|SUBMIT_HTTPS_PROBE|POLL_HTTPS_PROBE|HTTPS_RESULT_WAIT|HTTPS_RESULT_BODY|"
                rb"TAKE_HTTPS_PROBE|COMPLETE_HTTPS_PROBE|ACK_NETD_READY|SET_MCP_TOKEN"),
     "wasm.rs": rb"PROBE_[A-Z0-9_]+",
