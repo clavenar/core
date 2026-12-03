@@ -1,7 +1,7 @@
 //! The Hosted sandbox entry point for the shared bounded Wasm interpreter.
 
 use clv_wasm::{
-    Error, Fuel, MAX_EXECUTION_STEPS, MAX_MODULE_BYTES, MAX_PARAMETERS, MAX_STDIN_BYTES,
+    DEFAULT_EXECUTION_STEPS, Error, Fuel, MAX_MODULE_BYTES, MAX_PARAMETERS, MAX_STDIN_BYTES,
     MAX_STDOUT_BYTES, Module, WasiBindings,
 };
 use std::fs::File;
@@ -38,7 +38,7 @@ fn fuel_option(arguments: &[String]) -> Result<(Fuel, &[String]), Error> {
             let allowance = allowance.parse().map_err(|_| Error::InvalidArgument)?;
             Ok((Fuel::new(allowance)?, remaining))
         }
-        _ => Ok((Fuel::new(MAX_EXECUTION_STEPS)?, arguments)),
+        _ => Ok((Fuel::new(DEFAULT_EXECUTION_STEPS)?, arguments)),
     }
 }
 

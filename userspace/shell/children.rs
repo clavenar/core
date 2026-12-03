@@ -1086,7 +1086,7 @@ fn wasm_request<'a>(
         || command
     {
         let request = agent::MeteredWasm {
-            fuel: fuel.unwrap_or(clv_abi::wasm::MAX_FUEL),
+            fuel: fuel.unwrap_or(clv_abi::wasm::DEFAULT_FUEL),
             entry: if command {
                 agent::WasmEntry::Command(agent::WasiArguments::new(&argv[..argc])?)
             } else {

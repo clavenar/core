@@ -7,7 +7,8 @@ pub const MAX_COMMAND_ARGUMENT_BYTES: usize = 64;
 pub const MAX_MODULE_BYTES: usize = 2_048;
 pub const MIN_REQUEST_BYTES: usize = 2 + size_of::<i32>();
 pub const MAX_REQUEST_BYTES: usize = 1 + MAX_ARGUMENTS * size_of::<i32>() + MESSAGE_MAX_BYTES;
-pub const MAX_FUEL: u16 = 1_024;
+pub const DEFAULT_FUEL: u16 = 1_024;
+pub const MAX_FUEL: u16 = !(CAPTURE_STDOUT | PIN_MODULE | BIND_STDIN | PIN_STDIN | COMMAND_ENTRY);
 pub const MIN_METERED_BYTES: usize = 2 + 1 + 1;
 pub const MAX_METERED_BYTES: usize =
     2 + 2 * SHA256_BYTES + 1 + PATH_MAX_BYTES + 1 + MAX_COMMAND_ARGUMENT_BYTES + MESSAGE_MAX_BYTES;
@@ -496,11 +497,7 @@ impl<'a> Metered<'a> {
     pub fn decode(bytes: &'a [u8]) -> Option<(Self, &'a [u8])> {
         let (prefix, body) = bytes.split_first_chunk::<2>()?;
         let options = u16::from_le_bytes(*prefix);
-        let fuel =
-            options & !(CAPTURE_STDOUT | PIN_MODULE | BIND_STDIN | PIN_STDIN | COMMAND_ENTRY);
-        if fuel > MAX_FUEL {
-            return None;
-        }
+        let fuel = options & MAX_FUEL;
         let (digest, body) = if options & PIN_MODULE != 0 {
             let (digest, rest) = body.split_first_chunk::<SHA256_BYTES>()?;
             (Some(*digest), rest)
@@ -631,7 +628,7 @@ mod tests {
         let mut buffer = [0; MAX_METERED_BYTES];
         for values in [&[][..], &[1, -2, 3, 4]] {
             let request = Metered {
-                fuel: 42,
+                fuel: MAX_FUEL,
                 entry: if values.is_empty() {
                     Entry::Command(CommandArguments::default())
                 } else {
@@ -644,7 +641,7 @@ mod tests {
             };
             let bytes = request.encode(b"module", &mut buffer).unwrap();
             let (decoded, input) = Metered::decode(bytes).unwrap();
-            assert_eq!(decoded.fuel, 42);
+            assert_eq!(decoded.fuel, 2_047);
             assert_eq!(decoded.capture_stdout, request.capture_stdout);
             assert_eq!(decoded.expected_sha256, request.expected_sha256);
             assert_eq!(decoded.stdin_path, request.stdin_path);
@@ -656,9 +653,12 @@ mod tests {
                 Entry::Function(arguments) => assert_eq!(arguments.values(), values),
             }
             assert_eq!(input, b"module");
+            let above_limit = Metered {
+                fuel: MAX_FUEL + 1,
+                ..request
+            };
+            assert!(above_limit.encode(b"module", &mut buffer).is_none());
         }
-        let above_limit = (MAX_FUEL + 1).to_le_bytes();
-        assert!(Metered::decode(&[above_limit[0], above_limit[1], 0, b'x']).is_none());
         assert!(Metered::decode(&[0, 0, 0]).is_none());
     }
 

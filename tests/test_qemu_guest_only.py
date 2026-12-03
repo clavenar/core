@@ -1005,9 +1005,11 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal budget", b"available=4 reserved=0 spent=0")
             self.expect_line("goal close", b"goal closed")
 
-            for fuel, result, spent in ((2, b"Wasm execution limit reached", 0), (3, b"Wasm result 42", 4)):
+            for fuel, result, spent in (
+                (2, b"Wasm execution limit reached", 0), (3, b"Wasm result 42", 4), (2047, b"Wasm result 42", 4),
+            ):
                 self.create_goal("--reply-bytes 4")
-                invalid = self.shell.command(f"agent run hello --wasm {module} --fuel 1025 23 -19")
+                invalid = self.shell.command(f"agent run hello --wasm {module} --fuel 2048 23 -19")
                 self.assertIn(b"usage: agent run", invalid)
                 self.launch_agent(f"--wasm {module} --fuel {fuel} 23 -19")
                 self.expect_line("wait hello", f"hello exited 0x{int(spent == 0):016x}".encode())

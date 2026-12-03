@@ -12,7 +12,10 @@ from tempfile import TemporaryDirectory
 
 from test_clavenard import ROOT
 from boot_images import digest_argument, snapshot
-from boot_bundle import boot_bundle, load_publisher_key, read_approved_command, read_approved_stdin, read_limited
+from boot_bundle import (
+    PORTABLE_DEFAULT_FUEL, boot_bundle, load_publisher_key, portable_fuel_limit,
+    read_approved_command, read_approved_stdin, read_limited,
+)
 
 sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import machine_profile, verify_bundle, wasm_profile
@@ -69,6 +72,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             raise ValueError(f"{expected} policy case roster differs from the Hosted release")
         if release.get("native_network_cases_sha256") != network_cases:
             raise ValueError(f"{expected} network case roster differs from the Hosted release")
+        if portable_fuel_limit(release) != portable_fuel_limit(build):
+            raise ValueError(f"{expected} portable fuel limit differs from the Hosted release")
         identity = {"manifest_sha256": release["manifest_sha256"], "kernel_sha256": native.kernel_sha256,
                     "initrd_sha256": native.initrd_sha256}
         if "publisher_key_sha256" in release:
@@ -521,7 +526,8 @@ def verify_wasi_command(report, options):
         module.write_bytes(code)
         profile = wasm_profile(hosted, options.manifest_sha256, options.bubblewrap.resolve(),
                                command=module, command_pin=options.module_sha256, command_args=options.wasi_arg,
-                               command_stdin=data is not None, command_result=True, publisher_key=publisher)
+                               command_stdin=data is not None, command_result=True,
+                               command_fuel=options.wasi_fuel, publisher_key=publisher)
         summary, output = run_hosted_wasi(runtime / "hosted", daemon, "--sandbox", profile,
                                           options.module_sha256, data, options.stdin_sha256)
         digest = sha256(output).hexdigest()
@@ -529,9 +535,12 @@ def verify_wasi_command(report, options):
             raise ValueError("the Hosted WASI reply differs from its approval")
         status = int.from_bytes(output[:4], "little")
 
+        wasi_goal = {"arguments": options.wasi_arg, "expected_result_sha256": digest}
+        if options.wasi_fuel is not None:
+            wasi_goal["fuel"] = options.wasi_fuel
+        fuel = wasi_goal.get("fuel", PORTABLE_DEFAULT_FUEL)
         spec = runtime / "goal.json"
-        spec_bytes = json.dumps({"schema": 1, "definition": "wasi-command", "arguments": options.wasi_arg,
-                                 "expected_result_sha256": digest}, sort_keys=True).encode("ascii")
+        spec_bytes = json.dumps({"schema": 1, "definition": "wasi-command", **wasi_goal}, sort_keys=True).encode("ascii")
         spec.write_bytes(spec_bytes)
         spec_pin = sha256(spec_bytes).hexdigest()
         stdin_options = []
@@ -588,6 +597,7 @@ def verify_wasi_command(report, options):
                     or record.get("opensbi_sha256") != opensbi_pin
                     or guest["state"] != "completed" or guest["egress_policy"] != "offline" or guest["spec_sha256"] != spec_pin
                     or guest["module_sha256"] != options.module_sha256 or guest.get("input_sha256") != options.stdin_sha256
+                    or guest.get("fuel_limit") != fuel
                     or guest["result_sha256"] != digest or guest["read_bytes"] != len(code) + len(data or b"")):
                 raise ValueError(f"the {name} WASI receipt differs from the approved command or boot inputs")
             measurement = {"architecture": arch, "accelerator": accelerator,
@@ -603,6 +613,8 @@ def verify_wasi_command(report, options):
                   "result_sha256": digest, "goal_spec_sha256": spec_pin,
                   "hosted": {"worker_sha256": summary["worker_sha256"], "policy_sha256": summary["sandbox_sha256"]},
                   "native": [native_results["rv64"], native_results["amd64"]]}
+        if options.wasi_fuel is not None:
+            result["fuel_limit"] = fuel
         if uboot is not None:
             result["rv64_uboot"] = native_results["rv64_uboot"]
         if uefi is not None:
@@ -612,7 +624,7 @@ def verify_wasi_command(report, options):
             profile = machine_profile(hosted, options.manifest_sha256, options.amd64_bundle, expected["manifest_sha256"],
                                       publisher_key=native_publisher, wasi_stdin=data is not None,
                                       wasi_module=module, module_pin=options.module_sha256,
-                                      wasi_goal={"arguments": options.wasi_arg, "expected_result_sha256": digest})
+                                      wasi_goal=wasi_goal)
             machine, kvm_output = run_hosted_wasi(runtime / "hosted-kvm", daemon, "--machine", profile,
                                                    options.module_sha256, data, options.stdin_sha256)
             receipt = machine["machine"]
@@ -776,6 +788,7 @@ def main():
     parser.add_argument("--wasi-command", type=Path, help="compare one approved WASI command across the three runtimes")
     parser.add_argument("--module-sha256", type=digest_argument, help="pin the WASI command module")
     parser.add_argument("--wasi-arg", action="append", default=[], help="append one explicit WASI command argument")
+    parser.add_argument("--wasi-fuel", type=int, help="approve the same fuel allowance for each WASI command run")
     parser.add_argument("--wasi-stdin-file", type=Path, help="supply one sealed input for all three runtimes")
     parser.add_argument("--stdin-sha256", type=digest_argument, help="pin the sealed WASI input")
     parser.add_argument("--wasi-result-sha256", type=digest_argument, help="also require an approved binary reply digest")
@@ -806,8 +819,8 @@ def main():
             parser.error("--wasi-command requires --bubblewrap and --module-sha256")
         if (options.wasi_stdin_file is None) != (options.stdin_sha256 is None):
             parser.error("--wasi-stdin-file and --stdin-sha256 are used together")
-    elif any((options.module_sha256, options.wasi_arg, options.wasi_stdin_file,
-              options.stdin_sha256, options.wasi_result_sha256)):
+    elif options.wasi_fuel is not None or any((options.module_sha256, options.wasi_arg, options.wasi_stdin_file,
+                                              options.stdin_sha256, options.wasi_result_sha256)):
         parser.error("portable command options require --wasi-command")
     if (options.rv64_uboot_firmware is None) != (options.rv64_uboot_sha256 is None):
         parser.error("--rv64-uboot-firmware and --rv64-uboot-sha256 are used together")

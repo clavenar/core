@@ -310,6 +310,8 @@ For a signed Hosted package, supply the approved public key with
 With `--wasi-stdin`, grant up to 512 bytes of input before starting the
 goal. The worker passes that input to `_start` on descriptor 0 and
 captures up to 60 bytes from descriptor 1.
+The profile defaults to 1,024 fuel units. Use `--wasi-fuel` to approve an
+allowance up to the release's declared maximum, currently 2,047.
 [Hosted Wasm worker profiles](#verify-the-hosted-wasm-worker)
 
 Add `--wasi-result` to place the full four-byte WASI exit status before
@@ -357,7 +359,9 @@ Use `clavenard goal DIRECTORY grant-input
 ID FILE` before starting the goal. The daemon binds the sealed bytes to
 that lease and checks their digest and byte count against the guest's receipt.
 The profile can also pin `--wasi-arg` values, `--wasi-fuel` and
-`--wasi-reply-bytes`. The reply allowance includes the four status bytes.
+`--wasi-reply-bytes`. The fuel allowance defaults to 1,024 and follows
+the limits declared by the Hosted and native bundles. The reply
+allowance includes the four status bytes.
 Use `--wasi-result-sha256` to require an exact reply digest before
 the daemon accepts the machine's result.
 

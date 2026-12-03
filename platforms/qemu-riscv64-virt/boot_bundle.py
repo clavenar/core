@@ -19,6 +19,8 @@ RELEASE_SIGNATURE_NAMESPACE = "native-release-v1@clavenar.com"
 RELEASE_SIGNER = "clavenar-native-release"
 PORTABLE_MODULE_BYTES = 2048
 PORTABLE_STDIN_BYTES = 512
+PORTABLE_DEFAULT_FUEL = 1024
+PORTABLE_MAX_FUEL = 2047
 APPROVED_WASI_COMMAND = "approved-command"
 APPROVED_WASI_INPUT = "approved-input.bin"
 PORTABLE_WORKER_ELF = "portable-worker.elf"
@@ -152,6 +154,13 @@ def portable_stdin_limit(metadata):
     return limit
 
 
+def portable_fuel_limit(metadata):
+    limit = metadata.get("portable_fuel_max_steps", PORTABLE_DEFAULT_FUEL)
+    if type(limit) is not int or limit not in (PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL):
+        raise ValueError("unrecognized portable fuel limit")
+    return limit
+
+
 def portable_module(directory, metadata, sums, identifier, limit, *, field=None):
     field = field or f"{identifier}_module"
     if field not in metadata:
@@ -221,6 +230,7 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
     metadata = read_build_metadata(directory, sums.get("build.json"))
     module_limit = portable_module_limit(metadata)
     stdin_limit = portable_stdin_limit(metadata)
+    fuel_limit = portable_fuel_limit(metadata)
     arch = next((name for name, triple in TARGETS.items() if triple == metadata.get("target")), None)
     if arch is None or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", str(metadata.get("kernel_version"))):
         raise ValueError("unsupported release platform or version")
@@ -249,6 +259,8 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
     release = {"manifest_sha256": manifest, "revision": revision, "version": metadata["kernel_version"]}
     if "portable_stdin_max_bytes" in metadata:
         release["portable_stdin_max_bytes"] = stdin_limit
+    if "portable_fuel_max_steps" in metadata:
+        release["portable_fuel_max_steps"] = fuel_limit
     if "wasi_hex_arguments" in metadata:
         value = metadata["wasi_hex_arguments"]
         if type(value) is not int or value != 1:

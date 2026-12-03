@@ -8,7 +8,7 @@ import re
 from select import select
 import stat
 
-from boot_bundle import PORTABLE_MODULE_BYTES, read_limited
+from boot_bundle import PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, portable_fuel_limit, read_limited
 from host_json import decode_json
 
 PROMPT = b"\x1b[32mclsh> \x1b[0m"
@@ -618,12 +618,12 @@ def public_wasi_result(record):
     return reply
 
 
-def wasi_command_options(spec, *, hex_arguments=False):
+def wasi_command_options(spec, *, hex_arguments=False, fuel_limit=PORTABLE_MAX_FUEL):
     if set(spec) - {"arguments", "fuel", "reply_bytes", "expected_result_sha256"} != {"schema", "definition"}:
         raise ValueError("unexpected fields for a WASI command goal")
-    fuel = spec.get("fuel", 1024)
-    if type(fuel) is not int or not 1 <= fuel <= 1024:
-        raise ValueError("wasi-command fuel must be an integer between 1 and 1024")
+    fuel = spec.get("fuel", PORTABLE_DEFAULT_FUEL)
+    if type(fuel) is not int or not 1 <= fuel <= fuel_limit:
+        raise ValueError(f"wasi-command fuel must be an integer between 1 and {fuel_limit}")
     reply_limit = spec.get("reply_bytes", 64)
     if type(reply_limit) is not int or not 4 <= reply_limit <= 64:
         raise ValueError("wasi-command reply allowance must be between 4 and 64 bytes")
@@ -659,7 +659,9 @@ def wasi_command_steps(spec, release):
     command = (release or {}).get("approved_wasi_command")
     if command is None or release.get("offline_goal_policy") != 1:
         raise ValueError("wasi-command requires an offline release with an approved command")
-    fuel, reply_limit, options = wasi_command_options(spec, hex_arguments=release.get("wasi_hex_arguments") == 1)
+    fuel, reply_limit, options = wasi_command_options(
+        spec, hex_arguments=release.get("wasi_hex_arguments") == 1, fuel_limit=portable_fuel_limit(release)
+    )
     arity = len(options)
     pin, length, worker = command["sha256"], command["bytes"], command["worker_sha256"]
     measurement = {"module_sha256": pin, "module_bytes": length, "expected_worker_sha256": worker,

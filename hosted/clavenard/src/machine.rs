@@ -36,6 +36,10 @@ fn legacy_stdin_limit() -> usize {
     64
 }
 
+fn legacy_fuel_limit() -> usize {
+    1_024
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MachinePlan {
@@ -88,6 +92,8 @@ struct Build {
     portable_worker_sha256: String,
     #[serde(default = "legacy_stdin_limit")]
     portable_stdin_max_bytes: usize,
+    #[serde(default = "legacy_fuel_limit")]
+    portable_fuel_max_steps: usize,
     wasi_hex_arguments: Option<u8>,
     approved_wasi_command: Option<String>,
     approved_wasi_command_sha256: Option<String>,
@@ -177,7 +183,7 @@ struct WasiGoalLimits {
 }
 
 impl WasiGoalLimits {
-    fn specification(&self, hex_arguments: bool) -> io::Result<Vec<u8>> {
+    fn specification(&self, hex_arguments: bool, fuel_limit: usize) -> io::Result<Vec<u8>> {
         if self
             .expected_result_sha256
             .as_deref()
@@ -209,7 +215,7 @@ impl WasiGoalLimits {
         }
         if self
             .fuel
-            .is_some_and(|fuel| fuel == 0 || usize::from(fuel) > clv_wasm::MAX_EXECUTION_STEPS)
+            .is_some_and(|fuel| fuel == 0 || usize::from(fuel) > fuel_limit)
             || self
                 .reply_bytes
                 .is_some_and(|bytes| !(4..=4 + clv_wasm::MAX_STDOUT_BYTES).contains(&bytes))
@@ -374,6 +380,11 @@ impl MachinePlan {
         {
             return Err(invalid("unrecognized native portable stdin size limit"));
         }
+        if ![legacy_fuel_limit(), clv_wasm::MAX_EXECUTION_STEPS]
+            .contains(&build.portable_fuel_max_steps)
+        {
+            return Err(invalid("unrecognized native portable fuel limit"));
+        }
         if build.wasi_hex_arguments.is_some_and(|version| version != 1) {
             return Err(invalid("unrecognized native hex WASI argument capability"));
         }
@@ -412,7 +423,12 @@ impl MachinePlan {
         let wasi_spec = self
             .wasi_goal
             .as_ref()
-            .map(|spec| spec.specification(build.wasi_hex_arguments == Some(1)))
+            .map(|spec| {
+                spec.specification(
+                    build.wasi_hex_arguments == Some(1),
+                    build.portable_fuel_max_steps,
+                )
+            })
             .transpose()?;
         let mut policy = Sha256::new();
         if let Some(pin) = &self.launcher_manifest_sha256 {

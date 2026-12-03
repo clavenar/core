@@ -1,7 +1,7 @@
 use crate::{fs, net, send_reply};
 use clv_abi::agent::SHA256_BYTES;
 use clv_abi::wasm::{
-    Arguments, CommandArguments, Entry, MAX_ARGUMENTS, MAX_COMMAND_ARGUMENT_BYTES,
+    Arguments, CommandArguments, DEFAULT_FUEL, Entry, MAX_ARGUMENTS, MAX_COMMAND_ARGUMENT_BYTES,
     MAX_COMMAND_ARGUMENTS, MAX_FUEL, MAX_STDIN_BYTES, MAX_STDOUT_BYTES, Metered, RESULT_BYTES,
 };
 use clv_abi::{FileReadError, MESSAGE_MAX_BYTES, ReplyKind, RequestKind};
@@ -10,8 +10,8 @@ const _: () = assert!(MAX_ARGUMENTS <= clv_wasm::MAX_PARAMETERS);
 const _: () = assert!(clv_abi::wasm::MAX_MODULE_BYTES == clv_wasm::MAX_MODULE_BYTES);
 const _: () = assert!(MAX_COMMAND_ARGUMENTS == clv_wasm::MAX_COMMAND_ARGUMENTS);
 const _: () = assert!(MAX_COMMAND_ARGUMENT_BYTES == clv_wasm::MAX_COMMAND_ARGUMENT_BYTES);
-const DEFAULT_FUEL: usize = clv_wasm::MAX_EXECUTION_STEPS;
-const _: () = assert!(MAX_FUEL as usize == DEFAULT_FUEL);
+const _: () = assert!(DEFAULT_FUEL as usize == clv_wasm::DEFAULT_EXECUTION_STEPS);
+const _: () = assert!(MAX_FUEL as usize == clv_wasm::MAX_EXECUTION_STEPS);
 const _: () = assert!(MAX_STDOUT_BYTES == clv_wasm::MAX_STDOUT_BYTES);
 const _: () = assert!(MAX_STDIN_BYTES == clv_wasm::MAX_STDIN_BYTES);
 
@@ -26,7 +26,7 @@ struct Evaluation<'a> {
 }
 
 const DEFAULT: Evaluation<'static> = Evaluation {
-    fuel: DEFAULT_FUEL,
+    fuel: DEFAULT_FUEL as usize,
     capture_stdout: false,
     expected_sha256: None,
     stdin_path: None,

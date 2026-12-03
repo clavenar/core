@@ -22,8 +22,8 @@ import tomllib
 
 from native_release import ROOT, package_version, portable_module, release_signer, source_revision
 from boot_bundle import (
-    APPROVED_WASI_COMMAND, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, RELEASE_SIGNATURE, boot_bundle,
-    load_publisher_key, portable_module_limit, portable_stdin_limit, read_approved_command, read_limited,
+    APPROVED_WASI_COMMAND, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, RELEASE_SIGNATURE, boot_bundle,
+    load_publisher_key, portable_fuel_limit, portable_module_limit, portable_stdin_limit, read_approved_command, read_limited,
 )
 from machine_goal import WASI_COMMAND_GOAL, wasi_command_steps
 from machine_record import sync_directory
@@ -144,6 +144,7 @@ def verify_bundle(directory, expected=None, *, publisher_key=None):
                 raise ValueError(f"invalid Hosted {field} measurement")
     module_limit = portable_module_limit(metadata)
     portable_stdin_limit(metadata)
+    portable_fuel_limit(metadata)
     for asset, field in PORTABLE_ASSETS.items():
         relative = f"assets/{asset}.wasm"
         if field in metadata and (not isinstance(metadata[field], str) or admitted.get(relative) != metadata[field]
@@ -299,6 +300,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "portable_command_result": 1,
                 "portable_module_max_bytes": PORTABLE_MODULE_BYTES,
                 "portable_stdin_max_bytes": PORTABLE_STDIN_BYTES,
+                "portable_fuel_max_steps": PORTABLE_MAX_FUEL,
                 "native_tree_input": 1,
                 "offline_goal_policy": 1,
                 "native_publisher_key": 1,
@@ -584,7 +586,7 @@ def install_bundle(bundle, prefix, expected, *, activate=False, expected_current
 
 def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=False,
                  command=None, command_pin=None, command_args=(), command_stdin=False, command_result=False,
-                 publisher_key=None):
+                 command_fuel=None, publisher_key=None):
     bundle = bundle.resolve()
     receipt = verify_bundle(bundle, expected, publisher_key=publisher_key)
     if sum((file_counter, file_words, command is not None)) > 1:
@@ -609,6 +611,11 @@ def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=F
         if command_stdin:
             mode += "-stdin"
         arguments = ["--module", mode, *command_args]
+        if command_fuel is not None:
+            limit = portable_fuel_limit(receipt["build"])
+            if type(command_fuel) is not int or not 1 <= command_fuel <= limit:
+                raise ValueError(f"WASI command fuel must be an integer between 1 and {limit}")
+            arguments[:0] = ["--fuel", str(command_fuel)]
         input_limit = {"input_max_bytes": portable_stdin_limit(receipt["build"])} if command_stdin else {}
     else:
         if file_words:
@@ -671,7 +678,9 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
                 raise ValueError("the packaged Goal Machine does not support custom WASI arguments and limits")
             if "expected_result_sha256" in wasi_goal and capability != 2:
                 raise ValueError("the packaged Goal Machine cannot pin a WASI reply")
-            wasi_command_steps({"schema": 1, "definition": WASI_COMMAND_GOAL, **wasi_goal}, command_release)
+            fuel_limit = min(portable_fuel_limit(receipt["build"]), portable_fuel_limit(command_release))
+            wasi_command_steps({"schema": 1, "definition": WASI_COMMAND_GOAL, **wasi_goal},
+                               command_release | {"portable_fuel_max_steps": fuel_limit})
     else:
         classifier = receipt["build"].get("portable_classifier_sha256")
         if (classifier is None or release.arch != "amd64"
@@ -721,8 +730,10 @@ def run_release_command(args):
     if args.wasi_arg and args.wasi_command is None and not args.packaged_wasi_command:
         raise ValueError("--wasi-arg requires --wasi-command or --packaged-wasi-command")
     native_command = args.machine_profile is not None and (args.packaged_wasi_command or args.wasi_command is not None)
-    if any(value is not None for value in (args.wasi_fuel, args.wasi_reply_bytes, args.wasi_result_sha256)) and not native_command:
-        raise ValueError("WASI fuel, reply limits and result pins require a WASI machine profile")
+    if args.wasi_fuel is not None and not (native_command or args.wasm_profile is not None and args.wasi_command is not None):
+        raise ValueError("--wasi-fuel requires a WASI command profile")
+    if (args.wasi_reply_bytes is not None or args.wasi_result_sha256 is not None) and not native_command:
+        raise ValueError("WASI reply limits and result pins require a WASI machine profile")
     if args.wasi_stdin and args.wasi_command is None and not args.packaged_wasi_command:
         raise ValueError("--wasi-stdin requires --wasi-command or --packaged-wasi-command")
     installation_action = selecting or args.status or args.install is not None
@@ -755,7 +766,7 @@ def run_release_command(args):
                             file_counter=args.file_counter, file_words=args.file_words,
                             command=args.wasi_command, command_pin=args.module_sha256,
                             command_args=args.wasi_arg, command_stdin=args.wasi_stdin,
-                            command_result=args.wasi_result, publisher_key=publisher)
+                            command_result=args.wasi_result, command_fuel=args.wasi_fuel, publisher_key=publisher)
     if args.rollback:
         if pin is None or args.current_sha256 is None:
             raise ValueError("--rollback requires --manifest-sha256 and --current-sha256")
@@ -816,7 +827,7 @@ def main():
     parser.add_argument("--wasi-arg", action="append", default=[], help="append one explicit WASI command argument")
     parser.add_argument("--wasi-stdin", action="store_true", help="bind the approved goal input to command stdin")
     parser.add_argument("--wasi-result", action="store_true", help="return binary WASI status and stdout from the Linux worker")
-    parser.add_argument("--wasi-fuel", type=int, help="limit the WASI machine's instruction fuel")
+    parser.add_argument("--wasi-fuel", type=int, help="set the WASI command's instruction and byte-copy allowance")
     parser.add_argument("--wasi-reply-bytes", type=int, help="limit the WASI machine's total reply bytes")
     parser.add_argument("--wasi-result-sha256", help="require an exact SHA-256 for the WASI machine reply")
     parser.add_argument("--prefix", type=Path)

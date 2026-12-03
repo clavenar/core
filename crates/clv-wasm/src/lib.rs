@@ -21,7 +21,8 @@ use wasi::{SealedInput, Stdout};
 
 pub const MAX_MODULE_BYTES: usize = 2_048;
 pub const MAX_PARAMETERS: usize = 4;
-pub const MAX_EXECUTION_STEPS: usize = 1_024;
+pub const DEFAULT_EXECUTION_STEPS: usize = 1_024;
+pub const MAX_EXECUTION_STEPS: usize = 2_047;
 // WASI path_open has nine parameters. The caller-facing run ABI stays at four.
 const MAX_FUNCTION_PARAMETERS: usize = 9;
 const MAX_FUNCTION_RESULTS: usize = 2;
@@ -831,7 +832,7 @@ impl Module {
     }
 
     pub fn run_i32_with_args(&self, arguments: &[i32]) -> Result<i32, Error> {
-        let mut fuel = Fuel::new(MAX_EXECUTION_STEPS)?;
+        let mut fuel = Fuel::new(DEFAULT_EXECUTION_STEPS)?;
         self.run_i32_metered(arguments, &mut fuel)
     }
 

@@ -1322,6 +1322,10 @@ status 1 for a nonzero command exit, while the reply carries the exact
 command status. The four status bytes and all captured stdout count
 toward the reply budget.
 
+The shell uses 1,024 fuel units by default. Add `--fuel VALUE` to
+`agent run` to approve up to 2,047 units on the current release.
+The launch audit records the approved allowance.
+
 SDK callers can also bind descriptor 0 through `parse_with_wasi` and
 `run_i32_with_wasi`. An explicit input slice supplies up to 512 bytes.
 `fd_read` checks up to four iovecs before writing to linear memory,

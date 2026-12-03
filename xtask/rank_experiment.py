@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = ROOT / "platforms/qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
 
-from boot_bundle import PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, boot_bundle, command_boot_archive
+from boot_bundle import PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, boot_bundle, command_boot_archive, portable_fuel_limit
 from host_json import decode_json
 from machine_artifact import approved_tree_seed, install_verified
 from machine_goal import INPUT_METRICS, WASI_COMMAND_GOAL, public_rank_result, public_wasi_result, wasi_command_options
@@ -281,7 +281,9 @@ def approve(trials, bundles, source=None):
             if native.arch != trial.arch:
                 raise ValueError("trial bundle architecture differs")
             if command is not None:
-                wasi_command_options(decode_json(source["spec"]), hex_arguments=native.identity.get("wasi_hex_arguments") == 1)
+                wasi_command_options(decode_json(source["spec"]),
+                                     hex_arguments=native.identity.get("wasi_hex_arguments") == 1,
+                                     fuel_limit=portable_fuel_limit(native.identity))
             if source is not None and source["external"]:
                 if "portable_worker" not in native.identity:
                     raise ValueError(f"{native.arch} release lacks the standalone portable worker")
@@ -423,6 +425,9 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
         command = source["command"]
         expected = command.get("expected_result_sha256")
         release = receipt["release"]
+        fuel, _, _ = wasi_command_options(decode_json(source["spec"]),
+                                          hex_arguments=release.get("wasi_hex_arguments") == 1,
+                                          fuel_limit=portable_fuel_limit(release))
         if source["external"]:
             worker = release["portable_worker"]["sha256"]
             module_bytes = goal["module_bytes"]
@@ -433,7 +438,7 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
             approved = (model["sha256"] == module and goal["module_bytes"] == module_bytes
                         and matches_wasi_input(command, model))
         stdin = command.get("input", {})
-        if (not approved or goal["spec_sha256"] != source["spec_sha256"]
+        if (not approved or goal["spec_sha256"] != source["spec_sha256"] or goal.get("fuel_limit") != fuel
                 or expected is not None and goal["result_sha256"] != expected
                 or goal.get("expected_result_sha256") != expected or goal["worker_sha256"] != worker
                 or goal.get("input_sha256") != stdin.get("sha256")

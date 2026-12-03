@@ -15,8 +15,8 @@ use clv_abi::net::{
     EncodedHttpsAuditWithCollection, EncodedHttpsDenial, HttpsDenial, HttpsRequest,
 };
 use clv_abi::wasm::{
-    Arguments, EncodedLaunchAudit, EncodedLaunchAuditWithStdin, Entry, EvaluationReply,
-    LAUNCH_AUDIT_WORDS, LaunchAudit, LaunchAuditWithStdin, MAX_FUEL, Metered, ModuleSource,
+    Arguments, DEFAULT_FUEL, EncodedLaunchAudit, EncodedLaunchAuditWithStdin, Entry,
+    EvaluationReply, LAUNCH_AUDIT_WORDS, LaunchAudit, LaunchAuditWithStdin, Metered, ModuleSource,
     StdinAudit, WASM_AUDIT_WITH_STDIN,
 };
 use clv_abi::{CompletionKind, LaunchParent, ReplyKind, RequestKind};
@@ -75,7 +75,7 @@ impl GoalAudit {
             child,
             source,
             arguments: 0,
-            fuel: MAX_FUEL,
+            fuel: DEFAULT_FUEL,
             capture_stdout: false,
             module_sha256: None,
             reply: None,

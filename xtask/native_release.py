@@ -23,7 +23,7 @@ from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
 from boot_bundle import (
     APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, NATIVE_ABI_PROBE_ELF, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES,
-    PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, PORTABLE_WORKER_ELF,
+    PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, PORTABLE_WORKER_ELF,
     RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key,
     read_approved_command, read_approved_stdin,
 )
@@ -140,6 +140,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         "portable_initrd": "portable.cpio",
         "portable_module_max_bytes": PORTABLE_MODULE_BYTES,
         "portable_stdin_max_bytes": PORTABLE_STDIN_BYTES,
+        "portable_fuel_max_steps": PORTABLE_MAX_FUEL,
         "wasi_hex_arguments": 1,
         "ramfs_journal_template": "ramfs-tree.img",
         "native_checkpoint_status": 1,
