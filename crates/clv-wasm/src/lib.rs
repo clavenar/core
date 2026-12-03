@@ -404,7 +404,7 @@ impl Module {
                     return Err(Error::InvalidModule);
                 }
                 requires_memory |= import.requires_memory();
-                preopens_input |= import == wasi::Import::PathOpen;
+                preopens_input |= import.opens_input_directory();
                 functions_by_index[index] = Function {
                     signature,
                     kind,

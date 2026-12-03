@@ -63,6 +63,8 @@ pub(crate) enum Import {
     Prestat,
     PrestatName,
     PathOpen,
+    ReadDirectory,
+    PathFileStat,
     ArgSizes,
     Args,
     EnvSizes,
@@ -88,6 +90,8 @@ impl Import {
             b"fd_prestat_get" => Self::Prestat,
             b"fd_prestat_dir_name" => Self::PrestatName,
             b"path_open" => Self::PathOpen,
+            b"fd_readdir" => Self::ReadDirectory,
+            b"path_filestat_get" => Self::PathFileStat,
             b"args_sizes_get" => Self::ArgSizes,
             b"args_get" => Self::Args,
             b"environ_sizes_get" => Self::EnvSizes,
@@ -100,7 +104,8 @@ impl Import {
     pub(crate) fn signature(self) -> (&'static [OperandType], Option<OperandType>) {
         match self {
             Self::Read | Self::Write | Self::Poll => (&[I32; 4], Some(I32)),
-            Self::Pread => (&[I32, I32, I32, I64, I32], Some(I32)),
+            Self::Pread | Self::ReadDirectory => (&[I32, I32, I32, I64, I32], Some(I32)),
+            Self::PathFileStat => (&[I32; 5], Some(I32)),
             Self::Seek => (&[I32, I64, I32, I32], Some(I32)),
             Self::SetRights => (&[I32, I64, I64], Some(I32)),
             Self::PrestatName => (&[I32; 3], Some(I32)),
@@ -122,6 +127,13 @@ impl Import {
         !matches!(
             self,
             Self::Close | Self::SetRights | Self::Sync | Self::DataSync | Self::Exit
+        )
+    }
+
+    pub(crate) fn opens_input_directory(self) -> bool {
+        matches!(
+            self,
+            Self::PathOpen | Self::ReadDirectory | Self::PathFileStat
         )
     }
 
@@ -154,6 +166,8 @@ impl Import {
             | Self::Prestat
             | Self::PrestatName
             | Self::PathOpen
+            | Self::ReadDirectory
+            | Self::PathFileStat
                 if entry == EntryKind::Command => {}
             _ => return Err(Error::UnsupportedModule),
         }
@@ -229,6 +243,10 @@ impl Import {
                 memory,
                 fuel,
             )?,
+            Self::FileStat if fd == DIRECTORY_FD => match preopen.as_ref() {
+                Some(directory) => directory.filestat(arguments[1], memory, fuel)?,
+                None => BADF,
+            },
             Self::Tell | Self::Seek | Self::FileStat => {
                 match input_descriptor(fd, stdin.as_mut(), preopen.as_mut()) {
                     Some(input) => match self {
@@ -249,12 +267,29 @@ impl Import {
                 };
                 sync_stdout(arguments[0], stdout.as_ref(), right)
             }
-            Self::Prestat | Self::PrestatName | Self::PathOpen => match preopen.as_mut() {
+            Self::Prestat
+            | Self::PrestatName
+            | Self::PathOpen
+            | Self::ReadDirectory
+            | Self::PathFileStat => match preopen.as_mut() {
                 Some(directory) => match self {
                     Self::Prestat => directory.prestat(fd, arguments[1], memory, fuel)?,
                     Self::PrestatName => {
                         directory.prestat_name(fd, arguments[1], arguments[2], memory, fuel)?
                     }
+                    Self::ReadDirectory => directory.read_directory(
+                        [fd, arguments[1], arguments[2], arguments[4]],
+                        operands[3] as u64,
+                        memory,
+                        fuel,
+                    )?,
+                    Self::PathFileStat => directory.path_filestat(
+                        arguments
+                            .try_into()
+                            .expect("validated path_filestat_get signature"),
+                        memory,
+                        fuel,
+                    )?,
                     _ => directory.open(
                         operands.try_into().expect("validated path_open signature"),
                         memory,
@@ -506,6 +541,20 @@ fn write_descriptor_result(
     Ok(SUCCESS)
 }
 
+fn write_filestat(
+    file_type: u8,
+    size: usize,
+    result: i32,
+    memory: &mut Memory,
+    fuel: &mut Fuel,
+) -> Result<i32, Error> {
+    // Virtual files expose their type and size without host filesystem metadata.
+    let mut stat = [0; FILESTAT_BYTES];
+    stat[16] = file_type;
+    stat[32..40].copy_from_slice(&(size as u64).to_le_bytes());
+    write_descriptor_result(result, &stat, memory, fuel)
+}
+
 #[derive(Clone, Copy, Default)]
 struct Iovec {
     address: u32,
@@ -565,11 +614,13 @@ impl<'a> SealedInput<'a> {
         if status != SUCCESS {
             return Ok(status);
         }
-        // The sealed view exposes its size and type with no underlying filesystem metadata.
-        let mut stat = [0; FILESTAT_BYTES];
-        stat[16] = FILETYPE_REGULAR_FILE;
-        stat[32..40].copy_from_slice(&(self.bytes.len() as u64).to_le_bytes());
-        write_descriptor_result(result, &stat, memory, fuel)
+        write_filestat(
+            FILETYPE_REGULAR_FILE,
+            self.bytes.len(),
+            result,
+            memory,
+            fuel,
+        )
     }
 
     fn tell(&self, result: i32, memory: &mut Memory, fuel: &mut Fuel) -> Result<i32, Error> {

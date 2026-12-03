@@ -1148,12 +1148,13 @@ units. Copying arguments charges four units per pointer and one per string
 byte, including each NUL terminator.
 `environ_sizes_get` and `environ_get` expose an empty environment in
 command mode. Shell and host environment variables remain outside the
-WASI process. A command that imports `path_open` and receives sealed
+WASI process. A command that uses WASI directory operations and receives sealed
 stdin can discover one preopened directory named `.` on descriptor 3.
 Open the relative name `input` for read-only access to the same bytes,
-with a file position independent of descriptor 0. Only one file
-descriptor can be open at a time. Commands without a bound input
-receive an empty preopen table.
+with a file position independent of descriptor 0. The directory
+provides one file handle at a time. Use `fd_readdir` to enumerate its
+entry and `path_filestat_get` to read the file type and sealed length.
+Commands without a bound input receive an empty preopen table.
 `fd_prestat_get` and `fd_prestat_dir_name` return `BADF` without copying
 anything into linear memory.
 Pass `--wasi-command` after the module or path in `agent run`. This mode
