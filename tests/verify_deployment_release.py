@@ -1336,7 +1336,8 @@ def measure_native_devices(report, options):
         accelerators = ("tcg", "kvm") if arch == "amd64" and options.kvm else ("tcg",)
         for accelerator in accelerators:
             try:
-                result = verify(directory, boot["manifest_sha256"], accelerator, qemu_pin=qemu_pins[arch])
+                result = verify(directory, boot["manifest_sha256"], accelerator, qemu_pin=qemu_pins[arch],
+                                work_dir=options.native_journal_work_dir)
                 confirm_native_device_profile(report, result, arch, accelerator)
             except (AssertionError, ValueError) as error:
                 raise ValueError(f"native journal measurement failed on {arch}-{accelerator}: {error}") from error
@@ -2349,6 +2350,8 @@ def main():
     parser.add_argument("--require-network-kvm", action="store_true", help="require AMD64 KVM network receipts")
     parser.add_argument("--measure-native-devices", action="store_true",
                         help="measure native journal I/O across the approved QEMU targets")
+    parser.add_argument("--native-journal-work-dir", type=Path,
+                        help="directory for temporary native journal images during measurement")
     options = parser.parse_args()
     if options.require_retained_wasi_workers:
         options.require_retained_wasi = True
@@ -2461,8 +2464,9 @@ def main():
     if options.rv64_opensbi_firmware is not None and not (options.wasi_command or options.qualify_paired or options.native_snapshots):
         parser.error("the RV64 OpenSBI pin requires a WASI command, snapshot check or paired qualification")
     if (options.rv64_qemu_sha256 is not None or options.amd64_qemu_sha256 is not None) and not (
-            options.wasi_command or options.qualify_paired or options.native_snapshots or reviewing):
-        parser.error("QEMU pins require a WASI command, snapshot check or paired qualification")
+            options.wasi_command or options.qualify_paired or options.native_snapshots
+            or options.measure_native_devices or reviewing):
+        parser.error("QEMU pins require a WASI command, snapshot check, journal measurement or signed qualification")
     if options.wasi_uefi and not (options.wasi_command and options.uefi_code and options.uefi_vars
                                  and options.uefi_code_sha256 and options.uefi_vars_sha256):
         parser.error("--wasi-uefi requires the WASI command and pinned OVMF code and variable files")
@@ -2470,6 +2474,8 @@ def main():
         parser.error("--require-network-kvm requires --native-network-receipt")
     if options.measure_native_devices and not (options.rv64_sha256 and options.amd64_sha256):
         parser.error("--measure-native-devices requires both native manifest pins")
+    if options.native_journal_work_dir is not None and not options.measure_native_devices:
+        parser.error("--native-journal-work-dir requires native journal measurement")
     if options.require_policy_kvm and not (options.policy_receipt or options.native_coverage_directory):
         parser.error("--require-policy-kvm requires --policy-receipt")
     if options.qualify_standalone:
@@ -2524,8 +2530,8 @@ def main():
         parser.error("native organizer acceptance requires deployment execution with --bubblewrap")
     if options.hosted_kvm and options.bubblewrap is None:
         parser.error("--hosted-kvm requires deployment execution with --bubblewrap")
-    if options.kvm and options.bubblewrap is None:
-        parser.error("--kvm requires an execution check with --bubblewrap")
+    if options.kvm and options.bubblewrap is None and not options.measure_native_devices:
+        parser.error("--kvm requires journal measurement or deployment execution with --bubblewrap")
     sources = ExitStack()
     try:
         withdrawals = load_withdrawals(options.release_withdrawals, options.release_withdrawals_publisher_key,

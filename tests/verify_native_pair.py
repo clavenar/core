@@ -48,10 +48,12 @@ class Release(NamedTuple):
         initial = (self.directory / name).read_bytes() if name else EMPTY_CHECKPOINT
         destination.write_bytes(initial)
 
-    def boot(self, journal=None, *, read_only=False, initrd=None, qemu_args=(), accel=None, qemu_executable=None):
+    def boot(self, journal=None, *, read_only=False, initrd=None, qemu_args=(), accel=None, qemu_executable=None,
+             pass_fds=()):
         args = ("-initrd", initrd or self.initrd, *qemu_args)
         return closing(QemuShell(journal, arch=self.arch, accel=accel, kernel=self.kernel,
-                                 qemu_args=args, read_only=read_only, qemu_executable=qemu_executable))
+                                 qemu_args=args, read_only=read_only, qemu_executable=qemu_executable,
+                                 pass_fds=pass_fds))
 
 
 def release(directory, expected=None, *, publisher_key=None):

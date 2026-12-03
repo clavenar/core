@@ -821,6 +821,11 @@ Repeat `--require-qualification-distribution ID VERSION` to require specific
 Linux environments, such as `debian 13` and `ubuntu 26.04`. Offline review
 matches every supplied compressed archive against each report and records
 the verified distributions as `qualified_distributions`.
+During live qualification, pass `--native-journal-work-dir DIR` to put the
+temporary journal images on a chosen mounted filesystem. `DIR` must exist
+and be writable. The signed journal measurements record the filesystem
+type. The verifier uses its normal temporary directory for the remaining
+release checks.
 For offline verification against approved firmware, supply the relevant
 `--uefi-code-sha256`, `--uefi-vars-sha256`, `--rv64-uboot-sha256` or
 `--rv64-opensbi-sha256` digests. The saved report must contain matching

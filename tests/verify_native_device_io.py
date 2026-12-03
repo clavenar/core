@@ -8,12 +8,13 @@ import json
 import os
 from pathlib import Path
 import re
+from socket import socketpair
 from subprocess import check_output
 from tempfile import TemporaryDirectory
 from time import monotonic_ns
 
 from verify_native_pair import pause_search, release, require, review_file_creation
-from qemu_monitor import block_stats, qmp_session
+from qemu_monitor import block_stats, qmp_connection
 
 from boot_images import digest_argument
 from machine_artifact import EMPTY_TREE, SECTOR_BYTES
@@ -51,16 +52,19 @@ def storage_filesystem(directory):
 
 @contextmanager
 def measured_boot(package, disk, accelerator, *, read_only=False, qemu_executable=None):
-    control = disk.with_suffix(".sock")
-    args = ("-qmp", f"unix:{control},server=on,wait=off")
-    with package.boot(disk, accel=accelerator, qemu_args=args, read_only=read_only,
-                      qemu_executable=qemu_executable) as guest:
-        boot = guest.read_prompt("measured journal boot")
-        version = package.metadata["kernel_version"]
-        if f"Clavenar kernel booted (v{version})".encode() not in boot.splitlines():
-            raise ValueError("the measured boot did not identify the pinned kernel version")
-        with qmp_session(control) as qmp:
-            yield guest, qmp
+    control, endpoint = socketpair()
+    with control, endpoint:
+        fd = endpoint.fileno()
+        args = ("-chardev", f"socket,id=journal-monitor,fd={fd}", "-mon", "chardev=journal-monitor,mode=control")
+        with package.boot(disk, accel=accelerator, qemu_args=args, read_only=read_only,
+                          qemu_executable=qemu_executable, pass_fds=(fd,)) as guest:
+            endpoint.close()
+            boot = guest.read_prompt("measured journal boot")
+            version = package.metadata["kernel_version"]
+            if f"Clavenar kernel booted (v{version})".encode() not in boot.splitlines():
+                raise ValueError("the measured boot did not identify the pinned kernel version")
+            with qmp_connection(control) as qmp:
+                yield guest, qmp
 
 
 def measure(qmp, activity, *, phase):
@@ -168,12 +172,13 @@ def measure_cancelled_checkpoint(package, disk, boot):
     return {"cancel": cancelled, "journal_sha256": sha256(frozen).hexdigest()}
 
 
-def verify(directory, approved, accelerator, *, qemu_pin=None):
+def verify(directory, approved, accelerator, *, qemu_pin=None, work_dir=None):
     package = release(directory, approved)
-    with TemporaryDirectory(prefix="clv-device-io-") as directory:
+    with (TemporaryDirectory(prefix="clv-device-io-") as runtime,
+          TemporaryDirectory(prefix="clv-journal-", dir=work_dir) as directory):
         root = Path(directory)
         filesystem = storage_filesystem(root)
-        qemu = stage_qemu(root, qemu_pin, arch=package.arch, accel=accelerator)
+        qemu = stage_qemu(Path(runtime), qemu_pin, arch=package.arch, accel=accelerator)
         with qemu.open("rb") as emulator:
             qemu_sha256 = file_digest(emulator, "sha256").hexdigest()
         qemu_version = check_output([qemu, "--version"], text=True).splitlines()[0]
@@ -207,8 +212,11 @@ def main():
     parser.add_argument("--manifest-sha256", type=digest_argument, required=True)
     parser.add_argument("--qemu-sha256", type=digest_argument)
     parser.add_argument("--accelerator", choices=("tcg", "kvm"), default="tcg")
+    parser.add_argument("--native-journal-work-dir", type=Path, help="directory for temporary journal images")
     args = parser.parse_args()
-    print(json.dumps(verify(args.bundle, args.manifest_sha256, args.accelerator, qemu_pin=args.qemu_sha256), sort_keys=True))
+    receipt = verify(args.bundle, args.manifest_sha256, args.accelerator, qemu_pin=args.qemu_sha256,
+                     work_dir=args.native_journal_work_dir)
+    print(json.dumps(receipt, sort_keys=True))
 
 
 if __name__ == "__main__":
