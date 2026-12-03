@@ -2,17 +2,23 @@
 
 import argparse
 from contextlib import closing
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
 import re
 from shutil import copyfile, copyfileobj
+from stat import S_ISREG
 from tempfile import TemporaryDirectory
 from time import monotonic, monotonic_ns, sleep
 
 from qemu_monitor import qmp_session
 from test_qemu_guest_only import ACCEL, ARCH, TARGET_DIR, QemuShell, build_kernel
+
+MARKER = b"private RamFS marker before full-machine save"
+MAX_KERNEL_BYTES = 64 << 20
+MAX_SNAPSHOT_BYTES = 512 << 20
+MAX_MANIFEST_BYTES = 16 << 10
 
 
 def expect_line(guest, command, expected):
@@ -53,7 +59,7 @@ def require_paused(command):
         raise RuntimeError(f"Expected a paused VM: {status}")
 
 
-def sha256(path):
+def digest_file(path):
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
 
@@ -62,7 +68,7 @@ def runtime_identity(guest, command):
     executable = Path("/proc") / str(guest.guest.pid) / "exe"
     args = guest.guest.args
     return {
-        "qemu_sha256": sha256(executable),
+        "qemu_sha256": digest_file(executable),
         "qemu_version": command("query-version"),
         "machine_arguments": args[1:args.index("-kernel")],
     }
@@ -71,16 +77,15 @@ def runtime_identity(guest, command):
 def verify(kernel, directory):
     guest_kernel = directory / "clavenar-kernel"
     copyfile(kernel, guest_kernel)
-    kernel_digest = sha256(guest_kernel)
+    kernel_digest = digest_file(guest_kernel)
     snapshot = directory / "vm.state"
     source_monitor = directory / "source.qmp"
     uri = f"file:{snapshot}"
-    marker = b"private RamFS marker before full-machine save"
 
     with closing(QemuShell(kernel=guest_kernel, qemu_args=qmp_options(source_monitor))) as source:
         source.read_prompt("boot the snapshot source")
-        source.command(f"write /snapshot-marker {marker.decode('ascii')}")
-        expect_line(source, "cat /snapshot-marker", marker)
+        source.command(f"write /snapshot-marker {MARKER.decode('ascii')}")
+        expect_line(source, "cat /snapshot-marker", MARKER)
         source.command("goal create --egress offline")
         launch = source.command("agent run --suspended hello")
         child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", launch)
@@ -98,27 +103,8 @@ def verify(kernel, directory):
             wait_for_migration(command)
             saved_ns = monotonic_ns() - started
 
-    snapshot_digest = sha256(snapshot)
-    destination_monitor = directory / "destination.qmp"
-    options = (*qmp_options(destination_monitor), "-incoming", "defer", "-S")
-    with closing(QemuShell(kernel=guest_kernel, qemu_args=options)) as restored:
-        wait_for_monitor(destination_monitor, restored)
-        with qmp_session(destination_monitor) as command:
-            if runtime_identity(restored, command) != runtime:
-                raise RuntimeError("The destination QEMU runtime differs from the source")
-            started = monotonic_ns()
-            command("migrate-incoming", uri=uri)
-            wait_for_migration(command)
-            restored_ns = monotonic_ns() - started
-            require_paused(command)
-            command("cont")
-        expect_line(restored, "cat /snapshot-marker", marker)
-        expect_line(restored, "goal status", b"egress=offline")
-        expect_line(restored, "agent status", suspended)
-        expect_line(restored, "agent resume", b"agent resumed")
-        expect_line(restored, "wait hello", b"hello exited 0x0000000000000000")
-        expect_line(restored, "goal close", b"goal closed")
-
+    snapshot_digest = digest_file(snapshot)
+    restored_ns = verify_restore(directory, runtime, child[1])
     return {
         "version": 1,
         "arch": ARCH,
@@ -134,7 +120,35 @@ def verify(kernel, directory):
     }
 
 
+def verify_restore(directory, runtime, child):
+    destination_monitor = directory / "destination.qmp"
+    options = (*qmp_options(destination_monitor), "-incoming", "defer", "-S")
+    with closing(QemuShell(kernel=directory / "clavenar-kernel", qemu_args=options)) as restored:
+        wait_for_monitor(destination_monitor, restored)
+        with qmp_session(destination_monitor) as command:
+            if runtime_identity(restored, command) != runtime:
+                raise RuntimeError("The destination QEMU runtime differs from the source")
+            started = monotonic_ns()
+            command("migrate-incoming", uri=f"file:{directory / 'vm.state'}")
+            wait_for_migration(command)
+            restored_ns = monotonic_ns() - started
+            require_paused(command)
+            command("cont")
+        expect_line(restored, "cat /snapshot-marker", MARKER)
+        expect_line(restored, "goal status", b"egress=offline")
+        expect_line(restored, "agent status", b"Suspended child=" + child)
+        expect_line(restored, "agent resume", b"agent resumed")
+        expect_line(restored, "wait hello", b"hello exited 0x0000000000000000")
+        expect_line(restored, "goal close", b"goal closed")
+
+    return restored_ns
+
+
 def retain(directory, destination, report):
+    if (directory / "clavenar-kernel").stat().st_size > MAX_KERNEL_BYTES:
+        raise ValueError("The kernel exceeds the snapshot package size limit")
+    if report["snapshot_bytes"] > MAX_SNAPSHOT_BYTES:
+        raise ValueError("The VM state exceeds the snapshot package size limit")
     destination.mkdir(mode=0o700)
     created = []
     try:
@@ -149,10 +163,12 @@ def retain(directory, destination, report):
                 copyfileobj(source, output)
                 output.flush()
                 os.fsync(output.fileno())
-            if sha256(target) != digest:
+            if digest_file(target) != digest:
                 raise RuntimeError(f"The retained {name} differs from the verified copy")
 
         payload = (json.dumps(report, sort_keys=True, indent=2) + "\n").encode()
+        if len(payload) > MAX_MANIFEST_BYTES:
+            raise ValueError("The snapshot manifest exceeds its allowed size")
         manifest = destination / "snapshot.json"
         with manifest.open("xb") as output:
             created.append(manifest)
@@ -166,7 +182,7 @@ def retain(directory, destination, report):
                 os.fsync(descriptor)
             finally:
                 os.close(descriptor)
-        return sha256(manifest)
+        return digest_file(manifest)
     except BaseException:
         for path in reversed(created):
             path.unlink()
@@ -174,17 +190,75 @@ def retain(directory, destination, report):
         raise
 
 
+def open_regular(path):
+    source = os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb")
+    if not S_ISREG(os.fstat(source.fileno()).st_mode):
+        source.close()
+        raise ValueError(f"{path.name} must be a regular file")
+    return source
+
+
+def checked_copy(source, target, digest, limit, *, exact=False):
+    with open_regular(source) as incoming, target.open("xb") as private:
+        remaining = limit
+        while chunk := incoming.read(min(remaining + 1, 1 << 20)):
+            remaining -= len(chunk)
+            if remaining < 0:
+                raise ValueError(f"{source.name} exceeds its allowed size")
+            private.write(chunk)
+    if (exact and remaining != 0) or digest_file(target) != digest:
+        raise ValueError(f"{source.name} differs from its manifest")
+
+
+def restore(bundle, pin, directory):
+    with open_regular(bundle / "snapshot.json") as source:
+        payload = source.read(MAX_MANIFEST_BYTES + 1)
+    if len(payload) > MAX_MANIFEST_BYTES or sha256(payload).hexdigest() != pin:
+        raise ValueError("The snapshot manifest does not match the approved digest")
+    report = json.loads(payload)
+    if not isinstance(report, dict) or type(report.get("version")) is not int or report["version"] != 1:
+        raise ValueError("Unsupported snapshot manifest version")
+    if report.get("arch") != ARCH or report.get("accel") != ACCEL:
+        raise ValueError("The snapshot architecture or accelerator differs from this invocation")
+    child = report.get("suspended_child")
+    size = report.get("snapshot_bytes")
+    if (report.get("offline_goal_recovered") is not True
+            or not isinstance(report.get("runtime"), dict)
+            or not isinstance(child, str) or re.fullmatch(r"0x[0-9a-f]{16}", child) is None
+            or type(size) is not int or not 0 < size <= MAX_SNAPSHOT_BYTES):
+        raise ValueError("The manifest does not describe a verified offline snapshot")
+    checked_copy(bundle / "clavenar-kernel", directory / "clavenar-kernel",
+                 report.get("kernel_sha256"), MAX_KERNEL_BYTES)
+    checked_copy(bundle / "vm.state", directory / "vm.state",
+                 report.get("snapshot_sha256"), size, exact=True)
+    restored_ns = verify_restore(directory, report["runtime"], child.encode("ascii"))
+    return {"arch": ARCH, "accel": ACCEL, "manifest_sha256": pin,
+            "restore_ns": restored_ns, "offline_goal_recovered": True}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel", type=Path, help="Prebuilt native kernel for the selected architecture")
     parser.add_argument("--output", type=Path, help="New directory for the verified state and manifest")
+    parser.add_argument("--restore", type=Path, help="Verify and restore a retained offline snapshot")
+    parser.add_argument("--manifest-sha256", help="Approved SHA-256 digest of snapshot.json")
     args = parser.parse_args()
-    kernel = args.kernel or build_kernel(TARGET_DIR)
-    with TemporaryDirectory(prefix="clavenar-vm-snapshot-") as work:
-        directory = Path(work)
-        report = verify(kernel, directory)
-        if args.output is not None:
-            report["manifest_sha256"] = retain(directory, args.output, report)
+    if args.restore is None and args.manifest_sha256 is not None:
+        parser.error("--manifest-sha256 requires --restore")
+    if args.restore is not None and (args.output is not None or args.kernel is not None
+                                     or not re.fullmatch(r"[0-9a-f]{64}", args.manifest_sha256 or "")):
+        parser.error("--restore requires --manifest-sha256 and supplies its own kernel")
+    try:
+        with TemporaryDirectory(prefix="clavenar-vm-snapshot-") as work:
+            directory = Path(work)
+            if args.restore is not None:
+                report = restore(args.restore, args.manifest_sha256, directory)
+            else:
+                report = verify(args.kernel or build_kernel(TARGET_DIR), directory)
+                if args.output is not None:
+                    report["manifest_sha256"] = retain(directory, args.output, report)
+    except (OSError, RuntimeError, ValueError) as error:
+        parser.exit(1, f"{error}\n")
     print(json.dumps(report, sort_keys=True))
 
 

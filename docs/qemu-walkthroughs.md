@@ -606,6 +606,20 @@ in a new private directory. The report prints the retained manifest's
 SHA-256 digest. The experiment removes its temporary files at exit.
 [QEMU file migration](https://www.qemu.org/docs/master/devel/migration/main.html#transports)
 
+To verify a retained directory separately, keep the original
+`manifest_sha256` value and use the same architecture and accelerator
+settings as the save. Put that value in `snapshot_manifest_sha256`.
+
+```sh
+python3 -B tests/verify_native_snapshot.py --restore "$snapshot_directory" \
+  --manifest-sha256 "$snapshot_manifest_sha256"
+```
+
+The verifier checks the supplied digest, copies and measures the saved
+kernel and VM state, and compares the new QEMU process with the measured
+runtime before loading the state. It then verifies and resumes the saved
+offline child.
+
 ## Run a disposable goal from a release
 
 From a clean Core checkout on a Linux AMD64 host with QEMU and access to
