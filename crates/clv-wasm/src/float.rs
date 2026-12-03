@@ -5,12 +5,7 @@ const SIGN: u32 = 1 << 31;
 const INFINITY: u32 = 0x7f80_0000;
 const CANONICAL_NAN: u32 = 0x7fc0_0000;
 const FRACTION_BITS: u32 = 23;
-const IMPLICIT_BIT: u32 = 1 << FRACTION_BITS;
 const EXPONENT_BIAS: u32 = 127;
-
-fn is_nan(bits: u32) -> bool {
-    bits & !SIGN > INFINITY
-}
 
 #[derive(Clone, Copy)]
 struct Format {
@@ -83,86 +78,91 @@ impl Format {
     }
 }
 
-pub(super) fn unary(opcode: u8, bits: u32) -> i32 {
-    let result = if opcode == 0x91 {
-        square_root(bits)
+pub(super) fn unary(opcode: u8, operand: i64) -> i64 {
+    let double = opcode >= 0x9b;
+    let format = Format::for_width(double);
+    let operation = opcode - if double { 0x9b } else { 0x8d };
+    let bits = operand as u64 & format.mask();
+    let result = if operation == 4 {
+        square_root(format, bits)
     } else {
-        round_to_integer(opcode, bits)
+        round_to_integer(format, operation, bits)
     };
-    result as i32
+    format.operand(result)
 }
 
-fn round_to_integer(opcode: u8, bits: u32) -> u32 {
-    let sign = bits & SIGN;
-    let magnitude = bits & !SIGN;
-    let exponent = magnitude >> FRACTION_BITS;
-    if is_nan(bits) {
-        return CANONICAL_NAN;
+fn round_to_integer(format: Format, operation: u8, bits: u64) -> u64 {
+    let sign = bits & format.sign;
+    let magnitude = bits & !format.sign;
+    let exponent = (magnitude >> format.fraction_bits) as u32;
+    if format.is_nan(bits) {
+        return format.canonical_nan;
     }
-    if exponent >= EXPONENT_BIAS + FRACTION_BITS || magnitude == 0 {
+    if exponent >= format.exponent_bias + format.fraction_bits || magnitude == 0 {
         return bits;
     }
-    if exponent < EXPONENT_BIAS {
-        let next = match opcode {
-            0x8d => sign == 0,
-            0x8e => sign != 0,
-            0x8f => false,
-            0x90 => magnitude > 0x3f00_0000, // A tie at one half rounds to zero.
-            _ => unreachable!("decoded f32 rounding instruction"),
+    if exponent < format.exponent_bias {
+        let one = u64::from(format.exponent_bias) << format.fraction_bits;
+        let halfway = one - (1 << format.fraction_bits);
+        let next = match operation {
+            0 => sign == 0,
+            1 => sign != 0,
+            2 => false,
+            3 => magnitude > halfway, // A tie at one half rounds to zero.
+            _ => unreachable!("decoded floating-point rounding instruction"),
         };
-        return sign | (u32::from(next) * 0x3f80_0000);
+        return sign | (u64::from(next) * one);
     }
 
-    let unit = 1 << (EXPONENT_BIAS + FRACTION_BITS - exponent);
+    let unit = 1 << (format.exponent_bias + format.fraction_bits - exponent);
     let fraction = magnitude & (unit - 1);
     if fraction == 0 {
         return bits;
     }
     let retained = magnitude - fraction;
-    let next = match opcode {
-        0x8d => sign == 0,
-        0x8e => sign != 0,
-        0x8f => false,
-        0x90 => fraction > unit / 2 || fraction == unit / 2 && retained & unit != 0,
-        _ => unreachable!("decoded f32 rounding instruction"),
+    let next = match operation {
+        0 => sign == 0,
+        1 => sign != 0,
+        2 => false,
+        3 => fraction > unit / 2 || fraction == unit / 2 && retained & unit != 0,
+        _ => unreachable!("decoded floating-point rounding instruction"),
     };
-    sign | (retained + u32::from(next) * unit)
+    sign | (retained + u64::from(next) * unit)
 }
 
-fn square_root(bits: u32) -> u32 {
-    let magnitude = bits & !SIGN;
+fn square_root(format: Format, bits: u64) -> u64 {
+    let magnitude = bits & !format.sign;
     if magnitude == 0 {
         return bits;
     }
-    if bits & SIGN != 0 || is_nan(bits) {
-        return CANONICAL_NAN;
+    if bits & format.sign != 0 || format.is_nan(bits) {
+        return format.canonical_nan;
     }
-    if bits == INFINITY {
+    if bits == format.infinity {
         return bits;
     }
 
-    let fraction = bits & (IMPLICIT_BIT - 1);
-    let exponent_field = bits >> FRACTION_BITS;
+    let implicit_bit = 1 << format.fraction_bits;
+    let fraction = bits & (implicit_bit - 1);
+    let exponent_field = bits >> format.fraction_bits;
+    let bias = format.exponent_bias as i32;
     let (mut significand, mut exponent) = if exponent_field == 0 {
-        let shift = FRACTION_BITS - fraction.ilog2();
-        (fraction << shift, 1 - EXPONENT_BIAS as i32 - shift as i32)
+        let shift = format.fraction_bits - fraction.ilog2();
+        (fraction << shift, 1 - bias - shift as i32)
     } else {
-        (
-            IMPLICIT_BIT | fraction,
-            exponent_field as i32 - EXPONENT_BIAS as i32,
-        )
+        (implicit_bit | fraction, exponent_field as i32 - bias)
     };
     if exponent & 1 != 0 {
         significand <<= 1;
         exponent -= 1;
     }
 
-    let scaled = u64::from(significand) << FRACTION_BITS;
+    let scaled = u128::from(significand) << format.fraction_bits;
     let root = scaled.isqrt();
     // At the midpoint the square is root² + root + 1/4, so the integer
     // radicand rounds up exactly when its remainder exceeds root.
-    let rounded = root + u64::from(scaled - root * root > root);
-    (((exponent / 2 + EXPONENT_BIAS as i32 - 1) as u32) << FRACTION_BITS) + rounded as u32
+    let rounded = root + u128::from(scaled - root * root > root);
+    (((exponent / 2 + bias - 1) as u64) << format.fraction_bits) + rounded as u64
 }
 
 pub(super) fn binary(opcode: u8, left: i64, right: i64) -> i64 {

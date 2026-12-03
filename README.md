@@ -1059,8 +1059,9 @@ blocks. Arithmetic rounds to nearest with ties to even and uses a
 canonical NaN. Native workers query CPU support before using hardware
 arithmetic. Both profiles support conversion between floats and signed
 and unsigned 32- and 64-bit integers, including trapping and saturating
-truncation to integers. The `f32` profile also supports rounding and
-square root.
+truncation to integers. Both support rounding and square root through
+integer operations that preserve signed zero and work without hardware
+floating-point support.
 [WebAssembly numerics](https://webassembly.github.io/spec/core/exec/numerics.html)
 Globals are initialized fresh for every evaluation.
 Modules can initialize linear memory from passive data with `memory.init`

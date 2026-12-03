@@ -1298,7 +1298,7 @@ impl Module {
                 }
                 Instruction::FloatUnary(opcode) => {
                     let top = &mut operands[depth - 1];
-                    *top = i64::from(float::unary(opcode, *top as u32));
+                    *top = float::unary(opcode, *top);
                 }
                 Instruction::FloatBinary(opcode) => {
                     let left = depth - 2;
@@ -1813,6 +1813,7 @@ fn parse_sequence(
                 (Instruction::FloatBinary(opcode), &[F32, F32], Some(F32))
             }
             0x99 | 0x9a => (Instruction::Unary(opcode), &[F64], Some(F64)),
+            0x9b..=0x9f => (Instruction::FloatUnary(opcode), &[F64], Some(F64)),
             0xa0..=0xa6 => {
                 module.requires_float_arithmetic |= opcode <= 0xa3;
                 (Instruction::FloatBinary(opcode), &[F64, F64], Some(F64))
@@ -2950,6 +2951,35 @@ mod tests {
             let parsed = Module::parse(&module(&body)).unwrap();
             assert!(!parsed.requires_float_arithmetic());
             assert_eq!(parsed.run_i32(), Ok(expected as i32));
+        }
+    }
+
+    #[test]
+    fn rounds_f64_and_takes_square_roots_without_hardware_arithmetic() {
+        let nan = 0x7ff8_0000_0000_0000_u64;
+        for (opcode, bits, expected) in [
+            (0x9b, (-0.25_f64).to_bits(), (-0.0_f64).to_bits()),
+            (0x9c, (-0.25_f64).to_bits(), (-1.0_f64).to_bits()),
+            (0x9d, (-1.5_f64).to_bits(), (-1.0_f64).to_bits()),
+            (0x9e, 2.5_f64.to_bits(), 2.0_f64.to_bits()),
+            (0x9e, 3.5_f64.to_bits(), 4.0_f64.to_bits()),
+            (0x9e, (-0.5_f64).to_bits(), (-0.0_f64).to_bits()),
+            (0x9e, 0x7ff0_0000_0000_0001, nan),
+            (0x9f, 9.0_f64.to_bits(), 3.0_f64.to_bits()),
+            (0x9f, (-0.0_f64).to_bits(), (-0.0_f64).to_bits()),
+            (0x9f, f64::INFINITY.to_bits(), f64::INFINITY.to_bits()),
+            (0x9f, (-1.0_f64).to_bits(), nan),
+            (0x9f, 1, f64::from_bits(1).sqrt().to_bits()),
+            (0x9f, 2.0_f64.to_bits(), 2.0_f64.sqrt().to_bits()),
+        ] {
+            let mut body = std::vec![0x44];
+            body.extend(bits.to_le_bytes());
+            body.extend([opcode, 0xbd, 0x44]);
+            body.extend(expected.to_le_bytes());
+            body.extend([0xbd, 0x51, 0x0b]);
+            let parsed = Module::parse(&module(&body)).unwrap();
+            assert!(!parsed.requires_float_arithmetic());
+            assert_eq!(parsed.run_i32(), Ok(1));
         }
     }
 
