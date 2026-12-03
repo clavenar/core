@@ -40,7 +40,8 @@ from ollama_backend import (
     COMBINED_MESSAGES, GREETING_MESSAGES, MAX_TOKENS, ORGANIZER_MCP_MESSAGES, ORGANIZER_MESSAGES,
     TokenUsage, choose_action,
 )
-from qemu_native import TARGETS, kernel_path, machine, uefi_arguments, virtio, worker_console
+from qemu_native import TARGETS, kernel_path, machine, uboot_arguments, uefi_arguments, virtio, worker_console
+from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot
 from uefi_media import verify_payloads
 from replay_backend import ReplayJournal, journal_files, load_goal_replay
 
@@ -474,9 +475,9 @@ def run_qemu(
     on_ready=None,
     session=None,
     initrd: Path | None = None,
-    uefi=None,
+    boot_files=None,
+    memory_mib=128,
 ) -> int:
-    boot_files = uefi
     if boot_files is None:
         boot_files = ["-kernel", str(kernel)]
         if initrd is not None:
@@ -493,7 +494,7 @@ def run_qemu(
             "-device", virtio(arch, "blk", f"drive={drive_id}"),
         ])
     harts = "2" if board == "sifive_u" else "1"
-    command = [*machine(arch, accel, board=board), "-m", "128M", "-smp", harts, *worker_console(restricted),
+    command = [*machine(arch, accel, board=board), "-m", f"{memory_mib}M", "-smp", harts, *worker_console(restricted),
                "-nic", "none", *boot_files, *drives]
     # The VMM needs only its private temporary root.
     env = {"PATH": os.defpath, "LC_ALL": "C", "TMPDIR": os.environ["TMPDIR"]} if restricted else None
@@ -668,6 +669,8 @@ def main() -> int:
     parser.add_argument("--uefi-code-sha256", type=digest_argument, help="pin the OVMF code image")
     parser.add_argument("--uefi-vars", type=Path, help="OVMF variables template")
     parser.add_argument("--uefi-vars-sha256", type=digest_argument, help="pin the OVMF variables template")
+    parser.add_argument("--uboot-firmware", type=Path, help="boot measured RV64 media with this U-Boot ELF")
+    parser.add_argument("--uboot-firmware-sha256", type=digest_argument, help="pin the RV64 U-Boot ELF")
     parser.add_argument("--kernel", type=Path, help="native kernel ELF (defaults to the selected target)")
     parser.add_argument("--initrd", type=Path, help="external ELF or newc boot archive")
     parser.add_argument("--kernel-sha256", type=digest_argument, help="required digest of the boot ELF")
@@ -702,6 +705,15 @@ def main() -> int:
             parser.error("--uefi-boot requires the OVMF code and variables files and both SHA-256 pins")
     elif any(value is not None for value in firmware_inputs):
         parser.error("OVMF options require --uefi-boot")
+    if args.uboot_firmware is not None:
+        if not (args.bundle and args.bundle_sha256 and args.standalone and not args.native_tap
+                and args.uboot_firmware_sha256 and not args.uefi_boot and not args.board):
+            parser.error("--uboot-firmware requires an offline virt machine, pinned RV64 bundle and firmware SHA-256")
+        if any((args.durable_disk, args.checkpoint_disk, args.scratch_tree, args.scratch_checkpoint,
+                args.input_from_machine, args.tree_from_machine, args.checkpoint_from_machine)):
+            parser.error("U-Boot boot uses the verified media as its sole disk")
+    elif args.uboot_firmware_sha256 is not None:
+        parser.error("--uboot-firmware-sha256 requires --uboot-firmware")
     if args.input_metric is not None and args.run_goal != MEASURE_INPUT_GOAL:
         parser.error("--input-metric requires --run-goal measure-input")
     if args.private_input_result and args.run_goal != MEASURE_INPUT_GOAL:
@@ -868,6 +880,8 @@ def main() -> int:
             parser.error("release target differs from the requested architecture")
         if args.uefi_boot and (bundle.arch != "amd64" or "boot_media" not in release):
             parser.error("--uefi-boot requires packaged AMD64 UEFI media")
+        if args.uboot_firmware and (bundle.arch != "rv64" or "uboot_media" not in release):
+            parser.error("--uboot-firmware requires packaged RV64 U-Boot media")
         args.arch = bundle.arch
         args.kernel, args.kernel_sha256 = bundle.kernel, bundle.kernel_sha256
         args.initrd, args.initrd_sha256 = bundle.initrd, bundle.initrd_sha256
@@ -1066,7 +1080,7 @@ def main() -> int:
             goal.expect_native_inspection(checkpoint_source,
                                           require_failure_status=release.get("native_checkpoint_status") == 1)
         _, worker_args = lease_options.parse_known_args()
-        if args.native_tap is not None or args.uefi_boot:
+        if args.native_tap is not None or args.uefi_boot or args.uboot_firmware:
             worker_args.extend(["--bundle", str(args.bundle), "--bundle-sha256", args.bundle_sha256])
             if args.bundle_publisher_key is not None:
                 worker_args.extend(["--bundle-publisher-key", str(args.bundle_publisher_key)])
@@ -1087,6 +1101,12 @@ def main() -> int:
             record.update("starting", firmware_request={
                 "medium": args.uefi_boot, "image_sha256": release["boot_media"]["sha256"],
                 "code_sha256": args.uefi_code_sha256, "variables_sha256": args.uefi_vars_sha256,
+            })
+        if record and args.uboot_firmware:
+            media = release["uboot_media"]
+            record.update("starting", firmware_request={
+                "medium": "uboot-extlinux", "image_sha256": media["sha256"],
+                "code_sha256": args.uboot_firmware_sha256, "kernel_image_sha256": media["kernel_image_sha256"],
             })
         if checkpoint_source:
             record.update("starting", checkpoint_source=checkpoint_source)
@@ -1160,7 +1180,7 @@ def main() -> int:
     # Resolve release inputs before creating a journal session or checkpoint disk.
     with TemporaryDirectory(prefix="clavenar-boot-inputs-") as directory:
         root = Path(directory)
-        uefi = firmware = None
+        boot_files = firmware = None
         try:
             kernel = snapshot(args.kernel, root / "kernel.elf", args.kernel_sha256)
             initrd = snapshot(args.initrd, root / "initrd", args.initrd_sha256) if args.initrd else None
@@ -1179,7 +1199,19 @@ def main() -> int:
                     "code_sha256": code.digest, "variables_sha256": variables.digest,
                     "efi_loader_sha256": loader,
                 }
-                uefi = uefi_arguments(image.path, code.path, variables.path, args.uefi_boot)
+                boot_files = uefi_arguments(image.path, code.path, variables.path, args.uefi_boot)
+            if args.uboot_firmware:
+                media = release["uboot_media"]
+                image = snapshot(args.bundle / media["file"], root / media["file"],
+                                 media["sha256"], maximum=VOLUME_BYTES)
+                code = snapshot(args.uboot_firmware, root / "uboot.elf", args.uboot_firmware_sha256,
+                                maximum=8 * 1024 * 1024)
+                verify_uboot(image.path, media["kernel_image_sha256"], initrd.digest)
+                firmware = {
+                    "medium": "uboot-extlinux", "image_sha256": image.digest,
+                    "code_sha256": code.digest, "kernel_image_sha256": media["kernel_image_sha256"],
+                }
+                boot_files = uboot_arguments(image.path, code.path)
         except (OSError, ValueError) as error:
             parser.error(str(error))
         identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None,
@@ -1188,7 +1220,8 @@ def main() -> int:
                        initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel, board=args.board,
                        restricted=os.getenv("CLV_LEASED_WORKER") == "1", standalone=args.standalone,
                        checkpoint_read_only=args.checkpoint_read_only, durable_read_only=args.durable_read_only,
-                       native_tap=args.native_tap, uefi=uefi,
+                       native_tap=args.native_tap, boot_files=boot_files,
+                       memory_mib=256 if args.uboot_firmware else 128,
                        on_ready=partial(notify_ready, identity, journal=path))
         if args.standalone:
             return boot(b"", checkpoint_disk=checkpoint_disk)

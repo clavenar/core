@@ -854,6 +854,23 @@ The entry uses the firmware's device tree. At `clsh>`, run
 `ls /initrd` to verify the portable modules.
 [U-Boot Extlinux entry](https://docs.u-boot.org/en/stable/develop/bootstd/extlinux.html)
 
+To run the offline classifier as a leased Goal Machine, set
+`bundle_pin` and `firmware_pin` to the approved SHA-256 digests of
+`SHA256SUMS` and the U-Boot ELF. The launcher uses Mtools to check the
+volume's Extlinux entry, kernel and archive before starting the VM.
+
+```sh
+python3 -B platforms/qemu-riscv64-virt/host_bridge.py \
+  --bundle "$bundle" --bundle-sha256 "$bundle_pin" \
+  --uboot-firmware "$uboot" --uboot-firmware-sha256 "$firmware_pin" \
+  --standalone --lease-ms 15000 --machine-dir "$out/uboot-rank" --run-goal local-rank
+python3 -B platforms/qemu-riscv64-virt/host_bridge.py --machine-status "$out/uboot-rank"
+```
+
+The receipt records the U-Boot, volume and flat image digests alongside
+the classifier result. Use `--bundle-publisher-key PATH` on the launch
+when verifying an approved publisher's signature.
+
 ### Boot the emulated SiFive HiFive Unleashed
 
 The same RV64 ELF boots on QEMU's `sifive_u` board with the default

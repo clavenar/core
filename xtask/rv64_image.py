@@ -8,6 +8,7 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 
 from boot_bundle import RV64_BOOT_VOLUME
+from uboot_media import EXTLINUX
 
 
 ELF_HEADER = Struct("<16sHHIQQQIHHHHHH")
@@ -15,11 +16,6 @@ PROGRAM_HEADER = Struct("<IIQQQQQQ")
 IMAGE_HEADER = Struct("<IIQQQIIQQII")
 KERNEL_BASE = 0x80200000
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
-EXTLINUX = """default clavenar
-label clavenar
-    linux /clavenar.Image
-    initrd /portable.cpio
-"""
 
 
 def build_rv64_image(elf):
@@ -69,7 +65,7 @@ def build_uboot_media(directory, kernel, initrd, *, source_date, revision):
     with TemporaryDirectory(prefix="uboot-volume-", dir=directory.parent) as scratch:
         work = Path(scratch)
         config = work / "extlinux.conf"
-        config.write_text(EXTLINUX, encoding="ascii")
+        config.write_bytes(EXTLINUX)
         for asset, name in ((kernel, "clavenar.Image"), (initrd, "portable.cpio")):
             copyfile(asset, work / name)
         for asset in work.iterdir():

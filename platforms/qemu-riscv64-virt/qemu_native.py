@@ -44,6 +44,13 @@ def uefi_arguments(image, code, variables, medium):
             "-device", "qemu-xhci,id=xhci", "-device", "usb-storage,bus=xhci.0,drive=uefiusb,bootindex=1")
 
 
+def uboot_arguments(volume, firmware):
+    path = str(volume.resolve()).replace(",", ",,")
+    return ("-kernel", str(firmware),
+            "-drive", f"if=none,id=uboot,file={path},format=raw,readonly=on",
+            "-device", virtio("rv64", "blk", "drive=uboot"))
+
+
 def virtio(arch, kind, options):
     bus = "pci,disable-legacy=on" if arch == "amd64" else "device"
     return f"virtio-{kind}-{bus},{options}"
