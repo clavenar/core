@@ -3965,6 +3965,33 @@ mod tests {
     }
 
     #[test]
+    fn wasi_command_can_discover_preopen_without_importing_path_operations() {
+        let mut bytes =
+            b"\0asm\x01\0\0\0\x01\x0e\x03\x60\x02\x7f\x7f\x01\x7f\x60\x01\x7f\0\x60\0\0".to_vec();
+        let imports = b"\x02\x16wasi_snapshot_preview1\x0efd_prestat_get\0\0\x16wasi_snapshot_preview1\x09proc_exit\0\x01";
+        bytes.extend([2, imports.len() as u8]);
+        bytes.extend(imports);
+        bytes.extend(b"\x03\x02\x01\x02\x05\x03\x01\0\x01\x07\x0a\x01\x06_start\0\x02");
+        bytes.extend([
+            10, 13, 1, 11, 0, 0x41, 3, 0x41, 0, 0x10, 0, 0x10, 1, 0x00, 0x0b,
+        ]);
+
+        for (bound, expected, remaining) in [(true, 0, 0), (false, 8, 8)] {
+            let bindings = WasiBindings {
+                stdin: bound,
+                stdout: false,
+            };
+            let command = Module::parse_wasi_command(&bytes, bindings).unwrap();
+            let mut fuel = Fuel::new(12).unwrap();
+            assert_eq!(
+                command.run_wasi_command(&mut fuel, Some(b"sealed"), None),
+                Ok((expected, 0))
+            );
+            assert_eq!(fuel.remaining(), remaining);
+        }
+    }
+
+    #[test]
     fn wasi_proc_exit_unwinds_calls_with_its_unsigned_status() {
         let mut bytes = b"\0asm\x01\0\0\0\x01\x08\x02\x60\x01\x7f\0\x60\0\0".to_vec();
         bytes.extend([2, 36, 1, 22]);

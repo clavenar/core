@@ -1489,8 +1489,8 @@ units. Copying arguments charges four units per pointer and one per string
 byte, including each NUL terminator.
 `environ_sizes_get` and `environ_get` expose an empty environment in
 command mode. Shell and host environment variables remain outside the
-WASI process. A command that uses WASI directory operations and receives sealed
-stdin can discover one preopened directory named `.` on descriptor 3.
+WASI process. A command with sealed stdin can discover a preopened directory
+named `.` on descriptor 3 using `fd_prestat_get` and `fd_prestat_dir_name`.
 Open the relative name `input` or `./input` for read-only access to the same bytes.
 Open `.` with the WASI directory flag to obtain a separate read-only
 directory descriptor. Opened files and directory descriptors share four
@@ -1514,6 +1514,8 @@ non-directory handle returns `BADF`.
 Commands without a bound input receive an empty preopen table.
 `fd_prestat_get` and `fd_prestat_dir_name` return `BADF` without copying
 anything into linear memory.
+An open descriptor returns `NOTCAPABLE` for positioned writes, allocation,
+resizing and timestamp changes. Missing and closed descriptors return `BADF`.
 Commands can import `fd_read`, `fd_pread` and `fd_write` before the caller
 chooses stream bindings. A call on an unbound stream returns `BADF`, so the
 command can handle the missing descriptor. A granted input or output keeps

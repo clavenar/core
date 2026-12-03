@@ -67,6 +67,14 @@ pub(crate) enum PathChange {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DescriptorChange {
+    PositionedWrite,
+    Allocate,
+    SetSize,
+    SetTimes,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Import {
     Read,
     Pread,
@@ -82,6 +90,7 @@ pub(crate) enum Import {
     Seek,
     Sync,
     DataSync,
+    ChangeDescriptor(DescriptorChange),
     Prestat,
     PrestatName,
     PathOpen,
@@ -113,6 +122,10 @@ impl Import {
             b"fd_seek" => Self::Seek,
             b"fd_sync" => Self::Sync,
             b"fd_datasync" => Self::DataSync,
+            b"fd_pwrite" => Self::ChangeDescriptor(DescriptorChange::PositionedWrite),
+            b"fd_allocate" => Self::ChangeDescriptor(DescriptorChange::Allocate),
+            b"fd_filestat_set_size" => Self::ChangeDescriptor(DescriptorChange::SetSize),
+            b"fd_filestat_set_times" => Self::ChangeDescriptor(DescriptorChange::SetTimes),
             b"fd_prestat_get" => Self::Prestat,
             b"fd_prestat_dir_name" => Self::PrestatName,
             b"path_open" => Self::PathOpen,
@@ -159,6 +172,15 @@ impl Import {
             Self::PrestatName => (&[I32; 3], Some(I32)),
             Self::PathOpen => (&[I32, I32, I32, I32, I32, I64, I64, I32, I32], Some(I32)),
             Self::Close | Self::Sync | Self::DataSync => (&[I32], Some(I32)),
+            Self::ChangeDescriptor(change) => (
+                match change {
+                    DescriptorChange::PositionedWrite => &[I32, I32, I32, I64, I32],
+                    DescriptorChange::Allocate => &[I32, I64, I64],
+                    DescriptorChange::SetSize => &[I32, I64],
+                    DescriptorChange::SetTimes => &[I32, I64, I64, I32],
+                },
+                Some(I32),
+            ),
             Self::Stat
             | Self::SetFlags
             | Self::FileStat
@@ -181,6 +203,7 @@ impl Import {
                 | Self::Advise
                 | Self::Sync
                 | Self::DataSync
+                | Self::ChangeDescriptor(_)
                 | Self::ChangePath(_)
                 | Self::Exit
         )
@@ -189,7 +212,9 @@ impl Import {
     pub(crate) fn opens_input_directory(self) -> bool {
         matches!(
             self,
-            Self::PathOpen
+            Self::Prestat
+                | Self::PrestatName
+                | Self::PathOpen
                 | Self::ReadDirectory
                 | Self::PathFileStat
                 | Self::PathReadLink
@@ -230,6 +255,7 @@ impl Import {
             | Self::Env
             | Self::Prestat
             | Self::PrestatName
+            | Self::ChangeDescriptor(_)
             | Self::PathOpen
             | Self::ReadDirectory
             | Self::PathFileStat
@@ -343,6 +369,16 @@ impl Import {
                     FD_DATASYNC
                 };
                 sync_stdout(arguments[0], stdout.as_ref(), right)
+            }
+            Self::ChangeDescriptor(_) => {
+                // Open descriptors refer to sealed input, a read-only directory or an append-only capture.
+                if descriptor_mut(fd, stdin.as_mut(), stdout.as_mut(), preopen.as_mut())
+                    .is_some_and(|descriptor| !descriptor.closed)
+                {
+                    NOTCAPABLE
+                } else {
+                    BADF
+                }
             }
             Self::Prestat
             | Self::PrestatName
