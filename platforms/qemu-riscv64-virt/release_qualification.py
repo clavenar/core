@@ -67,17 +67,20 @@ def decode_signed_qualification(data, publisher_key):
 def confirm_native_device_profile(release, sample, arch, accel):
     boot = release["native"][arch]
     expected = {
-        "schema": 1, "architecture": arch, "accelerator": accel, "block_transport": BLOCK_TRANSPORT[arch],
+        "architecture": arch, "accelerator": accel, "block_transport": BLOCK_TRANSPORT[arch],
         "clock": "host_monotonic_ns", "block_cache": "writeback",
         "bundle_sha256": boot["manifest_sha256"], "revision": release["revision"],
         "core_version": release["core_version"], "abi_version": release["core_abi_version"],
         "abi_source_sha256": release["abi_source_sha256"], "kernel_sha256": boot["kernel_sha256"],
         "initrd_sha256": boot["initrd_sha256"],
     }
+    schema = sample.get("schema")
     if (any(sample.get(field) != value for field, value in expected.items())
-            or type(sample["schema"]) is not int
+            or type(schema) is not int or schema not in (1, 2)
             or not isinstance(sample.get("qemu_version"), str) or not sample["qemu_version"]):
         raise ValueError(f"the {arch}-{accel} journal measurement differs from the approved deployment")
+    if schema == 2:
+        measured_digest(sample, f"QEMU executable digest for {arch}-{accel} journal measurement", "qemu_sha256")
     confirm_journal_metrics(sample)
 
 
@@ -92,9 +95,15 @@ def confirm_signed_native_device_io(report):
         raise ValueError("the signed report has malformed native journal profiles") from error
     if profiles.keys() != required:
         raise ValueError("the signed report lacks the three native journal profiles")
+    acceptance = report.get("acceptance")
+    snapshots = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
     try:
         for (arch, accel), sample in profiles.items():
             confirm_native_device_profile(report, sample, arch, accel)
+            profile = f"{arch}-{accel}"
+            if (sample["schema"] == 2 and isinstance(snapshots, dict) and profile in snapshots
+                    and sample["qemu_sha256"] != qualified_qemu_digest(report, profile)):
+                raise ValueError(f"the {profile} journal measurement and snapshot used different QEMU executables")
     except (KeyError, TypeError) as error:
         raise ValueError("the signed report has malformed native journal identities") from error
     approved = qualification_bytes(report.get("native_device_equivalence"))

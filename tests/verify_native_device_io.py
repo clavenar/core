@@ -2,7 +2,8 @@
 
 import argparse
 from contextlib import contextmanager
-from hashlib import sha256
+from functools import partial
+from hashlib import file_digest, sha256
 import json
 from pathlib import Path
 from subprocess import check_output
@@ -14,7 +15,7 @@ from qemu_monitor import block_stats, qmp_session
 
 from boot_images import digest_argument
 from machine_artifact import EMPTY_TREE, SECTOR_BYTES
-from qemu_native import machine
+from machine_snapshot import stage_qemu
 from release_qualification import BLOCK_TRANSPORT, COUNTERS, require_passive, require_persisted
 
 FAILED_IO_COUNTERS = tuple(
@@ -25,10 +26,11 @@ FAILED_IO_COUNTERS = tuple(
 
 
 @contextmanager
-def measured_boot(package, disk, accelerator, *, read_only=False):
+def measured_boot(package, disk, accelerator, *, read_only=False, qemu_executable=None):
     control = disk.with_suffix(".sock")
     args = ("-qmp", f"unix:{control},server=on,wait=off")
-    with package.boot(disk, accel=accelerator, qemu_args=args, read_only=read_only) as guest:
+    with package.boot(disk, accel=accelerator, qemu_args=args, read_only=read_only,
+                      qemu_executable=qemu_executable) as guest:
         boot = guest.read_prompt("measured journal boot")
         version = package.metadata["kernel_version"]
         if f"Clavenar kernel booted (v{version})".encode() not in boot.splitlines():
@@ -51,13 +53,13 @@ def measure(qmp, activity):
     return {"host_elapsed_ns": elapsed, **delta}
 
 
-def measure_publication(package, disk, accelerator, *, extended=False):
+def measure_publication(package, disk, boot, *, extended=False):
     if extended:
         template = package.directory / package.metadata["extended_tree_template"]
         disk.write_bytes(template.read_bytes())
     else:
         disk.write_bytes(EMPTY_TREE)
-    with measured_boot(package, disk, accelerator) as (guest, qmp):
+    with boot(disk) as (guest, qmp):
         def stage():
             guest.command("mkdir /work")
             review_file_creation(guest, "sample.txt", "device-io")
@@ -69,7 +71,7 @@ def measure_publication(package, disk, accelerator, *, extended=False):
         require(guest, "goal close", b"goal closed")
         require(guest, "goal status --durable", b"generation=0x0000000000000001")
     frozen = disk.read_bytes()
-    with measured_boot(package, disk, accelerator, read_only=True) as (guest, qmp):
+    with boot(disk, read_only=True) as (guest, qmp):
         counters = block_stats(qmp, "journal")
         if any(counters.get(key, 0) for key in FAILED_IO_COUNTERS):
             raise ValueError("read-only journal recovery caused failed or invalid block requests")
@@ -86,12 +88,12 @@ def measure_publication(package, disk, accelerator, *, extended=False):
             "journal_sha256": sha256(frozen).hexdigest()}
 
 
-def measure_checkpoint(package, disk, accelerator):
+def measure_checkpoint(package, disk, boot):
     package.new_checkpoint(disk)
-    with measured_boot(package, disk, accelerator) as (guest, qmp):
+    with boot(disk) as (guest, qmp):
         paused = measure(qmp, lambda: pause_search(guest))
         require_persisted(paused, "paused checkpoint")
-    with measured_boot(package, disk, accelerator) as (guest, qmp):
+    with boot(disk) as (guest, qmp):
         def resume():
             require(guest, "agent resume", b"agent checkpoint resumed")
             require(guest, "wait hello", b"detail protected")
@@ -102,7 +104,7 @@ def measure_checkpoint(package, disk, accelerator):
         resumed = measure(qmp, resume)
         require_persisted(resumed, "checkpoint resume")
     frozen = disk.read_bytes()
-    with measured_boot(package, disk, accelerator, read_only=True) as (guest, qmp):
+    with boot(disk, read_only=True) as (guest, qmp):
         def replay():
             require(guest, "agent status", b"checkpoint=completed egress=guest-only journal_writes=unavailable")
             require(guest, "recv --show-protected --checkpoint hello", b"read_bytes=18 reply_bytes=36")
@@ -114,16 +116,16 @@ def measure_checkpoint(package, disk, accelerator):
     return {"pause": paused, "resume": resumed, "replay": replayed, "journal_sha256": sha256(frozen).hexdigest()}
 
 
-def measure_cancelled_checkpoint(package, disk, accelerator):
+def measure_cancelled_checkpoint(package, disk, boot):
     package.new_checkpoint(disk)
-    with measured_boot(package, disk, accelerator) as (guest, _):
+    with boot(disk) as (guest, _):
         pause_search(guest, egress="offline")
         require(guest, "goal status", b"egress=offline")
-    with measured_boot(package, disk, accelerator) as (guest, qmp):
+    with boot(disk) as (guest, qmp):
         cancelled = measure(qmp, lambda: require(guest, "goal cancel --checkpoint", b"agent checkpoint cancelled"))
         require_persisted(cancelled, "checkpoint cancellation")
     frozen = disk.read_bytes()
-    with measured_boot(package, disk, accelerator, read_only=True) as (guest, _):
+    with boot(disk, read_only=True) as (guest, _):
         require(guest, "agent status", b"checkpoint=cancelled journal_writes=unavailable")
         require(guest, "recv --checkpoint hello", b"no completed checkpoint reply")
     if disk.read_bytes() != frozen:
@@ -131,26 +133,30 @@ def measure_cancelled_checkpoint(package, disk, accelerator):
     return {"cancel": cancelled, "journal_sha256": sha256(frozen).hexdigest()}
 
 
-def verify(directory, approved, accelerator):
+def verify(directory, approved, accelerator, *, qemu_pin=None):
     package = release(directory, approved)
-    qemu = machine(package.arch, accelerator)[0]
     with TemporaryDirectory(prefix="clv-device-io-") as directory:
         root = Path(directory)
+        qemu = stage_qemu(root, qemu_pin, arch=package.arch, accel=accelerator)
+        with qemu.open("rb") as emulator:
+            qemu_sha256 = file_digest(emulator, "sha256").hexdigest()
+        qemu_version = check_output([qemu, "--version"], text=True).splitlines()[0]
+        boot = partial(measured_boot, package, accelerator=accelerator, qemu_executable=qemu)
         publication = {
-            "compact": measure_publication(package, root / "compact.img", accelerator),
-            "extended": measure_publication(package, root / "extended.img", accelerator, extended=True),
+            "compact": measure_publication(package, root / "compact.img", boot),
+            "extended": measure_publication(package, root / "extended.img", boot, extended=True),
         }
-        checkpoint = measure_checkpoint(package, root / "checkpoint.img", accelerator)
-        cancelled = measure_cancelled_checkpoint(package, root / "cancelled.img", accelerator)
+        checkpoint = measure_checkpoint(package, root / "checkpoint.img", boot)
+        cancelled = measure_cancelled_checkpoint(package, root / "cancelled.img", boot)
     return {
-        "schema": 1, "revision": package.metadata["git_revision"],
+        "schema": 2, "revision": package.metadata["git_revision"],
         "core_version": package.metadata["kernel_version"], "architecture": package.arch,
         "accelerator": accelerator, "bundle_sha256": package.manifest_sha256,
         "abi_version": package.metadata["abi_version"],
         "abi_source_sha256": package.metadata["abi_source_sha256"],
         "block_transport": BLOCK_TRANSPORT[package.arch],
         "kernel_sha256": package.kernel_sha256, "initrd_sha256": package.initrd_sha256,
-        "qemu_version": check_output([qemu, "--version"], text=True).splitlines()[0],
+        "qemu_version": qemu_version, "qemu_sha256": qemu_sha256,
         "clock": "host_monotonic_ns", "block_cache": "writeback", "publication": publication,
         "checkpoint": checkpoint, "cancelled_checkpoint": cancelled,
     }
@@ -160,9 +166,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--manifest-sha256", type=digest_argument, required=True)
+    parser.add_argument("--qemu-sha256", type=digest_argument)
     parser.add_argument("--accelerator", choices=("tcg", "kvm"), default="tcg")
     args = parser.parse_args()
-    print(json.dumps(verify(args.bundle, args.manifest_sha256, args.accelerator), sort_keys=True))
+    print(json.dumps(verify(args.bundle, args.manifest_sha256, args.accelerator, qemu_pin=args.qemu_sha256), sort_keys=True))
 
 
 if __name__ == "__main__":

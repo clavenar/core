@@ -8652,6 +8652,10 @@ statistics around each operation and checks the resulting guest receipt.
 The report includes host elapsed time, logical read and write counts,
 bytes, flushes and QEMU's accumulated block service times. The numbers
 describe the selected QEMU environment with a writeback cache.
+Each sample records the digest of the private QEMU executable it runs.
+Pass `--qemu-sha256` to the device check to require an approved executable.
+Paired qualification uses the same QEMU pins as its firmware and snapshot
+checks when supplied.
 
 Use `--measure-native-devices` in the deployment verifier to include RV64
 and AMD64 TCG samples in one release report. With `--kvm`, it also includes

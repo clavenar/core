@@ -529,6 +529,11 @@ def verify_snapshot_resource_receipts(snapshots, *, required=False):
 
 def verify_saved_boot_pins(report, options):
     qemu_pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
+    for sample in report.get("native_device_io", ()):
+        arch = sample["architecture"]
+        pin = qemu_pins[arch]
+        if sample["schema"] == 2 and pin is not None and sample["qemu_sha256"] != pin:
+            raise ValueError(f"the signed {arch} journal measurement differs from the approved QEMU executable")
     acceptance = report.get("acceptance")
     if isinstance(acceptance, dict):
         verify_uefi_snapshot_receipts(acceptance)
@@ -1231,13 +1236,14 @@ def verify_firmware(report, result_sha256, options):
 def measure_native_devices(report, options):
     from verify_native_device_io import verify
 
+    qemu_pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
     samples = []
     for arch, directory in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle)):
         boot = report["native"][arch]
         accelerators = ("tcg", "kvm") if arch == "amd64" and options.kvm else ("tcg",)
         for accelerator in accelerators:
             try:
-                result = verify(directory, boot["manifest_sha256"], accelerator)
+                result = verify(directory, boot["manifest_sha256"], accelerator, qemu_pin=qemu_pins[arch])
                 confirm_native_device_profile(report, result, arch, accelerator)
             except (AssertionError, ValueError) as error:
                 raise ValueError(f"native journal measurement failed on {arch}-{accelerator}: {error}") from error
