@@ -402,6 +402,13 @@ report binds each trial to the command specification and records its
 status, reply digest and resource measurements. A reviewer can reconstruct
 the merged report from the signed packages using `--verify-packages`.
 
+For RV64 U-Boot trials, include the volume, U-Boot ELF and flat kernel
+Image digests in each trial's `boot` object under `uboot_volume_sha256`,
+`uboot_code_sha256` and `uboot_kernel_image_sha256`. Use the RV64 bundle
+with the approved `--uboot-media` and pass `--uboot-firmware PATH` on
+the worker. The signed packages retain the confirmed firmware and volume
+measurements.
+
 Plan version 7 runs an external module with a stock bundle that contains
 the measured `portable-worker.elf`. Keep the version 6 command and add
 `derived_initrd_sha256` to each trial's `boot` object. To measure that
