@@ -1375,11 +1375,12 @@ byte, including each NUL terminator.
 command mode. Shell and host environment variables remain outside the
 WASI process. A command that uses WASI directory operations and receives sealed
 stdin can discover one preopened directory named `.` on descriptor 3.
-Open the relative name `input` for read-only access to the same bytes.
+Open the relative name `input` or `./input` for read-only access to the same bytes.
 The directory allows four simultaneous opens, each with its own position
 and rights. Closing a descriptor frees its slot for another open.
-Use `fd_readdir` to enumerate its
-entry and `path_filestat_get` to read the file type and sealed length.
+Use `fd_readdir` to enumerate its entry and `path_filestat_get` to query
+the directory or sealed file. `fd_filestat_get` represents captured stdout
+as an anonymous output descriptor with a zero file size.
 Commands without a bound input receive an empty preopen table.
 `fd_prestat_get` and `fd_prestat_dir_name` return `BADF` without copying
 anything into linear memory.

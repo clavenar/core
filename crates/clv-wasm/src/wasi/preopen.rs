@@ -13,6 +13,7 @@ pub(super) const FILETYPE_DIRECTORY: u8 = 3;
 const PATH_OPEN: u64 = 1 << 13;
 const FD_READDIR: u64 = 1 << 14;
 const PATH_FILESTAT_GET: u64 = 1 << 18;
+const ISDIR: i32 = 31;
 const MFILE: i32 = 33;
 const NAMETOOLONG: i32 = 37;
 const NOENT: i32 = 44;
@@ -129,9 +130,10 @@ impl<'a> Preopen<'a> {
         {
             return Ok(NOTCAPABLE);
         }
-        let status = lookup_input(path as u32, length as u32, memory, fuel)?;
-        if status != SUCCESS {
-            return Ok(status);
+        match lookup_path(path as u32, length as u32, memory, fuel)? {
+            PathLookup::Input => {}
+            PathLookup::Directory => return Ok(ISDIR),
+            PathLookup::Rejected(error) => return Ok(error),
         }
         let Some((index, slot)) = self
             .inputs
@@ -217,32 +219,51 @@ impl<'a> Preopen<'a> {
         if i64::from(flags) & !SYMLINK_FOLLOW != 0 {
             return Ok(NOTCAPABLE);
         }
-        let status = lookup_input(path as u32, length as u32, memory, fuel)?;
-        if status != SUCCESS {
-            return Ok(status);
+        match lookup_path(path as u32, length as u32, memory, fuel)? {
+            PathLookup::Input => write_filestat(
+                FILETYPE_REGULAR_FILE,
+                self.bytes.len(),
+                result,
+                memory,
+                fuel,
+            ),
+            PathLookup::Directory => write_filestat(FILETYPE_DIRECTORY, 0, result, memory, fuel),
+            PathLookup::Rejected(error) => Ok(error),
         }
-        write_filestat(
-            FILETYPE_REGULAR_FILE,
-            self.bytes.len(),
-            result,
-            memory,
-            fuel,
-        )
     }
 }
 
-fn lookup_input(path: u32, length: u32, memory: &Memory, fuel: &mut Fuel) -> Result<i32, Error> {
+enum PathLookup {
+    Input,
+    Directory,
+    Rejected(i32),
+}
+
+fn lookup_path(
+    path: u32,
+    length: u32,
+    memory: &Memory,
+    fuel: &mut Fuel,
+) -> Result<PathLookup, Error> {
     let length = length as usize;
     if length > MAX_PATH_BYTES {
-        return Ok(NAMETOOLONG);
+        return Ok(PathLookup::Rejected(NAMETOOLONG));
     }
     let mut name = [0; MAX_PATH_BYTES];
-    let name = &mut name[..length];
-    if memory.read(path, 0, name).is_err() {
-        return Ok(FAULT);
+    if memory.read(path, 0, &mut name[..length]).is_err() {
+        return Ok(PathLookup::Rejected(FAULT));
     }
     fuel.charge(length)?;
-    Ok(if name == INPUT_NAME { SUCCESS } else { NOENT })
+    let mut name = &name[..length];
+    while let Some(tail) = name.strip_prefix(b"./") {
+        name = tail;
+    }
+    Ok(match name {
+        INPUT_NAME => PathLookup::Input,
+        DIRECTORY_NAME => PathLookup::Directory,
+        b"" if length != 0 => PathLookup::Directory,
+        _ => PathLookup::Rejected(NOENT),
+    })
 }
 
 #[cfg(test)]
@@ -260,6 +281,7 @@ mod tests {
             maximum: 1,
         }));
         memory.write(0, 0, b"input../input").unwrap();
+        memory.write(64, 0, b"./input./").unwrap();
         let mut directory = Preopen::new(b"safe");
         let mut args = [
             i64::from(DIRECTORY_FD),
@@ -302,6 +324,8 @@ mod tests {
             Err(Error::FuelExhausted)
         );
         assert!(directory.input(FIRST_INPUT_FD).is_none());
+        args[2] = 64;
+        args[3] = 7;
         for expected in FIRST_INPUT_FD..FIRST_INPUT_FD + MAX_OPEN_INPUTS as i32 {
             assert_eq!(directory.open(&args, &mut memory, &mut fuel), Ok(SUCCESS));
             let mut fd = [0; 4];
@@ -309,6 +333,11 @@ mod tests {
             assert_eq!(i32::from_le_bytes(fd), expected);
         }
         assert_eq!(directory.open(&args, &mut memory, &mut fuel), Ok(MFILE));
+        args[2] = 71;
+        args[3] = 2;
+        assert_eq!(directory.open(&args, &mut memory, &mut fuel), Ok(ISDIR));
+        args[2] = 0;
+        args[3] = 5;
         directory.input_mut(FIRST_INPUT_FD).unwrap().position = 2;
         assert_eq!(directory.input(FIRST_INPUT_FD + 1).unwrap().position, 0);
         assert_eq!(
@@ -337,7 +366,7 @@ mod tests {
             maximum: 1,
         }));
         let mut directory = Preopen::new(b"safe");
-        let mut fuel = Fuel::new(192).unwrap();
+        let mut fuel = Fuel::new(256).unwrap();
         let read = [DIRECTORY_FD, 0, 29, 32];
         assert_eq!(
             directory.read_directory(read, 0, &mut memory, &mut fuel),
@@ -369,6 +398,19 @@ mod tests {
         let mut record = [0; 64];
         memory.read(64, 0, &mut record).unwrap();
         assert_eq!((record[16], record[32]), (FILETYPE_REGULAR_FILE, 4));
+        memory.write(40, 0, b"./input./").unwrap();
+        assert_eq!(
+            directory.path_filestat([DIRECTORY_FD, 0, 40, 7, 64], &mut memory, &mut fuel),
+            Ok(SUCCESS)
+        );
+        memory.read(64, 0, &mut record).unwrap();
+        assert_eq!((record[16], record[32]), (FILETYPE_REGULAR_FILE, 4));
+        assert_eq!(
+            directory.path_filestat([DIRECTORY_FD, 0, 47, 2, 64], &mut memory, &mut fuel),
+            Ok(SUCCESS)
+        );
+        memory.read(64, 0, &mut record).unwrap();
+        assert_eq!((record[16], record[32]), (FILETYPE_DIRECTORY, 0));
         assert_eq!(directory.descriptor.attenuate(FD_READDIR, 0), SUCCESS);
         assert_eq!(
             directory.path_filestat(stat, &mut memory, &mut fuel),

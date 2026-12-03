@@ -20,6 +20,7 @@ const STDIN_FD: i32 = 0;
 const STDOUT_FD: i32 = 1;
 const FDSTAT_BYTES: usize = 24;
 const FILESTAT_BYTES: usize = 64;
+const FILETYPE_UNKNOWN: u8 = 0;
 const FILETYPE_REGULAR_FILE: u8 = 4;
 const FD_DATASYNC: u64 = 1 << 0;
 const FD_READ: u64 = 1 << 1;
@@ -35,7 +36,8 @@ const FDFLAG_NONBLOCK: i32 = 1 << 2;
 const FDFLAGS_MASK: i32 = 0x1f;
 const STDIN_RIGHTS: u64 =
     FD_READ | FD_SEEK | FD_TELL | FD_FILESTAT_GET | FD_POLL | FD_SET_FLAGS | FD_ADVISE;
-const STDOUT_RIGHTS: u64 = FD_WRITE | FD_SYNC | FD_DATASYNC | FD_POLL | FD_SET_FLAGS;
+const STDOUT_RIGHTS: u64 =
+    FD_WRITE | FD_SYNC | FD_DATASYNC | FD_POLL | FD_SET_FLAGS | FD_FILESTAT_GET;
 
 const SUCCESS: i32 = 0;
 const BADF: i32 = 8;
@@ -268,6 +270,10 @@ impl Import {
                 }),
             Self::FileStat if fd == DIRECTORY_FD => match preopen.as_ref() {
                 Some(directory) => directory.filestat(arguments[1], memory, fuel)?,
+                None => BADF,
+            },
+            Self::FileStat if fd == STDOUT_FD => match stdout.as_ref() {
+                Some(output) => output.filestat(arguments[1], memory, fuel)?,
                 None => BADF,
             },
             Self::Tell | Self::Seek | Self::FileStat => {
@@ -556,7 +562,7 @@ fn fdstat(
 ) -> Result<i32, Error> {
     let descriptor = match fd {
         STDIN_FD => stdin.map(|input| (FILETYPE_REGULAR_FILE, &input.descriptor)),
-        STDOUT_FD => stdout.map(|output| (0, &output.descriptor)),
+        STDOUT_FD => stdout.map(|output| (FILETYPE_UNKNOWN, &output.descriptor)),
         DIRECTORY_FD => {
             preopen.map(|directory| (preopen::FILETYPE_DIRECTORY, &directory.descriptor))
         }
@@ -784,6 +790,14 @@ impl Stdout {
 
     pub(crate) fn captured(&self) -> &[u8] {
         &self.bytes[..self.length]
+    }
+
+    fn filestat(&self, result: i32, memory: &mut Memory, fuel: &mut Fuel) -> Result<i32, Error> {
+        let status = self.descriptor.status(FD_FILESTAT_GET);
+        if status != SUCCESS {
+            return Ok(status);
+        }
+        write_filestat(FILETYPE_UNKNOWN, 0, result, memory, fuel)
     }
 
     fn write(

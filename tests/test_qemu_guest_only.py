@@ -889,8 +889,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             empty_pin = sha256(b"").hexdigest()
             # Read, seek, set flags, tell, advise, inspect file status and poll.
             stdin_rights = sum(1 << bit for bit in (1, 2, 3, 5, 7, 21, 27))
-            # Sync data, set flags, sync, write and poll.
-            stdout_rights = sum(1 << bit for bit in (0, 3, 4, 6, 27))
+            # Sync data, set flags, sync, write, inspect file status and poll.
+            stdout_rights = sum(1 << bit for bit in (0, 3, 4, 6, 21, 27))
             with self.boot_shell(qemu_args=("-initrd", str(archive))):
                 for bindings, fd, rights in (
                     ("--wasi-stdout", 1, stdout_rights),
