@@ -51,6 +51,8 @@ UBOOT_BOOT_PINS = {"uboot_volume_sha256": "image_sha256", "uboot_code_sha256": "
 UEFI_BOOT_PINS = {"uefi_image_sha256": "image_sha256", "uefi_code_sha256": "code_sha256",
                   "uefi_vars_sha256": "variables_sha256", "uefi_medium": "medium"}
 FIRMWARE_BOOT_PINS = UBOOT_BOOT_PINS.keys() | UEFI_BOOT_PINS.keys()
+FIRMWARE_RUNTIME_PINS = {"uboot_code_sha256", "uefi_code_sha256", "uefi_vars_sha256"}
+FIRMWARE_MEDIA_PINS = FIRMWARE_BOOT_PINS - FIRMWARE_RUNTIME_PINS - {"uefi_medium"}
 OPTIONAL_BOOT_PINS = WORKER_BOOT_PINS | FIRMWARE_BOOT_PINS
 UEFI_MEDIA = ("optical", "usb")
 RETRYABLE_TRIAL_STATES = {"cancelled", "expired", "failed", "interrupted"}
@@ -262,18 +264,23 @@ def parse_plan(data):
     if measured:
         admitted = {}
         runtimes = {}
+        images = {}
         firmware = {}
         for trial in trials:
             base_boot = {name: pin for name, pin in trial.boot.items() if name not in OPTIONAL_BOOT_PINS}
             inputs = (trial.bundle_sha256, base_boot)
             if admitted.setdefault(trial.arch, inputs) != inputs:
                 raise ValueError("measured trials on one architecture require identical release and base boot pins")
+            worker = (trial.arch, trial.executor)
             runtime = {name: pin for name, pin in trial.boot.items() if name in WORKER_BOOT_PINS}
-            if runtimes.setdefault((trial.arch, trial.executor), runtime) != runtime:
+            if runtimes.setdefault(worker, runtime) != runtime:
                 raise ValueError("trials for one executor and architecture require identical QEMU and OpenSBI pins")
-            pins = {name: pin for name, pin in trial.boot.items() if name in FIRMWARE_BOOT_PINS and name != "uefi_medium"}
-            if pins and firmware.setdefault(trial.arch, pins) != pins:
-                raise ValueError("firmware trials on one architecture require identical firmware and image pins")
+            media = {name: pin for name, pin in trial.boot.items() if name in FIRMWARE_MEDIA_PINS}
+            if media and images.setdefault(trial.arch, media) != media:
+                raise ValueError("firmware trials on one architecture require identical release media pins")
+            pins = {name: pin for name, pin in trial.boot.items() if name in FIRMWARE_RUNTIME_PINS}
+            if pins and firmware.setdefault(worker, pins) != pins:
+                raise ValueError("firmware trials for one executor and architecture require identical firmware pins")
     return sha256(data).hexdigest(), trials, declared, selected, measured, executor_keys, command
 
 
@@ -572,7 +579,8 @@ def repeated_measurements(entries):
     for entry in entries:
         platform = (entry["architecture"], entry["accelerator"])
         medium = entry.get("uefi_medium", "uboot-extlinux" if "uboot_code_sha256" in entry else "direct-elf")
-        runtime = tuple((name, entry[name]) for name in sorted(WORKER_BOOT_PINS & entry.keys()))
+        pins = (WORKER_BOOT_PINS | FIRMWARE_RUNTIME_PINS) & entry.keys()
+        runtime = tuple((name, entry[name]) for name in sorted(pins))
         boot = (*platform, medium)
         platforms.setdefault((*boot, runtime), []).append(entry)
         boot_media.setdefault(platform, set()).add(medium)
@@ -589,8 +597,12 @@ def repeated_measurements(entries):
                   "host_cpu_usec": [min(host), max(host)]}
         if len(boot_media[arch, accel]) > 1:
             result["boot_medium"] = medium
-        if len(runtimes[arch, accel, medium]) > 1:
-            result["runtime_pins"] = dict(runtime)
+        variants = runtimes[arch, accel, medium]
+        if len(variants) > 1:
+            result["runtime_pins"] = {
+                name: pin for name, pin in runtime
+                if name in WORKER_BOOT_PINS or any((name, pin) not in variant for variant in variants)
+            }
         results.append(result)
     return results
 
