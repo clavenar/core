@@ -780,6 +780,9 @@ and recorded verification environment.
 Pair an additional report with `--additional-snapshot-archive REPORT ARCHIVE`
 to verify its saved VM states offline. The result lists the snapshot profiles
 verified for that report. Use `--native-snapshot-archive` for the primary report.
+Supply `--additional-native-coverage-directory REPORT DIR` to check the native
+policy and network receipts from each additional report's own job archive.
+The result records the number of receipts rechecked for each report.
 Repeat `--require-qualification-distribution ID VERSION` to require specific
 Linux environments, such as `debian 13` and `ubuntu 26.04`. Offline review
 matches every supplied compressed archive against each report and records

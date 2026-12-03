@@ -195,7 +195,8 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None):
             confirm_retained_hosted_migration(report, transitions[pin], migration)
 
 
-def verify_additional_qualifications(primary, identity, archives, options, snapshot_archives, *, withdrawals=None):
+def verify_additional_qualifications(primary, identity, archives, options, *,
+                                     snapshot_archives, coverage_directories, withdrawals=None):
     seen = {qualification_digest(primary)}
     results = []
     for path, key in options.additional_qualification:
@@ -217,11 +218,15 @@ def verify_additional_qualifications(primary, identity, archives, options, snaps
                 or any(not isinstance(host.get(field), str) or not host[field]
                        for field in ("system", "architecture", "kernel_release"))):
             raise ValueError("the additional qualification lacks a verification host record")
-        if options.require_native_coverage_host:
-            verify_native_coverage_host(report, host)
         seen.add(digest)
         result = {"report_sha256": digest, "verification_host": host,
                   "publisher_key_sha256": sha256(publisher.encode("ascii")).hexdigest()}
+        if path in coverage_directories:
+            coverage_options = argparse.Namespace(**vars(options))
+            coverage_options.native_coverage_directory = coverage_directories[path]
+            result["verified_native_coverage"] = verify_saved_native_coverage(report, identity, coverage_options)
+        elif options.require_native_coverage_host:
+            verify_native_coverage_host(report, host)
         if path in snapshot_archives:
             with TemporaryDirectory(prefix="clv-retained-snapshots-") as work:
                 result["verified_native_snapshot_profiles"] = verify_snapshot_collection(
@@ -1103,11 +1108,16 @@ def verify_saved_native_coverage(qualified, report, options):
         options.require_policy_kvm = options.require_network_kvm = True
     coverage = (("native_policy", options.policy_receipt, verify_policy_receipts),
                 ("native_network", options.native_network_receipt, verify_network_receipts))
+    verified = {}
     for field, receipts, verify in coverage:
-        if receipts and qualified.get(field) != verify(report, options):
+        if not receipts:
+            continue
+        if qualified.get(field) != verify(report, options):
             raise ValueError(f"the saved {field.replace('_', ' ')} receipts differ from the signed qualification")
+        verified[field] = len(receipts)
     if options.require_native_coverage_host:
         verify_native_coverage_host(qualified, qualified["qualification"].get("verification_host"))
+    return verified
 
 
 def verify_native_coverage_host(report, host):
@@ -2156,6 +2166,15 @@ def run_acceptance(report, options, snapshot_directory=None):
     return acceptance
 
 
+def additional_evidence_paths(parser, qualifications, inputs, flag):
+    paths = {report.resolve(): artifact for report, artifact in inputs}
+    if len(paths) != len(inputs):
+        parser.error(f"supply {flag} once per additional qualification")
+    if not paths.keys() <= qualifications:
+        parser.error(f"{flag} requires a matching --additional-qualification report")
+    return paths
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rv64-bundle", type=Path, required=True)
@@ -2185,6 +2204,8 @@ def main():
                         help="verify another signed qualification for the same deployment")
     parser.add_argument("--additional-snapshot-archive", action="append", type=Path, nargs=2, default=[],
                         metavar=("REPORT", "ARCHIVE"), help="verify the saved VM snapshots of an additional qualification")
+    parser.add_argument("--additional-native-coverage-directory", action="append", type=Path, nargs=2, default=[],
+                        metavar=("REPORT", "DIR"), help="verify the native job receipts of an additional qualification")
     parser.add_argument("--require-qualification-distribution", action="append", nargs=2, metavar=("ID", "VERSION"),
                         help="require a signed Linux qualification from this distribution and version")
     add_withdrawal_options(parser)
@@ -2272,11 +2293,11 @@ def main():
         parser.error("--additional-qualification requires --verify-qualification")
     if options.require_native_coverage_host and not (options.qualify_paired or reviewing):
         parser.error("--require-native-coverage-host requires --qualify-paired or --verify-qualification")
-    snapshot_archives = {report.resolve(): archive for report, archive in options.additional_snapshot_archive}
-    if len(snapshot_archives) != len(options.additional_snapshot_archive):
-        parser.error("supply one additional snapshot archive per qualification")
-    if not snapshot_archives.keys() <= {report.resolve() for report, _ in options.additional_qualification or ()}:
-        parser.error("--additional-snapshot-archive requires a matching --additional-qualification report")
+    additional_reports = {report.resolve() for report, _ in options.additional_qualification or ()}
+    snapshot_archives = additional_evidence_paths(parser, additional_reports, options.additional_snapshot_archive,
+                                                 "--additional-snapshot-archive")
+    coverage_directories = additional_evidence_paths(parser, additional_reports, options.additional_native_coverage_directory,
+                                                     "--additional-native-coverage-directory")
     if options.native_coverage_directory is not None and (not reviewing or options.policy_receipt or options.native_network_receipt):
         parser.error("--native-coverage-directory supplies the native receipts for --verify-qualification")
     if options.require_qualification_distribution:
@@ -2497,8 +2518,10 @@ def main():
         if qualified is not None:
             verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256)
             verify_saved_boot_pins(qualified, options)
-            verify_saved_native_coverage(qualified, report, options)
+            coverage = verify_saved_native_coverage(qualified, report, options)
             result = qualified | {"qualification_publisher_key_sha256": qualification_publisher}
+            if coverage:
+                result["verified_native_coverage"] = coverage
             if withdrawals is not None:
                 result["reviewed_release_withdrawals_sha256"] = withdrawals.sha256
             if options.native_snapshot_archive is not None:
@@ -2510,7 +2533,8 @@ def main():
                 result["abi_continuity"] = continuity
             additional = []
             if options.additional_qualification:
-                additional = verify_additional_qualifications(qualified, report, archives, options, snapshot_archives,
+                additional = verify_additional_qualifications(qualified, report, archives, options,
+                                                              snapshot_archives=snapshot_archives, coverage_directories=coverage_directories,
                                                               withdrawals=withdrawals)
                 result["additional_qualifications"] = additional
             if options.require_qualification_distribution:
