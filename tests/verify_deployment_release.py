@@ -45,6 +45,15 @@ from release_withdrawals import add_withdrawal_options, load_withdrawals
 
 SNAPSHOT_RESTORE_FIELDS = ("arch", "accel", "uefi", "uboot", "release", "tree_journal", "manifest_sha256",
                            "archive_sha256", "archive_bytes", "opensbi_sha256")
+ABI_REGISTER_SELECTORS = {
+    "lib.rs": rb"PROBE_[A-Z0-9_]+|READ_CONSOLE_WAIT|SPAWN_STDIO",
+    "agent.rs": rb"AGENT_STATUS_[A-Z0-9_]+",
+    "bridge.rs": rb"SUBMIT|POLL|SUBMIT_TOOL|WAIT_FOR_REPLY",
+    "goal.rs": rb"PROBE_[A-Z0-9_]+|GOAL_STATUS_[A-Z0-9_]+|GOAL_CANCEL_CHECKPOINT",
+    "net.rs": (rb"READ_UNIX_TIME|SUBMIT_HTTPS_PROBE|POLL_HTTPS_PROBE|HTTPS_RESULT_WAIT|HTTPS_RESULT_BODY|"
+               rb"TAKE_HTTPS_PROBE|COMPLETE_HTTPS_PROBE|ACK_NETD_READY|SET_MCP_TOKEN"),
+    "wasm.rs": rb"PROBE_[A-Z0-9_]+",
+}
 WASM_LIMIT_QUERIES = {
     "wasm_interpreter_limits": ("--limits", verify_interpreter_limits, "Wasm interpreter limits"),
     "wasm_module_limits": ("--module-limits", verify_wasm_module_limits, "Wasm module limits"),
@@ -659,63 +668,93 @@ def verify_abi_continuity(candidate, previous):
     return {"previous_abi_version": old, "candidate_abi_version": new, "preserved_abi_versions": previous_versions}
 
 
-def sdk_syscall_numbers(bundle, expected):
+def sdk_abi_sources(bundle, expected):
     archive = read_limited(Path(bundle) / NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES)
     if sha256(archive).hexdigest() != expected:
         raise ValueError("the native SDK differs from its approved archive")
+    paths = {f"crates/clv-abi/src/{name}": name for name in ABI_REGISTER_SELECTORS}
+    sources = {}
     try:
         with open_tar(fileobj=BytesIO(archive), mode="r:") as sdk:
-            sources = [entry for entry in sdk if entry.name == "crates/clv-abi/src/lib.rs"]
-            if len(sources) != 1 or sources[0].type != REGTYPE or sources[0].sparse is not None:
-                raise ValueError("the native SDK lacks its canonical ABI source")
-            with sdk.extractfile(sources[0]) as source:
-                data = source.read()
+            for entry in sdk:
+                name = paths.get(entry.name)
+                if name is None:
+                    continue
+                if name in sources or entry.type != REGTYPE or entry.sparse is not None:
+                    raise ValueError(f"the native SDK has an invalid ABI source {entry.name}")
+                with sdk.extractfile(entry) as source:
+                    sources[name] = source.read()
     except TarError as error:
         raise ValueError("invalid native SDK archive") from error
-    declaration = rb"(?m)^[ \t]*pub[ \t]+const[ \t]+(SYS_[A-Z0-9_]+)\b"
+    if "lib.rs" not in sources:
+        raise ValueError("the native SDK lacks its canonical ABI source")
+    return sources
+
+
+def register_constants(data, pattern):
+    declaration = rb"(?m)^[ \t]*pub[ \t]+const[ \t]+(" + pattern + rb")\b"
     names = re.findall(declaration, data)
-    entries = re.findall(declaration + rb"[ \t]*:[ \t]*usize[ \t]*=[ \t]*([0-9]{1,20})[ \t]*;", data)
-    numbers = {name.decode("ascii"): int(number) for name, number in entries}
-    if not names or len(names) != len(numbers) or len(numbers) != len(set(numbers.values())):
-        raise ValueError("the native SDK syscall numbers must be unique numeric constants")
+    literal = rb"(0x[0-9a-fA-F_]+|[0-9][0-9_]*)"
+    entries = re.findall(declaration + rb"[ \t]*:[ \t]*usize[ \t]*=[ \t]*" + literal + rb"[ \t]*;", data)
+    numbers = {name.decode("ascii"): int(number.replace(b"_", b""), 16 if number.startswith(b"0x") else 10)
+               for name, number in entries}
+    if len(names) != len(numbers) or any(number >= 1 << 64 for number in numbers.values()):
+        raise ValueError("the native SDK register values must use unique names and numeric constants")
     return numbers
 
 
-def paired_sdk_syscalls(inputs):
+def sdk_register_values(bundle, expected):
+    sources = sdk_abi_sources(bundle, expected)
+    numbers = register_constants(sources["lib.rs"], rb"SYS_[A-Z0-9_]+")
+    if not numbers or len(numbers) != len(set(numbers.values())):
+        raise ValueError("the native SDK syscall numbers must be unique numeric constants")
+    selectors = {f"{name}::{selector}": value for name, data in sources.items()
+                 for selector, value in register_constants(data, ABI_REGISTER_SELECTORS[name]).items()}
+    return numbers, selectors
+
+
+def paired_sdk_registers(inputs):
     sdks = {arch: boot_bundle(path, pin).identity.get("native_sdk") for arch, path, pin in inputs}
     if all(sdk is None for sdk in sdks.values()):
         return None
     if any(sdk is None for sdk in sdks.values()) or len({sdk["sha256"] for sdk in sdks.values()}) != 1:
         raise ValueError("the native SDK pair differs in its archive")
     rv64 = next(path for arch, path, _ in inputs if arch == "rv64")
-    return sdk_syscall_numbers(rv64, sdks["rv64"]["sha256"])
+    return sdk_register_values(rv64, sdks["rv64"]["sha256"])
 
 
-def preserved_syscalls(old, new, release):
+def verify_preserved_register_values(old, new, release, description):
     if changed := sorted(name for name, number in old.items() if new.get(name) != number):
-        raise ValueError(f"the candidate changes syscall numbers from {release}: {', '.join(changed)}")
-    return {"preserved_calls": len(old), "candidate_calls": len(new)}
+        raise ValueError(f"the candidate changes {description} from {release}: {', '.join(changed)}")
 
 
-def verify_syscall_continuity(report, options):
+def verify_register_continuity(report, options):
     inputs = {"the previous release": options.previous_native}
     for version, arch, path, pin in options.retained_native_sdk or ():
         inputs.setdefault(version, []).append((arch, path, pin))
     sources = {}
     for release, pair in inputs.items():
-        if numbers := paired_sdk_syscalls(pair):
-            sources[release] = numbers
+        if registers := paired_sdk_registers(pair):
+            sources[release] = registers
     if not sources:
         return {}
     if "native_sdk_sha256" not in report:
-        raise ValueError("the candidate lacks the native SDK needed to compare syscall numbers")
-    candidate = sdk_syscall_numbers(options.rv64_bundle, report["native_sdk_sha256"])
-    counts = {release: preserved_syscalls(old, candidate, release) for release, old in sources.items()}
+        raise ValueError("the candidate lacks the native SDK needed to compare register values")
+    candidate_calls, candidate_selectors = sdk_register_values(options.rv64_bundle, report["native_sdk_sha256"])
+    calls = {}
+    selectors = {}
+    for release, (old_calls, old_selectors) in sources.items():
+        verify_preserved_register_values(old_calls, candidate_calls, release, "syscall numbers")
+        verify_preserved_register_values(old_selectors, candidate_selectors, release, "operation selectors")
+        calls[release] = {"preserved_calls": len(old_calls), "candidate_calls": len(candidate_calls)}
+        selectors[release] = {"preserved_selectors": len(old_selectors), "candidate_selectors": len(candidate_selectors)}
     result = {}
-    if previous := counts.pop("the previous release", None):
+    if previous := calls.pop("the previous release", None):
         result["syscall_numbers"] = previous
-    if counts:
-        result["retained_syscall_numbers"] = counts
+        result["operation_selectors"] = selectors.pop("the previous release")
+    if calls:
+        result["retained_syscall_numbers"] = calls
+        result["retained_operation_selectors"] = selectors
     return result
 
 
@@ -1841,7 +1880,7 @@ def main():
                         help="pin one native bundle from the previous paired release")
     parser.add_argument("--previous-native-publisher-key", type=Path, help="verify the previous native release's publisher")
     parser.add_argument("--require-abi-continuity", action="store_true",
-                        help="require the candidate to retain every ABI version advertised by the previous release")
+                        help="preserve the previous release's advertised ABI versions and SDK register values")
     parser.add_argument("--retained-native-sdk", action="append", nargs=4, metavar=("ABI", "ARCH", "BUNDLE", "SHA256"),
                         help="verify original SDK programs for an advertised compatible native ABI")
     parser.add_argument("--require-retained-sdk-coverage", action="store_true",
@@ -2048,7 +2087,7 @@ def main():
             if retained:
                 report["retained_native_sdk"] = retained
         if continuity is not None:
-            continuity.update(verify_syscall_continuity(report, options))
+            continuity.update(verify_register_continuity(report, options))
         if options.require_retained_wasi:
             report["retained_wasi"], options.retained_wasi_sources = retained_wasi_inputs(options.retained_native_sdk)
             with (options.hosted_bundle / "bin/clavenar-wasm-worker").open("rb") as worker:

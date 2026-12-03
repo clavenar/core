@@ -697,8 +697,10 @@ Add `--require-abi-continuity` with the previous native pair to require
 every previously advertised ABI version on the candidate. A release that
 reports the same ABI version must carry the same measured ABI sources.
 When the previous pair ships a native SDK, this check also verifies
-that each published syscall constant still maps to the same number.
-It checks the same mapping for each supplied retained SDK pair.
+that each published syscall number stays the same. It checks the probe,
+console, launch, status, cancellation, bridge and network operation
+selectors listed by the verifier. These comparisons use each supplied
+retained SDK pair as well.
 Offline review evaluates the rule against the supplied approved releases.
 Add `--retained-hosted-migration BUNDLE SHA256` to check a package with an
 earlier ledger schema alongside the preceding release. The signed report
