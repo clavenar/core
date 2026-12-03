@@ -1,5 +1,6 @@
 """Drive one bounded native goal through the boot shell of a leased machine."""
 
+from codecs import escape_decode
 from hashlib import sha256
 import json
 import os
@@ -248,9 +249,11 @@ NATIVE_GOALS = {"native-probe": "https-probe", "native-search": "mcp-call",
 NETWORK_PEERS = {"primary": "https", "secondary": "https_secondary",
                  "tertiary": "https_tertiary", "quaternary": "https_quaternary"}
 MEASURE_INPUT_GOAL = "measure-input"
+WASI_COMMAND_GOAL = "wasi-command"
 INPUT_METRICS = {"bytes": ("text_bytes", 64), "words": ("text_words", 40)}
 COUNTER_GUEST_FILE = ".clv-file-counter.wasm"
-DEFINITIONS = ("publish-note", "rename-input", "replace-input", "delete-input", "inspect-tree", MEASURE_INPUT_GOAL, "local-rank", "reflex-revoke", *SEARCHES, *NATIVE_GOALS)
+DEFINITIONS = ("publish-note", "rename-input", "replace-input", "delete-input", "inspect-tree", MEASURE_INPUT_GOAL,
+               "local-rank", WASI_COMMAND_GOAL, "reflex-revoke", *SEARCHES, *NATIVE_GOALS)
 SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 
 
@@ -597,6 +600,62 @@ def public_rank_result(record):
     return encoded
 
 
+def wasi_command_steps(spec, release):
+    if set(spec) - {"arguments", "fuel", "reply_bytes"} != {"schema", "definition"}:
+        raise ValueError("unexpected fields for a WASI command goal")
+    command = (release or {}).get("approved_wasi_command")
+    if command is None or release.get("offline_goal_policy") != 1:
+        raise ValueError("wasi-command requires an offline release with an approved command")
+    fuel = spec.get("fuel", 1024)
+    if type(fuel) is not int or not 1 <= fuel <= 1024:
+        raise ValueError("wasi-command fuel must be an integer between 1 and 1024")
+    reply_limit = spec.get("reply_bytes", 64)
+    if type(reply_limit) is not int or not 4 <= reply_limit <= 64:
+        raise ValueError("wasi-command reply allowance must be between 4 and 64 bytes")
+    arguments = spec.get("arguments", [])
+    if (not isinstance(arguments, list) or len(arguments) > 4
+            or any(not isinstance(value, str) or re.fullmatch(r"[ -~]*", value) is None for value in arguments)
+            or sum(len(value) + 1 for value in arguments) > 64):
+        raise ValueError("wasi-command accepts up to four printable ASCII arguments in 64 bytes including terminators")
+    options = []
+    for argument in arguments:
+        if argument and " " not in argument and argument[0] not in "\"'":
+            literal = argument
+        elif '"' not in argument:
+            literal = f'"{argument}"'
+        elif "'" not in argument:
+            literal = f"'{argument}'"
+        else:
+            raise ValueError("the Clavenar shell cannot quote this WASI argument")
+        options.append(" --wasi-arg " + literal.replace("{", "{{").replace("}", "}}"))
+
+    pin, length, worker = command["sha256"], command["bytes"], command["worker_sha256"]
+    # ConsoleLine::quoted uses Rust byte escaping, including non-UTF-8 stdout.
+    stdout = rb"(?P<wasi_stdout>(?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\(?:[nrt\\'\"]|x[0-9a-f]{2})){1,60})"
+    result = rb"(?m)^WASI exit status (?P<wasi_status>[0-9]{1,10})\r?$(?:\nWasm stdout \"" + stdout + rb"\"\r?$)?"
+    audit = (
+        rb"(?m)^agent=" + HANDLE + rb" child=(?P<wasm_child>" + HANDLE + rb") "
+        + f"source=file args={len(arguments)} fuel={fuel} stdout=enabled expected_sha256={pin} ".encode("ascii")
+        + rb"reply=wasi-exit reply_bytes=(?P<reply_bytes>[0-9]+) queued=yes collected=yes completion=exited "
+        + f"verified_module_bytes={length} ".encode("ascii")
+        + rb"result_sha256=(?P<result_sha256>[0-9a-f]{64}) entry=command\r?$"
+    )
+    return (
+        (None, b"Clavenar kernel booted"),
+        (f"goal create --agent-sha256 {worker} --read-under /initrd --read-bytes {length} --reply-bytes {reply_limit}", CREATED),
+        ("goal grant-file --directory /initrd", b"file granted"),
+        (f"agent run external --wasm-file {command['name']} --module-sha256 {pin} --fuel {fuel} "
+         "--wasi-command --wasi-stdout" + "".join(options), LAUNCHED),
+        ("wait external", rb"(?m)^external exited 0x000000000000000(?P<worker_exit_status>[01])\r?$"),
+        ("recv external", result),
+        ("goal audit --reads", rb"(?m)^.*\bread_bytes=(?P<read_bytes>[0-9]+)\b"),
+        ("goal budget --cpu-ns", rb"(?m)^cpu_ns=(?P<cpu_ns>[1-9][0-9]*) "),
+        ("goal close", b"goal closed"),
+        ("goal audit --last-closed --wasm", audit),
+    ), {"module_sha256": pin, "module_bytes": length, "expected_worker_sha256": worker,
+        "agent_program": "external", "fuel_limit": fuel, "reply_limit": reply_limit}
+
+
 def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=None, bundle=None, *,
                  input_data=None, input_metric=None, private_input=False):
     spec = {"schema": 1, "definition": name}
@@ -649,6 +708,7 @@ class MachineGoal:
         self.output_path = self.output_sha256 = None
         self.expected_base_revision = None
         self.expected_tree_files = self.output_data = None
+        self.wasi_reply = None
         if spec["definition"] == "publish-note":
             self.steps, self.output_path, self.output_sha256 = publication(spec, existing_tree=tree is not None)
             self.output_data = spec["text"].encode("ascii")
@@ -665,6 +725,8 @@ class MachineGoal:
             self.steps, measurement = measure_input_steps(spec, provenance, tree, release, bundle, input_data)
         elif spec["definition"] == "local-rank":
             self.steps = rank_steps(spec, release)
+        elif spec["definition"] == WASI_COMMAND_GOAL:
+            self.steps, measurement = wasi_command_steps(spec, release)
         elif spec["definition"] in NATIVE_GOALS:
             self.steps, network_expectation = native_steps(spec, release)
             if spec["definition"] == NATIVE_ORGANIZER_GOAL:
@@ -696,7 +758,7 @@ class MachineGoal:
 
         if spec["definition"] in ("inspect-tree", MEASURE_INPUT_GOAL):
             self.receipt["tree_sha256"] = tree["sha256"]
-        if spec["definition"] == MEASURE_INPUT_GOAL:
+        if spec["definition"] in (MEASURE_INPUT_GOAL, WASI_COMMAND_GOAL):
             self.receipt.update(measurement)
 
         if spec["definition"] == "reflex-revoke":
@@ -826,7 +888,7 @@ class MachineGoal:
             raise ValueError("native HTTPS result metadata differs from the admitted reply")
         for name in ("base_revision", "cpu_ns", "read_bytes", "reply_bytes", "suppressed", "wakeups",
                      "samples", "network_tx", "network_rx", "network_elapsed", "peer_timeout",
-                     "network_reply_bytes", "deadline_ns"):
+                     "network_reply_bytes", "deadline_ns", "worker_exit_status"):
             if name in fields:
                 fields[name] = int(fields[name])
         if ("base_revision" in fields and self.expected_base_revision is not None
@@ -836,9 +898,22 @@ class MachineGoal:
             expected_reads = self.receipt["module_bytes"] + self.receipt.get("input_bytes", 0)
             if fields["read_bytes"] != expected_reads:
                 raise ValueError("Wasm read count differs from the admitted module and input sizes")
-        if "wasm_child" in fields and (fields.pop("wasm_child") != self.receipt["child_id"]
-                                       or fields.get("result_sha256") != self.receipt.get("expected_result_sha256")):
-            raise ValueError("Wasm result audit differs from the measured input or launched worker")
+        if "wasi_status" in fields:
+            status = int(fields["wasi_status"])
+            if status >= 2**32 or int(status != 0) != self.receipt["worker_exit_status"]:
+                raise ValueError("WASI status differs from the worker exit")
+            stdout = escape_decode(fields.pop("wasi_stdout", "").encode("ascii"))[0]
+            self.wasi_reply = status.to_bytes(4, "little") + stdout
+            fields["wasi_status"] = status
+        if "wasm_child" in fields:
+            pin = self.receipt.get("expected_result_sha256")
+            if self.wasi_reply is not None:
+                if fields["reply_bytes"] != len(self.wasi_reply) or len(self.wasi_reply) > self.receipt["reply_limit"]:
+                    raise ValueError("WASI result differs from the reply allowance or byte count")
+                pin = sha256(self.wasi_reply).hexdigest()
+                fields["stdout_hex"] = self.wasi_reply[4:].hex()
+            if fields.pop("wasm_child") != self.receipt["child_id"] or fields.get("result_sha256") != pin:
+                raise ValueError("Wasm result audit differs from the measured input or launched worker")
         if "measured_value" in fields:
             measured = int(fields.pop("measured_value"))
             if measured != self.receipt["expected_value"]:

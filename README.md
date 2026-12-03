@@ -999,6 +999,26 @@ the 1 KiB portable profile. The packager retains the pinned bytes as
 filled in. Append `--wasi-arg` for each explicit command argument when needed.
 With `--verify-reproducible`, the two archive builds use the same measured
 module input.
+
+Run the approved command as a standalone Goal Machine with no guest NIC.
+
+```sh
+python3 -B platforms/qemu-riscv64-virt/host_bridge.py --standalone \
+  --bundle "$native_bundle" --bundle-sha256 "$native_bundle_sha256" \
+  --run-goal wasi-command --lease-ms 12000 --machine-dir target/wasi-command
+```
+
+`machine.json` records the command's `wasi_status`, `stdout_hex` and the
+SHA-256 of the four-byte little-endian status followed by stdout. The
+launcher checks this result against the closed goal's audit. A nonzero
+WASI status can appear in a completed machine record.
+Use `--goal-spec` in place of `--run-goal` to specify command arguments,
+fuel and the total reply allowance. This example allows 60 stdout bytes
+after the status.
+
+```json
+{"schema":1,"definition":"wasi-command","arguments":["portable demo"],"fuel":192,"reply_bytes":64}
+```
 Follow `BOOT.txt` to boot with a private copy of `ramfs-tree.img` for reviewed
 publication or `local-checkpoint.img` for protected search recovery.
 The bundle verifier runs the portable worker while recovering the saved
