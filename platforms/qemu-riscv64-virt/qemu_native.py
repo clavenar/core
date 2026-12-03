@@ -9,16 +9,17 @@ def kernel_path(arch):
     return Path("target") / TARGETS[arch] / "release" / "clavenar-kernel"
 
 
-def machine(arch, accel="tcg", *, board=None):
+def machine(arch, accel="tcg", *, board=None, opensbi=None):
+    bios = str(opensbi) if opensbi is not None else "default"
     if board is not None:
         if (arch, accel, board) != ("rv64", "tcg", "sifive_u"):
             raise ValueError(f"unsupported native board {arch}/{accel}/{board}")
-        return ["qemu-system-riscv64", "-machine", board, "-accel", accel, "-bios", "default"]
+        return ["qemu-system-riscv64", "-machine", board, "-accel", accel, "-bios", bios]
     if arch == "amd64":
         return ["qemu-system-x86_64", "-machine", "pc", "-accel", accel, "-no-reboot"]
     if arch != "rv64" or accel != "tcg":
         raise ValueError(f"unsupported native machine {arch}/{accel}")
-    return ["qemu-system-riscv64", "-machine", "virt", "-accel", accel, "-bios", "default",
+    return ["qemu-system-riscv64", "-machine", "virt", "-accel", accel, "-bios", bios,
             "-global", "virtio-mmio.force-legacy=off"]
 
 

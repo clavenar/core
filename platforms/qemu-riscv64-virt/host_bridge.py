@@ -80,6 +80,7 @@ class BootIdentity(NamedTuple):
     firmware: dict | None = None
     board: str | None = None
     qemu_sha256: str | None = None
+    opensbi_sha256: str | None = None
 
 
 class Journal:
@@ -480,6 +481,7 @@ def run_qemu(
     boot_files=None,
     memory_mib=128,
     qemu_executable=None,
+    opensbi_firmware=None,
 ) -> int:
     if boot_files is None:
         boot_files = ["-kernel", str(kernel)]
@@ -497,7 +499,7 @@ def run_qemu(
             "-device", virtio(arch, "blk", f"drive={drive_id}"),
         ])
     harts = "2" if board == "sifive_u" else "1"
-    emulator, *platform = machine(arch, accel, board=board)
+    emulator, *platform = machine(arch, accel, board=board, opensbi=opensbi_firmware)
     command = [str(qemu_executable) if qemu_executable is not None else emulator, *platform,
                "-m", f"{memory_mib}M", "-smp", harts, *worker_console(restricted),
                "-nic", "none", *boot_files, *drives]
@@ -669,6 +671,8 @@ def main() -> int:
     parser.add_argument("--arch", choices=TARGETS, help="native guest architecture")
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg", help="QEMU accelerator")
     parser.add_argument("--qemu-sha256", type=digest_argument, help="execute a private copy of the pinned QEMU binary")
+    parser.add_argument("--opensbi-firmware", type=Path, help="use a measured RV64 OpenSBI firmware image")
+    parser.add_argument("--opensbi-sha256", type=digest_argument, help="pin the RV64 OpenSBI firmware")
     parser.add_argument("--board", choices=("sifive_u",), help="emulated board for a standalone RV64 guest")
     parser.add_argument("--uefi-boot", choices=("optical", "usb"), help="boot measured AMD64 UEFI media offline")
     parser.add_argument("--uefi-code", type=Path, help="OVMF read-only code image")
@@ -720,6 +724,8 @@ def main() -> int:
             parser.error("U-Boot boot uses the verified media as its sole disk")
     elif args.uboot_firmware_sha256 is not None:
         parser.error("--uboot-firmware-sha256 requires --uboot-firmware")
+    if bool(args.opensbi_firmware) != bool(args.opensbi_sha256):
+        parser.error("--opensbi-firmware and --opensbi-sha256 are required together")
     if args.input_metric is not None and args.run_goal != MEASURE_INPUT_GOAL:
         parser.error("--input-metric requires --run-goal measure-input")
     if args.private_input_result and args.run_goal != MEASURE_INPUT_GOAL:
@@ -899,6 +905,8 @@ def main() -> int:
         except (OSError, ValueError) as error:
             parser.error(str(error))
     args.arch = args.arch or "rv64"
+    if args.opensbi_firmware and args.arch != "rv64":
+        parser.error("--opensbi-firmware requires an RV64 machine")
     args.kernel = args.kernel or kernel_path(args.arch)
     base = provenance = None
     if bool(args.input_from_machine) != bool(args.input_sha256):
@@ -1101,6 +1109,8 @@ def main() -> int:
             record.update("starting", transport=transport)
             if args.qemu_sha256 is not None:
                 record.update("starting", qemu_request_sha256=args.qemu_sha256)
+            if args.opensbi_sha256 is not None:
+                record.update("starting", opensbi_request_sha256=args.opensbi_sha256)
             if args.board is not None:
                 record.update("starting", board=args.board)
             if args.native_tap:
@@ -1188,7 +1198,7 @@ def main() -> int:
     # Resolve release inputs before creating a journal session or checkpoint disk.
     with TemporaryDirectory(prefix="clavenar-boot-inputs-") as directory:
         root = Path(directory)
-        boot_files = firmware = qemu = None
+        boot_files = firmware = qemu = opensbi = None
         restricted = os.getenv("CLV_LEASED_WORKER") == "1"
         try:
             if args.qemu_sha256 is not None:
@@ -1198,6 +1208,9 @@ def main() -> int:
                     raise ValueError(f"could not locate {emulator} for the QEMU pin")
                 qemu = snapshot(Path(executable), root / emulator, args.qemu_sha256,
                                 maximum=64 * 1024 * 1024, executable=True)
+            if args.opensbi_firmware is not None:
+                opensbi = snapshot(args.opensbi_firmware, root / "opensbi.bin", args.opensbi_sha256,
+                                   maximum=2 * 1024 * 1024)
             kernel = snapshot(args.kernel, root / "kernel.elf", args.kernel_sha256)
             initrd = snapshot(args.initrd, root / "initrd", args.initrd_sha256) if args.initrd else None
             if args.uefi_boot:
@@ -1231,7 +1244,8 @@ def main() -> int:
         except (OSError, ValueError) as error:
             parser.error(str(error))
         identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None,
-                                firmware=firmware, board=args.board, qemu_sha256=qemu.digest if qemu else None)
+                                firmware=firmware, board=args.board, qemu_sha256=qemu.digest if qemu else None,
+                                opensbi_sha256=opensbi.digest if opensbi else None)
         boot = partial(run_qemu, durable_disk=durable_disk, kernel=kernel.path,
                        initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel, board=args.board,
                        restricted=restricted, standalone=args.standalone,
@@ -1239,6 +1253,7 @@ def main() -> int:
                        native_tap=args.native_tap, boot_files=boot_files,
                        memory_mib=256 if args.uboot_firmware else 128,
                        qemu_executable=qemu.path if qemu else None,
+                       opensbi_firmware=opensbi.path if opensbi else None,
                        on_ready=partial(notify_ready, identity, journal=path))
         if args.standalone:
             return boot(b"", checkpoint_disk=checkpoint_disk)

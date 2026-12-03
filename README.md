@@ -877,6 +877,10 @@ approved digest of the installed QEMU executable for the selected
 architecture. The launcher executes a private copy and records its
 digest as `qemu_sha256` before the goal starts.
 
+For an explicit RV64 supervisor firmware, pass `--opensbi-firmware PATH`
+and its approved digest with `--opensbi-sha256`. The receipt records the
+confirmed `opensbi_sha256` alongside the other boot measurements.
+
 ### Boot the emulated SiFive HiFive Unleashed
 
 The same RV64 ELF boots on QEMU's `sifive_u` board with the default
