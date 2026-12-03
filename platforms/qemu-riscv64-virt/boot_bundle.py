@@ -31,6 +31,7 @@ NATIVE_READ_GRANT_ELF = "read-grant.elf"
 PUBLICATION_PROGRAMS = {"stage_rename": "stage-rename.elf", "review_publication": "review-publication.elf"}
 NATIVE_SDK_ARCHIVE = "native-sdk.tar"
 NATIVE_SDK_MAX_BYTES = 2 * 1024 * 1024
+NATIVE_RELEASE_MAX_FILE_BYTES = 64 * 1024 * 1024
 RV64_BOOT_VOLUME = "clavenar-riscv64-uboot.img"
 
 
@@ -110,7 +111,7 @@ def verify_release_files(directory, expected=None, *, publisher_key=None):
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(fd, "rb") as source:
             info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > 64 * 1024 * 1024:
+            if not stat.S_ISREG(info.st_mode) or info.st_size > NATIVE_RELEASE_MAX_FILE_BYTES:
                 raise ValueError(f"{name} must be a bounded regular release file")
             if file_digest(source, "sha256").hexdigest() != pin:
                 raise ValueError(f"release SHA-256 differs for {name}")

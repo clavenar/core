@@ -24,14 +24,14 @@ from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
 from boot_bundle import (
     APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, NATIVE_ABI_PROBE_ELF,
-    NATIVE_READ_GRANT_ELF, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES, PORTABLE_SCORE_INPUTS,
+    NATIVE_READ_GRANT_ELF, NATIVE_RELEASE_MAX_FILE_BYTES, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES, PORTABLE_SCORE_INPUTS,
     PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, PORTABLE_WORKER_ELF, PUBLICATION_PROGRAMS,
     RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key,
-    read_approved_command, read_approved_stdin, validate_compatible_abi_versions,
+    read_approved_command, read_approved_stdin, release_measurements, validate_compatible_abi_versions,
 )
 from ssh_signatures import sign as sign_ssh
 from native_sdk import build_score_module, build_sdk
-from release_archive import package_archive, publish_bundle
+from release_archive import package_archive, publish_bundle, unpack_native_archive
 from rv64_image import build_rv64_image, build_uboot_media
 from qemu_native import TARGETS, machine, virtio
 from qemu_artifacts import (
@@ -464,6 +464,19 @@ def release_signer(private_key, publisher_key):
     return private_key.resolve(), load_publisher_key(public)
 
 
+def verify_bundle(path, publisher_key):
+    if path.is_dir():
+        verified = boot_bundle(path, publisher_key=publisher_key)
+    else:
+        with TemporaryDirectory(prefix="clv-native-verify-") as temporary:
+            directory = unpack_native_archive(path, Path(temporary), maximum_file_bytes=NATIVE_RELEASE_MAX_FILE_BYTES)
+            verified = boot_bundle(directory, publisher_key=publisher_key)
+            _, sums = release_measurements(directory, verified.identity["manifest_sha256"])
+            if {entry.name for entry in directory.iterdir()} != sums.keys() | {"SHA256SUMS", RELEASE_SIGNATURE}:
+                raise ValueError("the archive contents differ from the signed native bundle")
+    return {"arch": verified.arch, **verified.identity}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", choices=TARGETS, default="rv64", help="native architecture")
@@ -481,7 +494,7 @@ def main():
                         help="independently rebuild the ELF and bundled workers, Wasm modules and boot media")
     parser.add_argument("--signing-key", type=Path, help="OpenSSH Ed25519 key for a boot bundle")
     parser.add_argument("--publisher-key", type=Path, help="Trusted OpenSSH Ed25519 public key")
-    parser.add_argument("--verify-bundle", type=Path, help="verify a bundle against its publisher key")
+    parser.add_argument("--verify-bundle", type=Path, help="verify a bundle directory or archive against its publisher key")
     args = parser.parse_args()
     if args.verify_bundle is not None:
         if (args.publisher_key is None or args.bundle_dir is not None or args.signing_key is not None
@@ -491,10 +504,10 @@ def main():
                                                     args.wasi_stdin_file, args.stdin_sha256))):
             parser.error("--verify-bundle requires --publisher-key and takes no build options")
         try:
-            verified = boot_bundle(args.verify_bundle, publisher_key=load_publisher_key(args.publisher_key))
+            verified = verify_bundle(args.verify_bundle, load_publisher_key(args.publisher_key))
         except (OSError, ValueError) as error:
             parser.exit(1, f"{error}\n")
-        print(json.dumps({"arch": verified.arch, **verified.identity}, sort_keys=True))
+        print(json.dumps(verified, sort_keys=True))
         return
     if args.archive and args.bundle_dir is None:
         parser.error("--archive requires --bundle-dir")
