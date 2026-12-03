@@ -7,6 +7,7 @@ from functools import partial
 import json
 import os
 from pathlib import Path
+from shutil import which
 import socket
 import sqlite3
 import subprocess
@@ -78,6 +79,7 @@ class BootIdentity(NamedTuple):
     initrd_sha256: str | None
     firmware: dict | None = None
     board: str | None = None
+    qemu_sha256: str | None = None
 
 
 class Journal:
@@ -477,6 +479,7 @@ def run_qemu(
     initrd: Path | None = None,
     boot_files=None,
     memory_mib=128,
+    qemu_executable=None,
 ) -> int:
     if boot_files is None:
         boot_files = ["-kernel", str(kernel)]
@@ -494,7 +497,9 @@ def run_qemu(
             "-device", virtio(arch, "blk", f"drive={drive_id}"),
         ])
     harts = "2" if board == "sifive_u" else "1"
-    command = [*machine(arch, accel, board=board), "-m", f"{memory_mib}M", "-smp", harts, *worker_console(restricted),
+    emulator, *platform = machine(arch, accel, board=board)
+    command = [str(qemu_executable) if qemu_executable is not None else emulator, *platform,
+               "-m", f"{memory_mib}M", "-smp", harts, *worker_console(restricted),
                "-nic", "none", *boot_files, *drives]
     # The VMM needs only its private temporary root.
     env = {"PATH": os.defpath, "LC_ALL": "C", "TMPDIR": os.environ["TMPDIR"]} if restricted else None
@@ -663,6 +668,7 @@ def main() -> int:
     parser.add_argument("--native-tap", type=tap_name, help="attach an existing TAP to a pinned standalone TLS bundle")
     parser.add_argument("--arch", choices=TARGETS, help="native guest architecture")
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg", help="QEMU accelerator")
+    parser.add_argument("--qemu-sha256", type=digest_argument, help="execute a private copy of the pinned QEMU binary")
     parser.add_argument("--board", choices=("sifive_u",), help="emulated board for a standalone RV64 guest")
     parser.add_argument("--uefi-boot", choices=("optical", "usb"), help="boot measured AMD64 UEFI media offline")
     parser.add_argument("--uefi-code", type=Path, help="OVMF read-only code image")
@@ -1093,6 +1099,8 @@ def main() -> int:
         if record:
             transport = "native-network" if args.native_tap else "standalone" if args.standalone else "mediated"
             record.update("starting", transport=transport)
+            if args.qemu_sha256 is not None:
+                record.update("starting", qemu_request_sha256=args.qemu_sha256)
             if args.board is not None:
                 record.update("starting", board=args.board)
             if args.native_tap:
@@ -1180,8 +1188,16 @@ def main() -> int:
     # Resolve release inputs before creating a journal session or checkpoint disk.
     with TemporaryDirectory(prefix="clavenar-boot-inputs-") as directory:
         root = Path(directory)
-        boot_files = firmware = None
+        boot_files = firmware = qemu = None
+        restricted = os.getenv("CLV_LEASED_WORKER") == "1"
         try:
+            if args.qemu_sha256 is not None:
+                emulator = machine(args.arch, args.accel, board=args.board)[0]
+                executable = which(emulator, path=os.defpath if restricted else None)
+                if executable is None:
+                    raise ValueError(f"could not locate {emulator} for the QEMU pin")
+                qemu = snapshot(Path(executable), root / emulator, args.qemu_sha256,
+                                maximum=64 * 1024 * 1024, executable=True)
             kernel = snapshot(args.kernel, root / "kernel.elf", args.kernel_sha256)
             initrd = snapshot(args.initrd, root / "initrd", args.initrd_sha256) if args.initrd else None
             if args.uefi_boot:
@@ -1215,13 +1231,14 @@ def main() -> int:
         except (OSError, ValueError) as error:
             parser.error(str(error))
         identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None,
-                                firmware, args.board)
+                                firmware=firmware, board=args.board, qemu_sha256=qemu.digest if qemu else None)
         boot = partial(run_qemu, durable_disk=durable_disk, kernel=kernel.path,
                        initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel, board=args.board,
-                       restricted=os.getenv("CLV_LEASED_WORKER") == "1", standalone=args.standalone,
+                       restricted=restricted, standalone=args.standalone,
                        checkpoint_read_only=args.checkpoint_read_only, durable_read_only=args.durable_read_only,
                        native_tap=args.native_tap, boot_files=boot_files,
                        memory_mib=256 if args.uboot_firmware else 128,
+                       qemu_executable=qemu.path if qemu else None,
                        on_ready=partial(notify_ready, identity, journal=path))
         if args.standalone:
             return boot(b"", checkpoint_disk=checkpoint_disk)

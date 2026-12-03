@@ -871,6 +871,11 @@ The receipt records the U-Boot, volume and flat image digests alongside
 the classifier result. Use `--bundle-publisher-key PATH` on the launch
 when verifying an approved publisher's signature.
 
+For a reproducible emulator selection, pass `--qemu-sha256` with the
+approved digest of the installed QEMU executable for the selected
+architecture. The launcher executes a private copy and records its
+digest as `qemu_sha256` before the goal starts.
+
 ### Boot the emulated SiFive HiFive Unleashed
 
 The same RV64 ELF boots on QEMU's `sifive_u` board with the default

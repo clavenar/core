@@ -19,7 +19,7 @@ def digest_argument(value):
     return value.lower()
 
 
-def snapshot(source, destination, expected, *, maximum=None):
+def snapshot(source, destination, expected, *, maximum=None, executable=False):
     digest = sha256()
     size = 0
     with os.fdopen(os.open(source, os.O_RDONLY | os.O_NONBLOCK), "rb") as original:
@@ -35,8 +35,8 @@ def snapshot(source, destination, expected, *, maximum=None):
                     raise ValueError(f"{source.name} exceeds its boot file size limit")
                 image.write(chunk)
                 digest.update(chunk)
-    destination.chmod(0o400)
     measured = digest.hexdigest()
     if expected is not None and measured != expected:
         raise ValueError(f"{destination.name} SHA-256 mismatch")
+    destination.chmod(0o500 if executable else 0o400)
     return BootFile(destination, measured)

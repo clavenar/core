@@ -61,6 +61,8 @@ def notify_ready(identity, session, journal=None, *, readiness="service-handshak
             receipt["firmware"] = identity.firmware
         if identity.board is not None:
             receipt["board"] = identity.board
+        if identity.qemu_sha256 is not None:
+            receipt["qemu_sha256"] = identity.qemu_sha256
         if session is not None and journal is not None:
             info = journal.stat()
             receipt["journal_id"] = [info.st_dev, info.st_ino]
@@ -78,6 +80,8 @@ def record_readiness(events, record):
         receipt = json.loads(message)
         if receipt.get("board") != record.data.get("board"):
             raise ValueError("the VM board differs from the admitted platform")
+        if record.data.get("qemu_request_sha256") != receipt.get("qemu_sha256"):
+            raise ValueError("the VM executable differs from the admitted QEMU pin")
         required = record.data.get("firmware_request")
         if required is not None:
             measured = receipt.get("firmware", {})
@@ -156,9 +160,11 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                         if limits.cpu_ms is not None:
                             # Linux reports cumulative CPU usage for all threads in this domain.
                             remaining = min(remaining, 0.01)
-                        firmware_ready = (record is None or "firmware_request" not in record.data
-                                          or "firmware" in record.data)
-                        if goal and goal.receipt["state"] == "running" and firmware_ready:
+                        boot_inputs_ready = (record is None or all(
+                            requested not in record.data or measured in record.data
+                            for requested, measured in (("firmware_request", "firmware"), ("qemu_request_sha256", "qemu_sha256"))
+                        ))
+                        if goal and goal.receipt["state"] == "running" and boot_inputs_ready:
                             try:
                                 previous = goal.index
                                 goal.advance(worker, min(remaining, 0.05))
