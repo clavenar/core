@@ -1579,11 +1579,17 @@ that declares the 2,047-unit fuel limit. With weights repeating
 `[0.5, -0.5, 0.25, -0.25]`, the 32-term and 64-term scores are 11.0 and
 22.0.
 
-On Core 0.10.129 and later, add `--cfg float_dot` with `--cfg float_model`
-to use the `clavenar_math.dot_f32` import. It reads up to 64 pairs and
-charges for both input vectors and two arithmetic operations per pair.
+Core 0.10.129 introduced the `clavenar_math.dot_f32` import. It reads up to
+64 pairs and charges for both input vectors and two arithmetic operations
+per pair. Add `--cfg float_dot` with `--cfg float_model` to compile the
+optimized model.
 AMD64 multiplies four values at a time and adds the products in input
 order. RV64 uses the same order and rounding with scalar instructions.
+Core 0.10.183 uses `clavenar_math.dot_f32_batch` for the optimized sample.
+It loads the weights once, charges for every input and output byte and
+computes each vector in order. Pack 32 weights and four 32-value feature
+vectors as 160 little-endian `f32` values. Use the 2,047-unit goal allowance
+and decode the status and four scores with `unpack("<Iffff", ...)`.
 Core 0.10.130 adds the optimized 64-term sample as `float_score.wasm` and
 `float_score.bin` in the native bundles and under `assets/` in Hosted.
 Use these files with the explicit fuel allowance above. The sample

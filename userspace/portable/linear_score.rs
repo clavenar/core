@@ -4,7 +4,8 @@
 //! vectors of 64 i16 features each.
 //! The `float_model` build accepts one or two vectors of 32 little-endian
 //! f32 values, or one vector of 64 values.
-//! Add `float_dot` to use the interpreter's bounded floating-point dot product.
+//! Add `float_dot` to load the weights once per batch in the interpreter and
+//! also accept four 32-value feature vectors.
 //! Stdout carries one four-byte score per feature vector.
 
 #![no_std]
@@ -12,16 +13,22 @@
 use core::mem::MaybeUninit;
 
 const BASE_INPUT_BYTES: usize = 256;
+const WIDE_FLOAT_INPUT_BYTES: usize = 2 * BASE_INPUT_BYTES;
+const LARGE_FLOAT_BATCH_BYTES: usize = 5 * (BASE_INPUT_BYTES / 2);
 #[cfg(float_model)]
 const FLOAT_BATCH_INPUT_BYTES: usize = 3 * (BASE_INPUT_BYTES / 2);
 const QUANTIZED_VECTOR_BYTES: usize = 64 * size_of::<i16>();
 const MAX_QUANTIZED_VECTORS: usize = 3;
-const INPUT_CAPACITY: usize = if cfg!(float_model) {
-    2 * BASE_INPUT_BYTES
+const INPUT_CAPACITY: usize = if cfg!(all(float_model, float_dot)) {
+    LARGE_FLOAT_BATCH_BYTES
+} else if cfg!(float_model) {
+    WIDE_FLOAT_INPUT_BYTES
 } else {
     (1 + MAX_QUANTIZED_VECTORS) * QUANTIZED_VECTOR_BYTES
 };
-const OUTPUT_CAPACITY: usize = if cfg!(float_model) {
+const OUTPUT_CAPACITY: usize = if cfg!(all(float_model, float_dot)) {
+    16
+} else if cfg!(float_model) {
     8
 } else {
     MAX_QUANTIZED_VECTORS * 4
@@ -62,20 +69,13 @@ fn score(weights: &[u8], features: &[u8]) -> [u8; 4] {
 #[link(wasm_import_module = "clavenar_math")]
 #[cfg(all(float_model, float_dot))]
 unsafe extern "C" {
-    fn dot_f32(weights: *const u8, features: *const u8, count: usize) -> f32;
-}
-
-#[cfg(all(float_model, float_dot))]
-fn score(weights: &[u8], features: &[u8]) -> [u8; 4] {
-    // Both vectors contain the same number of little-endian f32 values.
-    unsafe {
-        dot_f32(
-            weights.as_ptr(),
-            features.as_ptr(),
-            weights.len() / size_of::<f32>(),
-        )
-    }
-    .to_le_bytes()
+    fn dot_f32_batch(
+        weights: *const u8,
+        features: *const u8,
+        count: usize,
+        rows: usize,
+        output: *mut u8,
+    );
 }
 
 #[cfg(all(float_model, not(float_dot)))]
@@ -117,7 +117,7 @@ fn scores(input: &[u8], output: &mut [u8; OUTPUT_CAPACITY]) -> Option<usize> {
     Some(vectors.len() * 4)
 }
 
-#[cfg(float_model)]
+#[cfg(all(float_model, not(float_dot)))]
 fn scores(input: &[u8], output: &mut [u8; OUTPUT_CAPACITY]) -> Option<usize> {
     let vector_bytes = match input.len() {
         BASE_INPUT_BYTES | FLOAT_BATCH_INPUT_BYTES => BASE_INPUT_BYTES / 2,
@@ -134,12 +134,36 @@ fn scores(input: &[u8], output: &mut [u8; OUTPUT_CAPACITY]) -> Option<usize> {
     Some(output.len())
 }
 
+#[cfg(all(float_model, float_dot))]
+fn scores(input: &[u8], output: &mut [u8; OUTPUT_CAPACITY]) -> Option<usize> {
+    let vector_bytes = match input.len() {
+        BASE_INPUT_BYTES | FLOAT_BATCH_INPUT_BYTES | LARGE_FLOAT_BATCH_BYTES => {
+            BASE_INPUT_BYTES / 2
+        }
+        WIDE_FLOAT_INPUT_BYTES => BASE_INPUT_BYTES,
+        _ => return None,
+    };
+    let (weights, features) = input.split_at_checked(vector_bytes)?;
+    let rows = features.len() / vector_bytes;
+    // The accepted input sizes provide complete vectors and fit the output buffer.
+    unsafe {
+        dot_f32_batch(
+            weights.as_ptr(),
+            features.as_ptr(),
+            vector_bytes / size_of::<f32>(),
+            rows,
+            output.as_mut_ptr(),
+        );
+    }
+    Some(rows * size_of::<f32>())
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() {
-    let mut input = MaybeUninit::<[u8; INPUT_CAPACITY]>::uninit();
+    let mut input = MaybeUninit::<[u8; INPUT_CAPACITY + 1]>::uninit();
     let source = Iovec {
         base: input.as_mut_ptr().cast(),
-        length: INPUT_CAPACITY,
+        length: INPUT_CAPACITY + 1,
     };
     let mut read = 0;
     // Both destinations live for the duration of fd_read.

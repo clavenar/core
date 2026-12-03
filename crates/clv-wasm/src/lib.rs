@@ -198,6 +198,7 @@ enum FunctionKind {
     Wasi(wasi::Import),
     DotI16,
     DotF32,
+    DotF32Batch,
 }
 
 enum FunctionOutcome {
@@ -558,6 +559,11 @@ impl Module {
                             requires_memory = true;
                             requires_float_arithmetic = true;
                             (FunctionKind::DotF32, (&[I32; 3], Some(F32)))
+                        }
+                        (b"clavenar_math", b"dot_f32_batch") => {
+                            requires_memory = true;
+                            requires_float_arithmetic = true;
+                            (FunctionKind::DotF32Batch, (&[I32; 5], None))
                         }
                         _ => return Err(Error::UnsupportedModule),
                     };
@@ -1269,6 +1275,14 @@ impl Module {
                             execution.fuel,
                         )
                         .map(FunctionOutcome::returned_i32),
+                        FunctionKind::DotF32Batch => math::dot_f32_batch(
+                            arguments
+                                .try_into()
+                                .expect("validated dot_f32_batch signature"),
+                            &mut execution.memory,
+                            execution.fuel,
+                        )
+                        .map(|()| FunctionOutcome::Returned([0; MAX_FUNCTION_RESULTS])),
                     }?;
                     if tail {
                         return Ok(outcome);
