@@ -303,6 +303,7 @@ def verify_wasi_snapshot_receipts(report, snapshots):
         sample = verify_snapshot_sample(saved.get("wasi_sample"))
         approved = report.get(sample["name"])
         if (not isinstance(restored, dict) or sample != restored_sample or restored.get("offline_goal_recovered") is not True
+                or saved.get("wasi_reply_child") != restored.get("wasi_reply_child")
                 or not isinstance(approved, dict)
                 or any(sample[field] != approved.get(field) for field in ("module_sha256", "input_sha256"))):
             raise ValueError(f"the {profile} snapshot differs from its measured WASI sample")

@@ -778,6 +778,9 @@ Add `--wasi-sample linear_score` or `--wasi-sample float_score` to suspend
 the measured worker for a packaged model. On automated restore the worker
 resumes with its sealed input and the verifier checks its WASI result and
 audit against the approved module, input and reply digests.
+Use `--retain-wasi-reply` with a sample to finish it before saving. The
+verifier recovers and collects the already queued reply from the same
+child. In console mode, collect that reply with `recv external`.
 Add `--tree-journal "$approved_tree" --tree-journal-sha256 "$tree_sha256"`
 to attach a committed native RamFS journal. The snapshot retains the exact
 journal bytes and checks the committed generation and revision before save
@@ -845,9 +848,9 @@ future restore. A fresh guest recovery still requires a normal restore.
 
 Run the restore command from an interactive terminal with `--console`
 to inspect the restored guest. After the same artifact and runtime checks,
-`agent status` shows the suspended child. Run `agent resume` when ready.
-For a packaged WASI sample, collect the result with `wait external` and
-`recv external` after resuming it.
+`agent status` shows the restored goal state. Use `agent resume` for a
+suspended child. For a suspended WASI sample, collect the result with
+`wait external` and `recv external` after resuming it.
 Press Ctrl+C to stop the private VM. The retained archive stays available
 for another restore and the journal remains attached read-only.
 
