@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from test_clavenard import BUILD, DAEMON, ROOT, await_outcome, build_daemon, create, require, serve
 from hosted_package import add_package_arguments, checked_package
 from qemu_artifacts import build_wasm_fixture, build_wasm_module
-from boot_bundle import PORTABLE_STDIN_BYTES, boot_bundle, portable_stdin_limit
+from boot_bundle import PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, boot_bundle, portable_module_limit, portable_stdin_limit
 from boot_images import snapshot
 from test_qemu_guest_only import QemuShell
 
@@ -350,6 +350,7 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
 
         metadata = verify_bundle(hosted_bundle, hosted_pin)["build"]
         stdin_limit = portable_stdin_limit(metadata)
+        module_limit = portable_module_limit(metadata)
         archive = metadata.get("publication_backup") in (2, 3)
         preserve_archive = metadata.get("publication_backup") == 3
         handoff_supported = metadata.get("publication_input") == 1
@@ -360,6 +361,7 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
         daemon = DAEMON
         worker = build_runner()
         stdin_limit = PORTABLE_STDIN_BYTES
+        module_limit = PORTABLE_MODULE_BYTES
     with TemporaryDirectory(prefix="clv-hosted-wasm-") as directory:
         runtime = Path(directory)
         module_path = (hosted_bundle / "assets/text_rank.wasm" if hosted_bundle else
@@ -373,10 +375,9 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
         launch(module, ["run", "4"], "failed", b"", 1)
         launch(module, ["--fuel", "1", "run", "4", "1"], "failed", b"", 2)
         launch(module, ["--fuel", "1025", "run", "4", "1"], "failed", b"", 1)
-        if hosted_bundle is None or metadata.get("portable_module_max_bytes") == 1024:
-            padding = 1024 - len(module) - 3
-            large = module + bytes((0, (padding & 127) | 128, padding >> 7)) + bytes(padding)
-            launch(large, ["--module", "run", "4", "1"], "succeeded", b"\x09\0\0\0", 0, pinned=True)
+        padding = module_limit - len(module) - 3
+        large = module + bytes((0, (padding & 127) | 128, padding >> 7)) + bytes(padding)
+        launch(large, ["--module", "run", "4", "1"], "succeeded", b"\x09\0\0\0", 0, pinned=True)
         command = build_wasm_fixture(runtime, "command").read_bytes()
         launch(command, ["command", "hey"], "failed", b"exit!\n", 116)
         launch(command, ["--fuel", "1", "command", "hey"], "failed", b"", 2)

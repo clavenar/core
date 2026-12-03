@@ -17,7 +17,7 @@ from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, verify as veri
 RELEASE_SIGNATURE = "SHA256SUMS.sig"
 RELEASE_SIGNATURE_NAMESPACE = "native-release-v1@clavenar.com"
 RELEASE_SIGNER = "clavenar-native-release"
-PORTABLE_MODULE_BYTES = 1024
+PORTABLE_MODULE_BYTES = 2048
 PORTABLE_STDIN_BYTES = 256
 APPROVED_WASI_COMMAND = "approved-command"
 APPROVED_WASI_INPUT = "approved-input.bin"
@@ -137,7 +137,7 @@ def boot_media_metadata(arch, metadata, sums):
 
 def portable_module_limit(metadata):
     limit = metadata.get("portable_module_max_bytes", 512)
-    if type(limit) is not int or limit not in (512, PORTABLE_MODULE_BYTES):
+    if type(limit) is not int or limit not in (512, 1024, PORTABLE_MODULE_BYTES):
         raise ValueError("unrecognized portable module size limit")
     return limit
 
@@ -170,8 +170,8 @@ def portable_input(directory, metadata, sums, name, field, limit):
     return {"name": name, "sha256": digest, "bytes": len(data)}
 
 
-def read_approved_command(path, expected):
-    code = read_limited(path, PORTABLE_MODULE_BYTES)
+def read_approved_command(path, expected, *, limit=PORTABLE_MODULE_BYTES):
+    code = read_limited(path, limit)
     if sha256(code).hexdigest() != expected:
         raise ValueError("the WASI command module SHA-256 differs from its approval")
     if not code.startswith(b"\0asm\x01\0\0\0"):
@@ -195,7 +195,7 @@ def command_boot_archive(bundle, module_path, module_pin, input_path, input_pin)
         if command is None:
             raise ValueError("a per-run input requires a packaged command or --wasi-command")
         module_path, module_pin = bundle.directory / command["name"], command["sha256"]
-    code = read_approved_command(module_path, module_pin)
+    code = read_approved_command(module_path, module_pin, limit=portable_module_limit(bundle.metadata))
     executable = read_limited(bundle.directory / worker["name"], 128 * 1024)
     if not executable.startswith(b"\x7fELF") or sha256(executable).hexdigest() != worker["sha256"]:
         raise ValueError("the portable worker differs from its approved release")

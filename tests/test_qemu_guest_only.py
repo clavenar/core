@@ -1107,8 +1107,8 @@ class GuestOnlyShellTest(unittest.TestCase):
 
     def test_initrd_wasm_assets_mount_read_only_and_follow_directory_grants(self):
         module = bytes.fromhex(WASM_CONSTANT_MODULE)
-        # A custom section fills the asset up to 1 KiB without changing its result.
-        padding = 1024 - len(module) - 3
+        # A custom section fills the asset without changing its result.
+        padding = 2048 - len(module) - 3
         module += bytes((0, (padding & 127) | 128, padding >> 7)) + bytes(padding)
         digest = sha256(module).hexdigest()
         with TemporaryDirectory(prefix="clavenar-initrd-assets-") as directory:
@@ -1117,6 +1117,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 (b"wasm/const-v2.wasm", module), (b"wasm/stdin.bin", b"boot input\r\n"),
                 (b"wasm/input_2.bin", b""), (b"wasm/data.dat", b"constant"), (b"wasm/status.wasm", module),
                 (b"wasm/rank.wasm", module), (b"wasm/words.wasm", module),
+                (b"wasm/command.wasm", module), (b"wasm/command-input.bin", b"input"),
             )
             tree = bytearray(newc_archive(((b"wasm/", b""), *files)))
             tree[14:22] = b"000041ed"  # Directory with mode 0755.
@@ -1152,7 +1153,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             rejected = b"User initramfs archive invalid" if ARCH == "rv64" else b"AMD64 boot module rejected"
             for invalid in (
                 files[:1] + ((b"./wasm/const-v2.wasm", module),),
-                (files[0], (b"wasm/stdin.bin", bytes(1025))),
+                (files[0], (b"wasm/stdin.bin", bytes(2049))),
                 files + ((b"wasm/overflow.bin", b"extra"),),
                 (files[0], (b"wasm/nested/module.wasm", module)),
                 (files[0], (b"wasm/control\x1b.bin", b"bad name")),

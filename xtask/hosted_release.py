@@ -652,7 +652,8 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
         if module_pin is None or re.fullmatch(r"[a-f0-9]{64}", module_pin) is None:
             raise ValueError("a WASI command requires --module-sha256")
         wasi_module = wasi_module.resolve()
-        code = read_approved_command(wasi_module, module_pin)
+        limit = min(portable_module_limit(receipt["build"]), portable_module_limit(release.metadata))
+        code = read_approved_command(wasi_module, module_pin, limit=limit)
         command = {"name": f"{APPROVED_WASI_COMMAND}.wasm", "sha256": module_pin,
                    "bytes": len(code), "worker_sha256": release.identity["portable_worker"]["sha256"]}
         command_release = release.identity | {"approved_wasi_command": command}

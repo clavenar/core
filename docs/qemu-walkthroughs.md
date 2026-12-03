@@ -957,8 +957,8 @@ and enabled network features.
 
 The pool, kernel, RV64 supervisor stack and its 4 KiB guard fit within up to
 four contiguous 2 MiB regions. Each leaf maps 4 KiB pages with the permissions
-of its kernel section. The release build reserves a 160 KiB stack.
-The unoptimized build reserves 224 KiB for initramfs and scheduler initialization.
+of its kernel section. The release build reserves a 192 KiB stack.
+The unoptimized build reserves 288 KiB for initramfs and scheduler initialization.
 Once Sv39 is active, the shared supervisor page table leaves the page
 below the stack unmapped.
 
@@ -1015,7 +1015,7 @@ a malformed ELF disables its own slot. [CPIO format](https://docs.kernel.org/dri
 
 The same archive can contain up to six regular files directly under
 `wasm/`. Boot copies them into read-only `/initrd` under their
-basenames. A file can hold up to 1 KiB. Names contain up to
+basenames. A file can hold up to 2 KiB. Names contain up to
 64 ASCII letters, digits, dots, underscores or hyphens. Use
 `goal grant-file --directory /initrd` for scoped reads. An oversized
 asset, reserved basename or invalid path invalidates the archive.
@@ -1110,7 +1110,7 @@ The example passes 1 to an exported function that adds 41. The module's
 result of 42 appears as exit status `0x000000000000002a`.
 
 The example links the allocation-free `clv-wasm` interpreter into the worker.
-An agent launch accepts up to 64 module bytes inline or 1 KiB from a
+An agent launch accepts up to 64 module bytes inline or 2 KiB from a
 file under a directory grant. The launch selects one of two entry points.
 
 | Entry | Arguments | Outcome |

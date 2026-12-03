@@ -11,9 +11,9 @@ use core::arch::{asm, global_asm};
 
 // Unoptimized boot keeps additional copies of the initramfs assets and scheduler state.
 const SUPERVISOR_STACK_BYTES: usize = if cfg!(debug_assertions) {
-    224 * 1024
+    288 * 1024
 } else {
-    160 * 1024
+    192 * 1024
 };
 
 global_asm!(
