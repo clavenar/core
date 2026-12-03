@@ -861,9 +861,12 @@ class GuestOnlyShellTest(unittest.TestCase):
         with TemporaryDirectory(prefix="clavenar-wasm-command-") as directory:
             path = Path(directory)
             module = build_wasm_fixture(path, "command").read_bytes()
+            copy_input = build_wasm_fixture(path, "command_input").read_bytes()
             self.assertLessEqual(len(module), 512)
             archive = path / "command.cpio"
-            archive.write_bytes(newc_archive(((b"wasm/status.wasm", module),)))
+            archive.write_bytes(newc_archive(((b"wasm/status.wasm", module),
+                                              (b"wasm/copy.wasm", copy_input),
+                                              (b"wasm/input.bin", b"AB\n"))))
             with self.boot_shell(qemu_args=("-initrd", str(archive))):
                 self.create_goal("--reply-bytes 4")
                 self.launch_agent(f"--wasm {empty_command} --wasi-command --fuel 0")
@@ -888,6 +891,17 @@ class GuestOnlyShellTest(unittest.TestCase):
                 digest = sha256(pack("<I", 7) + b"exit!\n").hexdigest()
                 self.assertIn(f"result_sha256={digest}".encode(), audit)
                 self.expect_line("goal budget", b"available=0 reserved=0 spent=10")
+                self.expect_line("goal close", b"goal closed")
+
+                read_bytes = len(copy_input) + 3
+                self.create_goal(f"--egress offline --read-under /initrd --read-bytes {read_bytes} --reply-bytes 7")
+                self.expect_line("goal grant-file --directory /initrd", b"file granted")
+                self.launch_agent("--wasm-file copy.wasm --wasi-command --wasi-stdin input.bin --wasi-stdout --fuel 96")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                reply = self.shell.command("recv hello").splitlines()
+                self.assertIn(b"WASI exit status 0", reply)
+                self.assertIn(b'Wasm stdout "AB\\n"', reply)
+                self.expect_line("goal audit --reads", f"read_bytes={read_bytes}".encode())
                 self.expect_line("goal close", b"goal closed")
 
     def test_closed_wasm_audit_tracks_only_authorized_reply_collection(self):

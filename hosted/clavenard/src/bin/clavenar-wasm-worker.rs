@@ -58,16 +58,17 @@ fn run() -> Result<Outcome, Error> {
         return Err(Error::InvalidArgument);
     };
     let bytes = read_bounded(module, MAX_MODULE_BYTES).map_err(|_| Error::InvalidModule)?;
+    let input = match mode.as_str() {
+        "run-stdin" | "run-stdio" | "command-stdin" => {
+            if module != "/module" {
+                return Err(Error::MissingStdin);
+            }
+            Some(read_bounded("/input", MAX_STDIN_BYTES).map_err(|_| Error::MissingStdin)?)
+        }
+        _ => None,
+    };
     match mode.as_str() {
         "run" | "run-stdin" | "run-stdio" => {
-            let input = if mode == "run" {
-                None
-            } else {
-                if module != "/module" {
-                    return Err(Error::MissingStdin);
-                }
-                Some(read_bounded("/input", MAX_STDIN_BYTES).map_err(|_| Error::MissingStdin)?)
-            };
             let mut capture = [0; MAX_STDOUT_BYTES];
             let stdout = (mode == "run-stdio").then_some(capture.as_mut_slice());
             let bindings = WasiBindings {
@@ -85,10 +86,10 @@ fn run() -> Result<Outcome, Error> {
             bytes.extend_from_slice(&capture[..length]);
             Ok(Outcome { status: 0, bytes })
         }
-        "command" => {
+        "command" | "command-stdin" => {
             let arguments: Vec<_> = values.iter().map(|value| value.as_bytes()).collect();
             let bindings = WasiBindings {
-                stdin: false,
+                stdin: input.is_some(),
                 stdout: true,
             };
             let module = Module::parse_wasi_command(&bytes, bindings)?;
@@ -96,7 +97,7 @@ fn run() -> Result<Outcome, Error> {
             let (status, length) = module.run_wasi_command_with_args(
                 &arguments,
                 &mut fuel,
-                None,
+                input.as_deref(),
                 Some(&mut stdout),
             )?;
             let status = u8::try_from(status).map_err(|_| Error::InvalidArgument)?;

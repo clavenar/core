@@ -142,6 +142,10 @@ def verify_bundle(directory, expected=None, *, publisher_key=None):
         relative = f"assets/{asset}.wasm"
         if field in metadata and (not isinstance(metadata[field], str) or admitted.get(relative) != metadata[field]):
             raise ValueError(f"{relative} differs from its Hosted release metadata")
+    if "portable_command_stdin" in metadata and (
+        type(metadata["portable_command_stdin"]) is not int or metadata["portable_command_stdin"] != 1
+    ):
+        raise ValueError("unrecognized Hosted portable command stdin capability")
     if "native_tree_input" in metadata and (type(metadata["native_tree_input"]) is not int
                                             or metadata["native_tree_input"] != 1):
         raise ValueError("unrecognized Hosted native tree input capability")
@@ -265,6 +269,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "ledger_schema": schema,
                 "publication_backup": 3,
                 "publication_input": 1,
+                "portable_command_stdin": 1,
                 "native_tree_input": 1,
                 "offline_goal_policy": 1,
                 "native_publisher_key": 1}

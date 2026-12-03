@@ -294,6 +294,13 @@ Both profiles return one unsigned 32-bit little-endian count. The word
 profile accepts at most 40 bytes and treats bytes up to ASCII space as
 separators. [Approve a recovered native file](docs/qemu-walkthroughs.md#run-and-recover-a-native-organizer-publication)
 
+To run a WASI command with sealed stdin, pin the command under `module`
+in the worker profile and set `arguments` to
+`["--module", "command-stdin", "tool-name"]`. Grant up to 64 bytes of input
+before starting the goal. The worker passes that input to `_start` on
+descriptor 0 and captures up to 60 bytes from descriptor 1.
+[Hosted Wasm worker profiles](#verify-the-hosted-wasm-worker)
+
 #### Run a packaged AMD64 Goal Machine
 
 Build or obtain a measured AMD64 native bundle and set `amd64_bundle`

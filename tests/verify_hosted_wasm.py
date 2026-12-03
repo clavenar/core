@@ -374,6 +374,13 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
         launch(command, ["command", "hey"], "failed", b"exit!\n", 116)
         launch(command, ["--fuel", "1", "command", "hey"], "failed", b"", 2)
         launch(command, ["command", "a" * 64], "failed", b"", 1)
+        if hosted_bundle is None or metadata.get("portable_command_stdin") == 1:
+            command_input = build_wasm_fixture(runtime, "command_input").read_bytes()
+            mode = ["--module", "command-stdin"]
+            launch(command_input, mode, "succeeded", b"AB\n", 0, pinned=True, stdin=b"AB\n", egress="offline")
+            launch(command_input, mode, "failed", b"", 1, pinned=True)
+            launch(command_input, mode, "failed", b"", 1, pinned=True, stdin=b"A" * 65)
+            launch(command_input, ["command-stdin"], "failed", b"", 1)
         handoff = partial(confirm_wasm_handoff, runtime, launcher, worker, daemon,
                           preserve_archive=preserve_archive) if handoff_supported else None
         archived = launch(module, ["--module", "run", "4", "1"],
