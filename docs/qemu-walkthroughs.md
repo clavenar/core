@@ -808,6 +808,18 @@ Pass the compressed snapshot to `--restore` to recover an archive.
 Add `--archive-sha256` with the recorded archive digest to approve the
 exact compressed bytes before extraction.
 
+To restore a guest from the archive produced by paired deployment
+qualification, pass the signed report, its trusted public key and the
+desired profile. The profile selects the architecture, accelerator and
+boot medium. The verifier checks the signed archive measurements before
+starting QEMU.
+
+```sh
+python3 -B tests/verify_native_snapshot.py --restore "$snapshot_collection" \
+  --qualification "$signed_report" --qualification-publisher-key "$qualification_key" \
+  --snapshot-profile amd64-kvm-usb
+```
+
 ## Run a disposable goal from a release
 
 From a clean Core checkout on a Linux AMD64 host with QEMU and access to

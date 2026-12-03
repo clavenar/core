@@ -20,6 +20,7 @@ from boot_images import digest_argument, snapshot as copy_boot_input
 from bundle_archive import unpack_release_archive
 from machine_record import sync_directory
 from qemu_native import machine, uefi_arguments
+from release_qualification import qualification_digest, read_signed_qualification
 from uefi_media import verify_payloads
 
 sys.path.insert(0, str(ROOT / "xtask"))
@@ -41,6 +42,7 @@ OPENSBI = "opensbi.bin"
 UEFI_IMAGE = "uefi.iso"
 OVMF_CODE = "ovmf-code.fd"
 OVMF_VARS = "ovmf-vars.fd"
+SNAPSHOT_PROFILE = re.compile(r"rv64-tcg|amd64-(tcg|kvm)(-(optical|usb))?")
 
 
 def expect_line(guest, command, expected):
@@ -114,8 +116,8 @@ def approved_qemu_digest(runtime):
     return expected
 
 
-def stage_qemu(directory, expected):
-    emulator = machine(ARCH, ACCEL)[0]
+def stage_qemu(directory, expected, *, arch=ARCH, accel=ACCEL):
+    emulator = machine(arch, accel)[0]
     local = directory / emulator
     if local.is_file():
         if expected is not None and digest_file(local) != expected:
@@ -217,7 +219,7 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
     }
 
 
-def verify_restore(directory, runtime, child, *, opensbi=None, uefi=None):
+def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi=None, uefi=None):
     destination_monitor = directory / "destination.qmp"
     boot_args = ()
     if uefi is not None:
@@ -227,9 +229,9 @@ def verify_restore(directory, runtime, child, *, opensbi=None, uefi=None):
         boot_args = uefi_arguments(directory / UEFI_IMAGE, directory / OVMF_CODE, variables.path, uefi["medium"])
     options = (*qmp_options(destination_monitor), *(() if boot_args else initrd_options(directory)),
                "-incoming", "defer", "-S")
-    emulator = stage_qemu(directory, approved_qemu_digest(runtime))
+    emulator = stage_qemu(directory, approved_qemu_digest(runtime), arch=arch, accel=accel)
     with closing(QemuShell(kernel=directory / "clavenar-kernel", boot_args=boot_args, qemu_args=options,
-                          qemu_executable=emulator, opensbi=opensbi)) as restored:
+                          arch=arch, accel=accel, qemu_executable=emulator, opensbi=opensbi)) as restored:
         wait_for_monitor(destination_monitor, restored)
         with qmp_session(destination_monitor) as command:
             if runtime_identity(restored, command, opensbi, boot_args) != runtime:
@@ -344,7 +346,7 @@ def checked_copy(source, target, digest, limit, *, exact=False):
         raise ValueError(f"{source.name} differs from its manifest")
 
 
-def restore(bundle, pin, directory, *, archived=False):
+def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False):
     with open_regular(bundle / "snapshot.json") as source:
         payload = source.read(MAX_MANIFEST_BYTES + 1)
     if len(payload) > MAX_MANIFEST_BYTES or sha256(payload).hexdigest() != pin:
@@ -352,7 +354,7 @@ def restore(bundle, pin, directory, *, archived=False):
     report = json.loads(payload)
     if not isinstance(report, dict) or type(report.get("version")) is not int or report["version"] not in (1, 2, 3):
         raise ValueError("Unsupported snapshot manifest version")
-    if report.get("arch") != ARCH or report.get("accel") != ACCEL:
+    if report.get("arch") != arch or report.get("accel") != accel:
         raise ValueError("The snapshot architecture or accelerator differs from this invocation")
     child = report.get("suspended_child")
     size = report.get("snapshot_bytes")
@@ -362,12 +364,12 @@ def restore(bundle, pin, directory, *, archived=False):
             or type(size) is not int or not 0 < size <= MAX_SNAPSHOT_BYTES):
         raise ValueError("The manifest does not describe a verified offline snapshot")
     emulator = report.get("qemu_executable")
-    if "qemu_executable" in report and emulator != machine(ARCH, ACCEL)[0]:
+    if "qemu_executable" in report and emulator != machine(arch, accel)[0]:
         raise ValueError("The snapshot has an unexpected QEMU executable name")
     uefi = None
     if report["version"] == 3:
         uefi = report.get("uefi")
-        if (ARCH != "amd64" or "opensbi_sha256" in report or not isinstance(uefi, dict)
+        if (arch != "amd64" or "opensbi_sha256" in report or not isinstance(uefi, dict)
                 or uefi.get("medium") not in ("optical", "usb")
                 or any(not isinstance(uefi.get(field), str) or re.fullmatch(r"[0-9a-f]{64}", uefi[field]) is None
                        for field in ("image_sha256", "code_sha256", "variables_sha256",
@@ -395,7 +397,7 @@ def restore(bundle, pin, directory, *, archived=False):
     opensbi = None
     if "opensbi_sha256" in report:
         expected = report["opensbi_sha256"]
-        if ARCH != "rv64" or not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
+        if arch != "rv64" or not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
             raise ValueError("The snapshot has an invalid OpenSBI firmware measurement")
         opensbi = copy_boot_input(bundle / OPENSBI, directory / OPENSBI, expected, maximum=MAX_OPENSBI_BYTES).path
         boot["opensbi_sha256"] = expected
@@ -405,23 +407,103 @@ def restore(bundle, pin, directory, *, archived=False):
         boot["qemu_executable"] = emulator
     checked_copy(bundle / "vm.state", directory / "vm.state",
                  report.get("snapshot_sha256"), size, exact=True)
-    restored_ns = verify_restore(directory, report["runtime"], child.encode("ascii"), opensbi=opensbi, uefi=uefi)
-    return {"arch": ARCH, "accel": ACCEL, "manifest_sha256": pin, **boot,
+    restored_ns = verify_restore(directory, report["runtime"], child.encode("ascii"), arch=arch, accel=accel,
+                                 opensbi=opensbi, uefi=uefi)
+    return {"arch": arch, "accel": accel, "manifest_sha256": pin, **boot,
             "restore_ns": restored_ns, "offline_goal_recovered": True}
 
 
-def restore_input(source, pin, directory, archive_pin):
+def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL):
     if source.is_dir():
         if archive_pin is not None:
             raise ValueError("--archive-sha256 requires a compressed snapshot")
-        return restore(source, pin, directory)
+        return restore(source, pin, directory, arch=arch, accel=accel)
     packed = copy_boot_input(source, directory / "snapshot.tar.gz", archive_pin, maximum=MAX_SNAPSHOT_ARCHIVE_BYTES)
     expanded = directory / "archive"
     expanded.mkdir()
     bundle = unpack_release_archive(packed.path, expanded, maximum_file_bytes=MAX_SNAPSHOT_BYTES, flat=True,
                                     maximum_archive_bytes=MAX_SNAPSHOT_ARCHIVE_BYTES)
-    restored = restore(bundle, pin, directory, archived=True)
+    restored = restore(bundle, pin, directory, arch=arch, accel=accel, archived=True)
     return restored | {"archive_sha256": packed.digest, "archive_bytes": packed.path.stat().st_size}
+
+
+def saved_native_snapshot(snapshots, profile):
+    entry = snapshots.get(profile) if isinstance(snapshots, dict) else None
+    saved = entry.get("snapshot") if isinstance(entry, dict) else None
+    return saved if isinstance(saved, dict) else {}
+
+
+def measure_snapshot_archive(path):
+    with path.open("rb") as archive:
+        return {"sha256": file_digest(archive, "sha256").hexdigest(), "bytes": os.fstat(archive.fileno()).st_size}
+
+
+def open_snapshot_collection(report, path, directory):
+    acceptance = report.get("acceptance")
+    receipts = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
+    approval = report.get("native_snapshot_archive")
+    if not isinstance(approval, dict) or not isinstance(receipts, dict) or not 1 <= len(receipts) <= 7:
+        raise ValueError("the signed report lacks the retained native snapshot archive")
+    measurements = {}
+    for profile in receipts:
+        saved = saved_native_snapshot(receipts, profile)
+        size = saved.get("archive_bytes")
+        digest = saved.get("archive_sha256")
+        if (SNAPSHOT_PROFILE.fullmatch(profile) is None
+                or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                or type(size) is not int or not 0 < size <= MAX_SNAPSHOT_ARCHIVE_BYTES):
+            raise ValueError("the signed native snapshot receipt has an invalid archive measurement")
+        measurements[f"{profile}.tar.gz"] = {"sha256": digest, "bytes": size}
+    total = sum(item["bytes"] for item in measurements.values())
+    # Allow for tar headers and gzip framing around already compressed files.
+    maximum = total + total // 100 + (1 << 20)
+    archive_pin = approval.get("sha256")
+    size = approval.get("bytes")
+    if (not isinstance(archive_pin, str) or re.fullmatch(r"[0-9a-f]{64}", archive_pin) is None
+            or type(size) is not int or not 0 < size <= maximum):
+        raise ValueError("the signed native snapshot archive has an invalid measurement")
+    private = copy_boot_input(path, directory / "native-snapshots.tar.gz", archive_pin, maximum=maximum)
+    if private.path.stat().st_size != size:
+        raise ValueError("the retained native snapshot archive differs from its signed size")
+    expanded = directory / "expanded"
+    expanded.mkdir()
+    largest = max(item["bytes"] for item in measurements.values())
+    snapshots = unpack_release_archive(private.path, expanded, maximum_file_bytes=largest,
+                                       flat=True, maximum_archive_bytes=maximum)
+    if snapshots.name != "snapshots" or {item.name for item in snapshots.iterdir()} != measurements.keys():
+        raise ValueError("the retained native snapshot archive has unexpected entries")
+    for name, measurement in measurements.items():
+        if measure_snapshot_archive(snapshots / name) != measurement:
+            raise ValueError(f"the retained {name} differs from its signed snapshot receipt")
+    return snapshots
+
+
+def restore_qualified(options, directory):
+    publisher = load_publisher_key(options.qualification_publisher_key)
+    report = read_signed_qualification(options.qualification, publisher)
+    arch, accel, *medium = options.snapshot_profile.split("-")
+    acceptance = report.get("acceptance")
+    receipts = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
+    saved = saved_native_snapshot(receipts, options.snapshot_profile)
+    native = report.get("native")
+    approved = native.get(arch) if isinstance(native, dict) else None
+    manifest = saved.get("manifest_sha256")
+    efi = saved.get("uefi")
+    if (not isinstance(approved, dict) or not isinstance(manifest, str) or re.fullmatch(r"[0-9a-f]{64}", manifest) is None
+            or saved.get("arch") != arch or saved.get("accel") != accel
+            or (medium and (not isinstance(efi, dict) or efi.get("medium") != medium[0]))
+            or (not medium and efi is not None)):
+        raise ValueError("the signed qualification lacks the requested snapshot profile")
+    release = {"manifest_sha256": approved.get("manifest_sha256"), "revision": report.get("revision"),
+               "version": report.get("core_version"), "publisher_key_sha256": approved.get("publisher_key_sha256")}
+    if (saved.get("release") != release or saved.get("kernel_sha256") != approved.get("kernel_sha256")
+            or saved.get("initrd_sha256") != approved.get("initrd_sha256")):
+        raise ValueError("the selected snapshot differs from the signed native release")
+    snapshots = open_snapshot_collection(report, options.restore, directory)
+    restored = restore_input(snapshots / f"{options.snapshot_profile}.tar.gz", manifest, directory,
+                             saved["archive_sha256"], arch=arch, accel=accel)
+    return restored | {"snapshot_profile": options.snapshot_profile, "qualification_sha256": qualification_digest(report),
+                       "native_snapshot_archive_sha256": report["native_snapshot_archive"]["sha256"]}
 
 
 def main():
@@ -446,6 +528,9 @@ def main():
     parser.add_argument("--restore", type=Path, help="Verify and restore a retained snapshot directory or archive")
     parser.add_argument("--manifest-sha256", help="Approved SHA-256 digest of snapshot.json")
     parser.add_argument("--archive-sha256", type=digest_argument, help="Approved SHA-256 digest of the compressed snapshot")
+    parser.add_argument("--qualification", type=Path, help="Signed paired report approving the retained snapshot archive")
+    parser.add_argument("--qualification-publisher-key", type=Path, help="Approved Ed25519 public key for the paired report")
+    parser.add_argument("--snapshot-profile", help="Qualified deployment profile to restore, such as amd64-kvm-usb")
     args = parser.parse_args()
     if args.restore is None and args.manifest_sha256 is not None:
         parser.error("--manifest-sha256 requires --restore")
@@ -464,11 +549,16 @@ def main():
         parser.error("--archive-sha256 requires --restore")
     if args.retain_qemu and args.output is None and args.output_archive is None:
         parser.error("--retain-qemu requires a snapshot output")
+    approval = (args.qualification, args.qualification_publisher_key, args.snapshot_profile)
+    if any(approval) and (args.restore is None or not all(approval)
+                          or SNAPSHOT_PROFILE.fullmatch(args.snapshot_profile) is None
+                          or args.manifest_sha256 is not None or args.archive_sha256 is not None):
+        parser.error("qualified restore requires --restore, --qualification, its publisher key and a snapshot profile")
     if args.restore is not None and (args.output is not None or args.output_archive is not None
                                      or args.kernel is not None or args.bundle is not None
                                      or args.qemu_sha256 is not None or args.opensbi_firmware is not None
-                                     or not re.fullmatch(r"[0-9a-f]{64}", args.manifest_sha256 or "")):
-        parser.error("--restore requires --manifest-sha256 and supplies the kernel and QEMU pins")
+                                     or (args.qualification is None and not re.fullmatch(r"[0-9a-f]{64}", args.manifest_sha256 or ""))):
+        parser.error("--restore requires a manifest digest or a signed qualification and supplies its own boot inputs")
     try:
         with TemporaryDirectory(prefix="clavenar-vm-snapshot-") as work:
             directory = Path(work)
@@ -476,7 +566,9 @@ def main():
             if args.opensbi_firmware is not None:
                 opensbi = copy_boot_input(args.opensbi_firmware, directory / OPENSBI, args.opensbi_sha256,
                                           maximum=MAX_OPENSBI_BYTES)
-            if args.restore is not None:
+            if args.qualification is not None:
+                report = restore_qualified(args, directory)
+            elif args.restore is not None:
                 report = restore_input(args.restore, args.manifest_sha256, directory, args.archive_sha256)
             elif args.bundle is None:
                 report = verify(args.kernel or build_kernel(TARGET_DIR), directory,

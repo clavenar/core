@@ -2,7 +2,7 @@
 
 import argparse
 from contextlib import ExitStack, nullcontext
-from hashlib import file_digest, sha256
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -14,12 +14,13 @@ import sys
 from tempfile import TemporaryDirectory
 
 from test_clavenard import ROOT
+from verify_native_snapshot import measure_snapshot_archive, open_snapshot_collection, saved_native_snapshot
 from boot_images import digest_argument, snapshot
 from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_SCORE_INPUTS, boot_bundle, load_publisher_key, portable_fuel_limit,
     native_bundle_directory, portable_module_limit, read_approved_command, read_approved_stdin, read_limited,
 )
-from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES, unpack_release_archive
+from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
 from machine_goal import packaged_wasi_command
 from machine_record import sync_directory
@@ -155,12 +156,6 @@ def native_qemu_profiles(kvm):
     if kvm:
         profiles.append(("amd64", "kvm"))
     return profiles
-
-
-def saved_native_snapshot(snapshots, profile):
-    entry = snapshots.get(profile) if isinstance(snapshots, dict) else None
-    saved = entry.get("snapshot") if isinstance(entry, dict) else None
-    return saved if isinstance(saved, dict) else {}
 
 
 def verify_uefi_snapshot_receipts(acceptance):
@@ -1146,54 +1141,6 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
     return results
 
 
-def measure_snapshot_archive(path):
-    with path.open("rb") as archive:
-        return {"sha256": file_digest(archive, "sha256").hexdigest(), "bytes": os.fstat(archive.fileno()).st_size}
-
-
-def verify_snapshot_archive(report, path):
-    from verify_native_snapshot import MAX_SNAPSHOT_ARCHIVE_BYTES
-
-    acceptance = report.get("acceptance")
-    receipts = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
-    approval = report.get("native_snapshot_archive")
-    if not isinstance(approval, dict) or not isinstance(receipts, dict) or not 1 <= len(receipts) <= 7:
-        raise ValueError("the signed report lacks the retained native snapshot archive")
-    measurements = {}
-    for profile in receipts:
-        saved = saved_native_snapshot(receipts, profile)
-        size = saved.get("archive_bytes")
-        digest = saved.get("archive_sha256")
-        if (re.fullmatch(r"rv64-tcg|amd64-(tcg|kvm)(-(optical|usb))?", profile) is None
-                or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
-                or type(size) is not int or not 0 < size <= MAX_SNAPSHOT_ARCHIVE_BYTES):
-            raise ValueError("the signed native snapshot receipt has an invalid archive measurement")
-        measurements[f"{profile}.tar.gz"] = {"sha256": digest, "bytes": size}
-    total = sum(item["bytes"] for item in measurements.values())
-    # Allow for tar headers and gzip framing around already compressed files.
-    maximum = total + total // 100 + (1 << 20)
-    archive_pin = approval.get("sha256")
-    size = approval.get("bytes")
-    if (not isinstance(archive_pin, str) or re.fullmatch(r"[0-9a-f]{64}", archive_pin) is None
-            or type(size) is not int or not 0 < size <= maximum):
-        raise ValueError("the signed native snapshot archive has an invalid measurement")
-    with TemporaryDirectory(prefix="clv-retained-snapshots-") as work:
-        directory = Path(work)
-        private = snapshot(path, directory / "native-snapshots.tar.gz", archive_pin, maximum=maximum)
-        if private.path.stat().st_size != size:
-            raise ValueError("the retained native snapshot archive differs from its signed size")
-        expanded = directory / "expanded"
-        expanded.mkdir()
-        largest = max(item["bytes"] for item in measurements.values())
-        snapshots = unpack_release_archive(private.path, expanded, maximum_file_bytes=largest,
-                                           flat=True, maximum_archive_bytes=maximum)
-        if snapshots.name != "snapshots" or {item.name for item in snapshots.iterdir()} != measurements.keys():
-            raise ValueError("the retained native snapshot archive has unexpected entries")
-        for name, measurement in measurements.items():
-            if measure_snapshot_archive(snapshots / name) != measurement:
-                raise ValueError(f"the retained {name} differs from its signed snapshot receipt")
-
-
 def confirm_retained_sdk_result(report, release, arch, accel, proof):
     candidate = report["native"][arch]
     sdk = release["native"][arch]
@@ -1590,7 +1537,8 @@ def main():
             verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256)
             verify_saved_boot_pins(qualified, options)
             if options.native_snapshot_archive is not None:
-                verify_snapshot_archive(qualified, options.native_snapshot_archive)
+                with TemporaryDirectory(prefix="clv-retained-snapshots-") as work:
+                    open_snapshot_collection(qualified, options.native_snapshot_archive, Path(work))
             print(json.dumps(qualified, sort_keys=True))
             return
         if withdrawals is not None:

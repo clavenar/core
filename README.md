@@ -587,6 +587,7 @@ Use `--native-snapshot-archive FILE` to keep all checked snapshots in one
 private archive. The report records its digest and byte length. Pass the
 same archive with `--verify-qualification` to verify its exact bytes and
 each snapshot's signed measurement offline.
+[Restore a selected profile](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot)
 To qualify the packaged Hosted KVM path and its restored output, add
 `--hosted-kvm` and prefix the verifier command with
 `systemd-run --user --wait --pipe --collect --same-dir -p Delegate=yes -p DelegateSubgroup=manager`.
