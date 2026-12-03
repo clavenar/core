@@ -24,7 +24,7 @@ pub const MAX_EXECUTION_STEPS: usize = 1_024;
 // WASI path_open has nine parameters. The caller-facing run ABI stays at four.
 const MAX_FUNCTION_PARAMETERS: usize = 9;
 const MAX_FUNCTION_RESULTS: usize = 2;
-const MAX_INSTRUCTIONS: usize = 128;
+const MAX_INSTRUCTIONS: usize = 192;
 const _: () = assert!(MAX_INSTRUCTIONS < u8::MAX as usize);
 const MAX_OPERANDS: usize = 12;
 const MAX_LOCALS: usize = 8;
