@@ -573,7 +573,8 @@ For a host with AMD64 KVM, add `--kvm` for direct native execution.
 Add `--native-snapshots` to save and separately restore an offline VM from
 each approved native bundle. The report retains the release, boot inputs,
 QEMU runtime and snapshot digests. With `--kvm`, the snapshot check covers
-RV64 TCG, AMD64 TCG and AMD64 KVM.
+RV64 TCG, AMD64 TCG and AMD64 KVM. The corresponding QEMU pins also apply
+to the snapshot save and restore when supplied.
 To qualify the packaged Hosted KVM path and its restored output, add
 `--hosted-kvm` and prefix the verifier command with
 `systemd-run --user --wait --pipe --collect --same-dir -p Delegate=yes -p DelegateSubgroup=manager`.
@@ -658,7 +659,9 @@ For offline verification against approved firmware, supply the relevant
 `--rv64-opensbi-sha256` digests. The saved report must contain matching
 measurements for each supplied pin.
 During offline verification, `--rv64-qemu-sha256` and
-`--amd64-qemu-sha256` check the saved WASI emulator measurements.
+`--amd64-qemu-sha256` check the saved WASI and snapshot emulator measurements
+where recorded. The report must provide a measurement for each requested
+architecture.
 Use the signed report when booting a native bundle by adding
 `--qualification REPORT --qualification-publisher-key PUBLIC_KEY` to
 `host_bridge.py --bundle`. The launcher verifies the approved native
