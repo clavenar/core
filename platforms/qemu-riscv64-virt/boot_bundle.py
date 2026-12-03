@@ -21,6 +21,7 @@ PORTABLE_MODULE_BYTES = 2048
 PORTABLE_STDIN_BYTES = 512
 PORTABLE_DEFAULT_FUEL = 1024
 PORTABLE_MAX_FUEL = 2047
+LINEAR_SCORE_INPUT = "linear_score.bin"
 APPROVED_WASI_COMMAND = "approved-command"
 APPROVED_WASI_INPUT = "approved-input.bin"
 PORTABLE_WORKER_ELF = "portable-worker.elf"
@@ -375,6 +376,15 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         module = portable_module(directory, metadata, sums, identifier, module_limit)
         if module is not None:
             release[identifier] = module
+    linear_score = portable_module(directory, metadata, sums, "linear_score", module_limit)
+    if linear_score is not None:
+        linear_score["input"] = portable_input(directory, metadata, sums, LINEAR_SCORE_INPUT,
+                                               "linear_score_input", stdin_limit)
+        release["linear_score"] = linear_score
+    elif (LINEAR_SCORE_INPUT in sums or "linear_score.wasm" in sums
+          or any(field in metadata for field in ("linear_score_module_sha256", "linear_score_input",
+                                                  "linear_score_input_sha256"))):
+        raise ValueError("the packaged linear score requires a measured module and input")
     command = portable_module(directory, metadata, sums, APPROVED_WASI_COMMAND, module_limit,
                               field="approved_wasi_command")
     if (APPROVED_WASI_INPUT in sums or "approved_wasi_input" in metadata

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from shlex import join
 from shutil import copyfile
+from struct import pack
 from subprocess import check_output, run
 import sys
 from tempfile import TemporaryDirectory
@@ -22,7 +23,7 @@ sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
 from boot_bundle import (
-    APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, NATIVE_ABI_PROBE_ELF, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES,
+    APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, LINEAR_SCORE_INPUT, NATIVE_ABI_PROBE_ELF, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES,
     PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, PORTABLE_WORKER_ELF,
     RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key,
     read_approved_command, read_approved_stdin,
@@ -79,9 +80,17 @@ def package_version(manifest):
 
 
 def portable_module(directory, name):
-    if name in ("text_rank", "text_bytes", "text_words"):
+    if name in ("linear_score", "text_rank", "text_bytes", "text_words"):
         return build_wasm_module(directory, name, ROOT / "userspace/portable" / f"{name}.rs")
     return build_wasm_fixture(directory, name)
+
+
+def write_linear_score_input(directory):
+    weights = [n % 7 - 3 for n in range(64)]
+    features = [n - 32 for n in range(64)]
+    path = directory / LINEAR_SCORE_INPUT
+    path.write_bytes(pack("<128h", *weights, *features))
+    return path
 
 
 def network_inputs(profile):
@@ -185,6 +194,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
             ("wasi_stdout_fixture", "stdout"),
             ("wasi_stream_fixture", "stream"),
             ("wasi_command_fixture", "command"), ("local_rank_model", "text_rank"),
+            ("linear_score_module", "linear_score"),
             ("text_words_module", "text_words"),
         ):
             module = portable_module(output, fixture)
@@ -198,6 +208,10 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         stream_input_pin = sha256(stream_input).hexdigest()
         (output / metadata["wasi_stream_input"]).write_bytes(stream_input)
         metadata["wasi_stream_input_sha256"] = stream_input_pin
+        linear_input = write_linear_score_input(output)
+        linear_input_bytes = linear_input.read_bytes()
+        metadata["linear_score_input"] = linear_input.name
+        metadata["linear_score_input_sha256"] = sha256(linear_input_bytes).hexdigest()
         cargo = Path(staging) / "cargo"
         abi_probe = build_cargo_example(cargo, "abi_probe", target=TARGETS[arch]).read_bytes()
         (output / NATIVE_ABI_PROBE_ELF).write_bytes(abi_probe)
@@ -214,7 +228,8 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         (output / PORTABLE_WORKER_ELF).write_bytes(portable_worker)
         if network is not None:
             metadata["native_organizer"]["worker_sha256"] = sha256(workers[b"external2.elf"]).hexdigest()
-        input_assets = [(f"wasm/{metadata['wasi_stream_input']}".encode("ascii"), stream_input)]
+        input_assets = [(f"wasm/{metadata['wasi_stream_input']}".encode("ascii"), stream_input),
+                        (f"wasm/{linear_input.name}".encode("ascii"), linear_input_bytes)]
         if approved_command is not None:
             name = f"{APPROVED_WASI_COMMAND}.wasm"
             (output / name).write_bytes(approved_command)

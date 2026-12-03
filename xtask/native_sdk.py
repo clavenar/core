@@ -26,6 +26,7 @@ opt-level = "z"
 
 SOURCES = (
     "crates/clv-abi", "crates/clv-wasm", "userspace/libclv",
+    "userspace/portable/linear_score.rs",
     "userspace/user.ld", "userspace/external.ld", "rust-toolchain.toml",
     "tests/fixtures/abi_probe.rs", "tests/fixtures/goal_layout_probe.rs",
     "tests/fixtures/fault_hello.rs", "tests/fixtures/simd_probe.rs",

@@ -1439,8 +1439,18 @@ little-endian 16-bit weights followed by 64 signed 16-bit features.
 It captures the wrapping signed 32-bit score in stdout.
 
 From Core, set `bundle` to the extracted native release and `bundle_pin`
-to its approved checksum manifest digest. Compile the command and create
-a sample input.
+to its approved checksum manifest digest. Core 0.10.125 and later include
+the compiled command and its sample input. Copy the files into a working
+directory.
+
+```sh
+model_dir=$(mktemp -d)
+cp "$bundle/linear_score.wasm" "$model_dir/model.wasm"
+cp "$bundle/linear_score.bin" "$model_dir/input.bin"
+```
+
+To reproduce the sample from source, compile the command and generate
+the input.
 
 ```sh
 model_dir=$(mktemp -d)
@@ -1459,7 +1469,11 @@ weights = [n % 7 - 3 for n in range(64)]
 features = [n - 32 for n in range(64)]
 Path(sys.argv[1]).write_bytes(pack("<128h", *weights, *features))
 PY
+```
 
+Run the command with the approved module and input digests.
+
+```sh
 module_pin=$(sha256sum "$model_dir/model.wasm" | cut -d' ' -f1)
 input_pin=$(sha256sum "$model_dir/input.bin" | cut -d' ' -f1)
 python3 -B platforms/qemu-riscv64-virt/host_bridge.py \
@@ -1484,6 +1498,9 @@ PY
 
 The sample prints `159`. The machine record retains the module and input
 measurements, read budget usage and the digest of the eight-byte reply.
+The Hosted bundle includes the same pair under `assets/`. The paired
+deployment report checks the module and input digests against both
+native bundles.
 
 For a floating-point model, add `--cfg float_model` to the same `rustc`
 command. The compiled command accepts 32 or 64 `f32` weights followed by

@@ -40,6 +40,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     counter = build.get("portable_file_counter_sha256")
     words = build.get("portable_word_counter_sha256")
     stream = build.get("portable_stream_sha256")
+    linear_score = build.get("linear_score_module_sha256")
+    linear_input = build.get("linear_score_input_sha256")
     offline = build.get("offline_goal_policy")
     abi = build.get("core_abi_version")
     abi_source = build.get("core_abi_source_sha256")
@@ -62,6 +64,9 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             raise ValueError(f"{expected} portable word counter differs from the Hosted release")
         if stream is not None and release.get("wasi_stream", {}).get("sha256") != stream:
             raise ValueError(f"{expected} portable stdio module differs from the Hosted release")
+        model = release.get("linear_score", {})
+        if model.get("sha256") != linear_score or model.get("input", {}).get("sha256") != linear_input:
+            raise ValueError(f"{expected} packaged linear score differs from the Hosted release")
         if offline is not None and release.get("offline_goal_policy") != offline:
             raise ValueError(f"{expected} offline goal policy differs from the Hosted release")
         if abi is not None and release.get("abi_version") != abi:
@@ -114,6 +119,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             "publication_backup": publication_backup, "native": identities}
     if "publisher_key_sha256" in hosted_receipt:
         report["hosted_publisher_key_sha256"] = hosted_receipt["publisher_key_sha256"]
+    if linear_score is not None:
+        report["linear_score"] = {"module_sha256": linear_score, "input_sha256": linear_input}
     sdk, = native_sdks
     if sdk is not None:
         report["native_sdk_sha256"] = sdk
