@@ -276,6 +276,22 @@ The upgrade from Core 0.7.199 migrated schema 14 to 15 and rolled back
 with the approved pre-upgrade backup. The combined gate is available
 with `--qualify-paired`. [Verify one deployment revision](README.md#verify-one-deployment-revision)
 
+## Core 0.10.128 paired qualification
+
+The signed RV64, AMD64 and Hosted bundles from revision `967ffd37`
+passed the combined QEMU and Linux gate. Each of RV64 TCG, AMD64 TCG
+and AMD64 KVM passed 153 policy and 222 network cases. The native
+organizer, managed UEFI, device I/O and Hosted KVM checks ran on one
+Linux host. The released SDK reproduced the quantized model, which
+returned 159 on the native and Hosted paths.
+
+All four upgrades from Core 0.10.127 preserved reviewed files and
+checkpoints. Each same-architecture upgrade ran the previous SDK's
+measured file reader and recorded 18-byte read and reply charges.
+Hosted switched and rolled back within ledger schema 15. Core 0.10.135
+reran the gate for these same bundles and verified the signed report
+against the approved bundle manifests. [Verify the paired qualification](README.md#verify-one-deployment-revision)
+
 ## v0.8 hardening
 
 Core 0.8.1 maps up to four adjacent 2 MiB supervisor regions on RV64

@@ -612,7 +612,8 @@ wrapper above. Supply both publisher keys, the full policy and network
 receipt matrices, the OVMF files and their pins, and the previous
 native and Hosted bundles and their pins. The verifier checks the
 receipt matrices before booting the guests. The report lists the
-standalone organizer, packaged SDK, device measurements, managed UEFI,
+standalone organizer, packaged SDK on RV64 TCG, AMD64 TCG and AMD64 KVM,
+device measurements, managed UEFI,
 signed firmware trials, Hosted KVM and upgrade and rollback checks.
 
 Add `--sign-qualification KEY` to that run to save a signed report using an

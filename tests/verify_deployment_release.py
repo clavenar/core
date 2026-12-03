@@ -788,21 +788,26 @@ def verify_packaged_linear_score(report, options, *, name="linear_score", expect
 def verify_native_abi(report, options):
     from verify_native_pair import verify_packaged_abi_probe
 
+    amd64_accel = "kvm" if options.kvm else "tcg"
+    targets = [("rv64", "rv64", options.rv64_bundle, "tcg"),
+               ("amd64", "amd64", options.amd64_bundle, amd64_accel)]
+    if options.qualify_paired:
+        targets.append(("amd64_tcg", "amd64", options.amd64_bundle, "tcg"))
     evidence = {}
-    for arch, directory in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle)):
+    for profile, arch, directory, accel in targets:
         approved = report["native"][arch]
         bundle = boot_bundle(directory, approved["manifest_sha256"])
-        accel = "kvm" if arch == "amd64" and options.kvm else "tcg"
         measured = verify_packaged_abi_probe(bundle, accel)
-        if (measured["probe_sha256"] != approved["native_abi_probe_sha256"]
+        if (measured["architecture"] != arch or measured["accelerator"] != accel
+                or measured["probe_sha256"] != approved["native_abi_probe_sha256"]
                 or measured.get("read_grant", {}).get("sha256") != approved.get("native_read_grant_sha256")
                 or measured["abi_version"] != report["core_abi_version"]
                 or measured["abi_source_sha256"] != report["abi_source_sha256"]
                 or measured.get("compatible_abi_versions") != report.get("compatible_abi_versions")
                 or measured["kernel_sha256"] != approved["kernel_sha256"]
                 or measured["sdk_manifest_sha256"] != approved["manifest_sha256"]):
-            raise ValueError(f"the {arch} ABI probe evidence differs from the paired release")
-        evidence[arch] = measured
+            raise ValueError(f"the {arch} {accel} ABI probe evidence differs from the paired release")
+        evidence[profile] = measured
     return evidence
 
 
