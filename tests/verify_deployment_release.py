@@ -54,6 +54,22 @@ ABI_REGISTER_SELECTORS = {
                rb"TAKE_HTTPS_PROBE|COMPLETE_HTTPS_PROBE|ACK_NETD_READY|SET_MCP_TOKEN"),
     "wasm.rs": rb"PROBE_[A-Z0-9_]+",
 }
+# These fieldless enums encode values in registers, messages and durable records.
+ABI_WIRE_ENUMS = set(b"""
+    AgentLaunchError BridgeFailure CancelResult CheckpointCancelError CheckpointResumeError CheckpointState
+    ChildCancelReason CloseResult CommitResult ControlResult DelegationDenial DenialAction DenialWatchPhase
+    DiscardResult EgressDenial EgressOperation EgressPolicy FileGrantAction FileGrantDenial FileSearchExit
+    FrameOperation GoalBudgetScope GoalCancelReason GrantKind GrantedFileChange HttpsPeer HttpsRequest
+    HttpsStatus JournalWriteState ModuleSource NativeCheckpointFailure PipeStream PlanIntent
+    PublicationAuditView PublicationError ReadAuditView ReadLimitScope RenameDenial RenameJournalFormat
+    ReplyKind RequestKind
+""".split())
+ABI_INTEGER_LITERAL = rb"(0x[0-9a-fA-F_]+|[0-9][0-9_]*)"
+ABI_MEASUREMENTS = {
+    "syscall_numbers": ("calls", "syscall numbers"),
+    "operation_selectors": ("selectors", "operation selectors"),
+    "wire_enum_values": ("variants", "ABI enum values or representations"),
+}
 WASM_LIMIT_QUERIES = {
     "wasm_interpreter_limits": ("--limits", verify_interpreter_limits, "Wasm interpreter limits"),
     "wasm_module_limits": ("--module-limits", verify_wasm_module_limits, "Wasm module limits"),
@@ -672,14 +688,14 @@ def sdk_abi_sources(bundle, expected):
     archive = read_limited(Path(bundle) / NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES)
     if sha256(archive).hexdigest() != expected:
         raise ValueError("the native SDK differs from its approved archive")
-    paths = {f"crates/clv-abi/src/{name}": name for name in ABI_REGISTER_SELECTORS}
+    prefix = "crates/clv-abi/src/"
     sources = {}
     try:
         with open_tar(fileobj=BytesIO(archive), mode="r:") as sdk:
             for entry in sdk:
-                name = paths.get(entry.name)
-                if name is None:
+                if not entry.name.startswith(prefix) or not entry.name.endswith(".rs"):
                     continue
+                name = entry.name.removeprefix(prefix)
                 if name in sources or entry.type != REGTYPE or entry.sparse is not None:
                     raise ValueError(f"the native SDK has an invalid ABI source {entry.name}")
                 with sdk.extractfile(entry) as source:
@@ -691,70 +707,100 @@ def sdk_abi_sources(bundle, expected):
     return sources
 
 
+def abi_integer(literal):
+    return int(literal.replace(b"_", b""), 16 if literal.startswith(b"0x") else 10)
+
+
 def register_constants(data, pattern):
     declaration = rb"(?m)^[ \t]*pub[ \t]+const[ \t]+(" + pattern + rb")\b"
     names = re.findall(declaration, data)
-    literal = rb"(0x[0-9a-fA-F_]+|[0-9][0-9_]*)"
-    entries = re.findall(declaration + rb"[ \t]*:[ \t]*usize[ \t]*=[ \t]*" + literal + rb"[ \t]*;", data)
-    numbers = {name.decode("ascii"): int(number.replace(b"_", b""), 16 if number.startswith(b"0x") else 10)
-               for name, number in entries}
+    entries = re.findall(declaration + rb"[ \t]*:[ \t]*usize[ \t]*=[ \t]*" + ABI_INTEGER_LITERAL + rb"[ \t]*;", data)
+    numbers = {name.decode("ascii"): abi_integer(number) for name, number in entries}
     if len(names) != len(numbers) or any(number >= 1 << 64 for number in numbers.values()):
         raise ValueError("the native SDK register values must use unique names and numeric constants")
     return numbers
 
 
-def sdk_register_values(bundle, expected):
+def wire_enum_values(sources):
+    declaration = rb"(?m)^#\[repr\((usize|u8|u16|u32|u64)\)\]\s*pub enum (\w+)\s*\{([^{}]*)\}"
+    variant = rb"\s*([A-Z][a-zA-Z0-9_]*)\s*(?:=\s*" + ABI_INTEGER_LITERAL + rb")?\s*"
+    enums, values = set(), {}
+    for data in sources.values():
+        for representation, name, body in re.findall(declaration, data):
+            if name not in ABI_WIRE_ENUMS:
+                continue
+            enum = name.decode("ascii")
+            if enum in enums:
+                raise ValueError(f"the native SDK declares the ABI enum {enum} twice")
+            enums.add(enum)
+            body = re.sub(rb"(?m)//[^\r\n]*|^[ \t]*#\[default\]", b"", body)
+            bits = 64 if representation == b"usize" else int(representation[1:])
+            number, assigned = -1, set()
+            for entry in body.strip().removesuffix(b",").split(b","):
+                match = re.fullmatch(variant, entry)
+                if match is None:
+                    raise ValueError(f"the native SDK has an unrecognized variant in {enum}")
+                member, literal = match.groups()
+                number = number + 1 if literal is None else abi_integer(literal)
+                key = f"{enum}::{member.decode('ascii')}"
+                if key in values or number in assigned or number >= 1 << bits:
+                    raise ValueError(f"the native SDK has an invalid ABI value for {key}")
+                values[key] = (representation, number)
+                assigned.add(number)
+    return values
+
+
+def sdk_abi_contract(bundle, expected):
     sources = sdk_abi_sources(bundle, expected)
     numbers = register_constants(sources["lib.rs"], rb"SYS_[A-Z0-9_]+")
     if not numbers or len(numbers) != len(set(numbers.values())):
         raise ValueError("the native SDK syscall numbers must be unique numeric constants")
     selectors = {f"{name}::{selector}": value for name, data in sources.items()
+                 if name in ABI_REGISTER_SELECTORS
                  for selector, value in register_constants(data, ABI_REGISTER_SELECTORS[name]).items()}
-    return numbers, selectors
+    return {"syscall_numbers": numbers, "operation_selectors": selectors, "wire_enum_values": wire_enum_values(sources)}
 
 
-def paired_sdk_registers(inputs):
+def paired_sdk_contract(inputs):
     sdks = {arch: boot_bundle(path, pin).identity.get("native_sdk") for arch, path, pin in inputs}
     if all(sdk is None for sdk in sdks.values()):
         return None
     if any(sdk is None for sdk in sdks.values()) or len({sdk["sha256"] for sdk in sdks.values()}) != 1:
         raise ValueError("the native SDK pair differs in its archive")
     rv64 = next(path for arch, path, _ in inputs if arch == "rv64")
-    return sdk_register_values(rv64, sdks["rv64"]["sha256"])
+    return sdk_abi_contract(rv64, sdks["rv64"]["sha256"])
 
 
-def verify_preserved_register_values(old, new, release, description):
+def verify_preserved_abi_values(old, new, release, description):
     if changed := sorted(name for name, number in old.items() if new.get(name) != number):
         raise ValueError(f"the candidate changes {description} from {release}: {', '.join(changed)}")
 
 
-def verify_register_continuity(report, options):
+def verify_sdk_continuity(report, options):
     inputs = {"the previous release": options.previous_native}
     for version, arch, path, pin in options.retained_native_sdk or ():
         inputs.setdefault(version, []).append((arch, path, pin))
     sources = {}
     for release, pair in inputs.items():
-        if registers := paired_sdk_registers(pair):
-            sources[release] = registers
+        if contract := paired_sdk_contract(pair):
+            sources[release] = contract
     if not sources:
         return {}
     if "native_sdk_sha256" not in report:
-        raise ValueError("the candidate lacks the native SDK needed to compare register values")
-    candidate_calls, candidate_selectors = sdk_register_values(options.rv64_bundle, report["native_sdk_sha256"])
-    calls = {}
-    selectors = {}
-    for release, (old_calls, old_selectors) in sources.items():
-        verify_preserved_register_values(old_calls, candidate_calls, release, "syscall numbers")
-        verify_preserved_register_values(old_selectors, candidate_selectors, release, "operation selectors")
-        calls[release] = {"preserved_calls": len(old_calls), "candidate_calls": len(candidate_calls)}
-        selectors[release] = {"preserved_selectors": len(old_selectors), "candidate_selectors": len(candidate_selectors)}
+        raise ValueError("the candidate lacks the native SDK needed to compare ABI values")
+    candidate = sdk_abi_contract(options.rv64_bundle, report["native_sdk_sha256"])
     result = {}
-    if previous := calls.pop("the previous release", None):
-        result["syscall_numbers"] = previous
-        result["operation_selectors"] = selectors.pop("the previous release")
-    if calls:
-        result["retained_syscall_numbers"] = calls
-        result["retained_operation_selectors"] = selectors
+    for field, (unit, description) in ABI_MEASUREMENTS.items():
+        current = candidate[field]
+        counts = {}
+        for release, contract in sources.items():
+            previous = contract[field]
+            verify_preserved_abi_values(previous, current, release, description)
+            counts[release] = {f"preserved_{unit}": len(previous), f"candidate_{unit}": len(current)}
+        if previous := counts.pop("the previous release", None):
+            result[field] = previous
+        if counts:
+            result[f"retained_{field}"] = counts
     return result
 
 
@@ -2087,7 +2133,7 @@ def main():
             if retained:
                 report["retained_native_sdk"] = retained
         if continuity is not None:
-            continuity.update(verify_register_continuity(report, options))
+            continuity.update(verify_sdk_continuity(report, options))
         if options.require_retained_wasi:
             report["retained_wasi"], options.retained_wasi_sources = retained_wasi_inputs(options.retained_native_sdk)
             with (options.hosted_bundle / "bin/clavenar-wasm-worker").open("rb") as worker:

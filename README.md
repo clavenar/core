@@ -699,8 +699,9 @@ reports the same ABI version must carry the same measured ABI sources.
 When the previous pair ships a native SDK, this check also verifies
 that each published syscall number stays the same. It checks the probe,
 console, launch, status, cancellation, bridge and network operation
-selectors listed by the verifier. These comparisons use each supplied
-retained SDK pair as well.
+selectors listed by the verifier. It also checks the representation and
+numeric values of selected enums used in messages, registers and durable
+records. These comparisons use each supplied retained SDK pair as well.
 Offline review evaluates the rule against the supplied approved releases.
 Add `--retained-hosted-migration BUNDLE SHA256` to check a package with an
 earlier ledger schema alongside the preceding release. The signed report
