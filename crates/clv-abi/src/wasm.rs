@@ -84,7 +84,7 @@ impl WasmInterpreterLimits {
     pub const CURRENT: Self = Self {
         instructions: 512,
         memory_pages: 32,
-        live_memory_bytes: 2_048,
+        live_memory_bytes: 4_096,
     };
 
     pub const fn registers(self) -> [usize; 4] {

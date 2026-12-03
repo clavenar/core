@@ -1182,9 +1182,10 @@ A module can declare one memory32 with up to thirty-two logical 64 KiB pages.
 previous count on success and -1 when growth would exceed the limit.
 `i32` loads and stores check the effective byte range and allow unaligned
 addresses. Byte and halfword loads can extend with or without the sign bit.
-Untouched memory reads as zero. Each evaluation has space for 64 live
-32-byte chunks. A chunk becomes available for reuse when all its bytes
-are zero. An out-of-range access or a write that needs more chunks traps.
+Untouched memory reads as zero. Each evaluation has space for 128 live
+32-byte chunks, totaling 4 KiB. A chunk becomes available for reuse once
+all its bytes are zero. An out-of-range access or a write that needs more
+chunks traps.
 `memory.copy` handles overlapping ranges. It and `memory.fill` charge one
 additional unit of fuel per byte before changing memory.
 A module supports up to four data segments. The loader applies active

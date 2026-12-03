@@ -1221,8 +1221,10 @@ python3 -B xtask/native_release.py --arch rv64 --bundle-dir target/release-bundl
   --wasi-command "$command_module" --module-sha256 "$approved_module_sha256"
 ```
 
-Use `--arch amd64` to package the same module for AMD64. The module must fit
-the 2 KiB portable profile. The packager retains the pinned bytes as
+Use `--arch amd64` to package the same module for AMD64. The module can be
+up to 4 KiB. Each evaluation can use up to 4 KiB of live linear memory,
+allocated in 32-byte chunks across the 2 MiB logical address space.
+The packager retains the pinned bytes as
 `approved-command.wasm` and installs them under `/initrd` in the boot archive.
 `BOOT.txt` gives the offline goal commands with the worker and module pins
 filled in. Append `--wasi-arg` for a literal command argument or
