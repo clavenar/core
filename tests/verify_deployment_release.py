@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+from struct import pack
 from subprocess import run
 import sys
 from tempfile import TemporaryDirectory
@@ -13,7 +14,7 @@ from tempfile import TemporaryDirectory
 from test_clavenard import ROOT
 from boot_images import digest_argument, snapshot
 from boot_bundle import (
-    PORTABLE_DEFAULT_FUEL, boot_bundle, load_publisher_key, portable_fuel_limit,
+    LINEAR_SCORE_INPUT, PORTABLE_DEFAULT_FUEL, boot_bundle, load_publisher_key, portable_fuel_limit,
     read_approved_command, read_approved_stdin, read_limited,
 )
 
@@ -664,6 +665,24 @@ def verify_wasi_command(report, options):
         return result
 
 
+def verify_packaged_linear_score(report, options):
+    assets = options.hosted_bundle.resolve() / "assets"
+    model = report["linear_score"]
+    sample = argparse.Namespace(**(vars(options) | {
+        "wasi_command": assets / "linear_score.wasm",
+        "module_sha256": model["module_sha256"],
+        "wasi_stdin_file": assets / LINEAR_SCORE_INPUT,
+        "stdin_sha256": model["input_sha256"],
+        "wasi_result_sha256": sha256(pack("<Ii", 0, 159)).hexdigest(),
+        "wasi_arg": [],
+        "wasi_fuel": None,
+        "rv64_uboot_firmware": None,
+        "rv64_opensbi_firmware": None,
+        "wasi_uefi": None,
+    }))
+    return verify_wasi_command(report, sample)
+
+
 def verify_native_abi(report, options):
     from verify_native_pair import verify_packaged_abi_probe
 
@@ -737,6 +756,8 @@ def run_acceptance(report, options):
         acceptance["native_abi"] = verify_native_abi(report, options)
     if options.wasi_command is not None:
         acceptance["wasi_command"] = verify_wasi_command(report, options)
+    if options.qualify_paired and "linear_score" in report:
+        acceptance["linear_score"] = verify_packaged_linear_score(report, options)
     if options.native_tap is not None:
         from verify_native_tap import verify_pair
 
