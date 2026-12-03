@@ -13,19 +13,23 @@ fn is_nan(bits: u32) -> bool {
 }
 
 #[derive(Clone, Copy)]
-struct BinaryFormat {
+struct Format {
     sign: u64,
     infinity: u64,
     canonical_nan: u64,
+    fraction_bits: u32,
+    exponent_bias: u32,
     first_arithmetic: u8,
     arithmetic_offset: u32,
 }
 
-impl BinaryFormat {
+impl Format {
     const SINGLE: Self = Self {
         sign: SIGN as u64,
         infinity: INFINITY as u64,
         canonical_nan: CANONICAL_NAN as u64,
+        fraction_bits: FRACTION_BITS,
+        exponent_bias: EXPONENT_BIAS,
         first_arithmetic: 0x92,
         arithmetic_offset: 0,
     };
@@ -34,9 +38,15 @@ impl BinaryFormat {
         sign: 1 << 63,
         infinity: 0x7ff0_0000_0000_0000,
         canonical_nan: 0x7ff8_0000_0000_0000,
+        fraction_bits: 52,
+        exponent_bias: 1023,
         first_arithmetic: 0xa0,
         arithmetic_offset: 4,
     };
+
+    fn for_width(double: bool) -> Self {
+        if double { Self::DOUBLE } else { Self::SINGLE }
+    }
 
     fn mask(self) -> u64 {
         self.sign | (self.sign - 1)
@@ -61,6 +71,14 @@ impl BinaryFormat {
             Some(Equal)
         } else {
             Some(self.ordered_bits(left).cmp(&self.ordered_bits(right)))
+        }
+    }
+
+    fn operand(self, bits: u64) -> i64 {
+        if self.sign == u64::from(SIGN) {
+            i64::from(bits as i32)
+        } else {
+            bits as i64
         }
     }
 }
@@ -148,12 +166,7 @@ fn square_root(bits: u32) -> u32 {
 }
 
 pub(super) fn binary(opcode: u8, left: i64, right: i64) -> i64 {
-    let single = matches!(opcode, 0x5b..=0x60 | 0x92..=0x98);
-    let format = if single {
-        BinaryFormat::SINGLE
-    } else {
-        BinaryFormat::DOUBLE
-    };
+    let format = Format::for_width(matches!(opcode, 0x61..=0x66 | 0xa0..=0xa6));
     let left = left as u64 & format.mask();
     let right = right as u64 & format.mask();
     let bits = match opcode {
@@ -181,14 +194,11 @@ pub(super) fn binary(opcode: u8, left: i64, right: i64) -> i64 {
         0x98 | 0xa6 => (left & !format.sign) | (right & format.sign),
         _ => unreachable!("decoded floating-point binary instruction"),
     };
-    if single {
-        i64::from(bits as i32)
-    } else {
-        bits as i64
-    }
+    format.operand(bits)
 }
 
-pub(super) fn from_integer(value: i64, signed: bool) -> i64 {
+pub(super) fn from_integer(value: i64, signed: bool, double: bool) -> i64 {
+    let format = Format::for_width(double);
     let negative = signed && value < 0;
     let magnitude = if negative {
         value.unsigned_abs()
@@ -199,49 +209,54 @@ pub(super) fn from_integer(value: i64, signed: bool) -> i64 {
         return 0;
     }
     let exponent = magnitude.ilog2();
-    let significand = if exponent > FRACTION_BITS {
-        let shift = exponent - FRACTION_BITS;
+    let significand = if exponent > format.fraction_bits {
+        let shift = exponent - format.fraction_bits;
         let kept = magnitude >> shift;
         let discarded = magnitude & ((1 << shift) - 1);
         let halfway = 1 << (shift - 1);
         let round_up = discarded > halfway || discarded == halfway && kept & 1 != 0;
-        (kept + u64::from(round_up)) as u32
+        kept + u64::from(round_up)
     } else {
-        (magnitude as u32) << (FRACTION_BITS - exponent)
+        magnitude << (format.fraction_bits - exponent)
     };
     // Include the leading bit in the addition so rounding can carry into the exponent.
-    let bits = (((EXPONENT_BIAS - 1 + exponent) << FRACTION_BITS) + significand)
-        | if negative { SIGN } else { 0 };
-    i64::from(bits as i32)
+    let bias = u64::from(format.exponent_bias - 1 + exponent);
+    let bits =
+        ((bias << format.fraction_bits) + significand) | if negative { format.sign } else { 0 };
+    format.operand(bits)
 }
 
-fn truncated_magnitude(bits: u32) -> Option<u64> {
-    let exponent = (bits & !SIGN) >> FRACTION_BITS;
-    if exponent < EXPONENT_BIAS {
+fn truncated_magnitude(format: Format, bits: u64) -> Option<u64> {
+    let exponent = ((bits & !format.sign) >> format.fraction_bits) as u32;
+    if exponent < format.exponent_bias {
         return Some(0);
     }
-    let exponent = exponent - EXPONENT_BIAS;
+    let exponent = exponent - format.exponent_bias;
     if exponent >= 64 {
         return None;
     }
-    let significand = u64::from(IMPLICIT_BIT | (bits & (IMPLICIT_BIT - 1)));
-    Some(if exponent >= FRACTION_BITS {
-        significand << (exponent - FRACTION_BITS)
+    let implicit_bit = 1 << format.fraction_bits;
+    let significand = implicit_bit | (bits & (implicit_bit - 1));
+    Some(if exponent >= format.fraction_bits {
+        significand << (exponent - format.fraction_bits)
     } else {
-        significand >> (FRACTION_BITS - exponent)
+        significand >> (format.fraction_bits - exponent)
     })
 }
 
 pub(super) fn to_integer(
-    bits: u32,
+    operand: i64,
     width: u32,
     signed: bool,
     saturating: bool,
+    double: bool,
 ) -> Result<i64, Error> {
-    if is_nan(bits) {
+    let format = Format::for_width(double);
+    let bits = operand as u64 & format.mask();
+    if format.is_nan(bits) {
         return if saturating { Ok(0) } else { Err(Error::Trap) };
     }
-    let negative = bits & SIGN != 0;
+    let negative = bits & format.sign != 0;
     let maximum = if signed {
         (1_u64 << (width - 1)) - u64::from(!negative)
     } else if negative {
@@ -249,7 +264,7 @@ pub(super) fn to_integer(
     } else {
         u64::MAX >> (64 - width)
     };
-    let magnitude = match truncated_magnitude(bits) {
+    let magnitude = match truncated_magnitude(format, bits) {
         Some(magnitude) if magnitude <= maximum => magnitude,
         _ if saturating => maximum,
         _ => return Err(Error::Trap),
