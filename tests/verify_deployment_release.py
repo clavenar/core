@@ -58,7 +58,8 @@ ABI_REGISTER_SELECTORS = {
                 rb"STAGE_FILE_[A-Z0-9_]+|STAGE_PROPOSED_REPLACEMENT|DISCARDED_[A-Z0-9_]+"),
     "net.rs": (rb"READ_UNIX_TIME|SUBMIT_HTTPS_PROBE|POLL_HTTPS_PROBE|HTTPS_RESULT_WAIT|HTTPS_RESULT_BODY|"
                rb"TAKE_HTTPS_PROBE|COMPLETE_HTTPS_PROBE|ACK_NETD_READY|SET_MCP_TOKEN"),
-    "wasm.rs": rb"PROBE_[A-Z0-9_]+",
+    "tool.rs": rb"FILE_TOOL_STDIO|FILE_TOOL_MCP",
+    "wasm.rs": rb"PROBE_[A-Z0-9_]+|GOAL_AUDIT_WASM|WASM_AUDIT_WITH_STDIN|READ_VERIFY_WASI_STDIN",
 }
 # These fieldless enums encode values in registers, messages and durable records.
 ABI_WIRE_ENUMS = set(b"""
@@ -71,7 +72,9 @@ ABI_WIRE_ENUMS = set(b"""
     ReplyKind RequestKind
 """.split())
 ABI_INTEGER_LITERAL = rb"(?:0x[0-9a-fA-F_]+|[0-9][0-9_]*)"
-ABI_WORD = rb"(?:usize::MAX|" + ABI_INTEGER_LITERAL + rb")(?:[ \t]*-[ \t]*" + ABI_INTEGER_LITERAL + rb")?"
+ABI_SHIFT = ABI_INTEGER_LITERAL + rb"[ \t]*<<[ \t]*" + ABI_INTEGER_LITERAL
+ABI_WORD = (rb"(?:" + ABI_SHIFT + rb"|(?:usize::MAX|" + ABI_INTEGER_LITERAL +
+            rb")(?:[ \t]*-[ \t]*" + ABI_INTEGER_LITERAL + rb")?)")
 ABI_ENUM_REFERENCES = rb"WAIT_EXITED|WAIT_FAULTED|WAIT_CANCELLED|SYSCALL_ERROR"
 ABI_MEASUREMENTS = {
     "syscall_numbers": ("calls", "syscall numbers"),
@@ -896,6 +899,12 @@ def abi_integer(literal):
 
 
 def abi_word(expression):
+    value, _, shift = expression.partition(b"<<")
+    if shift:
+        bits = abi_integer(shift.strip())
+        if bits >= 64:
+            raise ValueError("a native SDK register flag shifts outside a 64-bit word")
+        return abi_integer(value.strip()) << bits
     base, _, offset = expression.partition(b"-")
     base = base.strip()
     number = (1 << 64) - 1 if base == b"usize::MAX" else abi_integer(base)
