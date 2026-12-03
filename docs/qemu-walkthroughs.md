@@ -789,6 +789,12 @@ bytes received through the guest console against the same child's audit.
 Use `--retain-wasi-reply` with a sample to finish it before saving. The
 verifier recovers and collects the already queued reply from the same
 child. In console mode, collect that reply with `recv external`.
+To snapshot a command packaged with `xtask/native_release.py --wasi-command`,
+use `--wasi-command-result-sha256 SHA256` in place of `--wasi-sample`.
+Supply the digest of the expected four-byte little-endian exit status
+followed by stdout. The offline goal uses the packaged module and any
+packaged sealed stdin. Its typed reply can include a nonzero exit status.
+Both suspended and queued recovery check the approved result.
 Add `--tree-journal "$approved_tree" --tree-journal-sha256 "$tree_sha256"`
 to attach a committed native RamFS journal. The snapshot retains the exact
 journal bytes and checks the committed generation and revision before save

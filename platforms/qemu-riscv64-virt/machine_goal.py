@@ -20,6 +20,7 @@ CREATED = rb"(?m)^goal created (?P<goal_id>" + HANDLE + rb")\r?$"
 LAUNCHED = rb"(?m)^agent=" + HANDLE + rb" child=(?P<child_id>" + HANDLE + rb")\r?$"
 
 # ConsoleLine::quoted uses Rust byte escaping, including non-UTF-8 stdout.
+WASI_MAX_REPLY_BYTES = 64
 WASI_STDOUT = rb"(?P<wasi_stdout>(?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\(?:[nrt\\'\"]|x[0-9a-f]{2})){1,60})"
 WASI_REPLY_LINE = (rb"(?m)^WASI exit status (?P<wasi_status>[0-9]{1,10})\r?$"
                    rb"(?:\nWasm stdout \"" + WASI_STDOUT + rb"\"\r?$)?")
@@ -618,13 +619,18 @@ def wasi_console_reply(status, stdout):
     return status.to_bytes(4, "little") + escape_decode(stdout)[0]
 
 
+def wasi_result_bytes(status, stdout):
+    if (type(status) is not int or not 0 <= status < 2**32
+            or not isinstance(stdout, str) or re.fullmatch(r"(?:[0-9a-f]{2}){0,60}", stdout) is None):
+        raise ValueError("invalid WASI exit status or stdout bytes")
+    return status.to_bytes(4, "little") + bytes.fromhex(stdout)
+
+
 def public_wasi_result(record):
     goal = completed_standalone_goal(record, WASI_COMMAND_GOAL)
-    status, stdout = goal.get("wasi_status"), goal.get("stdout_hex")
-    if (goal.get("egress_policy") != "offline" or type(status) is not int or not 0 <= status < 2**32
-            or not isinstance(stdout, str) or re.fullmatch(r"(?:[0-9a-f]{2}){0,60}", stdout) is None):
+    if goal.get("egress_policy") != "offline":
         raise ValueError("the machine did not confirm an offline WASI result")
-    reply = status.to_bytes(4, "little") + bytes.fromhex(stdout)
+    reply = wasi_result_bytes(goal.get("wasi_status"), goal.get("stdout_hex"))
     if len(reply) != goal.get("reply_bytes") or sha256(reply).hexdigest() != goal.get("result_sha256"):
         raise ValueError("WASI result differs from the guest receipt")
     return reply
@@ -641,8 +647,8 @@ def wasi_command_options(spec, *, hex_arguments=False, fuel_limit=PORTABLE_MAX_F
     fuel = spec.get("fuel", PORTABLE_DEFAULT_FUEL)
     if type(fuel) is not int or not 1 <= fuel <= fuel_limit:
         raise ValueError(f"wasi-command fuel must be an integer between 1 and {fuel_limit}")
-    reply_limit = spec.get("reply_bytes", 64)
-    if type(reply_limit) is not int or not 4 <= reply_limit <= 64:
+    reply_limit = spec.get("reply_bytes", WASI_MAX_REPLY_BYTES)
+    if type(reply_limit) is not int or not 4 <= reply_limit <= WASI_MAX_REPLY_BYTES:
         raise ValueError("wasi-command reply allowance must be between 4 and 64 bytes")
     arguments = spec.get("arguments", [])
     if (not isinstance(arguments, list) or len(arguments) > 4

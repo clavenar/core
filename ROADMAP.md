@@ -444,6 +444,23 @@ and USB UEFI snapshot restores under AMD64 TCG and KVM.
 [Verify the paired qualification](README.md#verify-one-deployment-revision) ·
 [AMD64 CI run](https://github.com/clavenar/core/actions/runs/47136153739)
 
+## Core 0.10.226 paired qualification
+
+Revision `72ded70e` qualifies ABI 0.0.225 with the full native policy and
+network rosters, the upgrade from 0.10.225, and the retained Hosted schema
+14 to 15 recovery. The AMD64 KVM packaged MCP case passed on an isolated
+rerun. The signed report and offline review checked 27 archives, ten
+retained WASI SDK pairs, and recovery of suspended WASI work on all eight
+native VM profiles.
+
+The Core 0.10.227 GitHub run checked offline inspection and live recovery
+of optical and USB snapshots. The independent AMD64 KVM job passed on
+its second attempt after a split entropy fixture failed in the first.
+Core 0.10.231 recovered the queued typed reply on all eight local
+profiles with matching QEMU library fingerprints and the read-only tree
+journal. [Verify an offline snapshot](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot) ·
+[AMD64 CI run](https://github.com/clavenar/core/actions/runs/47142783931)
+
 ## Reference deployment profiles
 
 The paired release gate exercises these profiles on an AMD64 Debian 13
