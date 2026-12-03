@@ -1051,7 +1051,7 @@ def verify_native_snapshots(report, options):
             release = {"manifest_sha256": native["manifest_sha256"], "revision": report["revision"],
                        "version": report["core_version"]}
             command = [sys.executable, "-B", script, "--bundle", bundles[arch],
-                       "--bundle-sha256", native["manifest_sha256"], "--output-archive", output]
+                       "--bundle-sha256", native["manifest_sha256"], "--output-archive", output, "--retain-qemu"]
             if options.native_publisher_key is not None:
                 command.extend(("--bundle-publisher-key", options.native_publisher_key))
                 release["publisher_key_sha256"] = native["publisher_key_sha256"]
@@ -1071,7 +1071,8 @@ def verify_native_snapshots(report, options):
             archive_pin = snapshot["archive_sha256"]
             common = {"arch": arch, "accel": accel, "release": release, "manifest_sha256": manifest,
                       "initrd_sha256": native["initrd_sha256"], "offline_goal_recovered": True,
-                      "archive_sha256": archive_pin, "archive_bytes": snapshot["archive_bytes"]}
+                      "archive_sha256": archive_pin, "archive_bytes": snapshot["archive_bytes"],
+                      "qemu_executable": snapshot["qemu_executable"]}
             if opensbi_pin is not None:
                 common["opensbi_sha256"] = opensbi_pin
             if (snapshot["version"] != 2 or snapshot["kernel_sha256"] != native["kernel_sha256"]

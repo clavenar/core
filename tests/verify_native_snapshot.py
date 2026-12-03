@@ -29,8 +29,9 @@ MAX_KERNEL_BYTES = 64 << 20
 MAX_SNAPSHOT_BYTES = 512 << 20
 MAX_MANIFEST_BYTES = 16 << 10
 MAX_OPENSBI_BYTES = 2 << 20
+MAX_QEMU_BYTES = 64 << 20
 MAX_SNAPSHOT_ARCHIVE_BYTES = (MAX_KERNEL_BYTES + MAX_SNAPSHOT_BYTES + NATIVE_RELEASE_MAX_FILE_BYTES
-                              + MAX_OPENSBI_BYTES + MAX_MANIFEST_BYTES + (1 << 20))
+                              + MAX_OPENSBI_BYTES + MAX_QEMU_BYTES + MAX_MANIFEST_BYTES + (1 << 20))
 INITRD = "portable.cpio"
 OPENSBI = "opensbi.bin"
 
@@ -99,22 +100,27 @@ def initrd_options(directory):
     return ("-initrd", initrd) if initrd.is_file() else ()
 
 
-def measured_qemu(directory, expected):
+def approved_qemu_digest(runtime):
+    expected = runtime.get("qemu_sha256")
     if not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
         raise ValueError("The snapshot requires a measured QEMU executable SHA-256")
+    return expected
+
+
+def stage_qemu(directory, expected):
     emulator = machine(ARCH, ACCEL)[0]
     local = directory / emulator
     if local.is_file():
-        if digest_file(local) != expected:
+        if expected is not None and digest_file(local) != expected:
             raise ValueError("The staged QEMU executable differs from the snapshot")
         return local
     source = which(emulator)
     if source is None:
         raise ValueError(f"Could not locate {emulator} for the snapshot")
-    return copy_boot_input(Path(source), local, expected, maximum=64 << 20, executable=True).path
+    return copy_boot_input(Path(source), local, expected, maximum=MAX_QEMU_BYTES, executable=True).path
 
 
-def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None):
+def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, retain_qemu=False):
     guest_kernel = directory / "clavenar-kernel"
     boot = {"version": 1}
     if release is None:
@@ -135,7 +141,11 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None):
     uri = f"file:{snapshot}"
 
     options = (*qmp_options(source_monitor), *initrd_options(directory))
-    emulator = measured_qemu(directory, qemu_sha256) if qemu_sha256 is not None else None
+    emulator = None
+    if qemu_sha256 is not None or retain_qemu:
+        emulator = stage_qemu(directory, qemu_sha256)
+    if retain_qemu:
+        boot["qemu_executable"] = emulator.name
     with closing(QemuShell(kernel=guest_kernel, qemu_args=options, qemu_executable=emulator, opensbi=firmware)) as source:
         source.read_prompt("boot the snapshot source")
         source.command(f"write /snapshot-marker {MARKER.decode('ascii')}")
@@ -177,7 +187,7 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None):
 def verify_restore(directory, runtime, child, *, opensbi=None):
     destination_monitor = directory / "destination.qmp"
     options = (*qmp_options(destination_monitor), *initrd_options(directory), "-incoming", "defer", "-S")
-    emulator = measured_qemu(directory, runtime.get("qemu_sha256"))
+    emulator = stage_qemu(directory, approved_qemu_digest(runtime))
     with closing(QemuShell(kernel=directory / "clavenar-kernel", qemu_args=options,
                           qemu_executable=emulator, opensbi=opensbi)) as restored:
         wait_for_monitor(destination_monitor, restored)
@@ -206,6 +216,8 @@ def snapshot_files(report):
         files[INITRD] = report.get("initrd_sha256")
     if "opensbi_sha256" in report:
         files[OPENSBI] = report["opensbi_sha256"]
+    if "qemu_executable" in report:
+        files[report["qemu_executable"]] = approved_qemu_digest(report["runtime"])
     return files
 
 
@@ -298,10 +310,6 @@ def restore(bundle, pin, directory, *, archived=False):
         raise ValueError("Unsupported snapshot manifest version")
     if report.get("arch") != ARCH or report.get("accel") != ACCEL:
         raise ValueError("The snapshot architecture or accelerator differs from this invocation")
-    if archived:
-        expected = snapshot_files(report).keys() | {"snapshot.json"}
-        if {path.name for path in bundle.iterdir()} != expected:
-            raise ValueError("The snapshot archive entries differ from the approved manifest")
     child = report.get("suspended_child")
     size = report.get("snapshot_bytes")
     if (report.get("offline_goal_recovered") is not True
@@ -309,6 +317,13 @@ def restore(bundle, pin, directory, *, archived=False):
             or not isinstance(child, str) or re.fullmatch(r"0x[0-9a-f]{16}", child) is None
             or type(size) is not int or not 0 < size <= MAX_SNAPSHOT_BYTES):
         raise ValueError("The manifest does not describe a verified offline snapshot")
+    emulator = report.get("qemu_executable")
+    if "qemu_executable" in report and emulator != machine(ARCH, ACCEL)[0]:
+        raise ValueError("The snapshot has an unexpected QEMU executable name")
+    if archived:
+        expected_entries = snapshot_files(report).keys() | {"snapshot.json"}
+        if {path.name for path in bundle.iterdir()} != expected_entries:
+            raise ValueError("The snapshot archive entries differ from the approved manifest")
     checked_copy(bundle / "clavenar-kernel", directory / "clavenar-kernel",
                  report.get("kernel_sha256"), MAX_KERNEL_BYTES)
     boot = {}
@@ -325,6 +340,10 @@ def restore(bundle, pin, directory, *, archived=False):
             raise ValueError("The snapshot has an invalid OpenSBI firmware measurement")
         opensbi = copy_boot_input(bundle / OPENSBI, directory / OPENSBI, expected, maximum=MAX_OPENSBI_BYTES).path
         boot["opensbi_sha256"] = expected
+    if emulator is not None:
+        copy_boot_input(bundle / emulator, directory / emulator, approved_qemu_digest(report["runtime"]),
+                        maximum=MAX_QEMU_BYTES, executable=True)
+        boot["qemu_executable"] = emulator
     checked_copy(bundle / "vm.state", directory / "vm.state",
                  report.get("snapshot_sha256"), size, exact=True)
     restored_ns = verify_restore(directory, report["runtime"], child.encode("ascii"), opensbi=opensbi)
@@ -354,6 +373,7 @@ def main():
     parser.add_argument("--bundle-sha256", type=digest_argument, help="Approved SHA-256 digest of the release manifest")
     parser.add_argument("--bundle-publisher-key", type=Path, help="Approved publisher key for the native release")
     parser.add_argument("--qemu-sha256", type=digest_argument, help="Pin the QEMU executable before saving a snapshot")
+    parser.add_argument("--retain-qemu", action="store_true", help="Include the measured QEMU executable in the snapshot")
     parser.add_argument("--opensbi-firmware", type=Path, help="Save an RV64 snapshot using this OpenSBI firmware")
     parser.add_argument("--opensbi-sha256", type=digest_argument, help="Approved SHA-256 digest of the OpenSBI firmware")
     destination = parser.add_mutually_exclusive_group()
@@ -373,6 +393,8 @@ def main():
         parser.error("OpenSBI firmware requires an RV64 snapshot")
     if args.archive_sha256 is not None and args.restore is None:
         parser.error("--archive-sha256 requires --restore")
+    if args.retain_qemu and args.output is None and args.output_archive is None:
+        parser.error("--retain-qemu requires a snapshot output")
     if args.restore is not None and (args.output is not None or args.output_archive is not None
                                      or args.kernel is not None or args.bundle is not None
                                      or args.qemu_sha256 is not None or args.opensbi_firmware is not None
@@ -389,7 +411,7 @@ def main():
                 report = restore_input(args.restore, args.manifest_sha256, directory, args.archive_sha256)
             elif args.bundle is None:
                 report = verify(args.kernel or build_kernel(TARGET_DIR), directory,
-                                qemu_sha256=args.qemu_sha256, opensbi=opensbi)
+                                qemu_sha256=args.qemu_sha256, opensbi=opensbi, retain_qemu=args.retain_qemu)
             else:
                 publisher = load_publisher_key(args.bundle_publisher_key) if args.bundle_publisher_key else None
                 with native_bundle_directory(args.bundle, expected=args.bundle_sha256) as path:
@@ -397,7 +419,7 @@ def main():
                     if bundle.arch != ARCH:
                         raise ValueError("The release architecture differs from this invocation")
                     report = verify(bundle.kernel, directory, release=bundle,
-                                    qemu_sha256=args.qemu_sha256, opensbi=opensbi)
+                                    qemu_sha256=args.qemu_sha256, opensbi=opensbi, retain_qemu=args.retain_qemu)
             if args.output is not None:
                 report["manifest_sha256"] = retain(directory, args.output, report)
             if args.output_archive is not None:

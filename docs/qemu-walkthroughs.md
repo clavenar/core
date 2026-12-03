@@ -762,6 +762,9 @@ in a new private directory. The report prints the retained manifest's
 SHA-256 digest. The experiment removes its temporary files at exit.
 Use `--output-archive PATH` to write a private compressed snapshot for
 transfer. The report includes both its manifest and archive digests.
+Add `--retain-qemu` to include the exact measured executable. Restore
+verifies that copy before running it. The recovery host supplies the
+compatible shared libraries and any firmware required by QEMU.
 [QEMU file migration](https://www.qemu.org/docs/master/devel/migration/main.html#transports)
 
 To snapshot a packaged release, pass `--bundle PATH --bundle-sha256 SHA256`.

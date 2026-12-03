@@ -345,6 +345,24 @@ read bytes and 18 reply bytes on RV64 TCG, AMD64 TCG and AMD64 KVM. The
 0.0.217 and 0.0.218 stagers and reviewers pass on the same profiles.
 The signed report retains the original SDK identities and reader outcomes.
 
+## Core 0.10.177 paired qualification
+
+Revision `27937fd0` passed the full paired gate on an AMD64 Debian 13
+host. RV64 TCG, AMD64 TCG and AMD64 KVM each passed 153 policy cases and
+222 network cases. The signed report binds the three current archives,
+the three 0.10.176 predecessor archives and eight earlier native SDK
+archives. Offline review verified all 14 compressed digests, the original
+SDK outcomes and the approved OpenSBI, U-Boot, OVMF and QEMU digests.
+
+The paired run exercised four native upgrade directions and the Hosted
+service switch and rollback. The shipped models produced matching replies
+on direct native boot, RV64 U-Boot, AMD64 optical and USB UEFI, Hosted
+Wasm and Hosted KVM. The 0.10.181 verifier separately saved and restored
+private Virtual archives with the measured QEMU executable on every
+reference profile.
+[Verify the paired qualification](README.md#verify-one-deployment-revision) ·
+[Restore an offline VM](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot)
+
 ## Reference deployment profiles
 
 The paired release gate exercises these profiles on an AMD64 Debian 13
