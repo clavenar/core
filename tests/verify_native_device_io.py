@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 from subprocess import check_output
 from tempfile import TemporaryDirectory
 from time import monotonic_ns
@@ -26,6 +27,7 @@ COUNTERS = (
     "rd_bytes", "wr_bytes", "rd_operations", "wr_operations", "flush_operations",
     "rd_total_time_ns", "wr_total_time_ns", "flush_total_time_ns",
 )
+BLOCK_TRANSPORT = {"rv64": "virtio-mmio", "amd64": "virtio-pci"}
 
 
 @contextmanager
@@ -64,6 +66,47 @@ def require_persisted(metrics, activity):
 def require_passive(metrics, activity):
     if metrics["wr_operations"] or metrics["wr_bytes"] or metrics["flush_operations"]:
         raise ValueError(f"{activity} changed the journal or requested a flush")
+
+
+def require_counters(metrics, activity, *, elapsed=True):
+    if (not isinstance(metrics, dict) or any(type(metrics.get(key)) is not int or metrics[key] < 0 for key in COUNTERS)
+            or elapsed and (type(metrics.get("host_elapsed_ns")) is not int or metrics["host_elapsed_ns"] <= 0)):
+        raise ValueError(f"{activity} has invalid native journal counters")
+
+
+def confirm_journal_metrics(sample):
+    try:
+        checkpoint = sample["checkpoint"]
+        cancelled = sample["cancelled_checkpoint"]
+        for kind in ("compact", "extended"):
+            publication = sample["publication"][kind]
+            for phase in ("stage_review", "readonly_boot_io", "lookup"):
+                activity = f"{kind} publication {phase}"
+                require_counters(publication[phase], activity, elapsed=phase != "readonly_boot_io")
+                require_passive(publication[phase], activity)
+            recovery = publication["readonly_boot_io"]
+            if not recovery["rd_operations"] or recovery["rd_bytes"] < SECTOR_BYTES:
+                raise ValueError(f"the {kind} recovery did not read the journal")
+            require_counters(publication["commit"], f"{kind} publication commit")
+            require_persisted(publication["commit"], f"{kind} publication commit")
+            require_journal_digest(publication)
+        for phase in ("pause", "resume"):
+            require_counters(checkpoint[phase], f"checkpoint {phase}")
+            require_persisted(checkpoint[phase], f"checkpoint {phase}")
+        require_counters(checkpoint["replay"], "checkpoint replay")
+        require_passive(checkpoint["replay"], "checkpoint replay")
+        require_counters(cancelled["cancel"], "checkpoint cancellation")
+        require_persisted(cancelled["cancel"], "checkpoint cancellation")
+        require_journal_digest(checkpoint)
+        require_journal_digest(cancelled)
+    except (KeyError, TypeError) as error:
+        raise ValueError("the native journal measurement lacks required observations") from error
+
+
+def require_journal_digest(observation):
+    pin = observation.get("journal_sha256")
+    if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
+        raise ValueError("the native journal measurement lacks a journal digest")
 
 
 def measure_publication(package, disk, accelerator, *, extended=False):
@@ -163,7 +206,7 @@ def verify(directory, approved, accelerator):
         "accelerator": accelerator, "bundle_sha256": package.manifest_sha256,
         "abi_version": package.metadata["abi_version"],
         "abi_source_sha256": package.metadata["abi_source_sha256"],
-        "block_transport": "virtio-mmio" if package.arch == "rv64" else "virtio-pci",
+        "block_transport": BLOCK_TRANSPORT[package.arch],
         "kernel_sha256": package.kernel_sha256, "initrd_sha256": package.initrd_sha256,
         "qemu_version": check_output([qemu, "--version"], text=True).splitlines()[0],
         "clock": "host_monotonic_ns", "block_cache": "writeback", "publication": publication,

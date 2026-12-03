@@ -8646,4 +8646,7 @@ describe the selected QEMU environment with a writeback cache.
 
 Use `--measure-native-devices` in the deployment verifier to include RV64
 and AMD64 TCG samples in one release report. With `--kvm`, it also includes
-the AMD64 KVM sample.
+the AMD64 KVM sample. Offline review of a signed qualification checks all
+three samples against the approved release and recomputes the shared write
+and flush counts. It also checks that read-only recovery recorded zero
+journal writes and flushes.

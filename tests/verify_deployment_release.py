@@ -149,6 +149,7 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None):
     acceptance = report.get("acceptance")
     if not isinstance(acceptance, dict):
         raise ValueError("the signed qualification lacks deployment observations")
+    confirm_signed_native_device_io(report, identity)
     if "native_abi_probe_sha256" in identity["native"]["rv64"]:
         profiles = acceptance.get("native_abi")
         if not isinstance(profiles, dict) or profiles.keys() != NATIVE_ABI_PROFILES.keys():
@@ -1235,17 +1236,50 @@ def measure_native_devices(report, options):
         boot = report["native"][arch]
         accelerators = ("tcg", "kvm") if arch == "amd64" and options.kvm else ("tcg",)
         for accelerator in accelerators:
-            result = verify(directory, boot["manifest_sha256"], accelerator)
-            if (result["architecture"] != arch or result["accelerator"] != accelerator
-                    or result["bundle_sha256"] != boot["manifest_sha256"]
-                    or result["revision"] != report["revision"] or result["core_version"] != report["core_version"]
-                    or result["abi_version"] != report["core_abi_version"]
-                    or result["abi_source_sha256"] != report["abi_source_sha256"]
-                    or result["kernel_sha256"] != boot["kernel_sha256"]
-                    or result["initrd_sha256"] != boot["initrd_sha256"]):
-                raise ValueError("native device measurements differ from the approved deployment")
+            try:
+                result = verify(directory, boot["manifest_sha256"], accelerator)
+                confirm_native_device_profile(report, result, arch, accelerator)
+            except (AssertionError, ValueError) as error:
+                raise ValueError(f"native journal measurement failed on {arch}-{accelerator}: {error}") from error
             samples.append(result)
     return samples
+
+
+def confirm_native_device_profile(release, sample, arch, accel):
+    from verify_native_device_io import BLOCK_TRANSPORT, confirm_journal_metrics
+
+    boot = release["native"][arch]
+    expected = {
+        "schema": 1, "architecture": arch, "accelerator": accel, "block_transport": BLOCK_TRANSPORT[arch],
+        "clock": "host_monotonic_ns", "block_cache": "writeback",
+        "bundle_sha256": boot["manifest_sha256"], "revision": release["revision"],
+        "core_version": release["core_version"], "abi_version": release["core_abi_version"],
+        "abi_source_sha256": release["abi_source_sha256"], "kernel_sha256": boot["kernel_sha256"],
+        "initrd_sha256": boot["initrd_sha256"],
+    }
+    if (any(sample.get(field) != value for field, value in expected.items())
+            or type(sample["schema"]) is not int
+            or not isinstance(sample.get("qemu_version"), str) or not sample["qemu_version"]):
+        raise ValueError(f"the {arch}-{accel} journal measurement differs from the approved deployment")
+    confirm_journal_metrics(sample)
+
+
+def confirm_signed_native_device_io(report, identity):
+    samples = report.get("native_device_io")
+    required = set(NATIVE_ABI_PROFILES.values())
+    if not isinstance(samples, list) or len(samples) != len(required):
+        raise ValueError("the signed report lacks the three native journal measurements")
+    try:
+        profiles = {(entry["architecture"], entry["accelerator"]): entry for entry in samples}
+    except (KeyError, TypeError) as error:
+        raise ValueError("the signed report has malformed native journal profiles") from error
+    if profiles.keys() != required:
+        raise ValueError("the signed report lacks the three native journal profiles")
+    for (arch, accel), sample in profiles.items():
+        confirm_native_device_profile(identity, sample, arch, accel)
+    approved = qualification_bytes(report.get("native_device_equivalence"))
+    if approved != qualification_bytes(compare_native_device_io(samples)):
+        raise ValueError("the signed native journal summary differs from its profile measurements")
 
 
 def compare_native_device_io(samples):
