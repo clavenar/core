@@ -839,6 +839,10 @@ pass `--native-publisher-key "$publisher_public_key"`. This produces a
 version 3 profile that includes the publisher in its execution policy.
 The launcher verifies the signature before boot and the daemon checks
 the publisher recorded by the machine before accepting its output.
+Use `--qemu-sha256` when generating a profile that requires an approved
+QEMU executable. The launcher checks the digest and executes a private
+copy. The daemon includes the pin in its policy digest and checks the
+measured executable before accepting the result.
 
 ## Build and run the RV64 kernel
 

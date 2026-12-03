@@ -214,6 +214,10 @@ def verify_bundle(directory, expected=None, *, publisher_key=None):
             type(metadata["native_publisher_key"]) is not int or metadata["native_publisher_key"] != 1
             or "launcher_manifest_sha256" not in metadata):
         raise ValueError("invalid Hosted native publisher verification capability")
+    if "native_qemu_pin" in metadata and (
+            type(metadata["native_qemu_pin"]) is not int or metadata["native_qemu_pin"] != 1
+            or "launcher_manifest_sha256" not in metadata):
+        raise ValueError("invalid Hosted QEMU pin capability")
     if "native_wasi_command" in metadata and (
             type(metadata["native_wasi_command"]) is not int or metadata["native_wasi_command"] != 1
             or "launcher_manifest_sha256" not in metadata):
@@ -324,6 +328,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "native_tree_input": 1,
                 "offline_goal_policy": 1,
                 "native_publisher_key": 1,
+                "native_qemu_pin": 1,
                 "native_wasi_command": 1,
                 "native_wasi_stdin": 1,
                 "native_wasi_goal": 2,
@@ -667,7 +672,7 @@ def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=F
 
 
 def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None, wasi_command=False, wasi_stdin=False,
-                    wasi_goal=None, wasi_module=None, module_pin=None):
+                    wasi_goal=None, wasi_module=None, module_pin=None, qemu_pin=None):
     bundle = bundle.resolve()
     receipt = verify_bundle(bundle, expected)
     launcher = bundle / LAUNCHER_DIRECTORY / "host_bridge.py"
@@ -676,6 +681,11 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
         raise ValueError("the Hosted package lacks a measured Goal Machine launcher")
     if publisher_key is not None and receipt["build"].get("native_publisher_key") != 1:
         raise ValueError("the packaged Goal Machine does not support publisher verification")
+    if qemu_pin is not None:
+        if receipt["build"].get("native_qemu_pin") != 1:
+            raise ValueError("the packaged Goal Machine does not support QEMU pins")
+        if re.fullmatch(r"[a-f0-9]{64}", qemu_pin) is None:
+            raise ValueError("the QEMU pin must be a lowercase SHA-256 digest")
     native = native.resolve()
     release = boot_bundle(native, native_pin, publisher_key=publisher_key)
     command_release = release.identity
@@ -724,6 +734,8 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
                "limits": {"tasks": 32, "memory_mib": 384, "cpu_percent": 75}}
     if publisher_key is not None:
         profile.update(version=3, bundle_publisher_key=publisher_key)
+    if qemu_pin is not None:
+        profile["qemu_sha256"] = qemu_pin
     if wasi_command:
         profile.update(version=4, wasi_command=True)
     if wasi_stdin:
@@ -746,7 +758,8 @@ def run_release_command(args):
     if args.signing_key is not None and args.bundle_dir is None:
         raise ValueError("--signing-key requires --bundle-dir")
     if args.machine_profile is None and any(
-            value is not None for value in (args.native_bundle, args.native_sha256, args.native_publisher_key)):
+            value is not None for value in (args.native_bundle, args.native_sha256, args.native_publisher_key,
+                                            args.qemu_sha256)):
         raise ValueError("native release options require --machine-profile")
     packaged_command = args.packaged_wasi_command or args.wasi_sample is not None
     if packaged_command and args.machine_profile is None:
@@ -793,7 +806,8 @@ def run_release_command(args):
         return machine_profile(args.machine_profile, pin, args.native_bundle, args.native_sha256,
                                publisher_key=key, wasi_command=packaged_command,
                                wasi_stdin=args.wasi_stdin, wasi_goal=wasi_goal,
-                               wasi_module=args.wasi_command, module_pin=args.module_sha256)
+                               wasi_module=args.wasi_command, module_pin=args.module_sha256,
+                               qemu_pin=args.qemu_sha256)
     if args.wasm_profile is not None:
         if args.launcher is None or pin is None:
             raise ValueError("--wasm-profile requires --launcher and --manifest-sha256")
@@ -854,6 +868,7 @@ def main():
     parser.add_argument("--native-bundle", type=Path)
     parser.add_argument("--native-sha256")
     parser.add_argument("--native-publisher-key", type=Path, help="trusted publisher key for a native bundle")
+    parser.add_argument("--qemu-sha256", help="pin the QEMU executable used by a Hosted Goal Machine")
     parser.add_argument("--packaged-wasi-command", action="store_true", help="run the WASI command in the native bundle")
     parser.add_argument("--wasi-sample", choices=PORTABLE_SCORE_INPUTS,
                         help="run a named sample from the native bundle in a Goal Machine")

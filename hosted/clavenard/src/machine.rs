@@ -54,6 +54,7 @@ pub struct MachinePlan {
     bundle: PathBuf,
     bundle_sha256: String,
     bundle_publisher_key: Option<String>,
+    qemu_sha256: Option<String>,
     limits: ResourceLimits,
     #[serde(default = "default_counts")]
     counts: [u8; 2],
@@ -422,6 +423,15 @@ impl MachinePlan {
                 ));
             }
         };
+        if self
+            .qemu_sha256
+            .as_deref()
+            .is_some_and(|pin| launcher.is_none() || !digest_valid(pin))
+        {
+            return Err(invalid(
+                "a QEMU SHA-256 pin requires a measured launcher and a valid digest",
+            ));
+        }
         let manifest = read_regular(&self.bundle.join("SHA256SUMS"), MAX_MANIFEST_BYTES)?;
         if sha256(&manifest) != self.bundle_sha256 {
             return Err(invalid("native release manifest SHA-256 differs"));
@@ -554,6 +564,10 @@ impl MachinePlan {
             policy.update(b"\0wasi-module\0");
             policy.update(module.sha256.as_bytes());
         }
+        if let Some(pin) = &self.qemu_sha256 {
+            policy.update(b"\0qemu\0");
+            policy.update(pin.as_bytes());
+        }
         let workload = if self.wasi_command {
             WASI_COMMAND
         } else {
@@ -659,6 +673,7 @@ struct NativeRecord {
     kernel_sha256: String,
     initrd_sha256: String,
     derived_initrd_sha256: Option<String>,
+    qemu_sha256: Option<String>,
     release: NativeRelease,
     goal: NativeGoal,
 }
@@ -791,6 +806,11 @@ impl Machine {
             || record.initrd_sha256 != initrd
             || release.manifest_sha256 != self.info.bundle_sha256
             || release.publisher_key_sha256 != self.info.publisher_key_sha256
+            || self
+                .plan
+                .qemu_sha256
+                .as_ref()
+                .is_some_and(|pin| record.qemu_sha256.as_ref() != Some(pin))
             || goal.state != "completed"
             || goal.reply_bytes != output.len()
             || goal.cpu_ns == 0
@@ -978,6 +998,9 @@ impl Machine {
             command
                 .arg("--bundle-publisher-key")
                 .arg(launcher.publisher_key());
+        }
+        if let Some(pin) = &self.plan.qemu_sha256 {
+            command.arg("--qemu-sha256").arg(pin);
         }
 
         let shutdown_mask = crate::signals::shutdown_mask()?;
