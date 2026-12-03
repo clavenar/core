@@ -104,13 +104,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            acl bubblewrap grub-common grub-efi-amd64-bin mtools opensbi ovmf-generic \
-            qemu-system-riscv qemu-system-x86 u-boot-qemu xorriso
+            acl bubblewrap dnsmasq-base grub-common grub-efi-amd64-bin iproute2 mtools opensbi \
+            ovmf-generic qemu-system-riscv qemu-system-x86 u-boot-qemu xorriso
           sudo usermod -aG kvm "$(id -un)"
           sudo systemctl restart "user@$(id -u).service"
           sudo udevadm settle
           sudo setfacl -m "u:$(id -u):rw" /dev/kvm
           rustup show
+          python3 -m pip --disable-pip-version-check install --target "$RUNNER_TEMP/mcp-deps" 'mcp==1.26.0'
       - name: Confirm KVM access in the delegated service
         run: |
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -129,9 +130,42 @@ jobs:
             exit 1
           fi
           grep '"enabled": true' "$qmp"
+      - name: Prepare the TAP fixture certificate and guest network profile
+        run: |
+          umask 077
+          fixture="$RUNNER_TEMP/deployment-network"
+          mkdir "$fixture"
+          openssl ecparam -name prime256v1 -genkey -noout -out "$fixture/ca.key"
+          openssl req -new -x509 -sha256 -key "$fixture/ca.key" -days 2 -subj '/CN=Clavenar CI MCP CA' \
+            -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+            -addext 'keyUsage=critical,keyCertSign,cRLSign' -out "$fixture/ca.pem"
+          openssl x509 -in "$fixture/ca.pem" -outform DER -out "$fixture/ca.der"
+          openssl ecparam -name prime256v1 -genkey -noout -out "$fixture/peer.key"
+          openssl req -new -sha256 -key "$fixture/peer.key" -subj '/CN=mcp.lab.clavenar.test' -out "$fixture/peer.csr"
+          cat > "$fixture/peer.ext" <<'EOF'
+          basicConstraints=critical,CA:FALSE
+          keyUsage=critical,digitalSignature
+          extendedKeyUsage=serverAuth
+          subjectAltName=DNS:mcp.lab.clavenar.test
+          EOF
+          openssl x509 -req -sha256 -days 1 -in "$fixture/peer.csr" -CA "$fixture/ca.pem" \
+            -CAkey "$fixture/ca.key" -set_serial 1 -extfile "$fixture/peer.ext" -out "$fixture/peer.pem"
+          cat > "$fixture/network.toml" <<'EOF'
+          guest_ipv4 = "192.0.2.2"
+          prefix = 24
+          gateway = "192.0.2.1"
+          resolver = "192.0.2.1"
+
+          [https]
+          hostname = "mcp.lab.clavenar.test"
+          port = 8443
+          ipv4 = "203.0.113.8"
+          ca_der = "ca.der"
+          EOF
       - name: Build and verify the paired release
         run: |
           output="$RUNNER_TEMP/deployment"
+          fixture="$RUNNER_TEMP/deployment-network"
           mkdir -p "$output"
           publisher="$RUNNER_TEMP/deployment-publisher"
           ssh-keygen -q -t ed25519 -N '' -f "$publisher"
@@ -144,8 +178,8 @@ jobs:
               --signing-key "$publisher" --verify-reproducible) || return
             printf '%s\n' "${built%%$'\n'*}"
           }
-          rv=$(bundle xtask/native_release.py --arch rv64 --uboot-media)
-          amd=$(bundle xtask/native_release.py --arch amd64 --uefi-media)
+          rv=$(bundle xtask/native_release.py --arch rv64 --uboot-media --network-profile "$fixture/network.toml")
+          amd=$(bundle xtask/native_release.py --arch amd64 --uefi-media --network-profile "$fixture/network.toml")
           hosted=$(bundle xtask/hosted_release.py)
 
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -168,15 +202,65 @@ jobs:
               receipts+=(--native-network-receipt "$receipt" "$(pin "$receipt")")
             done
           done
+
+          network="clavenar-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          runner_uid=$(id -u)
+          runner_gid=$(id -g)
+          sudo ip netns add "$network"
+          finish_network() {
+            local result=$?
+            if ((result != 0)); then
+              cat "$output/dns.log" "$output/https.log" >&2 || true
+            fi
+            sudo ip netns pids "$network" | xargs -r sudo kill -TERM -- || true
+            sudo ip netns del "$network"
+          }
+          trap finish_network EXIT
+          sudo ip -n "$network" link set lo up
+          sudo ip -n "$network" address add 203.0.113.8/32 dev lo
+          sudo ip -n "$network" tuntap add dev clvtest0 mode tap user "$runner_uid"
+          sudo ip -n "$network" address add 192.0.2.1/24 dev clvtest0
+          sudo ip -n "$network" link set clvtest0 up
+          sudo ip netns exec "$network" dnsmasq --conf-file=/dev/null --keep-in-foreground \
+            --user="$(id -un)" --no-resolv --no-hosts --bind-interfaces --listen-address=192.0.2.1 \
+            --host-record=mcp.lab.clavenar.test,203.0.113.8 --pid-file= > "$output/dns.log" 2>&1 &
+          sudo ip netns exec "$network" setpriv --reuid "$runner_uid" --regid "$runner_gid" --init-groups \
+            env PYTHONPATH="$RUNNER_TEMP/mcp-deps:$PWD/platforms/qemu-riscv64-virt" \
+            "$(command -v python3)" -Bu - "$fixture" > "$output/https.log" 2>&1 <<'PY' &
+          from pathlib import Path
+          import sys
+
+          import uvicorn
+          from mcp_fixture import server
+
+          fixture = Path(sys.argv[1])
+          server.settings.transport_security.allowed_hosts.append("mcp.lab.clavenar.test:8443")
+          uvicorn.run(server.streamable_http_app(), host="203.0.113.8", port=8443,
+                      ssl_certfile=fixture / "peer.pem", ssl_keyfile=fixture / "peer.key")
+          PY
+          for attempt in {1..50}; do
+            if sudo ip netns exec "$network" ss -H -ltn 'sport = :8443' | grep -q '203.0.113.8:8443' &&
+               sudo ip netns exec "$network" ss -H -lun 'sport = :53' | grep -q '192.0.2.1:53'; then
+              break
+            fi
+            if ((attempt == 50)); then
+              exit 1
+            fi
+            sleep 0.1
+          done
           systemd-run --user --pipe --wait --collect --working-directory="$GITHUB_WORKSPACE" \
-            -p Delegate=yes -p DelegateSubgroup=manager --setenv=PATH="$PATH" --setenv=TMPDIR="$TMPDIR" \
-            python3 -Bu tests/verify_deployment_release.py --revision "$GITHUB_SHA" --require-reproducible \
+            -p Delegate=yes -p DelegateSubgroup=manager \
+            sudo -n --preserve-env=HOME ip netns exec "$network" \
+            setpriv --reuid "$runner_uid" --regid "$runner_gid" --init-groups \
+            env PATH="$PATH" TMPDIR="$TMPDIR" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" CARGO_NET_OFFLINE=true \
+            DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
+            python3 -Bu tests/verify_deployment_release.py --revision "$GITHUB_SHA" --qualify-standalone \
             --rv64-bundle "$rv.tar.gz" --rv64-sha256 "$(pin "$rv/SHA256SUMS")" \
             --amd64-bundle "$amd.tar.gz" --amd64-sha256 "$(pin "$amd/SHA256SUMS")" \
             --hosted-bundle "$hosted.tar.gz" --manifest-sha256 "$(pin "$hosted/SHA256SUMS")" \
             --native-publisher-key "$output/publisher.pub" --hosted-publisher-key "$output/publisher.pub" \
             --require-policy-kvm --require-network-kvm "${receipts[@]}" \
-            --bubblewrap /usr/bin/bwrap --native-recovery --kvm --hosted-kvm --managed-uefi \
+            --bubblewrap /usr/bin/bwrap --native-tap clvtest0 --kvm --hosted-kvm --managed-uefi \
             --rv64-qemu-sha256 "$(pin "$(command -v qemu-system-riscv64)")" \
             --amd64-qemu-sha256 "$(pin "$(command -v qemu-system-x86_64)")" \
             --uefi-code "$code" --uefi-code-sha256 "$(pin "$code")" \
@@ -185,6 +269,7 @@ jobs:
             --rv64-uboot-firmware "$uboot" --rv64-uboot-sha256 "$(pin "$uboot")" \
             --native-snapshot-archive "$output/native-snapshots.tar.gz" \
             --snapshot-wasi-replies --pin-snapshot-qemu-libraries > "$output/deployment.json"
+          test "$(grep -c '^tools/call text.search$' "$output/https.log")" -eq 2
 
           python3 -B - "$output" <<'PY'
           import json
@@ -215,6 +300,7 @@ jobs:
           path: |
             ${{ runner.temp }}/deployment/*.tar.gz
             ${{ runner.temp }}/deployment/*.json
+            ${{ runner.temp }}/deployment/*.log
             ${{ runner.temp }}/deployment/publisher.pub
           retention-days: 7
           if-no-files-found: error
