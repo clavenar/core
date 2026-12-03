@@ -175,7 +175,7 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None):
 
 
 def verify_additional_qualifications(primary, identity, archives, options, *,
-                                     snapshot_archives, coverage_directories, withdrawals=None):
+                                     snapshot_archives, coverage_directories, boot_pins, withdrawals=None):
     seen = {qualification_digest(primary)}
     results = []
     for path, key in options.additional_qualification:
@@ -186,7 +186,8 @@ def verify_additional_qualifications(primary, identity, archives, options, *,
         if digest in seen:
             raise ValueError("the same deployment qualification was supplied more than once")
         verify_qualification(report, identity, previous_hosted_pin=options.previous_hosted_sha256)
-        verify_saved_boot_pins(report, options)
+        scoped_pins = boot_pins.get(path, {})
+        verify_saved_boot_pins(report, argparse.Namespace(**(vars(options) | scoped_pins)))
         if report["native_device_equivalence"] != primary["native_device_equivalence"]:
             raise ValueError("the deployment qualifications disagree on logical journal writes and flushes")
         if options.require_archive_digests:
@@ -202,6 +203,8 @@ def verify_additional_qualifications(primary, identity, archives, options, *,
         seen.add(digest)
         result = {"report_sha256": digest, "verification_host": host,
                   "publisher_key_sha256": sha256(publisher.encode("ascii")).hexdigest()}
+        if scoped_pins:
+            result["verified_boot_pins"] = scoped_pins
         if path in coverage_directories:
             coverage_options = argparse.Namespace(**vars(options))
             coverage_options.native_coverage_directory = coverage_directories[path]
@@ -2163,6 +2166,27 @@ def additional_evidence_paths(parser, qualifications, inputs, flag):
     return paths
 
 
+def additional_boot_pins(parser, qualifications, inputs):
+    names = {"rv64-qemu", "amd64-qemu", "rv64-opensbi", "rv64-uboot", "uefi-code", "uefi-vars"}
+    approved = {}
+    for location, name, value in inputs:
+        report = Path(location).resolve()
+        if report not in qualifications:
+            parser.error("--additional-boot-pin requires a matching --additional-qualification REPORT")
+        if name not in names:
+            parser.error(f"--additional-boot-pin INPUT must be one of {', '.join(sorted(names))}")
+        try:
+            digest = digest_argument(value)
+        except argparse.ArgumentTypeError as error:
+            parser.error(f"--additional-boot-pin {error}")
+        pins = approved.setdefault(report, {})
+        field = f"{name.replace('-', '_')}_sha256"
+        if field in pins and pins[field] != digest:
+            parser.error(f"conflicting {name} digests for the same additional qualification")
+        pins[field] = digest
+    return approved
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rv64-bundle", type=Path, required=True)
@@ -2196,6 +2220,8 @@ def main():
                         metavar=("REPORT", "ARCHIVE"), help="verify the saved VM snapshots of an additional qualification")
     parser.add_argument("--additional-native-coverage-directory", action="append", type=Path, nargs=2, default=[],
                         metavar=("REPORT", "DIR"), help="verify the native job receipts of an additional qualification")
+    parser.add_argument("--additional-boot-pin", action="append", nargs=3, default=[], metavar=("REPORT", "INPUT", "SHA256"),
+                        help="approve an emulator or firmware digest for one additional qualification")
     parser.add_argument("--require-qualification-distribution", action="append", nargs=2, metavar=("ID", "VERSION"),
                         help="require a signed Linux qualification from this distribution and version")
     add_withdrawal_options(parser)
@@ -2284,6 +2310,7 @@ def main():
     if options.require_native_coverage_host and not (options.qualify_paired or reviewing):
         parser.error("--require-native-coverage-host requires --qualify-paired or --verify-qualification")
     additional_reports = {report.resolve() for report, _ in options.additional_qualification or ()}
+    boot_pins = additional_boot_pins(parser, additional_reports, options.additional_boot_pin)
     snapshot_archives = additional_evidence_paths(parser, additional_reports, options.additional_snapshot_archive,
                                                  "--additional-snapshot-archive")
     coverage_directories = additional_evidence_paths(parser, additional_reports, options.additional_native_coverage_directory,
@@ -2529,8 +2556,9 @@ def main():
             additional = []
             if options.additional_qualification:
                 additional = verify_additional_qualifications(qualified, report, archives, options,
-                                                              snapshot_archives=snapshot_archives, coverage_directories=coverage_directories,
-                                                              withdrawals=withdrawals)
+                                                              snapshot_archives=snapshot_archives,
+                                                              coverage_directories=coverage_directories,
+                                                              boot_pins=boot_pins, withdrawals=withdrawals)
                 result["additional_qualifications"] = additional
             if options.require_qualification_distribution:
                 result["qualified_distributions"] = require_qualification_distributions(

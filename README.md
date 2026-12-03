@@ -787,6 +787,11 @@ verified for that report. Use `--native-snapshot-archive` for the primary report
 Supply `--additional-native-coverage-directory REPORT DIR` to check the native
 policy and network receipts from each additional report's own job archive.
 The result records the number of receipts rechecked for each report.
+Use `--additional-boot-pin REPORT INPUT SHA256` to supply a digest for one
+additional report. Supported inputs are `rv64-qemu`, `amd64-qemu`,
+`rv64-opensbi`, `rv64-uboot`, `uefi-code` and `uefi-vars`. A report-specific
+pin takes precedence over the shared pin for that input. The verified
+digests appear with that report in the review output.
 Repeat `--require-qualification-distribution ID VERSION` to require specific
 Linux environments, such as `debian 13` and `ubuntu 26.04`. Offline review
 matches every supplied compressed archive against each report and records
