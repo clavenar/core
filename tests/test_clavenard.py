@@ -982,7 +982,7 @@ class ControlPlaneTest(unittest.TestCase):
             self.assertEqual(call(self.runtime, "features", version=2)["code"], "unsupported-version")
             self.assertEqual(call(self.runtime, "future-operation", version=2)["code"], "unsupported-version")
             self.assertEqual(call(self.runtime, "future-operation")["code"], "invalid-request")
-            oversized = send(self.runtime, b" " * 8192 + b"\n")
+            oversized = send(self.runtime, b" " * (16 * 1024) + b"\n")
             self.assertEqual(oversized["result"]["code"], "invalid-request")
             self.assertEqual(require(self.runtime, "goal-list", "goal-list")["goals"], [])
 

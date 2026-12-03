@@ -10,7 +10,7 @@ use crate::{
 use OperandType::{I32, I64};
 
 pub const MAX_STDOUT_BYTES: usize = 60;
-pub const MAX_STDIN_BYTES: usize = 2_048;
+pub const MAX_STDIN_BYTES: usize = 4_096;
 pub const MAX_COMMAND_ARGUMENTS: usize = 4;
 pub const MAX_COMMAND_ARGUMENT_BYTES: usize = 64;
 const MAX_IOVECS: usize = 4;

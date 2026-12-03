@@ -637,7 +637,7 @@ impl Goals {
         let Some(data) = crate::protocol::decode_hex(encoded, MAX_INPUT_BYTES) else {
             return Reply::error(
                 ErrorCode::InvalidRequest,
-                "expected up to 2048 input bytes as lowercase hexadecimal",
+                format!("expected up to {MAX_INPUT_BYTES} input bytes as lowercase hexadecimal"),
             );
         };
         let origin = if let Some(source) = native_tree {

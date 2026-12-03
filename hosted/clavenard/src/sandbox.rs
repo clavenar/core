@@ -17,7 +17,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const MAX_INPUT_BYTES: usize = 2048;
+pub const MAX_INPUT_BYTES: usize = clv_wasm::MAX_STDIN_BYTES;
 const WORKSPACE_BYTES: u32 = 64 * 1024;
 const MAX_PROFILE_BYTES: u64 = 4096;
 const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;

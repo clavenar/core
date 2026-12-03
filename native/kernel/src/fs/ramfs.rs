@@ -18,7 +18,13 @@ pub(crate) const WRITABLE_FILE_CAPACITY: usize = 256;
 pub(crate) const HELLO_FILE_CONTENTS: &[u8] = b"Hello from RamFS\r\n";
 const GUEST_ONLY_FILE_NAME: &[u8] = b"guest-only.txt";
 const INITRD_DIRECTORY_NAME: &[u8] = b"initrd";
-const INITRD_FILE_MAX_BYTES: usize = clv_abi::wasm::MAX_MODULE_BYTES;
+// The worker reads one extra byte to detect input above its sealed stdin limit.
+pub(crate) const INITRD_FILE_MAX_BYTES: usize =
+    if clv_abi::wasm::MAX_MODULE_BYTES > clv_abi::wasm::MAX_STDIN_BYTES {
+        clv_abi::wasm::MAX_MODULE_BYTES
+    } else {
+        clv_abi::wasm::MAX_STDIN_BYTES + 1
+    };
 // Stock bundle assets plus an optional WASI command and its sealed input.
 pub(crate) const INITRD_FILE_COUNT: usize = 13;
 
