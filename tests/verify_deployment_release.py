@@ -77,11 +77,16 @@ ABI_SHIFT = ABI_INTEGER_LITERAL + rb"[ \t]*<<[ \t]*" + ABI_INTEGER_LITERAL
 ABI_WORD = (rb"(?:" + ABI_SHIFT + rb"|(?:usize::MAX|" + ABI_INTEGER_LITERAL +
             rb")(?:[ \t]*-[ \t]*" + ABI_INTEGER_LITERAL + rb")?)")
 ABI_ENUM_REFERENCES = rb"WAIT_EXITED|WAIT_FAULTED|WAIT_CANCELLED|SYSCALL_ERROR"
+# Fixed fields in the request header and the audit row exported by the native SDK.
+ABI_WASI_FIELDS = (rb"CAPTURE_STDOUT|PIN_MODULE|BIND_STDIN|PIN_STDIN|COMMAND_ENTRY|AUDIT_COMMAND|"
+                   rb"LAUNCH_AUDIT_WORDS|VERIFIED_BYTES|QUEUED|PROTECTED|COLLECTED")
+ABI_WASI_RANGES = rb"MODULE_DIGEST|RESULT_DIGEST"
 ABI_MEASUREMENTS = {
     "syscall_numbers": ("calls", "syscall numbers"),
     "operation_selectors": ("selectors", "operation selectors"),
     "wire_enum_values": ("variants", "ABI enum values or representations"),
     "program_selectors": ("programs", "native launch selectors"),
+    "wasi_wire_fields": ("fields", "WASI launch and audit encodings"),
 }
 WASM_LIMIT_QUERIES = {
     "wasm_interpreter_limits": ("--limits", verify_interpreter_limits, "Wasm interpreter limits"),
@@ -963,6 +968,30 @@ def program_selectors(data):
     return selectors
 
 
+def wasi_wire_fields(data):
+    declaration = rb"(?m)^[ \t]*(?:pub[ \t]+)?const[ \t]+"
+    names = re.findall(declaration + rb"(" + ABI_WASI_FIELDS + rb"|" + ABI_WASI_RANGES + rb")\b", data)
+    numeric = (declaration + rb"(" + ABI_WASI_FIELDS + rb")\s*:\s*(u8|u16|usize)\s*=\s*(" + ABI_WORD + rb")\s*;")
+    fields = {}
+    for name, representation, expression in re.findall(numeric, data):
+        value = abi_word(expression)
+        bits = 64 if representation == b"usize" else int(representation[1:])
+        if not 0 <= value < 1 << bits:
+            raise ValueError(f"the native SDK WASI field {name.decode('ascii')} is outside its wire width")
+        fields[name.decode("ascii")] = (representation, value)
+    for name, start, end in re.findall(
+        declaration + rb"(" + ABI_WASI_RANGES + rb")\s*:\s*core::ops::Range<usize>\s*=\s*"
+        + rb"([0-9]+)\s*\.\.\s*([0-9]+)\s*;", data
+    ):
+        first, last = int(start), int(end)
+        if first >= last:
+            raise ValueError(f"the native SDK WASI range {name.decode('ascii')} is empty")
+        fields[name.decode("ascii")] = ("range", first, last)
+    if len(fields) != len(names):
+        raise ValueError("the native SDK has duplicate or unrecognized WASI wire fields")
+    return fields
+
+
 def sdk_abi_contract(bundle, expected):
     sources = sdk_abi_sources(bundle, expected)
     numbers = register_constants(sources["lib.rs"], rb"SYS_[A-Z0-9_]+")
@@ -972,7 +1001,8 @@ def sdk_abi_contract(bundle, expected):
                  if name in ABI_REGISTER_SELECTORS
                  for selector, value in register_constants(data, ABI_REGISTER_SELECTORS[name]).items()}
     return {"syscall_numbers": numbers, "operation_selectors": selectors, "wire_enum_values": wire_enum_values(sources),
-            "program_selectors": program_selectors(sources.get("program.rs", b""))}
+            "program_selectors": program_selectors(sources.get("program.rs", b"")),
+            "wasi_wire_fields": wasi_wire_fields(sources.get("wasm.rs", b""))}
 
 
 def paired_sdk_contract(inputs):

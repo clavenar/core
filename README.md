@@ -751,6 +751,8 @@ operation selectors and register values listed by the verifier. It also checks
 native program selectors and the representation and numeric values of
 selected enums used in messages, registers and durable records. These
 comparisons use each supplied retained SDK pair as well.
+The WASI continuity check also preserves the request flags, audit markers
+and fixed audit field positions in the retained SDKs.
 The candidate also preserves published goal creation layouts, egress
 policies and request capacity from the previous release and retained pairs.
 With the previous Hosted bundle, this check preserves the published Wasm
