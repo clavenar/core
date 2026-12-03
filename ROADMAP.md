@@ -521,20 +521,38 @@ on all eight profiles using the same signed release packages.
 [Paired verification](README.md#verify-one-deployment-revision) ·
 [VM recovery](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot)
 
+## Core 0.10.294 paired qualification
+
+Revision `d89d3347` used the same 34 signed release and SDK archives on
+Debian 13 with QEMU 10.0.13 and Ubuntu 26.04 with QEMU 10.2.1. The Ubuntu
+lab used nested KVM. Offline review matched 57 native job receipts and
+eight VM snapshots from each environment. Every reference native profile
+passed 153 policy cases and 222 network cases.
+
+Both runs checked all four native upgrade directions from 0.10.269 and
+executed the original binaries from 13 retained SDK pairs. Each run also
+verified schema 14 and 15 Hosted backup, migration to schema 16, and
+rollback. Native and Hosted compared the same approved portable outputs.
+The saved VM profiles restored their queued WASI reply and read-only
+journal under delegated cgroup limits.
+[Paired verification](README.md#verify-one-deployment-revision) ·
+[VM recovery](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot)
+
 ## Reference deployment profiles
 
-The paired release gate exercises these profiles on an AMD64 Debian 13
-host with QEMU 10.0.13. It records the verification host and can sign exact
-download measurements for the current and previous release archives.
-Full paired qualification on additional hosts and physical board validation remain open.
+The paired release gate has exercised these profiles on Debian 13 and
+Ubuntu 26.04. It records the verification host and signs exact download
+measurements for the current and previous release archives. Physical
+board validation remains open.
 The manually dispatched Paired deployment checks workflow builds one
 revision on an Ubuntu 26.04 runner and exercises Native recovery,
 Hosted Wasm and KVM, and eight VM snapshots. Its artifacts retain the
 runner's Linux version, measured firmware, release archives and VM
 recovery receipts. The deployment verifier checks the same revision and
 case rosters in the RV64 TCG, AMD64 TCG and AMD64 KVM job receipts.
-Core 0.10.265 passed all three Ubuntu native rosters. Its paired job stopped
-at the AMD64 optical UEFI WASI check. [Ubuntu CI run](https://github.com/clavenar/core/actions/runs/47177912164)
+Core 0.10.292 passed all three Ubuntu native rosters and the paired job.
+Offline review matched six compressed archives, 57 native receipts and
+eight VM snapshots. [Ubuntu CI run](https://github.com/clavenar/core/actions/runs/47199727786)
 When a native job is retried, it reuses completed receipts from the same
 revision and profile after validating the ABI and case rosters.
 It also runs the reviewed native organizer against an isolated TLS peer
