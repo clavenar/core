@@ -2,12 +2,17 @@ name: Paired deployment checks
 
 on:
   workflow_dispatch:
+    inputs:
+      previous_revision:
+        description: Full commit SHA of the earlier Core release to upgrade from
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: deployment-${{ github.ref }}-${{ github.sha }}
+  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.previous_revision || 'parent' }}
   cancel-in-progress: true
 
 jobs:
@@ -137,7 +142,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: ${{ inputs.previous_revision && '0' || '2' }}
+      - name: Resolve the earlier release
+        id: baseline
+        env:
+          APPROVED_PREVIOUS_REVISION: ${{ inputs.previous_revision }}
+        run: |
+          previous=${APPROVED_PREVIOUS_REVISION:-}
+          if [[ -z "$previous" ]]; then
+            previous=$(git rev-parse --verify "$GITHUB_SHA^")
+          fi
+          if [[ ! "$previous" =~ ^[0-9a-f]{40}$ || "$previous" == "$GITHUB_SHA" ]] ||
+             [[ $(git cat-file -t "$previous" 2>/dev/null) != commit ]] ||
+             ! git merge-base --is-ancestor "$previous" "$GITHUB_SHA"; then
+            echo '::error::previous_revision must identify an earlier Core commit in the candidate history'
+            exit 1
+          fi
+          printf 'revision=%s\n' "$previous" >> "$GITHUB_OUTPUT"
       - name: Fetch receipts for this workflow revision
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -207,6 +228,8 @@ jobs:
           ca_der = "ca.der"
           EOF
       - name: Build and verify the paired release
+        env:
+          PREVIOUS_REVISION: ${{ steps.baseline.outputs.revision }}
         run: |
           output="$RUNNER_TEMP/deployment"
           fixture="$RUNNER_TEMP/deployment-network"
@@ -232,7 +255,7 @@ jobs:
             bundle xtask/hosted_release.py
           )
           previous_source="$RUNNER_TEMP/previous-source"
-          git worktree add --detach "$previous_source" "$GITHUB_SHA^"
+          git worktree add --detach "$previous_source" "$PREVIOUS_REVISION"
           current_bundles=$(build_pair "$PWD")
           previous_bundles=$(build_pair "$previous_source")
           mapfile -t current <<< "$current_bundles"
@@ -324,9 +347,10 @@ jobs:
             fi
             sleep 0.1
           done
+          # Keep the delegated cgroup mount visible inside the TAP network namespace.
           systemd-run --user --pipe --wait --collect --working-directory="$GITHUB_WORKSPACE" \
             -p Delegate=yes -p DelegateSubgroup=manager \
-            sudo -n --preserve-env=HOME ip netns exec "$network" \
+            sudo -n --preserve-env=HOME nsenter --net="/run/netns/$network" -- \
             setpriv --reuid "$runner_uid" --regid "$runner_gid" --init-groups \
             env PATH="$PATH" TMPDIR="$TMPDIR" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" CARGO_NET_OFFLINE=true \
             DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
@@ -349,6 +373,7 @@ jobs:
           output = Path(sys.argv[1])
           report = json.loads((output / "deployment.json").read_bytes())
           assert report["revision"] == os.environ["GITHUB_SHA"]
+          assert report["previous_native"]["revision"] == os.environ["PREVIOUS_REVISION"]
           assert set(report["acceptance"]["native_snapshots"]) == {
               "rv64-tcg", "rv64-tcg-uboot", "amd64-tcg", "amd64-kvm",
               "amd64-tcg-optical", "amd64-tcg-usb", "amd64-kvm-optical", "amd64-kvm-usb",

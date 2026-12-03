@@ -514,9 +514,11 @@ When a native job is retried, it reuses completed receipts from the same
 revision and profile after validating the ABI and case rosters.
 It also runs the reviewed native organizer against an isolated TLS peer
 on Linux TAP and checks that each producer invokes the tool once.
-The workflow builds the preceding Core revision, checks native
-interoperability and Hosted upgrade and rollback, and verifies the
-signed qualification against both sets of compressed archives offline.
+The workflow builds the Git parent by default for native interoperability
+and Hosted upgrade and rollback. Set the optional `previous_revision`
+dispatch input to the full earlier commit SHA to qualify a specific
+upgrade. Offline review checks the signed qualification against both sets
+of compressed archives.
 [Paired deployment checks](.github/workflows/deployment.yml)
 
 | Deployment | Reference path | Operations covered |
