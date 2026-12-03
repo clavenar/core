@@ -17,9 +17,55 @@ from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_SCORE_INPUTS, boot_bundle, load_publisher_key, portable_fuel_limit,
     read_approved_command, read_approved_stdin, read_limited,
 )
+from host_json import decode_json
+from ssh_signatures import MAX_SIGNATURE_BYTES, sign as sign_ssh, verify as verify_ssh
 
 sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import machine_profile, verify_bundle, wasm_profile
+from native_release import release_signer
+
+QUALIFICATION_NAMESPACE = "deployment-qualification-v1@clavenar.com"
+QUALIFICATION_SIGNER = "clavenar-qualification"
+MAX_QUALIFICATION_BYTES = 1024 * 1024
+PAIRED_CHECKS = {
+    "amd64_uefi", "hosted_kvm", "hosted_upgrade", "installed", "native_abi", "native_device_io",
+    "native_network", "native_organizer", "native_policy", "native_recovery", "native_upgrade", "portable",
+}
+
+
+def qualification_bytes(report):
+    return json.dumps(report, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+
+
+def sign_qualification(report, key_path):
+    key, _ = release_signer(key_path, None)
+    signature = sign_ssh(qualification_bytes(report), key, QUALIFICATION_NAMESPACE)
+    return {"version": 1, "report": report, "signature": signature.decode("ascii")}
+
+
+def verify_qualification(path, publisher_key, identity):
+    envelope = decode_json(read_limited(path, MAX_QUALIFICATION_BYTES))
+    if (not isinstance(envelope, dict) or set(envelope) != {"version", "report", "signature"}
+            or type(envelope["version"]) is not int or envelope["version"] != 1):
+        raise ValueError("expected a signed version 1 deployment qualification")
+    report, signature = envelope["report"], envelope["signature"]
+    if (not isinstance(report, dict) or not isinstance(signature, str) or not signature.isascii()
+            or not 1 <= len(signature) <= MAX_SIGNATURE_BYTES
+            or not verify_ssh(qualification_bytes(report), signature.encode("ascii"), QUALIFICATION_SIGNER,
+                              publisher_key, QUALIFICATION_NAMESPACE)):
+        raise ValueError("the deployment qualification differs from the approved signer")
+    if any(report.get(field) != value for field, value in identity.items()):
+        raise ValueError("the signed qualification differs from the approved deployment")
+    qualification = report.get("qualification")
+    checks = qualification.get("checks") if isinstance(qualification, dict) else None
+    if (not isinstance(checks, list) or not all(isinstance(check, str) for check in checks)
+            or qualification.get("profile") != "paired-qemu-linux"
+            or qualification.get("amd64_accelerator") != "kvm"
+            or qualification.get("revision") != identity["revision"]
+            or qualification.get("core_version") != identity["core_version"]
+            or not PAIRED_CHECKS <= set(checks)):
+        raise ValueError("the signed report lacks the paired QEMU and Linux qualification")
+    return report | {"qualification_publisher_key_sha256": sha256(publisher_key.encode("ascii")).hexdigest()}
 
 
 def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None, expected_version=None, *,
@@ -874,6 +920,9 @@ def main():
 
     parser.add_argument("--qualify-standalone", action="store_true", help="run the pinned Phase 15 deployment qualification")
     parser.add_argument("--qualify-paired", action="store_true", help="run the signed QEMU and Hosted deployment qualification")
+    parser.add_argument("--sign-qualification", type=Path, help="sign the completed paired report with this Ed25519 key")
+    parser.add_argument("--verify-qualification", type=Path, help="verify a saved signed paired report without booting guests")
+    parser.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the saved report")
     parser.add_argument("--native-recovery", action="store_true", help="qualify both native checkpoint and tree handoffs")
     parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
@@ -909,6 +958,18 @@ def main():
     parser.add_argument("--measure-native-devices", action="store_true",
                         help="measure native journal I/O across the approved QEMU targets")
     options = parser.parse_args()
+    if options.sign_qualification is not None and not options.qualify_paired:
+        parser.error("--sign-qualification requires --qualify-paired")
+    if (options.verify_qualification is None) != (options.qualification_publisher_key is None):
+        parser.error("--verify-qualification and --qualification-publisher-key are used together")
+    if options.verify_qualification is not None:
+        if any((options.bubblewrap, options.qualify_paired, options.qualify_standalone,
+                options.policy_receipt, options.native_network_receipt, options.measure_native_devices)):
+            parser.error("--verify-qualification checks the saved report independently of execution and fixture inputs")
+        if not (options.revision and options.rv64_sha256 and options.amd64_sha256
+                and options.native_publisher_key and options.hosted_publisher_key):
+            parser.error("--verify-qualification requires the revision, manifest pins and bundle publisher keys")
+        options.require_reproducible = True
     if options.qualify_paired:
         required = {
             "--native-publisher-key": options.native_publisher_key,
@@ -1004,6 +1065,11 @@ def main():
                                                   if options.native_publisher_key is not None else None),
                                 hosted_publisher=(load_publisher_key(options.hosted_publisher_key)
                                                   if options.hosted_publisher_key is not None else None))
+        if options.verify_qualification is not None:
+            publisher = load_publisher_key(options.qualification_publisher_key)
+            verified = verify_qualification(options.verify_qualification, publisher, report)
+            print(json.dumps(verified, sort_keys=True))
+            return
         if options.previous_native:
             publisher = (load_publisher_key(options.previous_native_publisher_key)
                          if options.previous_native_publisher_key is not None else None)
@@ -1046,8 +1112,10 @@ def main():
                 report["qualification"]["profile"] = "paired-qemu-linux"
                 report["qualification"]["checks"].extend(("native_device_io", "native_network", "native_policy"))
                 report["qualification"]["checks"].sort()
+        if options.sign_qualification is not None:
+            report = sign_qualification(report, options.sign_qualification)
         print(json.dumps(report, sort_keys=True))
-    except (OSError, ValueError, TypeError) as error:
+    except (OSError, ValueError, TypeError, RecursionError) as error:
         parser.error(str(error))
 
 

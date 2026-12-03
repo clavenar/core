@@ -608,6 +608,14 @@ native and Hosted bundles and their pins. The verifier checks the
 receipt matrices before booting the guests. The report lists the
 standalone organizer, packaged SDK, device measurements, managed UEFI,
 signed firmware trials, Hosted KVM and upgrade and rollback checks.
+
+Add `--sign-qualification KEY` to that run to save a signed report using an
+Ed25519 qualification key. Redirect stdout to the report file. To verify it
+later, pass `--verify-qualification REPORT` and
+`--qualification-publisher-key PUBLIC_KEY` with the three bundle paths,
+manifest pins, bundle publisher keys and revision. This verifies the signer
+and binds the saved QEMU and Linux results to the approved bundles without
+starting guests.
 The verifier runs the packaged quantized and floating-point models when
 present and checks both scores on the native targets and Hosted modes.
 
