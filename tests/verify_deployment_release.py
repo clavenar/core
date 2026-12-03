@@ -14,7 +14,9 @@ import sys
 from tempfile import TemporaryDirectory
 
 from test_clavenard import ROOT
-from verify_native_snapshot import measure_snapshot_archive, open_snapshot_collection, saved_native_snapshot
+from verify_native_snapshot import (
+    measure_snapshot_archive, open_snapshot_collection, packaged_snapshot_sample, saved_native_snapshot, verify_snapshot_sample,
+)
 from boot_images import digest_argument, snapshot
 from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_SCORE_INPUTS, boot_bundle, load_publisher_key, portable_fuel_limit,
@@ -288,12 +290,34 @@ def verify_snapshot_tree_receipts(snapshots, expected):
             raise ValueError(f"the {profile} snapshot differs from the approved read-only tree journal")
 
 
+def verify_wasi_snapshot_receipts(report, snapshots):
+    if not isinstance(snapshots, dict):
+        return
+    measured = 0
+    for profile, entry in snapshots.items():
+        saved = saved_native_snapshot(snapshots, profile)
+        restored = entry.get("restored") if isinstance(entry, dict) else None
+        restored_sample = restored.get("wasi_sample") if isinstance(restored, dict) else None
+        if "wasi_sample" not in saved and restored_sample is None:
+            continue
+        sample = verify_snapshot_sample(saved.get("wasi_sample"))
+        approved = report.get(sample["name"])
+        if (not isinstance(restored, dict) or sample != restored_sample or restored.get("offline_goal_recovered") is not True
+                or not isinstance(approved, dict)
+                or any(sample[field] != approved.get(field) for field in ("module_sha256", "input_sha256"))):
+            raise ValueError(f"the {profile} snapshot differs from its measured WASI sample")
+        measured += 1
+    if measured not in (0, len(snapshots)):
+        raise ValueError("the deployment lacks a WASI sample receipt for every snapshot profile")
+
+
 def verify_saved_boot_pins(report, options):
     qemu_pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
     acceptance = report.get("acceptance")
     if isinstance(acceptance, dict):
         verify_uefi_snapshot_receipts(acceptance)
         verify_uboot_snapshot_receipt(acceptance)
+        verify_wasi_snapshot_receipts(report, acceptance.get("native_snapshots"))
     if options.tree_journal_sha256 is not None:
         snapshots = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
         verify_snapshot_tree_receipts(snapshots, options.tree_journal_sha256)
@@ -1229,6 +1253,11 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
     script = ROOT / "tests/verify_native_snapshot.py"
     bundles = {"rv64": options.rv64_bundle, "amd64": options.amd64_bundle}
     qemu_pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
+    samples = {}
+    if "linear_score" in report and report["offline_goal_policy"] == 1:
+        for arch, bundle in bundles.items():
+            release = boot_bundle(bundle, report["native"][arch]["manifest_sha256"])
+            samples[arch] = packaged_snapshot_sample(release, "linear_score")
     profiles = [(arch, accel, None) for arch, accel in native_qemu_profiles(options.kvm)]
     if options.rv64_uboot_firmware is not None:
         profiles.append(("rv64", "tcg", "uboot"))
@@ -1250,6 +1279,9 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             if options.native_publisher_key is not None:
                 command.extend(("--bundle-publisher-key", options.native_publisher_key))
                 release["publisher_key_sha256"] = native["publisher_key_sha256"]
+            sample = samples.get(arch)
+            if sample is not None:
+                command.extend(("--wasi-sample", sample["name"]))
             qemu_pin = qemu_pins[arch]
             if qemu_pin is not None:
                 command.extend(("--qemu-sha256", qemu_pin))
@@ -1279,6 +1311,8 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
                       "qemu_seccomp": True,
                       "archive_sha256": archive_pin, "archive_bytes": snapshot["archive_bytes"],
                       "qemu_executable": snapshot["qemu_executable"]}
+            if sample is not None:
+                common["wasi_sample"] = sample
             if opensbi_pin is not None:
                 common["opensbi_sha256"] = opensbi_pin
             expected_version = 2
@@ -1310,6 +1344,7 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             results[name] = {"snapshot": snapshot, "restored": recovery}
     if options.tree_journal is not None:
         verify_snapshot_tree_receipts(results, options.tree_journal_sha256)
+    verify_wasi_snapshot_receipts(report, results)
     return results
 
 

@@ -743,6 +743,8 @@ worker's reported limits for instructions, memory, module structure,
 sealed stdin and fuel.
 Paired qualification runs both models from the AMD64 release archive on
 optical and USB UEFI media and records the EFI loader for each run.
+When a release packages the linear model, the paired snapshot check saves
+and restores its suspended WASI worker on each enabled VM profile.
 With an RV64 bundle built with `--uboot-media`, the paired gate also runs
 both models from that boot volume when given `--rv64-uboot-firmware`
 and `--rv64-uboot-sha256`. Use the OpenSBI pin options to record the same

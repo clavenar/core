@@ -733,6 +733,8 @@ def restore_qualified(options, directory, withdrawals):
     restored = restore_input(snapshots / f"{options.snapshot_profile}.tar.gz", manifest, directory,
                              saved["archive_sha256"], arch=arch, accel=accel,
                              withdrawals=withdrawals, verify_only=options.verify_only, console=options.console)
+    if restored.get("wasi_sample") != saved.get("wasi_sample"):
+        raise ValueError("the restored WASI sample differs from the signed snapshot receipt")
     return restored | {"snapshot_profile": options.snapshot_profile, "qualification_sha256": qualification_digest(report),
                        "native_snapshot_archive_sha256": report["native_snapshot_archive"]["sha256"]}
 

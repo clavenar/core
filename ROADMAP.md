@@ -425,6 +425,25 @@ the Debian 13 host.
 [Verify the paired qualification](README.md#verify-one-deployment-revision) ·
 [AMD64 CI run](https://github.com/clavenar/core/actions/runs/47128957219)
 
+## Core 0.10.220 paired qualification
+
+Revision `c7503939` ships ABI 0.0.223. RV64 TCG, AMD64 TCG and AMD64 KVM
+each passed 153 policy cases and 222 network cases. The signed report
+also covers the upgrade from 0.10.219, Hosted schema 14 to 15 recovery,
+and eight VM saves and restores with verified QEMU seccomp filters.
+Offline review matched 23 compressed release and SDK archives.
+
+The paired run checked ABI continuity from the previous release and
+qualified the original WASI samples from eight retained ABI pairs on
+Native, Hosted Wasm and Hosted KVM. The original 0.0.215 native reader
+recorded its expected exact-version refusal. The corresponding WASI
+sample completed successfully.
+
+The Core 0.10.220 GitHub run independently verified sandboxed optical
+and USB UEFI snapshot restores under AMD64 TCG and KVM.
+[Verify the paired qualification](README.md#verify-one-deployment-revision) ·
+[AMD64 CI run](https://github.com/clavenar/core/actions/runs/47136153739)
+
 ## Reference deployment profiles
 
 The paired release gate exercises these profiles on an AMD64 Debian 13
