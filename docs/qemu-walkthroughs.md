@@ -1486,11 +1486,27 @@ The sample prints `159`. The machine record retains the module and input
 measurements, read budget usage and the digest of the eight-byte reply.
 
 For a floating-point model, add `--cfg float_model` to the same `rustc`
-command. Pack 32 `f32` weights followed by 32 `f32` features with Python's
-`pack("<64f", *weights, *features)`. The command multiplies and adds each
-pair in order and returns four little-endian `f32` bytes after the WASI
-status. Decode the reply with `unpack("<If", ...)`. Compute fresh module and
-input digests before launching the goal.
+command. The compiled command accepts 32 or 64 `f32` weights followed by
+the same number of `f32` features. Pack them with
+`pack(f"<{2 * len(weights)}f", *weights, *features)`. The command multiplies
+and adds each pair in order. Decode the status and score with
+`unpack("<If", ...)`. Compute fresh module and input digests before launching
+the goal.
+
+The 32-term model fits the default fuel allowance. For 64 terms, create a
+goal specification with an explicit allowance.
+
+```sh
+printf '%s\n' '{"definition":"wasi-command","fuel":2047,"schema":1}' > "$model_dir/goal.json"
+goal_pin=$(sha256sum "$model_dir/goal.json" | cut -d' ' -f1)
+```
+
+In the launch command, use `--goal-spec "$model_dir/goal.json" --goal-sha256
+"$goal_pin"` in place of `--run-goal wasi-command`. This requires a bundle
+that declares the 2,047-unit fuel limit. With weights repeating
+`[0.75, -1.25, 2.0, 0.5]` and features repeating
+`[0.5, -0.5, 0.25, -0.25]`, the 32-term and 64-term scores are 11.0 and
+22.0.
 
 #### Run a pinned local search as an independent agent
 

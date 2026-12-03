@@ -1,15 +1,19 @@
 //! Runs one linear inference over sealed WASI stdin.
 //!
 //! The default build uses 64 little-endian i16 weights and 64 i16 features.
-//! The `float_model` build uses 32 little-endian f32 values in each vector.
+//! The `float_model` build accepts 32 or 64 little-endian f32 values per vector.
 //! Stdout carries the four-byte score, in the chosen format's result type.
 
 #![no_std]
 
 use core::mem::MaybeUninit;
 
-const INPUT_BYTES: usize = 256;
-const VECTOR_BYTES: usize = INPUT_BYTES / 2;
+const BASE_INPUT_BYTES: usize = 256;
+const INPUT_CAPACITY: usize = if cfg!(float_model) {
+    2 * BASE_INPUT_BYTES
+} else {
+    BASE_INPUT_BYTES
+};
 
 #[repr(C)]
 struct Iovec {
@@ -31,20 +35,20 @@ unsafe extern "C" {
 }
 
 #[cfg(not(float_model))]
-fn score(weights: &[u8; VECTOR_BYTES], features: &[u8; VECTOR_BYTES]) -> [u8; 4] {
+fn score(weights: &[u8], features: &[u8]) -> [u8; 4] {
     // Both vectors contain the same number of little-endian i16 values.
     unsafe {
         dot_i16(
             weights.as_ptr(),
             features.as_ptr(),
-            VECTOR_BYTES / size_of::<i16>(),
+            weights.len() / size_of::<i16>(),
         )
     }
     .to_le_bytes()
 }
 
 #[cfg(float_model)]
-fn score(weights: &[u8; VECTOR_BYTES], features: &[u8; VECTOR_BYTES]) -> [u8; 4] {
+fn score(weights: &[u8], features: &[u8]) -> [u8; 4] {
     let pairs = weights
         .as_chunks::<16>()
         .0
@@ -71,21 +75,22 @@ fn product<const OFFSET: usize>(weights: &[u8; 16], features: &[u8; 16]) -> f32 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() {
-    let mut input = MaybeUninit::<[u8; INPUT_BYTES]>::uninit();
+    let mut input = MaybeUninit::<[u8; INPUT_CAPACITY]>::uninit();
     let source = Iovec {
         base: input.as_mut_ptr().cast(),
-        length: INPUT_BYTES,
+        length: INPUT_CAPACITY,
     };
     let mut read = 0;
     // Both destinations live for the duration of fd_read.
-    if unsafe { fd_read(0, &source, 1, &mut read) } != 0 || read != INPUT_BYTES {
+    let status = unsafe { fd_read(0, &source, 1, &mut read) };
+    if status != 0 || read != BASE_INPUT_BYTES && read != INPUT_CAPACITY {
         unsafe { proc_exit(2) }
     }
 
-    // SAFETY: fd_read initialized the entire input vector before reporting its byte count.
-    let input = unsafe { input.assume_init_ref() };
-    let vectors = input.as_chunks::<VECTOR_BYTES>().0;
-    let mut score = score(&vectors[0], &vectors[1]);
+    // SAFETY: The reported length is within the buffer and fd_read initialized that prefix.
+    let input = unsafe { core::slice::from_raw_parts(input.as_ptr().cast(), read) };
+    let (weights, features) = input.split_at(read / 2);
+    let mut score = score(weights, features);
     let destination = Iovec {
         base: score.as_mut_ptr(),
         length: score.len(),
