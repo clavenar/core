@@ -20,23 +20,12 @@ from boot_bundle import (
 )
 from host_json import decode_json
 from machine_goal import packaged_wasi_command
-from ssh_signatures import MAX_SIGNATURE_BYTES, sign as sign_ssh, verify as verify_ssh
+from ssh_signatures import sign as sign_ssh
 
 sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import hosted_bundle_directory, machine_profile, verify_bundle, wasm_profile
 from native_release import native_bundle_directory, release_signer
-
-QUALIFICATION_NAMESPACE = "deployment-qualification-v1@clavenar.com"
-QUALIFICATION_SIGNER = "clavenar-qualification"
-MAX_QUALIFICATION_BYTES = 1024 * 1024
-PAIRED_CHECKS = {
-    "amd64_uefi", "hosted_kvm", "hosted_upgrade", "installed", "native_abi", "native_device_io",
-    "native_network", "native_organizer", "native_policy", "native_recovery", "native_upgrade", "portable",
-}
-
-
-def qualification_bytes(report):
-    return json.dumps(report, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+from release_qualification import QUALIFICATION_NAMESPACE, qualification_bytes, read_signed_qualification
 
 
 def sign_qualification(report, key_path):
@@ -46,16 +35,7 @@ def sign_qualification(report, key_path):
 
 
 def verify_qualification(path, publisher_key, identity, *, previous_hosted_pin=None):
-    envelope = decode_json(read_limited(path, MAX_QUALIFICATION_BYTES))
-    if (not isinstance(envelope, dict) or set(envelope) != {"version", "report", "signature"}
-            or type(envelope["version"]) is not int or envelope["version"] != 1):
-        raise ValueError("expected a signed version 1 deployment qualification")
-    report, signature = envelope["report"], envelope["signature"]
-    if (not isinstance(report, dict) or not isinstance(signature, str) or not signature.isascii()
-            or not 1 <= len(signature) <= MAX_SIGNATURE_BYTES
-            or not verify_ssh(qualification_bytes(report), signature.encode("ascii"), QUALIFICATION_SIGNER,
-                              publisher_key, QUALIFICATION_NAMESPACE)):
-        raise ValueError("the deployment qualification differs from the approved signer")
+    report = read_signed_qualification(path, publisher_key)
     if any(report.get(field) != value for field, value in identity.items()):
         raise ValueError("the signed qualification differs from the approved deployment")
     if previous_hosted_pin is not None:
@@ -63,15 +43,6 @@ def verify_qualification(path, publisher_key, identity, *, previous_hosted_pin=N
         transition = acceptance.get("hosted_upgrade") if isinstance(acceptance, dict) else None
         if not isinstance(transition, dict) or transition.get("restored_manifest_sha256") != previous_hosted_pin:
             raise ValueError("the signed Hosted rollback differs from the approved previous release")
-    qualification = report.get("qualification")
-    checks = qualification.get("checks") if isinstance(qualification, dict) else None
-    if (not isinstance(checks, list) or not all(isinstance(check, str) for check in checks)
-            or qualification.get("profile") != "paired-qemu-linux"
-            or qualification.get("amd64_accelerator") != "kvm"
-            or qualification.get("revision") != identity["revision"]
-            or qualification.get("core_version") != identity["core_version"]
-            or not PAIRED_CHECKS <= set(checks)):
-        raise ValueError("the signed report lacks the paired QEMU and Linux qualification")
     return report | {"qualification_publisher_key_sha256": sha256(publisher_key.encode("ascii")).hexdigest()}
 
 

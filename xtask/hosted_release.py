@@ -22,6 +22,7 @@ from native_release import (
     ROOT, compatible_abi_versions, package_version, portable_module, release_signer, source_revision, write_score_input,
 )
 from release_archive import package_archive, publish_bundle, unpack_release_archive
+from release_qualification import qualification_bytes, read_signed_qualification
 from boot_bundle import (
     APPROVED_WASI_COMMAND, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
     PORTABLE_STDIN_BYTES, RELEASE_SIGNATURE, boot_bundle,
@@ -585,12 +586,28 @@ def durable_release(directory):
         sync_directory(folder)
 
 
+def verify_hosted_qualification(release, qualification):
+    report = read_signed_qualification(*qualification)
+    build = release["build"]
+    approved = {"hosted_manifest_sha256": release["manifest_sha256"], "revision": build["git_revision"],
+                "core_version": build["core_kernel_version"], "hosted_version": build["hosted_version"],
+                "launcher_manifest_sha256": build.get("launcher_manifest_sha256"),
+                "core_abi_version": build.get("core_abi_version"), "abi_source_sha256": build.get("core_abi_source_sha256")}
+    if "publisher_key_sha256" in release:
+        approved["hosted_publisher_key_sha256"] = release["publisher_key_sha256"]
+    if any(report.get(field) != value for field, value in approved.items()):
+        raise ValueError("the signed qualification differs from the approved Hosted release")
+    return sha256(qualification_bytes(report)).hexdigest()
+
+
 def install_bundle(bundle, prefix, expected, *, activate=False, expected_current=None, state=None,
-                   publisher_key=None):
+                   publisher_key=None, qualification=None):
     bundle = bundle.resolve()
     if prefix.resolve().is_relative_to(bundle):
         raise ValueError("the installation prefix must be outside the input bundle")
     release = verify_bundle(bundle, expected, publisher_key=publisher_key)
+    if qualification is not None:
+        release["qualification_report_sha256"] = verify_hosted_qualification(release, qualification)
     pin = release["manifest_sha256"]
     with installation(prefix, create=True) as (prefix, releases):
         if activate:
@@ -757,6 +774,10 @@ def run_release_command(args):
         raise ValueError("--archive and --verify-reproducible require --bundle-dir")
     if args.signing_key is not None and args.bundle_dir is None:
         raise ValueError("--signing-key requires --bundle-dir")
+    if (args.qualification is None) != (args.qualification_publisher_key is None):
+        raise ValueError("--qualification and --qualification-publisher-key are used together")
+    if args.qualification is not None and args.install is None:
+        raise ValueError("qualification checks require --install")
     if args.machine_profile is None and any(
             value is not None for value in (args.native_bundle, args.native_sha256, args.native_publisher_key,
                                             args.qemu_sha256)):
@@ -831,10 +852,13 @@ def run_release_command(args):
     if args.install is not None:
         if pin is None:
             raise ValueError("--install requires --manifest-sha256")
+        qualification = None
+        if args.qualification is not None:
+            qualification = args.qualification, load_publisher_key(args.qualification_publisher_key)
         with hosted_bundle_directory(args.install) as bundle:
             return install_bundle(bundle, args.prefix, pin, activate=args.activate,
                                   expected_current=args.current_sha256, state=args.state,
-                                  publisher_key=publisher)
+                                  publisher_key=publisher, qualification=qualification)
     if args.verify is not None:
         with hosted_bundle_directory(args.verify) as bundle:
             return verify_bundle(bundle, pin, publisher_key=publisher)
@@ -890,6 +914,8 @@ def main():
     parser.add_argument("--manifest-sha256")
     parser.add_argument("--signing-key", type=Path, help="OpenSSH Ed25519 key for a Hosted bundle")
     parser.add_argument("--publisher-key", type=Path, help="trusted OpenSSH Ed25519 public key")
+    parser.add_argument("--qualification", type=Path, help="require a signed paired deployment report before installation")
+    parser.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the deployment report")
     parser.add_argument("--archive", action="store_true", help="also emit a deterministic tar.gz")
     parser.add_argument("--verify-reproducible", action="store_true", help="compare two independent binary builds")
     parser.add_argument("--activate", action="store_true", help="select the verified installation as current")

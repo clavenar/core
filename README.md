@@ -182,6 +182,11 @@ python3 -B xtask/hosted_release.py --verify "$bundle" \
 Both `--verify` and `--install` accept the `.tar.gz` produced by `--archive`.
 For a signed download, verification with the approved publisher key prints
 the `manifest_sha256` used by the install command.
+Add `--qualification REPORT --qualification-publisher-key PUBLIC_KEY`
+to `--install` to require a signed paired deployment report. The installer
+checks the report against the exact Hosted package before staging it.
+The install receipt records `qualification_report_sha256`, the digest of
+the report content covered by the signature.
 
 Set `manifest_digest` to the approved SHA-256 of the bundle's
 `SHA256SUMS`. For a bundle you just built, run
