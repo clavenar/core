@@ -23,7 +23,7 @@ RELEASE_SIGNER = "clavenar-native-release"
 PORTABLE_MODULE_BYTES = 4096
 PORTABLE_STDIN_BYTES = 1024
 PORTABLE_DEFAULT_FUEL = 1024
-PORTABLE_MAX_FUEL = 2047
+PORTABLE_MAX_FUEL = 8191
 LINEAR_SCORE_INPUT = "linear_score.bin"
 PORTABLE_SCORE_INPUTS = {"linear_score": LINEAR_SCORE_INPUT, "float_score": "float_score.bin"}
 APPROVED_WASI_COMMAND = "approved-command"
@@ -181,7 +181,7 @@ def portable_stdin_limit(metadata):
 
 def portable_fuel_limit(metadata):
     limit = metadata.get("portable_fuel_max_steps", PORTABLE_DEFAULT_FUEL)
-    if type(limit) is not int or limit not in (PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL):
+    if type(limit) is not int or limit not in (PORTABLE_DEFAULT_FUEL, 2047, PORTABLE_MAX_FUEL):
         raise ValueError("unrecognized portable fuel limit")
     return limit
 

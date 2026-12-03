@@ -183,11 +183,19 @@ fn native_cpu_feature_registers_stay_stable() {
 fn native_wasm_limits_registers_stay_stable() {
     use clv_abi::wasm::WasmLimits;
 
-    let registers = [0x434c_5657, 4_096, 512, 0x07ff_0400];
+    let registers = [0x434c_5657, 4_096, 1_024, 0x1fff_0400];
     assert_eq!(WasmLimits::CURRENT.registers(), registers);
     assert_eq!(
         WasmLimits::from_registers(registers),
         Some(WasmLimits::CURRENT)
+    );
+    assert_eq!(
+        WasmLimits::from_registers([registers[0], 4_096, 512, 0x07ff_0400]),
+        Some(WasmLimits {
+            stdin_bytes: 512,
+            max_fuel: 2_047,
+            ..WasmLimits::CURRENT
+        })
     );
     assert_eq!(WasmLimits::from_registers([42, 0, 0, 0]), None);
     assert_eq!(
@@ -200,7 +208,7 @@ fn native_wasm_limits_registers_stay_stable() {
 fn native_wasm_interpreter_limits_registers_stay_stable() {
     use clv_abi::wasm::WasmInterpreterLimits;
 
-    let registers = [0x434c_564d, 512, 32, 2_048];
+    let registers = [0x434c_564d, 768, 32, 4_096];
     assert_eq!(WasmInterpreterLimits::CURRENT.registers(), registers);
     assert_eq!(
         WasmInterpreterLimits::from_registers(registers),

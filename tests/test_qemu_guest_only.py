@@ -27,7 +27,7 @@ TARGET_DIR = ROOT / "target"
 HOST_BRIDGE = ROOT / "platforms" / "qemu-riscv64-virt" / "host_bridge.py"
 sys.path.insert(0, str(HOST_BRIDGE.parent))
 from qemu_native import TARGETS, dump_virt_dtb, machine, virtio
-from boot_bundle import PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES
+from boot_bundle import PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES
 
 ARCH = os.getenv("CLV_TEST_ARCH", "rv64")
 ACCEL = os.getenv("CLV_AMD64_ACCEL", "tcg") if ARCH == "amd64" else "tcg"
@@ -1030,9 +1030,10 @@ class GuestOnlyShellTest(unittest.TestCase):
 
             for fuel, result, spent in (
                 (2, b"Wasm execution limit reached", 0), (3, b"Wasm result 42", 4), (2047, b"Wasm result 42", 4),
+                (PORTABLE_MAX_FUEL, b"Wasm result 42", 4),
             ):
                 self.create_goal("--reply-bytes 4")
-                invalid = self.shell.command(f"agent run hello --wasm {module} --fuel 2048 23 -19")
+                invalid = self.shell.command(f"agent run hello --wasm {module} --fuel {PORTABLE_MAX_FUEL + 1} 23 -19")
                 self.assertIn(b"usage: agent run", invalid)
                 self.launch_agent(f"--wasm {module} --fuel {fuel} 23 -19")
                 self.expect_line("wait hello", f"hello exited 0x{int(spent == 0):016x}".encode())

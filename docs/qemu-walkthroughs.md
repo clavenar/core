@@ -1420,7 +1420,7 @@ command status. The four status bytes and all captured stdout count
 toward the reply budget.
 
 The shell uses 1,024 fuel units by default. Add `--fuel VALUE` to
-`agent run` to approve up to 2,047 units on the current release.
+`agent run` to approve up to 8,191 units on the current release.
 The launch audit records the approved allowance.
 
 SDK callers can also bind descriptor 0 through `parse_with_wasi` and
@@ -1650,7 +1650,7 @@ goal_pin=$(sha256sum "$model_dir/goal.json" | cut -d' ' -f1)
 
 In the launch command, use `--goal-spec "$model_dir/goal.json" --goal-sha256
 "$goal_pin"` in place of `--run-goal wasi-command`. This requires a bundle
-that declares the 2,047-unit fuel limit. With weights repeating
+that declares a fuel limit of at least 2,047 units. With weights repeating
 `[0.75, -1.25, 2.0, 0.5]` and features repeating
 `[0.5, -0.5, 0.25, -0.25]`, the 32-term and 64-term scores are 11.0 and
 22.0.

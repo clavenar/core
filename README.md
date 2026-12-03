@@ -334,7 +334,7 @@ With `--wasi-stdin`, grant up to 1,024 bytes of input before starting the
 goal. The worker passes that input to `_start` on descriptor 0 and
 captures up to 60 bytes from descriptor 1.
 The profile defaults to 1,024 fuel units. Use `--wasi-fuel` to approve an
-allowance up to the release's declared maximum, currently 2,047.
+allowance up to the release's declared maximum, currently 8,191.
 [Hosted Wasm worker profiles](#verify-the-hosted-wasm-worker)
 
 Add `--wasi-result` to place the full four-byte WASI exit status before

@@ -100,7 +100,7 @@ file-backed Wasm module size in `a1` and the sealed stdin size limit in
 `a2`, both in bytes. Bits 0–15 of `a3` hold the default fuel allowance,
 bits 16–31 hold the maximum and higher bits are zero. The current kernel
 returns 4,096 module bytes, 1,024 stdin bytes and a fuel word of
-`0x07ff0400` for the packaged worker. The query is silent. The SDK
+`0x1fff0400` for the packaged worker. The query is silent. The SDK
 exposes it as `clv::wasm::running_limits()` and returns `None` if the
 running kernel lacks the marker.
 
@@ -1753,6 +1753,12 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or
 | Bit 20 only | `WasmFileWithArgs` (tag 28) | The same count and `i32` arguments followed by a relative path of 1–64 bytes. Admission requires a directory grant. |
 | Bit 21 only | `WasmMetered` (tag 29) | A little-endian `u16` options word with bit 15 enabling WASI stdout, bit 11 selecting command entry and bits 0–10 holding fuel 0–2047. An argument count and its encoded arguments precede 1–64 module bytes. |
 | Bit 22 only | `WasmFileMetered` (tag 30) | The same options and argument fields followed by a relative path of 1–64 bytes. Bit 14 adds a 32-byte module SHA-256 after the options word. Bit 13 adds the one-byte length and 1–64 bytes of the stdin path after the optional module digest. Bit 12 requires bit 13 and adds a 32-byte stdin SHA-256 after the stdin path. These fields precede the argument count. Admission requires a directory grant. |
+
+For fuel from 2,048 through 8,191, ABI 0.0.224 extends the header of tags
+29 and 30. A little-endian `u16` marker `0x1000` is followed by a `u16`
+containing only options bits 11–15 and a `u16` fuel value. The optional
+digests, path and argument fields use the same order. The original form
+continues to encode fuel up to 2,047.
 
 Unknown flag bits, multiple format bits set, an unreadable buffer or the wrong
 length fail before admission. For tag 6 the kernel also verifies that the

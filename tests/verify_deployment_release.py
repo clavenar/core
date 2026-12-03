@@ -17,7 +17,7 @@ from test_clavenard import ROOT
 from verify_native_snapshot import measure_snapshot_archive, open_snapshot_collection, saved_native_snapshot
 from boot_images import digest_argument, snapshot
 from boot_bundle import (
-    PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_SCORE_INPUTS, boot_bundle, load_publisher_key, portable_fuel_limit,
+    PORTABLE_DEFAULT_FUEL, PORTABLE_SCORE_INPUTS, boot_bundle, load_publisher_key, portable_fuel_limit,
     native_bundle_directory, portable_module_limit, read_approved_command, read_approved_stdin, read_limited,
     verify_wasm_module_limits,
 )
@@ -1517,8 +1517,9 @@ def run_acceptance(report, options, snapshot_directory=None):
         if "linear_score" in report:
             acceptance["linear_score"] = verify_packaged_linear_score(report, options)
         if "float_score" in report:
+            fuel_limit = portable_fuel_limit(verify_bundle(hosted, options.manifest_sha256)["build"])
             acceptance["float_score"] = verify_packaged_linear_score(
-                report, options, name="float_score", expected=pack("<If", 0, 22.0), fuel=PORTABLE_MAX_FUEL
+                report, options, name="float_score", expected=pack("<If", 0, 22.0), fuel=fuel_limit
             )
     if options.native_tap is not None:
         from verify_native_tap import verify_pair

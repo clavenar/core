@@ -8,10 +8,10 @@ pub const MAX_MODULE_BYTES: usize = 4_096;
 pub const MIN_REQUEST_BYTES: usize = 2 + size_of::<i32>();
 pub const MAX_REQUEST_BYTES: usize = 1 + MAX_ARGUMENTS * size_of::<i32>() + MESSAGE_MAX_BYTES;
 pub const DEFAULT_FUEL: u16 = 1_024;
-pub const MAX_FUEL: u16 = !(CAPTURE_STDOUT | PIN_MODULE | BIND_STDIN | PIN_STDIN | COMMAND_ENTRY);
+pub const MAX_FUEL: u16 = 8_191;
 pub const MIN_METERED_BYTES: usize = 2 + 1 + 1;
 pub const MAX_METERED_BYTES: usize =
-    2 + 2 * SHA256_BYTES + 1 + PATH_MAX_BYTES + 1 + MAX_COMMAND_ARGUMENT_BYTES + MESSAGE_MAX_BYTES;
+    6 + 2 * SHA256_BYTES + 1 + PATH_MAX_BYTES + 1 + MAX_COMMAND_ARGUMENT_BYTES + MESSAGE_MAX_BYTES;
 pub const RESULT_BYTES: usize = size_of::<i32>();
 pub const MAX_STDOUT_BYTES: usize = MESSAGE_MAX_BYTES - RESULT_BYTES;
 pub const MAX_STDIN_BYTES: usize = 1_024;
@@ -26,6 +26,10 @@ const PIN_MODULE: u16 = 1 << 14;
 const BIND_STDIN: u16 = 1 << 13;
 const PIN_STDIN: u16 = 1 << 12;
 const COMMAND_ENTRY: u16 = 1 << 11;
+const METERED_FLAGS: u16 = CAPTURE_STDOUT | PIN_MODULE | BIND_STDIN | PIN_STDIN | COMMAND_ENTRY;
+const PACKED_FUEL_MASK: u16 = !METERED_FLAGS;
+// The original encoding rejects a stdin pin without a stdin path.
+const EXTENDED_METERED_HEADER: u16 = PIN_STDIN;
 const AUDIT_COMMAND: u8 = 0x80;
 pub const GOAL_AUDIT_WASM: usize = 6;
 pub const WASM_AUDIT_WITH_STDIN: usize = 1;
@@ -596,7 +600,9 @@ impl<'a> Metered<'a> {
         if self.fuel > MAX_FUEL || self.stdin_sha256.is_some() && self.stdin_path.is_none() {
             return None;
         }
-        let (prefix, body) = output.split_at_mut_checked(2)?;
+        let extended = self.fuel > PACKED_FUEL_MASK;
+        let header_bytes = if extended { 6 } else { 2 };
+        let (prefix, body) = output.split_at_mut_checked(header_bytes)?;
         let (body, mut extra, pin) = if let Some(expected) = &self.expected_sha256 {
             let (digest, rest) = body.split_at_mut_checked(SHA256_BYTES)?;
             digest.copy_from_slice(expected);
@@ -628,20 +634,37 @@ impl<'a> Metered<'a> {
             Entry::Function(arguments) => (arguments.encode_body(input, body)?.len(), 0),
             Entry::Command(arguments) => (arguments.encode(input, body)?.len(), COMMAND_ENTRY),
         };
-        let flags = if self.capture_stdout {
+        let capture = if self.capture_stdout {
             CAPTURE_STDOUT
         } else {
             0
         };
-        prefix
-            .copy_from_slice(&(self.fuel | flags | pin | stdin | input_pin | entry).to_le_bytes());
-        Some(&output[..2 + extra + length])
+        let flags = capture | pin | stdin | input_pin | entry;
+        if extended {
+            prefix[..2].copy_from_slice(&EXTENDED_METERED_HEADER.to_le_bytes());
+            prefix[2..4].copy_from_slice(&flags.to_le_bytes());
+            prefix[4..].copy_from_slice(&self.fuel.to_le_bytes());
+        } else {
+            prefix.copy_from_slice(&(self.fuel | flags).to_le_bytes());
+        }
+        Some(&output[..header_bytes + extra + length])
     }
 
     pub fn decode(bytes: &'a [u8]) -> Option<(Self, &'a [u8])> {
         let (prefix, body) = bytes.split_first_chunk::<2>()?;
-        let options = u16::from_le_bytes(*prefix);
-        let fuel = options & MAX_FUEL;
+        let packed = u16::from_le_bytes(*prefix);
+        let (options, fuel, body) = if packed == EXTENDED_METERED_HEADER {
+            let (options, body) = body.split_first_chunk::<2>()?;
+            let (fuel, body) = body.split_first_chunk::<2>()?;
+            let options = u16::from_le_bytes(*options);
+            let fuel = u16::from_le_bytes(*fuel);
+            if options & !METERED_FLAGS != 0 || !(PACKED_FUEL_MASK + 1..=MAX_FUEL).contains(&fuel) {
+                return None;
+            }
+            (options, fuel, body)
+        } else {
+            (packed & METERED_FLAGS, packed & PACKED_FUEL_MASK, body)
+        };
         let (digest, body) = if options & PIN_MODULE != 0 {
             let (digest, rest) = body.split_first_chunk::<SHA256_BYTES>()?;
             (Some(*digest), rest)
@@ -785,7 +808,7 @@ mod tests {
             };
             let bytes = request.encode(b"module", &mut buffer).unwrap();
             let (decoded, input) = Metered::decode(bytes).unwrap();
-            assert_eq!(decoded.fuel, 2_047);
+            assert_eq!(decoded.fuel, MAX_FUEL);
             assert_eq!(decoded.capture_stdout, request.capture_stdout);
             assert_eq!(decoded.expected_sha256, request.expected_sha256);
             assert_eq!(decoded.stdin_path, request.stdin_path);
@@ -803,7 +826,14 @@ mod tests {
             };
             assert!(above_limit.encode(b"module", &mut buffer).is_none());
         }
+        let packed = b"\xff\x07\0module";
+        let (legacy, module) = Metered::decode(packed).unwrap();
+        assert_eq!(legacy.fuel, 2_047);
+        assert_eq!(legacy.encode(module, &mut buffer).unwrap(), packed);
         assert!(Metered::decode(&[0, 0, 0]).is_none());
+        assert!(Metered::decode(b"\0\x10\0\0\xff\x07\0x").is_none());
+        assert!(Metered::decode(b"\0\x10\0\0\0\x20\0x").is_none());
+        assert!(Metered::decode(b"\0\x10\x01\0\0\x08\0x").is_none());
     }
 
     #[test]
@@ -814,7 +844,7 @@ mod tests {
         let values = [b"".as_slice(), b"x", &full[..60]];
         let request = Metered {
             entry: Entry::Command(CommandArguments::new(&values).unwrap()),
-            fuel: 127,
+            fuel: MAX_FUEL,
             capture_stdout: true,
             expected_sha256: Some([7; SHA256_BYTES]),
             stdin_path: Some(&[b's'; PATH_MAX_BYTES]),

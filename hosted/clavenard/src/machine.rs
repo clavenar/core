@@ -517,7 +517,7 @@ impl MachinePlan {
         {
             return Err(invalid("unrecognized native portable module size limit"));
         }
-        if ![legacy_fuel_limit(), clv_wasm::MAX_EXECUTION_STEPS]
+        if ![legacy_fuel_limit(), 2_047, clv_wasm::MAX_EXECUTION_STEPS]
             .contains(&build.portable_fuel_max_steps)
         {
             return Err(invalid("unrecognized native portable fuel limit"));
