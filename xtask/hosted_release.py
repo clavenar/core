@@ -230,6 +230,10 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
             type(metadata["native_qualification"]) is not int or metadata["native_qualification"] != 1
             or "launcher_manifest_sha256" not in metadata):
         raise ValueError("invalid Hosted native qualification capability")
+    if "native_release_withdrawals" in metadata and (
+            type(metadata["native_release_withdrawals"]) is not int or metadata["native_release_withdrawals"] != 1
+            or "launcher_manifest_sha256" not in metadata):
+        raise ValueError("invalid Hosted native release withdrawal capability")
     if "native_wasi_command" in metadata and (
             type(metadata["native_wasi_command"]) is not int or metadata["native_wasi_command"] != 1
             or "launcher_manifest_sha256" not in metadata):
@@ -346,6 +350,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "native_publisher_key": 1,
                 "native_qemu_pin": 1,
                 "native_qualification": 1,
+                "native_release_withdrawals": 1,
                 "native_wasi_command": 1,
                 "native_wasi_stdin": 1,
                 "native_wasi_goal": 2,
@@ -707,9 +712,9 @@ def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=F
 
 
 def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None, wasi_command=False, wasi_stdin=False,
-                    wasi_goal=None, wasi_module=None, module_pin=None, qemu_pin=None, qualification=None):
+                    wasi_goal=None, wasi_module=None, module_pin=None, qemu_pin=None, qualification=None, withdrawals=None):
     bundle = bundle.resolve()
-    receipt = verify_bundle(bundle, expected)
+    receipt = verify_bundle(bundle, expected, withdrawals=withdrawals)
     launcher = bundle / LAUNCHER_DIRECTORY / "host_bridge.py"
     manifest = receipt["build"].get("launcher_manifest_sha256")
     if manifest is None:
@@ -771,6 +776,15 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
         profile.update(version=3, bundle_publisher_key=publisher_key)
     if qemu_pin is not None:
         profile["qemu_sha256"] = qemu_pin
+    if withdrawals is not None:
+        if receipt["build"].get("native_release_withdrawals") != 1:
+            raise ValueError("the packaged Goal Machine does not support release withdrawal checks")
+        withdrawals.check(release.identity["manifest_sha256"])
+        profile["withdrawals"] = {
+            "record": {"file": str(withdrawals.path), "sha256": withdrawals.sha256},
+            "signature": {"file": str(withdrawals.signature_path), "sha256": withdrawals.signature_sha256},
+            "publisher_key": withdrawals.publisher_key,
+        }
     if qualification is not None:
         if receipt["build"].get("native_qualification") != 1:
             raise ValueError("the packaged Goal Machine does not support native deployment qualifications")
@@ -839,8 +853,8 @@ def run_release_command(args):
     qualification = None
     pin = args.manifest_sha256
     withdrawals = load_withdrawals(args.release_withdrawals, args.release_withdrawals_publisher_key)
-    if withdrawals is not None and not release_action:
-        raise ValueError("release withdrawal checks require verification, installation or release selection")
+    if withdrawals is not None and not (release_action or args.machine_profile is not None):
+        raise ValueError("release withdrawal checks require a deployment operation or Goal Machine profile")
     if args.qualification is not None:
         if not release_action:
             raise ValueError("qualification checks require verification, installation or release selection")
@@ -877,7 +891,7 @@ def run_release_command(args):
                                publisher_key=key, wasi_command=packaged_command,
                                wasi_stdin=args.wasi_stdin, wasi_goal=wasi_goal,
                                wasi_module=args.wasi_command, module_pin=args.module_sha256,
-                               qemu_pin=args.qemu_sha256, qualification=native_qualification)
+                               qemu_pin=args.qemu_sha256, qualification=native_qualification, withdrawals=withdrawals)
     if args.wasm_profile is not None:
         if args.launcher is None or pin is None:
             raise ValueError("--wasm-profile requires --launcher and --manifest-sha256")

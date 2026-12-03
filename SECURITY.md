@@ -28,3 +28,9 @@ Hosted installer and paired deployment verifier refuse a release whose
 manifest digest appears in the list. Hosted also checks the list before
 selecting an installed release or rolling back to it. Approved Hosted
 operations and leased Native machines record the list's digest.
+
+The Hosted `--machine-profile` command also accepts the withdrawal options.
+It pins the list, signature and publisher key in the Goal Machine profile.
+The daemon retains private copies, and the measured launcher checks the list
+before booting the guest. Generate and load a profile with the current list
+when applying a withdrawal to Hosted Goal Machines.

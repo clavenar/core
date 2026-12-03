@@ -12,11 +12,19 @@ const ENTRY: &str = "host_bridge.py";
 const PUBLISHER_KEY: &str = "publisher.pub";
 const QUALIFICATION_REPORT: &str = "qualification.json";
 const QUALIFICATION_KEY: &str = "qualification.pub";
+const WITHDRAWALS_RECORD: &str = "release-withdrawals.json";
+const WITHDRAWALS_KEY: &str = "release-withdrawals.pub";
 const MAX_FILE_BYTES: u64 = 128 * 1024;
 const MAX_LAUNCHER_BYTES: usize = 512 * 1024;
 const MAX_FILES: usize = 32;
 
 pub(super) struct LauncherFiles(Vec<(String, Vec<u8>)>);
+
+pub(super) struct WithdrawalFiles {
+    pub(super) record: Vec<u8>,
+    pub(super) signature: Vec<u8>,
+    pub(super) key: String,
+}
 
 impl LauncherFiles {
     pub(super) fn read(bridge: &Path, manifest_pin: &str, bridge_pin: &str) -> io::Result<Self> {
@@ -67,6 +75,7 @@ impl LauncherFiles {
         wasi_spec: Option<&[u8]>,
         wasi_module: Option<&[u8]>,
         qualification: Option<(&[u8], &str)>,
+        withdrawals: Option<WithdrawalFiles>,
     ) -> io::Result<LauncherSnapshot> {
         let path = runtime.join(format!(
             ".machine-launcher-{}",
@@ -84,6 +93,13 @@ impl LauncherFiles {
                 (QUALIFICATION_KEY.to_owned(), key.as_bytes().to_vec()),
             ]
         });
+        let withdrawals = withdrawals.into_iter().flat_map(|files| {
+            [
+                (WITHDRAWALS_RECORD.to_owned(), files.record),
+                (format!("{WITHDRAWALS_RECORD}.sig"), files.signature),
+                (WITHDRAWALS_KEY.to_owned(), files.key.into_bytes()),
+            ]
+        });
         for (name, bytes) in self
             .0
             .into_iter()
@@ -91,6 +107,7 @@ impl LauncherFiles {
             .chain(specification)
             .chain(module)
             .chain(qualification)
+            .chain(withdrawals)
         {
             let mut file = OpenOptions::new()
                 .write(true)
@@ -128,6 +145,14 @@ impl LauncherSnapshot {
 
     pub(super) fn qualification_key(&self) -> PathBuf {
         self.0.join(QUALIFICATION_KEY)
+    }
+
+    pub(super) fn withdrawals(&self) -> PathBuf {
+        self.0.join(WITHDRAWALS_RECORD)
+    }
+
+    pub(super) fn withdrawals_key(&self) -> PathBuf {
+        self.0.join(WITHDRAWALS_KEY)
     }
 }
 

@@ -19,6 +19,10 @@ MAX_WITHDRAWALS_BYTES = 128 * 1024
 class ReleaseWithdrawals:
     manifests: frozenset[str]
     sha256: str
+    path: Path
+    signature_path: Path
+    signature_sha256: str
+    publisher_key: str
 
     def check(self, manifest):
         if manifest in self.manifests:
@@ -36,8 +40,10 @@ def load_withdrawals(path, key_path):
     if path is None:
         return None
     key = load_publisher_key(key_path)
+    signature_path = path.with_name(path.name + ".sig").resolve()
+    path = path.resolve()
     payload = read_limited(path, MAX_WITHDRAWALS_BYTES)
-    signature = read_limited(path.with_name(path.name + ".sig"), MAX_SIGNATURE_BYTES)
+    signature = read_limited(signature_path, MAX_SIGNATURE_BYTES)
     if not verify_ssh(payload, signature, WITHDRAWALS_SIGNER, key, WITHDRAWALS_NAMESPACE):
         raise ValueError("the release withdrawals differ from the approved signer")
     record = decode_json(payload)
@@ -49,4 +55,6 @@ def load_withdrawals(path, key_path):
             or not all(isinstance(pin, str) and re.fullmatch(r"[a-f0-9]{64}", pin) for pin in manifests)
             or len(manifests) != len(set(manifests))):
         raise ValueError("expected distinct withdrawn release manifest digests")
-    return ReleaseWithdrawals(frozenset(manifests), sha256(payload).hexdigest())
+    return ReleaseWithdrawals(manifests=frozenset(manifests), sha256=sha256(payload).hexdigest(),
+                              path=path, signature_path=signature_path, signature_sha256=sha256(signature).hexdigest(),
+                              publisher_key=key)

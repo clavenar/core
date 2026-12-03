@@ -2,7 +2,7 @@
 
 mod launcher;
 
-use self::launcher::{LauncherFiles, LauncherSnapshot};
+use self::launcher::{LauncherFiles, LauncherSnapshot, WithdrawalFiles};
 use crate::cgroup::{Delegation, Domain, ResourceLimits};
 use crate::process::Run;
 use crate::protocol::encode_hex;
@@ -24,6 +24,8 @@ const KVM_API_VERSION: libc::c_int = 12;
 const MAX_PROFILE_BYTES: u64 = 4096;
 const MAX_MANIFEST_BYTES: u64 = 16384;
 const MAX_QUALIFICATION_BYTES: u64 = 1024 * 1024;
+const MAX_WITHDRAWALS_BYTES: u64 = 128 * 1024;
+const MAX_WITHDRAWALS_SIGNATURE_BYTES: u64 = 2048;
 const WASI_COMMAND: &str = "wasi-command";
 const DEFAULT_WASI_GOAL: &[u8] = br#"{"definition":"wasi-command","schema":1}"#;
 
@@ -57,6 +59,7 @@ pub struct MachinePlan {
     bundle_publisher_key: Option<String>,
     qemu_sha256: Option<String>,
     qualification: Option<MachineQualification>,
+    withdrawals: Option<MachineWithdrawals>,
     limits: ResourceLimits,
     #[serde(default = "default_counts")]
     counts: [u8; 2],
@@ -73,6 +76,14 @@ pub struct MachinePlan {
 struct MachineQualification {
     report: Image,
     report_sha256: String,
+    publisher_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MachineWithdrawals {
+    record: Image,
+    signature: Image,
     publisher_key: String,
 }
 
@@ -185,6 +196,7 @@ struct Admission {
     wasi_spec: Option<Vec<u8>>,
     wasi_module: Option<Vec<u8>>,
     qualification_report: Option<Vec<u8>>,
+    withdrawals: Option<WithdrawalFiles>,
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
@@ -454,6 +466,21 @@ impl MachinePlan {
         } else {
             None
         };
+        let withdrawals = if let Some(approval) = &self.withdrawals {
+            if launcher.is_none() {
+                return Err(invalid("release withdrawals require a measured launcher"));
+            }
+            publisher_pin(&approval.publisher_key)?;
+            Some(WithdrawalFiles {
+                record: approval.record.read_checked(MAX_WITHDRAWALS_BYTES)?,
+                signature: approval
+                    .signature
+                    .read_checked(MAX_WITHDRAWALS_SIGNATURE_BYTES)?,
+                key: approval.publisher_key.clone(),
+            })
+        } else {
+            None
+        };
         let manifest = read_regular(&self.bundle.join("SHA256SUMS"), MAX_MANIFEST_BYTES)?;
         if sha256(&manifest) != self.bundle_sha256 {
             return Err(invalid("native release manifest SHA-256 differs"));
@@ -596,6 +623,12 @@ impl MachinePlan {
             policy.update(approval.report_sha256.as_bytes());
             policy.update(sha256(approval.publisher_key.as_bytes()).as_bytes());
         }
+        if let Some(approval) = &self.withdrawals {
+            policy.update(b"\0release-withdrawals\0");
+            policy.update(approval.record.sha256.as_bytes());
+            policy.update(approval.signature.sha256.as_bytes());
+            policy.update(sha256(approval.publisher_key.as_bytes()).as_bytes());
+        }
         let workload = if self.wasi_command {
             WASI_COMMAND
         } else {
@@ -630,6 +663,7 @@ impl MachinePlan {
             wasi_spec,
             wasi_module,
             qualification_report,
+            withdrawals,
         })
     }
 }
@@ -704,6 +738,7 @@ struct NativeRecord {
     derived_initrd_sha256: Option<String>,
     qemu_sha256: Option<String>,
     qualification_report_sha256: Option<String>,
+    release_withdrawals_sha256: Option<String>,
     release: NativeRelease,
     goal: NativeGoal,
 }
@@ -776,6 +811,7 @@ impl Machine {
             wasi_spec,
             wasi_module,
             qualification_report,
+            withdrawals,
         } = plan.check()?;
         check_kvm()?;
         let delegation = Delegation::discover(info.limits)?;
@@ -794,6 +830,7 @@ impl Machine {
                     wasi_spec.as_deref(),
                     wasi_module.as_deref(),
                     qualification,
+                    withdrawals,
                 )
             })
             .transpose()?;
@@ -850,6 +887,9 @@ impl Machine {
                 .is_some_and(|pin| record.qemu_sha256.as_ref() != Some(pin))
             || self.plan.qualification.as_ref().is_some_and(|approval| {
                 record.qualification_report_sha256.as_ref() != Some(&approval.report_sha256)
+            })
+            || self.plan.withdrawals.as_ref().is_some_and(|approval| {
+                record.release_withdrawals_sha256.as_ref() != Some(&approval.record.sha256)
             })
             || goal.state != "completed"
             || goal.reply_bytes != output.len()
@@ -1052,6 +1092,17 @@ impl Machine {
                 .arg(launcher.qualification())
                 .arg("--qualification-publisher-key")
                 .arg(launcher.qualification_key());
+        }
+        if self.plan.withdrawals.is_some() {
+            let launcher = self
+                .launcher
+                .as_ref()
+                .ok_or_else(|| invalid("missing measured launcher"))?;
+            command
+                .arg("--release-withdrawals")
+                .arg(launcher.withdrawals())
+                .arg("--release-withdrawals-publisher-key")
+                .arg(launcher.withdrawals_key());
         }
 
         let shutdown_mask = crate::signals::shutdown_mask()?;
