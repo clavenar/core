@@ -150,6 +150,20 @@ def verify_snapshot_wasi_reply(sample, reply):
         raise ValueError("The recovered WASI reply differs from its approved sample")
 
 
+def snapshot_resource_receipt(report, *, required=False):
+    if not required and "resources" not in report and "resource_usage" not in report:
+        return None
+    limits = report.get("resources")
+    usage = report.get("resource_usage")
+    counters = {"cpu_usec", "throttled_usec", "memory_limit_events", "oom_kills", "task_limit_events"}
+    if (limits != configured_limits(Limits()) or any(type(value) is not int for value in limits.values())
+            or not isinstance(usage, dict) or not counters <= usage.keys()
+            or any(type(value) is not int or value < 0 for value in usage.values())
+            or usage["cpu_usec"] == 0 or usage["oom_kills"] or usage["task_limit_events"]):
+        raise ValueError("snapshot lacks confirmed delegated resource limits and usage")
+    return {"resources": limits, "resource_usage": usage}
+
+
 def start_offline_goal(guest, sample, arguments):
     if sample is None:
         guest.command("goal create --egress offline")
@@ -690,6 +704,7 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     report = json.loads(payload)
     if not isinstance(report, dict) or type(report.get("version")) is not int or report["version"] not in (1, 2, 3, 4, 5):
         raise ValueError("Unsupported snapshot manifest version")
+    resources = snapshot_resource_receipt(report)
     if verify_only:
         arch = report.get("arch") if arch is None else arch
         accel = report.get("accel") if accel is None else accel
@@ -796,6 +811,8 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     checked_copy(bundle / "vm.state", directory / "vm.state",
                  report.get("snapshot_sha256"), size, exact=True)
     result = {"arch": arch, "accel": accel, "manifest_sha256": pin, **boot}
+    if resources is not None:
+        result["saved_resource_receipt"] = resources
     if libraries is not None:
         result["qemu_libraries"] = libraries
     if verify_only:
@@ -910,6 +927,8 @@ def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawa
     boot_fields = ("initrd_sha256", "opensbi_sha256", "uboot", "uefi", "tree_journal", "qemu_executable")
     if restored.get("release") != release or any(restored.get(field) != saved.get(field) for field in boot_fields):
         raise ValueError("the restored boot assets differ from the signed snapshot receipt")
+    if restored.get("saved_resource_receipt") != snapshot_resource_receipt(saved):
+        raise ValueError("the saved resource measurements differ from the signed snapshot receipt")
     if any(restored.get(field) != saved.get(field) for field in ("wasi_sample", "wasi_reply_child")):
         raise ValueError("the restored WASI sample differs from the signed snapshot receipt")
     if "wasi_reply" in saved:

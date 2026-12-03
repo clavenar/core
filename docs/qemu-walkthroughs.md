@@ -802,7 +802,9 @@ systemd-run --user --pipe --wait --collect --working-directory="$PWD" \
 The domain allows one logical CPU, 512 MiB of memory and 64 tasks, with
 swap disabled. The report records its limits and observed resource use.
 Apply the same option to a later live restore to give that QEMU process
-its own domain. Offline file verification works without delegation.
+its own domain. Live restore and offline file verification report the
+original limits and resource use in `saved_resource_receipt`. A signed
+snapshot restore compares that receipt with the qualification report.
 
 Add `--wasi-sample linear_score` or `--wasi-sample float_score` to suspend
 the measured worker for a packaged model. On automated restore the worker

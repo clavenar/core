@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 from test_clavenard import ROOT
 from machine_snapshot import (
     approved_qemu_libraries, measure_snapshot_archive, packaged_snapshot_sample, saved_native_snapshot,
-    verify_snapshot_collection, verify_snapshot_sample, verify_snapshot_wasi_reply,
+    snapshot_resource_receipt, verify_snapshot_collection, verify_snapshot_sample, verify_snapshot_wasi_reply,
 )
 from boot_images import digest_argument, snapshot
 from boot_bundle import (
@@ -32,7 +32,6 @@ from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES, package_archive
 from host_json import decode_json
 from machine_goal import packaged_wasi_command
 from machine_record import sync_directory
-from machine_resources import Limits, configured_limits
 from ssh_signatures import sign as sign_ssh
 
 sys.path.insert(0, str(ROOT / "xtask"))
@@ -491,21 +490,16 @@ def verify_snapshot_resource_receipts(snapshots, *, required=False):
         if required:
             raise ValueError("the deployment lacks snapshots with delegated resource limits")
         return
-    limits = configured_limits(Limits())
-    counters = {"cpu_usec", "throttled_usec", "memory_limit_events", "oom_kills", "task_limit_events"}
     for profile, entry in snapshots.items():
         saved = saved_native_snapshot(snapshots, profile)
         restored = entry.get("restored") if isinstance(entry, dict) else None
-        measurements = (saved, restored if isinstance(restored, dict) else {})
-        if required or any("resources" in item or "resource_usage" in item for item in measurements):
-            for item in measurements:
-                configured = item.get("resources")
-                usage = item.get("resource_usage")
-                if (configured != limits or any(type(value) is not int for value in configured.values())
-                        or not isinstance(usage, dict) or not counters <= usage.keys()
-                        or any(type(value) is not int or value < 0 for value in usage.values())
-                        or usage["cpu_usec"] == 0 or usage["oom_kills"] or usage["task_limit_events"]):
-                    raise ValueError(f"the {profile} snapshot lacks confirmed delegated resource limits and usage")
+        try:
+            original = snapshot_resource_receipt(saved, required=required)
+            recovery = snapshot_resource_receipt(restored if isinstance(restored, dict) else {}, required=required)
+            if (original is None) != (recovery is None):
+                raise ValueError("snapshot lacks one resource measurement")
+        except ValueError as error:
+            raise ValueError(f"the {profile} {error}") from error
 
 
 def verify_saved_boot_pins(report, options):
@@ -1774,6 +1768,8 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             recovery = json.loads(restored.stdout)
             if any(recovery.get(field) != value for field, value in common.items()):
                 raise ValueError(f"{name} restored snapshot differs from the approved release")
+            if recovery.get("saved_resource_receipt") != snapshot_resource_receipt(snapshot):
+                raise ValueError(f"{name} restored snapshot differs from its saved resource measurements")
             if sample is not None:
                 verify_snapshot_wasi_reply(sample, snapshot.get("wasi_reply"))
                 verify_snapshot_wasi_reply(sample, recovery.get("wasi_reply"))
