@@ -27,7 +27,10 @@ from boot_bundle import (
 from boot_images import digest_argument, snapshot as copy_boot_input
 from bundle_archive import unpack_release_archive
 from machine_artifact import TREE_MAX_BYTES, load_base
-from machine_goal import WASI_MAX_REPLY_BYTES, WASI_REPLY_LINE, packaged_wasi_command, wasi_console_reply, wasi_result_bytes
+from machine_goal import (
+    WASI_COMMAND_GOAL, WASI_MAX_REPLY_BYTES, WASI_REPLY_LINE, packaged_wasi_command, wasi_command_options,
+    wasi_console_reply, wasi_result_bytes,
+)
 from machine_record import sync_directory
 from qemu_native import QEMU_SANDBOX_ARGS, machine, uboot_arguments, uefi_arguments
 from release_qualification import qualification_digest, read_signed_qualification
@@ -70,19 +73,29 @@ def expect_line(guest, command, expected):
         raise RuntimeError(f"{command!r} did not report {expected!r}: {output!r}")
 
 
-def packaged_snapshot_sample(release, name, *, result_pin=None):
+def packaged_snapshot_sample(release, name, *, result_pin=None, arguments=()):
     command = packaged_wasi_command(release.identity, name)
     if command is None:
         raise ValueError("The bundle lacks an approved WASI command")
     stdin = command.get("input", {})
-    return {"name": name or APPROVED_WASI_COMMAND, "module_sha256": command["sha256"], "module_bytes": command["bytes"],
-            "input_sha256": stdin.get("sha256"), "input_bytes": stdin.get("bytes", 0),
-            "worker_sha256": command["worker_sha256"], "fuel": portable_fuel_limit(release.metadata),
-            "result_sha256": sha256(WASI_SNAPSHOT_RESULTS[name]).hexdigest() if name is not None else result_pin}
+    sample = {"name": name or APPROVED_WASI_COMMAND, "module_sha256": command["sha256"], "module_bytes": command["bytes"],
+              "input_sha256": stdin.get("sha256"), "input_bytes": stdin.get("bytes", 0),
+              "worker_sha256": command["worker_sha256"], "fuel": portable_fuel_limit(release.metadata),
+              "result_sha256": sha256(WASI_SNAPSHOT_RESULTS[name]).hexdigest() if name is not None else result_pin}
+    if arguments:
+        sample["arguments"] = list(arguments)
+    return sample
+
+
+def snapshot_argument_options(arguments, *, hex_arguments=True):
+    spec = {"schema": 1, "definition": WASI_COMMAND_GOAL, "arguments": arguments}
+    _, _, options = wasi_command_options(spec, hex_arguments=hex_arguments)
+    # The managed launcher escapes braces in its command templates.
+    return "".join(options).format()
 
 
 def verify_snapshot_sample(sample):
-    if not isinstance(sample, dict) or set(sample) != {
+    if not isinstance(sample, dict) or set(sample) - {"arguments"} != {
         "name", "module_sha256", "module_bytes", "input_sha256", "input_bytes", "worker_sha256", "fuel", "result_sha256"
     }:
         raise ValueError("The snapshot has invalid WASI sample measurements")
@@ -102,6 +115,10 @@ def verify_snapshot_sample(sample):
     if name in WASI_SNAPSHOT_RESULTS and (stdin_pin is None or stdin_bytes == 0
                                          or sample["result_sha256"] != sha256(WASI_SNAPSHOT_RESULTS[name]).hexdigest()):
         raise ValueError("The snapshot differs from the approved WASI sample measurements")
+    if "arguments" in sample:
+        if name != APPROVED_WASI_COMMAND:
+            raise ValueError("WASI arguments require an owner-approved command")
+        snapshot_argument_options(sample["arguments"])
     return sample
 
 
@@ -124,7 +141,7 @@ def verify_snapshot_wasi_reply(sample, reply):
         raise ValueError("The recovered WASI reply differs from its approved sample")
 
 
-def start_offline_goal(guest, sample):
+def start_offline_goal(guest, sample, arguments):
     if sample is None:
         guest.command("goal create --egress offline")
         return guest.command("agent run --suspended hello")
@@ -141,7 +158,8 @@ def start_offline_goal(guest, sample):
         path = PORTABLE_SCORE_INPUTS.get(name, APPROVED_WASI_INPUT)
         stdin = f" --wasi-stdin {path} --stdin-sha256 {sample['input_sha256']}"
     return guest.command(f"agent run --suspended external --wasm-file {name}.wasm "
-                         f"--module-sha256 {sample['module_sha256']} --fuel {sample['fuel']} --wasi-command --wasi-stdout{stdin}")
+                         f"--module-sha256 {sample['module_sha256']} --fuel {sample['fuel']} "
+                         f"--wasi-command --wasi-stdout{stdin}{arguments}")
 
 
 def wait_wasi_reply(guest):
@@ -165,6 +183,7 @@ def verify_wasi_reply(guest, child, sample, *, collect):
     fields = [f"{name}={value}".encode("ascii") for name, value in (
         ("expected_sha256", sample["module_sha256"]), ("verified_module_bytes", sample["module_bytes"]),
         ("result_sha256", sample["result_sha256"]), ("fuel", sample["fuel"]),
+        ("args", len(sample.get("arguments", ()))),
         ("reply", "wasi-exit"), ("queued", "yes"), ("collected", "yes" if collect else "no"), ("completion", "exited"),
         ("entry", "command"), ("stdout", "enabled"),
     )]
@@ -378,7 +397,7 @@ def verify_tree_journal(guest, journal):
 
 
 def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, uefi=None, uboot=None,
-           journal=None, retain_qemu=False, wasi_sample=None, wasi_result_pin=None, retain_wasi_reply=False,
+           journal=None, retain_qemu=False, wasi_sample=None, wasi_result_pin=None, wasi_arguments=(), retain_wasi_reply=False,
            pin_qemu_libraries=False):
     guest_kernel = directory / "clavenar-kernel"
     boot = {"version": 1}
@@ -394,9 +413,12 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
     if opensbi is not None:
         boot["opensbi_sha256"] = opensbi.digest
     sample = None
+    arguments = ""
     if wasi_sample is not None or wasi_result_pin is not None:
-        sample = verify_snapshot_sample(packaged_snapshot_sample(release, wasi_sample, result_pin=wasi_result_pin))
-    if sample is not None:
+        sample = verify_snapshot_sample(
+            packaged_snapshot_sample(release, wasi_sample, result_pin=wasi_result_pin, arguments=wasi_arguments)
+        )
+        arguments = snapshot_argument_options(sample.get("arguments", []), hex_arguments=release.identity.get("wasi_hex_arguments") == 1)
         boot["wasi_sample"] = sample
     firmware = opensbi.path if opensbi is not None else None
     boot_args, memory = snapshot_boot_options(directory, uefi, uboot)
@@ -419,7 +441,7 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
             verify_tree_journal(source, journal)
         source.command(f"write /snapshot-marker {MARKER.decode('ascii')}")
         expect_line(source, "cat /snapshot-marker", MARKER)
-        launch = start_offline_goal(source, sample)
+        launch = start_offline_goal(source, sample, arguments)
         child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", launch)
         if child is None:
             raise RuntimeError(f"The offline agent did not launch: {launch!r}")
@@ -891,6 +913,7 @@ def main():
     wasi.add_argument("--wasi-sample", choices=WASI_SNAPSHOT_RESULTS, help="Suspend a packaged WASI sample before saving")
     wasi.add_argument("--wasi-command-result-sha256", type=digest_argument,
                       help="Suspend the approved bundled WASI command with this expected typed reply digest")
+    parser.add_argument("--wasi-arg", action="append", default=[], help="Pass a literal argument to the approved WASI command")
     parser.add_argument("--retain-wasi-reply", action="store_true", help="Save the completed WASI child with its reply still queued")
     parser.add_argument("--qemu-sha256", type=digest_argument, help="Pin the QEMU executable before saving a snapshot")
     parser.add_argument("--pin-qemu-libraries", action="store_true", help="Require the same QEMU shared libraries on restore")
@@ -931,6 +954,8 @@ def main():
     wasi_launch = args.wasi_sample is not None or args.wasi_command_result_sha256 is not None
     if wasi_launch and (args.bundle is None or args.restore is not None):
         parser.error("WASI snapshots require saving from an approved native bundle")
+    if args.wasi_arg and args.wasi_command_result_sha256 is None:
+        parser.error("--wasi-arg requires --wasi-command-result-sha256")
     if args.retain_wasi_reply and not wasi_launch:
         parser.error("--retain-wasi-reply requires --wasi-sample or --wasi-command-result-sha256")
     if (args.opensbi_firmware is None) != (args.opensbi_sha256 is None):
@@ -997,7 +1022,7 @@ def main():
                     report = verify(bundle.kernel, directory, release=bundle,
                                     qemu_sha256=args.qemu_sha256, opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal,
                                     retain_qemu=args.retain_qemu, wasi_sample=args.wasi_sample,
-                                    wasi_result_pin=args.wasi_command_result_sha256,
+                                    wasi_result_pin=args.wasi_command_result_sha256, wasi_arguments=args.wasi_arg,
                                     retain_wasi_reply=args.retain_wasi_reply, pin_qemu_libraries=args.pin_qemu_libraries)
             if withdrawals is not None:
                 report["release_withdrawals_sha256"] = withdrawals.sha256
