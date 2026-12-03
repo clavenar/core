@@ -1408,6 +1408,60 @@ goal close
 The result is 42. An argument count that differs from the module signature
 produces `Wasm module rejected`.
 
+#### Run a quantized linear model
+
+`userspace/portable/linear_score.rs` runs one quantized inference with the
+`clavenar_math.dot_i16` import. Its sealed stdin contains 64 signed
+little-endian 16-bit weights followed by 64 signed 16-bit features.
+It captures the wrapping signed 32-bit score in stdout.
+
+From Core, set `bundle` to the extracted native release and `bundle_pin`
+to its approved checksum manifest digest. Compile the command and create
+a sample input.
+
+```sh
+model_dir=$(mktemp -d)
+rustc --edition 2024 --target wasm32-unknown-unknown --crate-type cdylib \
+  -C panic=abort -C opt-level=s -Clink-arg=-z -Clink-arg=stack-size=1024 \
+  -Clink-arg=--max-memory=65536 -Clink-arg=--strip-all \
+  -Clink-arg=--compress-relocations userspace/portable/linear_score.rs \
+  -o "$model_dir/model.wasm"
+
+python3 - "$model_dir/input.bin" <<'PY'
+from pathlib import Path
+from struct import pack
+import sys
+
+weights = [n % 7 - 3 for n in range(64)]
+features = [n - 32 for n in range(64)]
+Path(sys.argv[1]).write_bytes(pack("<128h", *weights, *features))
+PY
+
+module_pin=$(sha256sum "$model_dir/model.wasm" | cut -d' ' -f1)
+input_pin=$(sha256sum "$model_dir/input.bin" | cut -d' ' -f1)
+python3 -B platforms/qemu-riscv64-virt/host_bridge.py \
+  --standalone --bundle "$bundle" --bundle-sha256 "$bundle_pin" \
+  --lease-ms 12000 --machine-dir "$model_dir/machine" \
+  --run-goal wasi-command --wasi-result \
+  --wasi-command "$model_dir/model.wasm" --module-sha256 "$module_pin" \
+  --wasi-stdin-file "$model_dir/input.bin" --stdin-sha256 "$input_pin" \
+  > "$model_dir/reply.bin"
+
+python3 - "$model_dir/reply.bin" <<'PY'
+from pathlib import Path
+from struct import unpack
+import sys
+
+status, score = unpack("<Ii", Path(sys.argv[1]).read_bytes())
+if status:
+    raise SystemExit(status)
+print(score)
+PY
+```
+
+The sample prints `159`. The machine record retains the module and input
+measurements, read budget usage and the digest of the eight-byte reply.
+
 #### Run a pinned local search as an independent agent
 
 Boot the `read_grant` ELF from the previous example. Compute its SHA-256
