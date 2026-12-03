@@ -290,20 +290,27 @@ def verify_snapshot_tree_receipts(snapshots, expected):
             raise ValueError(f"the {profile} snapshot differs from the approved read-only tree journal")
 
 
-def verify_wasi_snapshot_receipts(report, snapshots):
-    if not isinstance(snapshots, dict):
+def verify_wasi_snapshot_receipts(report, snapshots, *, require_queued=False):
+    if not isinstance(snapshots, dict) or not snapshots:
+        if require_queued:
+            raise ValueError("the deployment lacks snapshots with queued WASI replies")
         return
     measured = 0
     for profile, entry in snapshots.items():
         saved = saved_native_snapshot(snapshots, profile)
         restored = entry.get("restored") if isinstance(entry, dict) else None
         restored_sample = restored.get("wasi_sample") if isinstance(restored, dict) else None
+        child = saved.get("wasi_reply_child")
+        if require_queued or "wasi_reply_child" in saved:
+            if (not isinstance(child, str) or re.fullmatch(r"0x[0-9a-f]{16}", child) is None
+                    or "suspended_child" in saved or "wasi_sample" not in saved):
+                raise ValueError(f"the {profile} snapshot lacks a verified queued WASI reply")
         if "wasi_sample" not in saved and restored_sample is None:
             continue
         sample = verify_snapshot_sample(saved.get("wasi_sample"))
         approved = report.get(sample["name"])
         if (not isinstance(restored, dict) or sample != restored_sample or restored.get("offline_goal_recovered") is not True
-                or saved.get("wasi_reply_child") != restored.get("wasi_reply_child")
+                or child != restored.get("wasi_reply_child")
                 or not isinstance(approved, dict)
                 or any(sample[field] != approved.get(field) for field in ("module_sha256", "input_sha256"))):
             raise ValueError(f"the {profile} snapshot differs from its measured WASI sample")
@@ -318,7 +325,8 @@ def verify_saved_boot_pins(report, options):
     if isinstance(acceptance, dict):
         verify_uefi_snapshot_receipts(acceptance)
         verify_uboot_snapshot_receipt(acceptance)
-        verify_wasi_snapshot_receipts(report, acceptance.get("native_snapshots"))
+    snapshots = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
+    verify_wasi_snapshot_receipts(report, snapshots, require_queued=options.snapshot_wasi_replies)
     if options.tree_journal_sha256 is not None:
         snapshots = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
         verify_snapshot_tree_receipts(snapshots, options.tree_journal_sha256)
@@ -1259,6 +1267,8 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
         for arch, bundle in bundles.items():
             release = boot_bundle(bundle, report["native"][arch]["manifest_sha256"])
             samples[arch] = packaged_snapshot_sample(release, "linear_score")
+    if options.snapshot_wasi_replies and not samples:
+        raise ValueError("queued WASI replies require the offline policy and a packaged linear model")
     profiles = [(arch, accel, None) for arch, accel in native_qemu_profiles(options.kvm)]
     if options.rv64_uboot_firmware is not None:
         profiles.append(("rv64", "tcg", "uboot"))
@@ -1283,6 +1293,8 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             sample = samples.get(arch)
             if sample is not None:
                 command.extend(("--wasi-sample", sample["name"]))
+                if options.snapshot_wasi_replies:
+                    command.append("--retain-wasi-reply")
             qemu_pin = qemu_pins[arch]
             if qemu_pin is not None:
                 command.extend(("--qemu-sha256", qemu_pin))
@@ -1314,6 +1326,8 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
                       "qemu_executable": snapshot["qemu_executable"]}
             if sample is not None:
                 common["wasi_sample"] = sample
+                if options.snapshot_wasi_replies:
+                    common["wasi_reply_child"] = snapshot.get("wasi_reply_child")
             if opensbi_pin is not None:
                 common["opensbi_sha256"] = opensbi_pin
             expected_version = 2
@@ -1345,7 +1359,7 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             results[name] = {"snapshot": snapshot, "restored": recovery}
     if options.tree_journal is not None:
         verify_snapshot_tree_receipts(results, options.tree_journal_sha256)
-    verify_wasi_snapshot_receipts(report, results)
+    verify_wasi_snapshot_receipts(report, results, require_queued=options.snapshot_wasi_replies)
     return results
 
 
@@ -1649,6 +1663,8 @@ def main():
     parser.add_argument("--native-snapshots", action="store_true", help="verify saved native release VM snapshots")
     parser.add_argument("--native-snapshot-archive", type=Path,
                         help="retain the checked VM snapshots in one archive or verify it against a signed report")
+    parser.add_argument("--snapshot-wasi-replies", action="store_true",
+                        help="retain or require completed WASI replies in every native snapshot")
     parser.add_argument("--tree-journal", type=Path, help="attach an approved read-only native journal to each snapshot")
     parser.add_argument("--tree-journal-sha256", type=digest_argument, help="pin the tree journal used by the snapshots")
     parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
@@ -1712,6 +1728,8 @@ def main():
         if options.native_snapshot_archive.exists() or options.native_snapshot_archive.is_symlink():
             parser.error("--native-snapshot-archive requires a new output file")
         options.native_snapshots = True
+    if options.snapshot_wasi_replies and not (options.native_snapshots or reviewing):
+        parser.error("--snapshot-wasi-replies requires native snapshots or signed review")
     if options.require_archive_digests and not reviewing:
         parser.error("--require-archive-digests requires --verify-qualification")
     if options.require_retained_sdk_coverage and not (options.qualify_paired or reviewing):
