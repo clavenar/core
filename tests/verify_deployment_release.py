@@ -875,6 +875,9 @@ def verify_native_abi(report, options):
                 raise ValueError(f"the {arch} {accel} publication evidence differs from the paired release")
             measured["publication"] = publication
         evidence[profile] = measured
+    limits = evidence["rv64"].get("wasm_interpreter_limits")
+    if any(entry.get("wasm_interpreter_limits") != limits for entry in evidence.values()):
+        raise ValueError("the native ABI probes measured different Wasm interpreter limits")
     return evidence
 
 

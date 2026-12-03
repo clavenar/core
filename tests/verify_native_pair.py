@@ -551,12 +551,23 @@ def verify_sdk_programs(bundle, accel, sdk, programs, *, allow_abi_refusal=False
                     if b"external exited 0x0000000000000000" not in status.splitlines():
                         raise ValueError(f"the {bundle.arch} packaged ABI probe failed: {status!r}")
                     evidence["probe_sha256"] = executable.digest
+                    lines = (started + status).splitlines()
                     if "compatible_abi_versions" in sdk.identity:
-                        versions = [line.decode("ascii") for line in (started + status).splitlines()
+                        versions = [line.decode("ascii") for line in lines
                                     if re.fullmatch(rb"[0-9]+\.[0-9]+\.[0-9]+", line)]
                         if versions != sdk.identity["compatible_abi_versions"]:
                             raise ValueError(f"the {bundle.arch} packaged ABI support differs from the release")
                         evidence["compatible_abi_versions"] = versions
+                    if program.get("measures_wasm_interpreter"):
+                        matches = [match for line in lines if (match := re.fullmatch(
+                            rb"wasm interpreter limits ([1-9][0-9]*) ([1-9][0-9]*) ([1-9][0-9]*)", line))]
+                        if len(matches) != 1:
+                            raise ValueError(f"the {bundle.arch} ABI probe lacks one Wasm interpreter measurement")
+                        instructions, pages, live_bytes = map(int, matches[0].groups())
+                        if live_bytes > pages * 65_536:
+                            raise ValueError(f"the {bundle.arch} ABI probe reports an invalid Wasm memory limit")
+                        evidence["wasm_interpreter_limits"] = {"instructions": instructions, "memory_pages": pages,
+                                                               "live_memory_bytes": live_bytes}
     return {"architecture": bundle.arch, "accelerator": accel, "abi_version": bundle.identity["abi_version"],
             "abi_source_sha256": bundle.identity["abi_source_sha256"], **evidence,
             "kernel_sha256": kernel.digest, "manifest_sha256": bundle.identity["manifest_sha256"],

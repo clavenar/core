@@ -4,7 +4,25 @@
 use clv::goal::{EgressPolicy, running_create_support};
 use clv::wasm::{WasmInterpreterLimits, WasmLimits, running_interpreter_limits, running_limits};
 use clv_abi::{ABI_COMPATIBILITY_BASELINE, AbiVersion};
+use core::fmt::{self, Write};
 use core::panic::PanicInfo;
+
+struct Line {
+    bytes: [u8; 96],
+    length: usize,
+}
+
+impl Write for Line {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let end = self.length + text.len();
+        self.bytes
+            .get_mut(self.length..end)
+            .ok_or(fmt::Error)?
+            .copy_from_slice(text.as_bytes());
+        self.length = end;
+        Ok(())
+    }
+}
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.entry")]
@@ -18,7 +36,10 @@ pub extern "C" fn _start() -> ! {
     if running_limits() != Some(WasmLimits::CURRENT) {
         clv::exit(6);
     }
-    if running_interpreter_limits() != Some(WasmInterpreterLimits::CURRENT) {
+    let Some(interpreter) = running_interpreter_limits() else {
+        clv::exit(8);
+    };
+    if interpreter != WasmInterpreterLimits::CURRENT {
         clv::exit(8);
     }
     if !clv_abi::compatible_abi_versions().all(clv::supports_abi_version)
@@ -47,6 +68,20 @@ pub extern "C" fn _start() -> ! {
         clv::exit(4);
     }
     clv::print(clv_abi::COMPATIBLE_ABI_VERSIONS.as_bytes());
+    let mut line = Line {
+        bytes: [0; 96],
+        length: 0,
+    };
+    if writeln!(
+        line,
+        "wasm interpreter limits {} {} {}",
+        interpreter.instructions, interpreter.memory_pages, interpreter.live_memory_bytes
+    )
+    .is_err()
+    {
+        clv::exit(9);
+    }
+    clv::print(&line.bytes[..line.length]);
     clv::exit(0)
 }
 

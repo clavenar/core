@@ -308,6 +308,20 @@ schema 15. The saved signature and all six approved bundles were checked
 offline. The execution evidence comes from one Linux host.
 [Verify the paired qualification](README.md#verify-one-deployment-revision)
 
+## Core 0.10.150 paired qualification
+
+Revision `1fdf5810` passed the same three-profile matrix. Each profile
+passed 153 native policy cases and 222 network cases. The signed report
+also records the two shipped model scores from the stock archive on
+RV64 direct and U-Boot, AMD64 direct, optical and USB UEFI, and both
+Hosted modes. The firmware runs measure OpenSBI, U-Boot, OVMF code and
+initial variables, and the EFI loader as applicable.
+
+All four upgrades from 0.10.149 and the Hosted rollback passed on one
+Linux host. Offline review checked both sets of bundles and compared
+the signed firmware measurements with the approved digests.
+[Verify the paired qualification](README.md#verify-one-deployment-revision)
+
 ## v0.8 hardening
 
 Core 0.8.1 maps up to four adjacent 2 MiB supervisor regions on RV64

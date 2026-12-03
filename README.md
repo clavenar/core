@@ -618,6 +618,8 @@ receipt matrices before booting the guests. The report lists the
 standalone organizer, packaged SDK on RV64 TCG, AMD64 TCG and AMD64 KVM,
 device measurements, managed UEFI,
 signed firmware trials, Hosted KVM and upgrade and rollback checks.
+The packaged SDK receipt includes the measured instruction and linear
+memory limits on each profile when the probe advertises that capability.
 
 Add `--sign-qualification KEY` to that run to save a signed report using an
 Ed25519 qualification key. Redirect stdout to the report file. To verify it

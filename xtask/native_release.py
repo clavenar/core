@@ -241,6 +241,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
             (output / file).write_bytes(executable)
             sdk_pins[file] = sha256(executable).hexdigest()
         metadata["native_abi_probe_sha256"] = sdk_pins[NATIVE_ABI_PROBE_ELF]
+        metadata["native_wasm_interpreter_probe"] = 1
         metadata["native_read_grant_sha256"] = sdk_pins[NATIVE_READ_GRANT_ELF]
         metadata["publication_programs"] = {file: sdk_pins[file] for file in PUBLICATION_PROGRAMS.values()}
         sdk = output / NATIVE_SDK_ARCHIVE
