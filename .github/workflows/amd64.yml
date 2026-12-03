@@ -55,12 +55,42 @@ jobs:
           cat target/amd64-uefi-acceptance.json
           echo "path=$bundle" >> "$GITHUB_OUTPUT"
           echo "name=$(basename "$bundle")" >> "$GITHUB_OUTPUT"
+      - name: Restore offline snapshots from both AMD64 UEFI media
+        if: github.event_name != 'pull_request'
+        env:
+          CLV_TEST_ARCH: amd64
+          CLV_AMD64_ACCEL: tcg
+          CLV_AMD64_BUNDLE: ${{ steps.bundle.outputs.path }}
+        run: |
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p target/amd64-uefi-snapshots
+          code=/usr/share/OVMF/OVMF_CODE_4M.fd
+          vars=/usr/share/OVMF/OVMF_VARS_4M.fd
+          emulator=$(command -v qemu-system-x86_64)
+          pin() { sha256sum "$1" | cut -d ' ' -f 1; }
+          bundle_pin=$(pin "$CLV_AMD64_BUNDLE/SHA256SUMS")
+          for medium in optical usb; do
+            archive="$work/$medium.tar.gz"
+            receipt="target/amd64-uefi-snapshots/$medium"
+            python3 -B tests/verify_native_snapshot.py --bundle "$CLV_AMD64_BUNDLE" --bundle-sha256 "$bundle_pin" \
+              --uefi-boot "$medium" --uefi-code "$code" --uefi-code-sha256 "$(pin "$code")" \
+              --uefi-vars "$vars" --uefi-vars-sha256 "$(pin "$vars")" --qemu-sha256 "$(pin "$emulator")" \
+              --retain-qemu --output-archive "$archive" > "$receipt-save.json"
+            manifest=$(python3 -B -c 'import json, sys; print(json.load(open(sys.argv[1]))["manifest_sha256"])' "$receipt-save.json")
+            python_bin=$(command -v python3)
+            archive_pin=$(pin "$archive")
+            PATH=/nonexistent "$python_bin" -B tests/verify_native_snapshot.py --restore "$archive" \
+              --manifest-sha256 "$manifest" --archive-sha256 "$archive_pin" > "$receipt-restore.json"
+          done
       - name: Upload the measured AMD64 firmware acceptance
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: amd64-uefi-acceptance-attempt-${{ github.run_attempt }}
-          path: target/amd64-uefi-acceptance.json
+          path: |
+            target/amd64-uefi-acceptance.json
+            target/amd64-uefi-snapshots/*.json
           if-no-files-found: error
       - name: Upload the tested AMD64 boot bundle
         if: github.event_name != 'pull_request'
