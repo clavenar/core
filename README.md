@@ -183,6 +183,8 @@ Set `manifest_digest` to the approved SHA-256 of the bundle's
 `SHA256SUMS`. For a bundle you just built, run
 `manifest_digest=$(sha256sum "$bundle/SHA256SUMS" | cut -d ' ' -f 1)`.
 Run the installation as the user who will own the service.
+Add `--publisher-key "$publisher_public_key"` to require publisher
+verification on the source bundle and its installed copy.
 
 ```sh
 prefix="$HOME/.local/lib/clavenar-hosted"
@@ -211,6 +213,10 @@ python3 -B tests/verify_hosted_service.py "$bundle" --manifest-sha256 "$manifest
 ```
 
 #### Switch or roll back an installed Hosted release
+
+Pass `--publisher-key "$publisher_public_key"` to check the selected
+release's signature during activation, status inspection or rollback.
+The receipt includes the verified publisher key digest.
 
 Set `next_bundle` and `next_pin` to the verified replacement package
 and its manifest SHA-256. You can stage the package while the service

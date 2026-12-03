@@ -436,12 +436,12 @@ def write_selection(prefix, chosen, previous):
         sync_directory(prefix)
 
 
-def installed_release(releases, pin):
+def installed_release(releases, pin, *, publisher_key=None):
     if not isinstance(pin, str) or not re.fullmatch(r"[a-f0-9]{64}", pin):
         raise ValueError("expected an installed Hosted release manifest SHA-256")
     directory = releases / pin
     owner_directory(directory)
-    return verify_bundle(directory, pin) | {"installed": str(directory)}
+    return verify_bundle(directory, pin, publisher_key=publisher_key) | {"installed": str(directory)}
 
 
 def selection_report(release, previous):
@@ -453,11 +453,12 @@ def verify_selection(current, expected):
         raise ValueError("the current Hosted release differs from the expected manifest")
 
 
-def installation_status(prefix, expected=None):
+def installation_status(prefix, expected=None, *, publisher_key=None):
     with installation(prefix) as (prefix, releases):
         current, previous = read_selection(prefix)
         verify_selection(current, expected)
-        return selection_report(installed_release(releases, current) if current else None, previous)
+        release = installed_release(releases, current, publisher_key=publisher_key) if current else None
+        return selection_report(release, previous)
 
 
 def activate_release(prefix, release, current, previous, state):
@@ -469,22 +470,22 @@ def activate_release(prefix, release, current, previous, state):
     return current
 
 
-def select_installed(prefix, expected, *, expected_current=None, state=None):
+def select_installed(prefix, expected, *, expected_current=None, state=None, publisher_key=None):
     with installation(prefix) as (prefix, releases):
-        release = installed_release(releases, expected)
+        release = installed_release(releases, expected, publisher_key=publisher_key)
         current, previous = read_selection(prefix)
         verify_selection(current, expected_current)
         previous = activate_release(prefix, release, current, previous, state)
         return selection_report(release, previous)
 
 
-def rollback_installation(prefix, expected, expected_current, *, state=None):
+def rollback_installation(prefix, expected, expected_current, *, state=None, publisher_key=None):
     with installation(prefix) as (prefix, releases):
         current, previous = read_selection(prefix)
         verify_selection(current, expected_current)
         if previous is None or previous != expected:
             raise ValueError("the previous Hosted release differs from the requested rollback manifest")
-        release = installed_release(releases, expected)
+        release = installed_release(releases, expected, publisher_key=publisher_key)
         previous = activate_release(prefix, release, current, previous, state)
         return selection_report(release, previous)
 
@@ -508,11 +509,12 @@ def durable_release(directory):
         sync_directory(folder)
 
 
-def install_bundle(bundle, prefix, expected, *, activate=False, expected_current=None, state=None):
+def install_bundle(bundle, prefix, expected, *, activate=False, expected_current=None, state=None,
+                   publisher_key=None):
     bundle = bundle.resolve()
     if prefix.resolve().is_relative_to(bundle):
         raise ValueError("the installation prefix must be outside the input bundle")
-    release = verify_bundle(bundle, expected)
+    release = verify_bundle(bundle, expected, publisher_key=publisher_key)
     pin = release["manifest_sha256"]
     with installation(prefix, create=True) as (prefix, releases):
         if activate:
@@ -523,12 +525,12 @@ def install_bundle(bundle, prefix, expected, *, activate=False, expected_current
             raise ValueError("the installed release path is a symbolic link")
         if destination.exists():
             owner_directory(destination)
-            verify_bundle(destination, pin)
+            verify_bundle(destination, pin, publisher_key=publisher_key)
         else:
             with TemporaryDirectory(prefix=".hosted-install-", dir=releases) as directory:
                 copied = Path(directory) / "bundle"
                 copytree(bundle, copied)
-                verify_bundle(copied, pin)
+                verify_bundle(copied, pin, publisher_key=publisher_key)
                 durable_release(copied)
                 copied.rename(destination)
                 sync_directory(releases)
@@ -591,8 +593,6 @@ def run_release_command(args):
         raise ValueError("--archive and --verify-reproducible require --bundle-dir")
     if args.signing_key is not None and args.bundle_dir is None:
         raise ValueError("--signing-key requires --bundle-dir")
-    if args.publisher_key is not None and args.signing_key is None and args.verify is None:
-        raise ValueError("--publisher-key requires --signing-key or --verify")
     if args.machine_profile is None and (args.native_bundle is not None or args.native_sha256 is not None):
         raise ValueError("--native-bundle and --native-sha256 require --machine-profile")
     if args.wasm_profile is None and (args.launcher is not None or args.file_counter or args.file_words):
@@ -602,6 +602,11 @@ def run_release_command(args):
         raise ValueError("--prefix is required for installation, status and release selection")
     if not installation_action and args.prefix is not None:
         raise ValueError("--prefix only applies to installation, status and release selection")
+    publisher = None
+    if args.publisher_key is not None and args.signing_key is None:
+        if args.verify is None and not installation_action:
+            raise ValueError("--publisher-key applies to package signing, verification and installation operations")
+        publisher = load_publisher_key(args.publisher_key)
 
     pin = args.manifest_sha256
     if args.machine_profile is not None:
@@ -616,20 +621,22 @@ def run_release_command(args):
     if args.rollback:
         if pin is None or args.current_sha256 is None:
             raise ValueError("--rollback requires --manifest-sha256 and --current-sha256")
-        return rollback_installation(args.prefix, pin, args.current_sha256, state=args.state)
+        return rollback_installation(args.prefix, pin, args.current_sha256, state=args.state,
+                                     publisher_key=publisher)
     if args.select_installed:
         if pin is None:
             raise ValueError("--select-installed requires --manifest-sha256")
-        return select_installed(args.prefix, pin, expected_current=args.current_sha256, state=args.state)
+        return select_installed(args.prefix, pin, expected_current=args.current_sha256, state=args.state,
+                                publisher_key=publisher)
     if args.status:
-        return installation_status(args.prefix, pin)
+        return installation_status(args.prefix, pin, publisher_key=publisher)
     if args.install is not None:
         if pin is None:
             raise ValueError("--install requires --manifest-sha256")
         return install_bundle(args.install, args.prefix, pin, activate=args.activate,
-                              expected_current=args.current_sha256, state=args.state)
+                              expected_current=args.current_sha256, state=args.state,
+                              publisher_key=publisher)
     if args.verify is not None:
-        publisher = load_publisher_key(args.publisher_key) if args.publisher_key is not None else None
         return verify_bundle(args.verify, pin, publisher_key=publisher)
 
     if pin is not None:
