@@ -64,6 +64,7 @@ OVMF_VARS = "ovmf-vars.fd"
 UBOOT_ELF = "uboot.elf"
 UBOOT_VOLUME = "uboot.img"
 SNAPSHOT_PROFILE = re.compile(r"rv64-tcg(-uboot)?|amd64-(tcg|kvm)(-(optical|usb))?")
+QEMU_CPU_TARGETS = {"rv64": "riscv64", "amd64": "x86_64"}
 WASI_SNAPSHOT_RESULTS = {"linear_score": pack("<Ii", 0, 159), "float_score": pack("<If", 0, 22.0)}
 
 
@@ -318,7 +319,45 @@ def approved_qemu_libraries(measurement):
     return measurement
 
 
-def runtime_identity(guest, command, opensbi, boot_args, *, pin_libraries=False):
+def approved_qemu_cpu(measurement, arch):
+    if (not isinstance(measurement, dict) or set(measurement) != {"target", "model", "sha256"}
+            or measurement["target"] != QEMU_CPU_TARGETS[arch]
+            or not isinstance(measurement["model"], str)
+            or re.fullmatch(r"[a-zA-Z0-9._+-]{1,80}", measurement["model"]) is None
+            or not isinstance(measurement["sha256"], str) or re.fullmatch(r"[0-9a-f]{64}", measurement["sha256"]) is None):
+        raise ValueError("The snapshot has an invalid QEMU CPU measurement")
+    return measurement
+
+
+def qemu_cpu_measurement(command, arch):
+    cpus = command("query-cpus-fast")
+    if len(cpus) != 1 or cpus[0].get("cpu-index") != 0 or cpus[0].get("target") != QEMU_CPU_TARGETS[arch]:
+        raise ValueError("The QEMU monitor did not identify one CPU of the approved architecture")
+    path = cpus[0]["qom-path"]
+
+    def property_value(name):
+        return command("qom-get", path=path, property=name)
+
+    model = property_value("type")
+    if arch == "amd64":
+        identity = {field: property_value(field) for field in ("family", "model", "stepping", "vendor", "level", "xlevel")}
+        words = property_value("feature-words")
+        if not isinstance(words, list) or not words:
+            raise ValueError("The QEMU CPU lacks measured CPUID feature words")
+        identity["feature_words"] = sorted(words, key=lambda word: json.dumps(word, sort_keys=True))
+    else:
+        expanded = command("query-cpu-model-expansion", type="full", model={"name": model.removesuffix("-riscv-cpu")})
+        identity = {"expanded": expanded["model"]["props"],
+                    "privilege_spec": property_value("priv_spec"),
+                    "vector_spec": property_value("vext_spec"),
+                    "vector_bits": property_value("vlen"), "element_bits": property_value("elen"),
+                    "vendor": property_value("mvendorid"), "architecture": property_value("marchid"),
+                    "implementation": property_value("mimpid")}
+    payload = json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    return approved_qemu_cpu({"target": cpus[0]["target"], "model": model, "sha256": sha256(payload).hexdigest()}, arch)
+
+
+def runtime_identity(guest, command, opensbi, boot_args, *, pin_libraries=False, cpu_arch=None):
     executable = Path("/proc") / str(guest.guest.pid) / "exe"
     args = guest.launch_arguments
     arguments = args[1:args.index(boot_args[0] if boot_args else "-kernel")]
@@ -334,6 +373,8 @@ def runtime_identity(guest, command, opensbi, boot_args, *, pin_libraries=False)
     }
     if pin_libraries:
         runtime["qemu_libraries"] = qemu_library_measurement(guest.guest.pid)
+    if cpu_arch is not None:
+        runtime["qemu_cpu"] = qemu_cpu_measurement(command, cpu_arch)
     return runtime
 
 
@@ -425,7 +466,7 @@ def verify_tree_journal(guest, journal):
 
 def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha256=None, opensbi=None, uefi=None, uboot=None,
            journal=None, retain_qemu=False, wasi_sample=None, wasi_result_pin=None, wasi_arguments=(), retain_wasi_reply=False,
-           wasi_fuel=None, wasi_reply_bytes=None, pin_qemu_libraries=False, cgroup_fd=None):
+           wasi_fuel=None, wasi_reply_bytes=None, pin_qemu_libraries=False, pin_qemu_cpu=False, cgroup_fd=None):
     guest_kernel = directory / "clavenar-kernel"
     boot = {"version": 1}
     if release is None:
@@ -485,7 +526,8 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
             require_qemu_sandbox(source)
             command("stop")
             require_paused(command)
-            runtime = runtime_identity(source, command, firmware, boot_args, pin_libraries=pin_qemu_libraries)
+            runtime = runtime_identity(source, command, firmware, boot_args, pin_libraries=pin_qemu_libraries,
+                                       cpu_arch=arch if pin_qemu_cpu else None)
             started = monotonic_ns()
             command("migrate", uri=uri)
             wait_for_migration(command)
@@ -560,9 +602,12 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
                           memory_mib=memory, owned=True, cgroup_fd=cgroup_fd)) as restored:
         wait_for_monitor(destination_monitor, restored)
         with qmp_session(destination_monitor) as command:
-            measured = runtime_identity(restored, command, opensbi, boot_args, pin_libraries="qemu_libraries" in runtime)
+            measured = runtime_identity(restored, command, opensbi, boot_args, pin_libraries="qemu_libraries" in runtime,
+                                        cpu_arch=arch if "qemu_cpu" in runtime else None)
             if measured.get("qemu_libraries") != runtime.get("qemu_libraries"):
                 raise RuntimeError("The destination QEMU shared libraries differ from the source")
+            if measured.get("qemu_cpu") != runtime.get("qemu_cpu"):
+                raise RuntimeError("The destination QEMU CPU configuration differs from the source")
             if measured != runtime:
                 raise RuntimeError("The destination QEMU runtime differs from the source")
             require_qemu_sandbox(restored)
@@ -735,6 +780,7 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     libraries = None
     if "qemu_libraries" in report["runtime"]:
         libraries = approved_qemu_libraries(report["runtime"]["qemu_libraries"])
+    cpu = approved_qemu_cpu(report["runtime"]["qemu_cpu"], arch) if "qemu_cpu" in report["runtime"] else None
     emulator = report.get("qemu_executable")
     if "qemu_executable" in report and emulator != machine(arch, accel)[0]:
         raise ValueError("The snapshot has an unexpected QEMU executable name")
@@ -815,6 +861,8 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
         result["saved_resource_receipt"] = resources
     if libraries is not None:
         result["qemu_libraries"] = libraries
+    if cpu is not None:
+        result["qemu_cpu"] = cpu
     if verify_only:
         return result | {"snapshot_verified": True, "snapshot_sha256": report["snapshot_sha256"],
                          "snapshot_bytes": size, "kernel_sha256": report["kernel_sha256"],
@@ -938,6 +986,8 @@ def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawa
     runtime = saved.get("runtime")
     if restored.get("qemu_libraries") != (runtime.get("qemu_libraries") if isinstance(runtime, dict) else None):
         raise ValueError("the restored QEMU libraries differ from the signed snapshot receipt")
+    if restored.get("qemu_cpu") != (runtime.get("qemu_cpu") if isinstance(runtime, dict) else None):
+        raise ValueError("the restored QEMU CPU differs from the signed snapshot receipt")
     if verify_only and (any(restored.get(field) != saved.get(field)
                             for field in ("snapshot_sha256", "snapshot_bytes", "kernel_sha256"))
                         or restored.get("required_qemu_sha256") != approved_qemu_digest(runtime)):
@@ -957,7 +1007,7 @@ def verify_snapshot_collection(report, source, directory, *, withdrawals=None):
 def qualified_snapshot_reply(report, profile, snapshot):
     receipt = report["acceptance"]["native_snapshots"][profile].get("restored")
     fields = ("arch", "accel", "manifest_sha256", "archive_sha256", "release", "qemu_libraries",
-              "wasi_sample", "wasi_reply_child")
+              "qemu_cpu", "wasi_sample", "wasi_reply_child")
     if (not isinstance(receipt, dict) or receipt.get("offline_goal_recovered") is not True
             or receipt.get("qemu_seccomp") is not True or "wasi_reply" not in receipt
             or any(receipt.get(field) != snapshot.get(field) for field in fields)):
@@ -1000,6 +1050,7 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     parser.add_argument("--retain-wasi-reply", action="store_true", help="Save the completed WASI child with its reply still queued")
     parser.add_argument("--qemu-sha256", type=digest_argument, help="Pin the QEMU executable before saving a snapshot")
     parser.add_argument("--pin-qemu-libraries", action="store_true", help="Require the same QEMU shared libraries on restore")
+    parser.add_argument("--pin-qemu-cpu", action="store_true", help="Require the same QEMU CPU configuration on restore")
     parser.add_argument("--retain-qemu", action="store_true", help="Include the measured QEMU executable in the snapshot")
     parser.add_argument("--opensbi-firmware", type=Path, help="Save an RV64 snapshot using this OpenSBI firmware")
     parser.add_argument("--opensbi-sha256", type=digest_argument, help="Approved SHA-256 digest of the OpenSBI firmware")
@@ -1090,7 +1141,8 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
         parser.error("the architecture and accelerator combination is unsupported")
     if args.restore is not None and (args.output is not None or args.output_archive is not None
                                      or args.kernel is not None or args.bundle is not None
-                                     or args.qemu_sha256 is not None or args.pin_qemu_libraries or args.opensbi_firmware is not None
+                                     or args.qemu_sha256 is not None or args.pin_qemu_libraries or args.pin_qemu_cpu
+                                     or args.opensbi_firmware is not None
                                      or (args.qualification is None and not re.fullmatch(r"[0-9a-f]{64}", args.manifest_sha256 or ""))):
         parser.error("--restore requires a manifest digest or a signed qualification and supplies its own boot inputs")
     try:
@@ -1121,7 +1173,7 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
             elif args.bundle is None:
                 report = verify(args.kernel or build_default_kernel(arch), directory, arch=arch, accel=accel,
                                 qemu_sha256=args.qemu_sha256, opensbi=opensbi, retain_qemu=args.retain_qemu,
-                                pin_qemu_libraries=args.pin_qemu_libraries, cgroup_fd=cgroup_fd)
+                                pin_qemu_libraries=args.pin_qemu_libraries, pin_qemu_cpu=args.pin_qemu_cpu, cgroup_fd=cgroup_fd)
             else:
                 publisher = load_publisher_key(args.bundle_publisher_key) if args.bundle_publisher_key else None
                 with native_bundle_directory(args.bundle, expected=args.bundle_sha256) as path:
@@ -1140,7 +1192,7 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
                                     wasi_result_pin=args.wasi_command_result_sha256, wasi_arguments=args.wasi_arg,
                                     wasi_fuel=args.wasi_fuel, wasi_reply_bytes=args.wasi_reply_bytes,
                                     retain_wasi_reply=args.retain_wasi_reply, pin_qemu_libraries=args.pin_qemu_libraries,
-                                    cgroup_fd=cgroup_fd)
+                                    pin_qemu_cpu=args.pin_qemu_cpu, cgroup_fd=cgroup_fd)
             if domain is not None:
                 report.update(resources=configured_limits(limits), resource_usage=final_usage(domain.path))
             if withdrawals is not None:

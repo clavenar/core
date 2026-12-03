@@ -762,6 +762,12 @@ bytes before loading the state. The verifier measures the mapped library
 names and files through Linux procfs. Offline review reports the approved
 library count and digest for a future restore.
 [Linux process memory maps](https://docs.kernel.org/filesystems/proc.html)
+Add `--pin-qemu-cpu` to record the QEMU CPU model and configuration digest.
+The verifier measures the RV64 model's extensions and version settings,
+or the AMD64 CPU's realized CPUID feature words and model details. Restore
+checks the destination CPU before loading the saved state. Offline review
+reports the original CPU measurement.
+[QEMU Machine Protocol reference](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html)
 On RV64, use `--opensbi-firmware PATH --opensbi-sha256 SHA256` to boot
 with an approved OpenSBI binary. A retained snapshot includes the firmware.
 Restore verifies and boots that copy.
