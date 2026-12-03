@@ -161,12 +161,48 @@ def saved_native_snapshot(snapshots, profile):
     return saved if isinstance(saved, dict) else {}
 
 
+def verify_uefi_snapshot_receipts(acceptance):
+    snapshots = acceptance.get("native_snapshots")
+    if not isinstance(snapshots, dict):
+        return
+    uefi = {name for name in snapshots if re.fullmatch(r"amd64-(tcg|kvm)-(optical|usb)", name)}
+    if not uefi:
+        return
+    expected = {f"amd64-{accel}-{medium}" for accel in ("tcg", "kvm") if f"amd64-{accel}" in snapshots
+                for medium in ("optical", "usb")}
+    firmware = acceptance.get("amd64_uefi")
+    if uefi != expected or not isinstance(firmware, dict):
+        raise ValueError("the deployment lacks matching UEFI snapshot and boot receipts")
+    measurements = {"image_sha256": firmware.get("image_sha256"), "efi_loader_sha256": firmware.get("efi_loader_sha256"),
+                    "code_sha256": firmware.get("firmware_code_sha256"),
+                    "initial_variables_sha256": firmware.get("firmware_variables_sha256")}
+    if any(not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+           for digest in measurements.values()):
+        raise ValueError("the AMD64 firmware boot lacks matching snapshot measurements")
+    for name in sorted(uefi):
+        _, accel, medium = name.split("-")
+        saved = saved_native_snapshot(snapshots, name)
+        restored = snapshots[name].get("restored") if isinstance(snapshots[name], dict) else None
+        boot = saved.get("uefi")
+        if (saved.get("version") != 3 or saved.get("accel") != accel or saved.get("arch") != "amd64"
+                or not isinstance(boot, dict) or boot.get("medium") != medium
+                or any(boot.get(field) != digest for field, digest in measurements.items())
+                or not isinstance(boot.get("variables_sha256"), str)
+                or re.fullmatch(r"[0-9a-f]{64}", boot["variables_sha256"]) is None
+                or not isinstance(restored, dict) or restored.get("offline_goal_recovered") is not True
+                or any(restored.get(field) != saved.get(field) for field in
+                       ("arch", "accel", "uefi", "release", "manifest_sha256", "archive_sha256", "archive_bytes"))):
+            raise ValueError(f"the {name} snapshot differs from the measured UEFI boot or restore")
+
+
 def verify_saved_boot_pins(report, options):
     qemu_pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
+    acceptance = report.get("acceptance")
+    if isinstance(acceptance, dict):
+        verify_uefi_snapshot_receipts(acceptance)
     if not any((options.uefi_code_sha256, options.uefi_vars_sha256,
                 options.rv64_uboot_sha256, options.rv64_opensbi_sha256, *qemu_pins.values())):
         return
-    acceptance = report.get("acceptance")
     if not isinstance(acceptance, dict):
         raise ValueError("the signed report lacks deployment measurements")
     uefi = acceptance.get("amd64_uefi")
@@ -199,9 +235,13 @@ def verify_saved_boot_pins(report, options):
         if not has_snapshots or pin is None:
             continue
         name = f"{arch}-{accel}"
-        runtime = saved_native_snapshot(snapshots, name).get("runtime")
-        if not isinstance(runtime, dict) or runtime.get("qemu_sha256") != pin:
-            raise ValueError(f"the signed {name} snapshot differs from the approved QEMU executable")
+        profiles = [name]
+        if isinstance(snapshots, dict):
+            profiles.extend(profile for profile in (f"{name}-optical", f"{name}-usb") if profile in snapshots)
+        for profile in profiles:
+            runtime = saved_native_snapshot(snapshots, profile).get("runtime")
+            if not isinstance(runtime, dict) or runtime.get("qemu_sha256") != pin:
+                raise ValueError(f"the signed {profile} snapshot differs from the approved QEMU executable")
     for arch, pin in qemu_pins.items():
         if pin is None or has_snapshots and not samples:
             continue
@@ -1042,10 +1082,14 @@ def verify_native_snapshots(report, options):
     script = ROOT / "tests/verify_native_snapshot.py"
     bundles = {"rv64": options.rv64_bundle, "amd64": options.amd64_bundle}
     qemu_pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
+    profiles = [(arch, accel, None) for arch, accel in native_qemu_profiles(options.kvm)]
+    if all((options.uefi_code, options.uefi_vars, options.uefi_code_sha256, options.uefi_vars_sha256)):
+        profiles.extend((arch, accel, medium) for arch, accel in native_qemu_profiles(options.kvm) if arch == "amd64"
+                        for medium in ("optical", "usb"))
     results = {}
     with TemporaryDirectory(prefix="clv-paired-snapshots-") as temporary:
-        for arch, accel in native_qemu_profiles(options.kvm):
-            name = f"{arch}-{accel}"
+        for arch, accel, medium in profiles:
+            name = "-".join(filter(None, (arch, accel, medium)))
             output = Path(temporary) / f"{name}.tar.gz"
             native = report["native"][arch]
             release = {"manifest_sha256": native["manifest_sha256"], "revision": report["revision"],
@@ -1062,6 +1106,10 @@ def verify_native_snapshots(report, options):
             if arch == "rv64" and options.rv64_opensbi_firmware is not None:
                 opensbi_pin = options.rv64_opensbi_sha256
                 command.extend(("--opensbi-firmware", options.rv64_opensbi_firmware, "--opensbi-sha256", opensbi_pin))
+            if medium is not None:
+                command.extend(("--uefi-boot", medium, "--uefi-code", options.uefi_code,
+                                "--uefi-code-sha256", options.uefi_code_sha256, "--uefi-vars", options.uefi_vars,
+                                "--uefi-vars-sha256", options.uefi_vars_sha256))
             environment = os.environ | {"CLV_TEST_ARCH": arch, "CLV_AMD64_ACCEL": accel}
             saved = run(command, capture_output=True, timeout=45, env=environment)
             if saved.returncode:
@@ -1075,7 +1123,9 @@ def verify_native_snapshots(report, options):
                       "qemu_executable": snapshot["qemu_executable"]}
             if opensbi_pin is not None:
                 common["opensbi_sha256"] = opensbi_pin
-            if (snapshot["version"] != 2 or snapshot["kernel_sha256"] != native["kernel_sha256"]
+            if medium is not None:
+                common["uefi"] = snapshot.get("uefi")
+            if (snapshot["version"] != (3 if medium is not None else 2) or snapshot["kernel_sha256"] != native["kernel_sha256"]
                     or any(snapshot.get(field) != value for field, value in common.items())):
                 raise ValueError(f"{name} saved snapshot differs from the approved release")
             if qemu_pin is not None and snapshot["runtime"]["qemu_sha256"] != qemu_pin:
@@ -1248,6 +1298,7 @@ def run_acceptance(report, options):
         acceptance["hosted_upgrade"] = transition
     if options.uefi_code is not None:
         acceptance["amd64_uefi"] = verify_firmware(report, result_sha256, options)
+    verify_uefi_snapshot_receipts(acceptance)
     return acceptance
 
 
