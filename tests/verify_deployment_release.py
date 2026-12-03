@@ -209,6 +209,8 @@ def verify_additional_qualifications(primary, identity, archives, options, *,
             raise ValueError("the same deployment qualification was supplied more than once")
         verify_qualification(report, identity, previous_hosted_pin=options.previous_hosted_sha256)
         verify_saved_boot_pins(report, options)
+        if report["native_device_equivalence"] != primary["native_device_equivalence"]:
+            raise ValueError("the deployment qualifications disagree on logical journal writes and flushes")
         if options.require_archive_digests:
             approved = report.get("release_archives")
             for label, measured in archives.items():

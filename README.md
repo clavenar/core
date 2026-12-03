@@ -775,8 +775,9 @@ SDK archive pairs and checks their signed execution results.
 During offline review, repeat `--additional-qualification REPORT PUBLIC_KEY`
 to verify further signed reports for the same deployment. Each report must
 match the approved release and any supplied emulator, firmware and archive
-pins. The result includes each verified report digest, signing key fingerprint
-and recorded verification environment.
+pins. The verifier checks matching logical journal write and flush counts
+across reports. The result includes each verified report digest, signing key
+fingerprint and recorded verification environment.
 Pair an additional report with `--additional-snapshot-archive REPORT ARCHIVE`
 to verify its saved VM states offline. The result lists the snapshot profiles
 verified for that report. Use `--native-snapshot-archive` for the primary report.
