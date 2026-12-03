@@ -783,6 +783,9 @@ Add `--wasi-sample linear_score` or `--wasi-sample float_score` to suspend
 the measured worker for a packaged model. On automated restore the worker
 resumes with its sealed input and the verifier checks its WASI result and
 audit against the approved module, input and reply digests.
+The automated restore report includes `wasi_reply` with the exit status,
+hex-encoded stdout and SHA-256 of the typed reply. The verifier checks the
+bytes received through the guest console against the same child's audit.
 Use `--retain-wasi-reply` with a sample to finish it before saving. The
 verifier recovers and collects the already queued reply from the same
 child. In console mode, collect that reply with `recv external`.

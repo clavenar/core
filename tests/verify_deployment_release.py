@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 from test_clavenard import ROOT
 from verify_native_snapshot import (
     approved_qemu_libraries, measure_snapshot_archive, open_snapshot_collection, packaged_snapshot_sample,
-    saved_native_snapshot, verify_snapshot_sample,
+    saved_native_snapshot, verify_snapshot_sample, verify_snapshot_wasi_reply,
 )
 from boot_images import digest_argument, snapshot
 from boot_bundle import (
@@ -306,7 +306,8 @@ def verify_wasi_snapshot_receipts(report, snapshots, *, require_queued=False):
             if (not isinstance(child, str) or re.fullmatch(r"0x[0-9a-f]{16}", child) is None
                     or "suspended_child" in saved or "wasi_sample" not in saved):
                 raise ValueError(f"the {profile} snapshot lacks a verified queued WASI reply")
-        if "wasi_sample" not in saved and restored_sample is None:
+        has_reply = "wasi_reply" in saved or isinstance(restored, dict) and "wasi_reply" in restored
+        if "wasi_sample" not in saved and restored_sample is None and not has_reply:
             continue
         sample = verify_snapshot_sample(saved.get("wasi_sample"))
         approved = report.get(sample["name"])
@@ -315,6 +316,9 @@ def verify_wasi_snapshot_receipts(report, snapshots, *, require_queued=False):
                 or not isinstance(approved, dict)
                 or any(sample[field] != approved.get(field) for field in ("module_sha256", "input_sha256"))):
             raise ValueError(f"the {profile} snapshot differs from its measured WASI sample")
+        if has_reply:
+            verify_snapshot_wasi_reply(sample, saved.get("wasi_reply"))
+            verify_snapshot_wasi_reply(sample, restored.get("wasi_reply"))
         measured += 1
     if measured not in (0, len(snapshots)):
         raise ValueError("the deployment lacks a WASI sample receipt for every snapshot profile")
@@ -1375,6 +1379,9 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             recovery = json.loads(restored.stdout)
             if any(recovery.get(field) != value for field, value in common.items()):
                 raise ValueError(f"{name} restored snapshot differs from the approved release")
+            if sample is not None:
+                verify_snapshot_wasi_reply(sample, snapshot.get("wasi_reply"))
+                verify_snapshot_wasi_reply(sample, recovery.get("wasi_reply"))
             results[name] = {"snapshot": snapshot, "restored": recovery}
     if options.tree_journal is not None:
         verify_snapshot_tree_receipts(results, options.tree_journal_sha256)

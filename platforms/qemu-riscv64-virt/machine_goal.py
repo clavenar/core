@@ -19,6 +19,11 @@ HANDLE = rb"0x[0-9a-f]{16}"
 CREATED = rb"(?m)^goal created (?P<goal_id>" + HANDLE + rb")\r?$"
 LAUNCHED = rb"(?m)^agent=" + HANDLE + rb" child=(?P<child_id>" + HANDLE + rb")\r?$"
 
+# ConsoleLine::quoted uses Rust byte escaping, including non-UTF-8 stdout.
+WASI_STDOUT = rb"(?P<wasi_stdout>(?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\(?:[nrt\\'\"]|x[0-9a-f]{2})){1,60})"
+WASI_REPLY_LINE = (rb"(?m)^WASI exit status (?P<wasi_status>[0-9]{1,10})\r?$"
+                   rb"(?:\nWasm stdout \"" + WASI_STDOUT + rb"\"\r?$)?")
+
 
 BATCH = rb"(?m)^file batch base=(?P<base_revision>[0-9]+) entries=1 sha256=(?P<batch_sha256>[0-9a-f]{64})\r?$"
 REVIEW = (rb"(?ms)^reviewed by supervisor=(?P<reviewer_id>" + HANDLE + rb") goal=(?P<review_goal>"
@@ -609,6 +614,10 @@ def public_rank_result(record):
     return encoded
 
 
+def wasi_console_reply(status, stdout):
+    return status.to_bytes(4, "little") + escape_decode(stdout)[0]
+
+
 def public_wasi_result(record):
     goal = completed_standalone_goal(record, WASI_COMMAND_GOAL)
     status, stdout = goal.get("wasi_status"), goal.get("stdout_hex")
@@ -698,9 +707,6 @@ def wasi_command_steps(spec, release):
         measurement.update(input_sha256=stdin_pin, input_bytes=stdin_bytes)
         options.append(f" --wasi-stdin {stdin['name']} --stdin-sha256 {stdin_pin}")
         stdin_audit = f" stdin=bound expected_stdin_sha256={stdin_pin} verified_stdin_bytes={stdin_bytes}".encode("ascii")
-    # ConsoleLine::quoted uses Rust byte escaping, including non-UTF-8 stdout.
-    stdout = rb"(?P<wasi_stdout>(?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\(?:[nrt\\'\"]|x[0-9a-f]{2})){1,60})"
-    result = rb"(?m)^WASI exit status (?P<wasi_status>[0-9]{1,10})\r?$(?:\nWasm stdout \"" + stdout + rb"\"\r?$)?"
     audit = (
         rb"(?m)^agent=" + HANDLE + rb" child=(?P<wasm_child>" + HANDLE + rb") "
         + f"source=file args={arity} fuel={fuel} stdout=enabled expected_sha256={pin} ".encode("ascii")
@@ -715,7 +721,7 @@ def wasi_command_steps(spec, release):
         (f"agent run external --wasm-file {command['name']} --module-sha256 {pin} --fuel {fuel} "
          "--wasi-command --wasi-stdout" + "".join(options), LAUNCHED),
         ("wait external", rb"(?m)^external exited 0x000000000000000(?P<worker_exit_status>[01])\r?$"),
-        ("recv external", result),
+        ("recv external", WASI_REPLY_LINE),
         ("goal audit --reads", rb"(?m)^.*\bread_bytes=(?P<read_bytes>[0-9]+)\b"),
         ("goal budget --cpu-ns", rb"(?m)^cpu_ns=(?P<cpu_ns>[1-9][0-9]*) "),
         ("goal close", b"goal closed"),
@@ -969,8 +975,7 @@ class MachineGoal:
             status = int(fields.pop("wasi_status"))
             if status >= 2**32 or int(status != 0) != self.receipt["worker_exit_status"]:
                 raise ValueError("WASI status differs from the worker exit")
-            stdout = escape_decode(fields.pop("wasi_stdout", "").encode("ascii"))[0]
-            self.wasi_reply = status.to_bytes(4, "little") + stdout
+            self.wasi_reply = wasi_console_reply(status, fields.pop("wasi_stdout", "").encode("ascii"))
         if "wasm_child" in fields:
             pin = self.receipt.get("expected_result_sha256")
             if self.wasi_reply is not None:

@@ -26,7 +26,7 @@ from boot_bundle import (
 from boot_images import digest_argument, snapshot as copy_boot_input
 from bundle_archive import unpack_release_archive
 from machine_artifact import TREE_MAX_BYTES, load_base
-from machine_goal import packaged_wasi_command
+from machine_goal import WASI_REPLY_LINE, packaged_wasi_command, wasi_console_reply
 from machine_record import sync_directory
 from qemu_native import QEMU_SANDBOX_ARGS, machine, uboot_arguments, uefi_arguments
 from release_qualification import qualification_digest, read_signed_qualification
@@ -94,6 +94,17 @@ def verify_snapshot_sample(sample):
     return sample
 
 
+def snapshot_wasi_reply(reply):
+    return {"wasi_status": int.from_bytes(reply[:4], "little"), "stdout_hex": reply[4:].hex(),
+            "result_sha256": sha256(reply).hexdigest()}
+
+
+def verify_snapshot_wasi_reply(sample, reply):
+    if (sample is None or not isinstance(reply, dict) or type(reply.get("wasi_status")) is not int
+            or reply != snapshot_wasi_reply(WASI_SNAPSHOT_RESULTS[sample["name"]])):
+        raise ValueError("The recovered WASI reply differs from its approved sample")
+
+
 def start_offline_goal(guest, sample):
     if sample is None:
         guest.command("goal create --egress offline")
@@ -111,8 +122,15 @@ def start_offline_goal(guest, sample):
 
 
 def verify_wasi_reply(guest, child, sample, *, collect):
+    reply = None
     if collect:
-        expect_line(guest, "recv external", b"WASI exit status 0")
+        output = guest.command("recv external")
+        captured = list(re.finditer(WASI_REPLY_LINE, output))
+        if len(captured) != 1 or captured[0]["wasi_status"] != b"0":
+            raise RuntimeError(f"The snapshot did not recover a successful WASI reply: {output!r}")
+        data = wasi_console_reply(0, captured[0]["wasi_stdout"] or b"")
+        reply = snapshot_wasi_reply(data)
+        verify_snapshot_wasi_reply(sample, reply)
     audit = guest.command("goal audit --wasm")
     fields = [f"{name}={value}".encode("ascii") for name, value in (
         ("expected_sha256", sample["module_sha256"]), ("expected_stdin_sha256", sample["input_sha256"]),
@@ -123,6 +141,7 @@ def verify_wasi_reply(guest, child, sample, *, collect):
     rows = [line.split() for line in audit.splitlines() if b" child=" + child + b" " in line]
     if len(rows) != 1 or any(field not in rows[0] for field in fields):
         raise RuntimeError(f"The WASI reply differs from its approval: {audit!r}")
+    return reply
 
 
 def qmp_options(socket):
@@ -388,8 +407,8 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
     if uboot is not None:
         boot.update(version=5, uboot=uboot)
     snapshot_digest = digest_file(snapshot)
-    restored_ns = verify_restore(directory, runtime, child[1], opensbi=firmware, uefi=uefi, uboot=uboot,
-                                 journal=journal, wasi_sample=sample, pending_wasi_reply=retain_wasi_reply)
+    recovery = verify_restore(directory, runtime, child[1], opensbi=firmware, uefi=uefi, uboot=uboot,
+                              journal=journal, wasi_sample=sample, pending_wasi_reply=retain_wasi_reply)
     child_field = "wasi_reply_child" if retain_wasi_reply else "suspended_child"
     return {
         **boot,
@@ -401,7 +420,7 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
         "snapshot_bytes": snapshot.stat().st_size,
         child_field: child[1].decode("ascii"),
         "save_ns": saved_ns,
-        "restore_ns": restored_ns,
+        **recovery,
         "offline_goal_recovered": True,
         "qemu_seccomp": True,
     }
@@ -457,7 +476,7 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
             started = monotonic_ns()
             command("migrate-incoming", uri=f"file:{directory / 'vm.state'}")
             wait_for_migration(command)
-            restored_ns = monotonic_ns() - started
+            recovery = {"restore_ns": monotonic_ns() - started}
             require_paused(command)
             command("cont")
         if journal is not None:
@@ -476,10 +495,10 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
                 program = "external" if wasi_sample is not None else "hello"
                 expect_line(restored, f"wait {program}", f"{program} exited 0x0000000000000000".encode("ascii"))
             if wasi_sample is not None:
-                verify_wasi_reply(restored, child, wasi_sample, collect=True)
+                recovery["wasi_reply"] = verify_wasi_reply(restored, child, wasi_sample, collect=True)
             expect_line(restored, "goal close", b"goal closed")
 
-    return restored_ns
+    return recovery
 
 
 def snapshot_files(report):
@@ -660,6 +679,8 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
             raise ValueError("A WASI sample requires a snapshot with an approved native release")
         sample = verify_snapshot_sample(report["wasi_sample"])
         boot["wasi_sample"] = sample
+    if "wasi_reply" in report:
+        verify_snapshot_wasi_reply(sample, report["wasi_reply"])
     if pending_wasi_reply:
         boot["wasi_reply_child"] = child
     if journal is not None:
@@ -697,11 +718,11 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
         return result | {"snapshot_verified": True, "snapshot_sha256": report["snapshot_sha256"],
                          "snapshot_bytes": size, "kernel_sha256": report["kernel_sha256"],
                          "required_qemu_sha256": qemu_pin}
-    restored_ns = verify_restore(directory, report["runtime"], child.encode("ascii"), arch=arch, accel=accel,
-                                 opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal, console=console,
-                                 wasi_sample=sample, pending_wasi_reply=pending_wasi_reply)
+    recovery = verify_restore(directory, report["runtime"], child.encode("ascii"), arch=arch, accel=accel,
+                              opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal, console=console,
+                              wasi_sample=sample, pending_wasi_reply=pending_wasi_reply)
     outcome = "offline_console_opened" if console else "offline_goal_recovered"
-    return result | {"restore_ns": restored_ns, "qemu_seccomp": True, outcome: True}
+    return result | recovery | {"qemu_seccomp": True, outcome: True}
 
 
 def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL, withdrawals=None,
@@ -804,6 +825,10 @@ def restore_qualified(options, directory, withdrawals):
                              withdrawals=withdrawals, verify_only=options.verify_only, console=options.console)
     if any(restored.get(field) != saved.get(field) for field in ("wasi_sample", "wasi_reply_child")):
         raise ValueError("the restored WASI sample differs from the signed snapshot receipt")
+    if "wasi_reply" in saved:
+        verify_snapshot_wasi_reply(restored.get("wasi_sample"), saved["wasi_reply"])
+        if restored.get("offline_goal_recovered") and restored.get("wasi_reply") != saved["wasi_reply"]:
+            raise ValueError("the restored WASI reply differs from the signed snapshot receipt")
     runtime = saved.get("runtime")
     if restored.get("qemu_libraries") != (runtime.get("qemu_libraries") if isinstance(runtime, dict) else None):
         raise ValueError("the restored QEMU libraries differ from the signed snapshot receipt")
