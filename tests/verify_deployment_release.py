@@ -20,7 +20,8 @@ from verify_native_snapshot import (
 )
 from boot_images import digest_argument, snapshot
 from boot_bundle import (
-    PORTABLE_DEFAULT_FUEL, PORTABLE_SCORE_INPUTS, boot_bundle, load_publisher_key, portable_fuel_limit,
+    APPROVED_WASI_COMMAND, PORTABLE_DEFAULT_FUEL, PORTABLE_SCORE_INPUTS, boot_bundle, load_publisher_key,
+    portable_fuel_limit,
     native_bundle_directory, portable_launch_limits, read_approved_command, read_approved_stdin, read_limited,
     verify_wasm_launch_limits, verify_wasm_module_limits,
 )
@@ -291,8 +292,30 @@ def verify_snapshot_tree_receipts(snapshots, expected):
             raise ValueError(f"the {profile} snapshot differs from the approved read-only tree journal")
 
 
-def verify_wasi_snapshot_receipts(report, snapshots, *, require_queued=False):
+def snapshot_command_samples(report, options):
+    field = "snapshot_wasi_command_result_sha256"
+    pin = report.get(field)
+    if field not in report and options.snapshot_wasi_command_result_sha256 is None:
+        return None
+    if (not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None
+            or options.snapshot_wasi_command_result_sha256 not in (None, pin)):
+        raise ValueError("the deployment lacks the approved WASI command snapshot digest")
+    if report.get("offline_goal_policy") != 1:
+        raise ValueError("WASI command snapshots require the offline goal policy")
+    samples = {}
+    for arch, bundle in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle)):
+        release = boot_bundle(bundle, report["native"][arch]["manifest_sha256"])
+        samples[arch] = verify_snapshot_sample(packaged_snapshot_sample(release, None, result_pin=pin))
+    if any(samples["rv64"][key] != samples["amd64"][key]
+           for key in ("module_sha256", "module_bytes", "input_sha256", "input_bytes")):
+        raise ValueError("the native bundles differ in their approved WASI command or input")
+    return samples
+
+
+def verify_wasi_snapshot_receipts(report, snapshots, *, require_queued=False, command_samples=None):
     if not isinstance(snapshots, dict) or not snapshots:
+        if command_samples is not None:
+            raise ValueError("the deployment lacks snapshots of the approved WASI command")
         if require_queued:
             raise ValueError("the deployment lacks snapshots with queued WASI replies")
         return
@@ -307,16 +330,22 @@ def verify_wasi_snapshot_receipts(report, snapshots, *, require_queued=False):
                     or "suspended_child" in saved or "wasi_sample" not in saved):
                 raise ValueError(f"the {profile} snapshot lacks a verified queued WASI reply")
         has_reply = "wasi_reply" in saved or isinstance(restored, dict) and "wasi_reply" in restored
-        if "wasi_sample" not in saved and restored_sample is None and not has_reply:
+        if "wasi_sample" not in saved and restored_sample is None and not has_reply and command_samples is None:
             continue
         sample = verify_snapshot_sample(saved.get("wasi_sample"))
-        approved = report.get(sample["name"])
         if (not isinstance(restored, dict) or sample != restored_sample or restored.get("offline_goal_recovered") is not True
-                or child != restored.get("wasi_reply_child")
-                or not isinstance(approved, dict)
-                or any(sample[field] != approved.get(field) for field in ("module_sha256", "input_sha256"))):
+                or child != restored.get("wasi_reply_child")):
             raise ValueError(f"the {profile} snapshot differs from its measured WASI sample")
-        if has_reply:
+        if command_samples is not None:
+            arch = profile.split("-", 1)[0]
+            if sample != command_samples.get(arch) or saved.get("arch") != arch or restored.get("arch") != arch:
+                raise ValueError(f"the {profile} snapshot differs from the approved WASI command")
+        else:
+            approved = report.get(sample["name"])
+            if (sample["name"] == APPROVED_WASI_COMMAND or not isinstance(approved, dict)
+                    or any(sample[field] != approved.get(field) for field in ("module_sha256", "input_sha256"))):
+                raise ValueError(f"the {profile} snapshot differs from its measured WASI sample")
+        if has_reply or command_samples is not None:
             verify_snapshot_wasi_reply(sample, saved.get("wasi_reply"))
             verify_snapshot_wasi_reply(sample, restored.get("wasi_reply"))
         measured += 1
@@ -346,7 +375,8 @@ def verify_saved_boot_pins(report, options):
         verify_uefi_snapshot_receipts(acceptance)
         verify_uboot_snapshot_receipt(acceptance)
     snapshots = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
-    verify_wasi_snapshot_receipts(report, snapshots, require_queued=options.snapshot_wasi_replies)
+    verify_wasi_snapshot_receipts(report, snapshots, require_queued=options.snapshot_wasi_replies,
+                                  command_samples=snapshot_command_samples(report, options))
     verify_snapshot_library_receipts(snapshots, required=options.pin_snapshot_qemu_libraries)
     if options.tree_journal_sha256 is not None:
         snapshots = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
@@ -1283,13 +1313,14 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
     script = ROOT / "tests/verify_native_snapshot.py"
     bundles = {"rv64": options.rv64_bundle, "amd64": options.amd64_bundle}
     qemu_pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
-    samples = {}
-    if "linear_score" in report and report["offline_goal_policy"] == 1:
+    command_samples = snapshot_command_samples(report, options)
+    samples = command_samples or {}
+    if command_samples is None and "linear_score" in report and report["offline_goal_policy"] == 1:
         for arch, bundle in bundles.items():
             release = boot_bundle(bundle, report["native"][arch]["manifest_sha256"])
             samples[arch] = packaged_snapshot_sample(release, "linear_score")
     if options.snapshot_wasi_replies and not samples:
-        raise ValueError("queued WASI replies require the offline policy and a packaged linear model")
+        raise ValueError("queued WASI replies require an approved offline WASI command")
     profiles = [(arch, accel, None) for arch, accel in native_qemu_profiles(options.kvm)]
     if options.rv64_uboot_firmware is not None:
         profiles.append(("rv64", "tcg", "uboot"))
@@ -1313,7 +1344,10 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
                 release["publisher_key_sha256"] = native["publisher_key_sha256"]
             sample = samples.get(arch)
             if sample is not None:
-                command.extend(("--wasi-sample", sample["name"]))
+                if command_samples is not None:
+                    command.extend(("--wasi-command-result-sha256", sample["result_sha256"]))
+                else:
+                    command.extend(("--wasi-sample", sample["name"]))
                 if options.snapshot_wasi_replies:
                     command.append("--retain-wasi-reply")
             qemu_pin = qemu_pins[arch]
@@ -1385,7 +1419,8 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             results[name] = {"snapshot": snapshot, "restored": recovery}
     if options.tree_journal is not None:
         verify_snapshot_tree_receipts(results, options.tree_journal_sha256)
-    verify_wasi_snapshot_receipts(report, results, require_queued=options.snapshot_wasi_replies)
+    verify_wasi_snapshot_receipts(report, results, require_queued=options.snapshot_wasi_replies,
+                                  command_samples=command_samples)
     verify_snapshot_library_receipts(results, required=options.pin_snapshot_qemu_libraries)
     return results
 
@@ -1692,6 +1727,8 @@ def main():
                         help="retain the checked VM snapshots in one archive or verify it against a signed report")
     parser.add_argument("--snapshot-wasi-replies", action="store_true",
                         help="retain or require completed WASI replies in every native snapshot")
+    parser.add_argument("--snapshot-wasi-command-result-sha256", type=digest_argument,
+                        help="approve the typed reply of the command packaged into both native releases")
     parser.add_argument("--pin-snapshot-qemu-libraries", action="store_true",
                         help="require matching QEMU library measurements for every snapshot")
     parser.add_argument("--tree-journal", type=Path, help="attach an approved read-only native journal to each snapshot")
@@ -1759,6 +1796,8 @@ def main():
         options.native_snapshots = True
     if options.snapshot_wasi_replies and not (options.native_snapshots or reviewing):
         parser.error("--snapshot-wasi-replies requires native snapshots or signed review")
+    if options.snapshot_wasi_command_result_sha256 is not None and not (options.native_snapshots or reviewing):
+        parser.error("--snapshot-wasi-command-result-sha256 requires native snapshots or signed review")
     if options.pin_snapshot_qemu_libraries and not (options.native_snapshots or reviewing):
         parser.error("--pin-snapshot-qemu-libraries requires native snapshots or signed review")
     if options.require_archive_digests and not reviewing:
@@ -1979,6 +2018,8 @@ def main():
             snapshot_directory.mkdir(mode=0o700)
             packed_snapshots = Path(work) / "native-snapshots.tar.gz"
         if options.bubblewrap is not None:
+            if options.snapshot_wasi_command_result_sha256 is not None:
+                report["snapshot_wasi_command_result_sha256"] = options.snapshot_wasi_command_result_sha256
             report["acceptance"] = run_acceptance(report, options, snapshot_directory)
         if options.qualify_standalone:
             check_standalone_results(report)

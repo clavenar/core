@@ -748,6 +748,10 @@ and restores its suspended WASI worker on each enabled VM profile.
 Add `--snapshot-wasi-replies` to retain the sample's completed reply in
 each snapshot. Use the same option in signed offline review to require
 proof of queued reply recovery for every profile.
+If both native releases package the same approved command and sealed
+input, pass `--snapshot-wasi-command-result-sha256 SHA256` to qualify that
+command's VM recovery. Signed offline review checks the command and input
+against both native releases and verifies the recovered reply digest.
 Add `--pin-snapshot-qemu-libraries` to measure the QEMU shared libraries
 for each save and restore. Signed offline review can require matching
 library measurements for every snapshot profile.
