@@ -646,7 +646,10 @@ def verify_upgrade(previous, candidate, revision=None):
     report = {}
     probe = same_abi and "native_abi_probe_sha256" in previous.metadata
     reader = "native_read_grant_sha256" in previous.metadata
-    if previous.arch == candidate.arch and (probe or reader):
+    compatible = candidate.metadata.get("compatible_abi_versions", ())
+    publication = ("publication_programs" in previous.metadata
+                   and (same_abi or previous.metadata["abi_version"] in compatible))
+    if previous.arch == candidate.arch and (probe or reader or publication):
         old_sdk = boot_bundle(previous.directory, previous.manifest_sha256)
         new_kernel = boot_bundle(candidate.directory, candidate.manifest_sha256)
         accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if candidate.arch == "amd64" else "tcg"
@@ -654,12 +657,15 @@ def verify_upgrade(previous, candidate, revision=None):
             retained = verify_packaged_abi_probe(new_kernel, accel, sdk=old_sdk)
             report["retained_sdk_abi_probe"] = retained
             checks.append("retained-sdk-abi")
-        else:
+        elif reader:
             retained = verify_retained_file_grant(new_kernel, accel, old_sdk)
             report["retained_sdk_file_grant"] = retained
         if reader:
             refused = retained["read_grant"].get("abi_version_refused") is True
             checks.append("retained-sdk-abi-refusal" if refused else "retained-sdk-file-grant")
+        if publication:
+            report["retained_sdk_publication"] = verify_packaged_publication(new_kernel, accel, sdk=old_sdk)
+            checks.append("retained-sdk-publication")
     with TemporaryDirectory(prefix="clavenar-upgrade-") as temporary:
         directory = Path(temporary)
         if candidate.metadata.get("goal_create_layouts") == 1:

@@ -223,9 +223,12 @@ def previous_native_identity(report, inputs, *, publisher_key=None):
             paired[architecture]["native_abi_probe_sha256"] = identity["native_abi_probe"]["sha256"]
         if "native_read_grant" in identity:
             paired[architecture]["native_read_grant_sha256"] = identity["native_read_grant"]["sha256"]
+        if "publication_programs" in identity:
+            paired[architecture]["publication_programs"] = identity["publication_programs"]
         if "publisher_key_sha256" in identity:
             paired[architecture]["publisher_key_sha256"] = identity["publisher_key_sha256"]
-    if paired.keys() != report["native"].keys() or len(identities) != 1:
+    if (paired.keys() != report["native"].keys() or len(identities) != 1
+            or len({"publication_programs" in entry for entry in paired.values()}) != 1):
         raise ValueError("the previous native bundles must come from one paired release")
     (revision, version, abi, abi_source, compatible), = identities
     if revision == report["revision"]:
@@ -461,8 +464,11 @@ def verify_native_upgrade(report, options):
         required = {"tree", "checkpoint-resume", "checkpoint-cancel", "managed-publication", "tree-backup",
                     "managed-checkpoint", "interrupted-checkpoint"}
         old_boot = previous["native"][source]
-        probe = previous["abi_version"] == report["core_abi_version"] and "native_abi_probe_sha256" in old_boot
+        same_abi = previous["abi_version"] == report["core_abi_version"]
+        probe = same_abi and "native_abi_probe_sha256" in old_boot
         reader = "native_read_grant_sha256" in old_boot
+        compatible = report.get("compatible_abi_versions", ())
+        publication = "publication_programs" in old_boot and (same_abi or previous["abi_version"] in compatible)
         if source == target and (probe or reader):
             expected = {"architecture": target, "accelerator": accelerator if target == "amd64" else "tcg",
                         "abi_version": report["core_abi_version"], "abi_source_sha256": report["abi_source_sha256"],
@@ -486,6 +492,14 @@ def verify_native_upgrade(report, options):
                 expected["read_grant"] = {"sha256": old_boot["native_read_grant_sha256"], **charges}
             if retained != expected:
                 raise ValueError("the retained SDK program differs from the approved upgrade")
+        if source == target and publication:
+            required.add("retained-sdk-publication")
+            expected = {"architecture": target, "accelerator": accelerator if target == "amd64" else "tcg",
+                        "kernel_sha256": current["kernel_sha256"], "manifest_sha256": current["manifest_sha256"],
+                        "sdk_manifest_sha256": old_boot["manifest_sha256"], "sdk_abi_version": previous["abi_version"],
+                        "programs": old_boot["publication_programs"]}
+            if observed.get("retained_sdk_publication") != expected:
+                raise ValueError("the retained SDK publication programs differ from the approved upgrade")
         if report["native"][target].get("goal_create_layouts") == 1:
             required.add("goal-layout-probe")
             probes = observed["goal_layout_probe"]

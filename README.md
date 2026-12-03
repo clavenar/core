@@ -584,6 +584,9 @@ executable to the previous SDK and the candidate kernel. It records
 the read and reply charges for a completed run or the explicit ABI
 refusal from a version-pinned program. The exact ABI probe runs when
 both ABI versions match.
+For a supported previous ABI, the upgrade also runs the previous SDK's
+packaged stager and reviewer. The report binds both executables to the
+previous release and checks the candidate's publication and audit behavior.
 
 Supply the previous Hosted package with `--previous-hosted-bundle DIRECTORY` and
 `--previous-hosted-sha256 HASH` to exercise a systemd upgrade and rollback.
