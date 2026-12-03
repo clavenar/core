@@ -17,6 +17,7 @@ RELEASE_SIGNATURE = "SHA256SUMS.sig"
 RELEASE_SIGNATURE_NAMESPACE = "native-release-v1@clavenar.com"
 RELEASE_SIGNER = "clavenar-native-release"
 PORTABLE_MODULE_BYTES = 1024
+APPROVED_WASI_COMMAND = "approved-command"
 RV64_BOOT_VOLUME = "clavenar-riscv64-uboot.img"
 
 
@@ -137,7 +138,7 @@ def portable_module_limit(metadata):
     return limit
 
 
-def portable_stdin_module(directory, metadata, sums, identifier, limit, *, field=None):
+def portable_module(directory, metadata, sums, identifier, limit, *, field=None):
     field = field or f"{identifier}_module"
     if field not in metadata:
         return None
@@ -272,10 +273,16 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
             raise ValueError("release is missing a measured portable worker")
         release["local_rank"] = {"name": name, "sha256": pin, "bytes": len(model), "worker_sha256": worker}
     for identifier in ("text_bytes", "text_words"):
-        module = portable_stdin_module(directory, metadata, sums, identifier, module_limit)
+        module = portable_module(directory, metadata, sums, identifier, module_limit)
         if module is not None:
             release[identifier] = module
-    stream = portable_stdin_module(directory, metadata, sums, "stream", module_limit, field="wasi_stream_fixture")
+    command = portable_module(directory, metadata, sums, APPROVED_WASI_COMMAND, module_limit,
+                              field="approved_wasi_command")
+    if command is not None:
+        if "local_rank" not in release:
+            raise ValueError("a packaged WASI command requires a measured portable worker")
+        release["approved_wasi_command"] = command | {"worker_sha256": release["local_rank"]["worker_sha256"]}
+    stream = portable_module(directory, metadata, sums, "stream", module_limit, field="wasi_stream_fixture")
     if stream is not None:
         name = "stdin.bin"
         data = read_limited(directory / name, 64)

@@ -983,6 +983,22 @@ The bounded `run` entry takes up to four `i32` arguments and returns an `i32`.
 The SHA-256 values appear in `build.json` and the guest launch commands.
 The `portable.cpio` boot archive supplies those files under `/initrd` and
 loads the native worker as `external`.
+
+To include your own WASI `_start` module, pass its file and an approved
+SHA-256 digest when building the bundle.
+
+```sh
+python3 -B xtask/native_release.py --arch rv64 --bundle-dir target/release-bundles \
+  --wasi-command "$command_module" --module-sha256 "$approved_module_sha256"
+```
+
+Use `--arch amd64` to package the same module for AMD64. The module must fit
+the 1 KiB portable profile. The packager retains the pinned bytes as
+`approved-command.wasm` and installs them under `/initrd` in the boot archive.
+`BOOT.txt` gives the offline goal commands with the worker and module pins
+filled in. Append `--wasi-arg` for each explicit command argument when needed.
+With `--verify-reproducible`, the two archive builds use the same measured
+module input.
 Follow `BOOT.txt` to boot with a private copy of `ramfs-tree.img` for reviewed
 publication or `local-checkpoint.img` for protected search recovery.
 The bundle verifier runs the portable worker while recovering the saved
