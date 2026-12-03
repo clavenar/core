@@ -1100,6 +1100,11 @@ when the caller bound that descriptor. A closed descriptor returns
 Preview 1 record and charges 24 fuel units. The sealed stdin supports
 read, seek, tell and file status. Captured stdout supports write, sync
 and datasync.
+`fd_fdstat_set_rights` reduces a bound descriptor's rights for the
+current evaluation. Later calls check those rights and return
+`NOTCAPABLE` for operations the module has dropped. Seeking includes
+the right to report the current position. Both descriptors have zero
+inheriting rights.
 `fd_sync` and `fd_datasync` return success on open, bound stdout because
 writes reach the capture buffer synchronously. An unbound, closed or
 other descriptor returns `BADF`. The capture stays inside the evaluation

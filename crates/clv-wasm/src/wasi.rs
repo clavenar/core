@@ -22,12 +22,15 @@ const FD_SYNC: u64 = 1 << 4;
 const FD_TELL: u64 = 1 << 5;
 const FD_WRITE: u64 = 1 << 6;
 const FD_FILESTAT_GET: u64 = 1 << 21;
+const STDIN_RIGHTS: u64 = FD_READ | FD_SEEK | FD_TELL | FD_FILESTAT_GET;
+const STDOUT_RIGHTS: u64 = FD_WRITE | FD_SYNC | FD_DATASYNC;
 
 const SUCCESS: i32 = 0;
 const BADF: i32 = 8;
 const FAULT: i32 = 21;
 const INVAL: i32 = 28;
 const NOSPC: i32 = 51;
+const NOTCAPABLE: i32 = 76;
 
 #[derive(Clone, Copy, Default)]
 pub struct WasiBindings {
@@ -42,6 +45,7 @@ pub(crate) enum Import {
     Write,
     Close,
     Stat,
+    SetRights,
     FileStat,
     Tell,
     Seek,
@@ -64,6 +68,7 @@ impl Import {
             b"fd_write" => Self::Write,
             b"fd_close" => Self::Close,
             b"fd_fdstat_get" => Self::Stat,
+            b"fd_fdstat_set_rights" => Self::SetRights,
             b"fd_filestat_get" => Self::FileStat,
             b"fd_tell" => Self::Tell,
             b"fd_seek" => Self::Seek,
@@ -85,6 +90,7 @@ impl Import {
             Self::Read | Self::Write => (&[I32; 4], Some(I32)),
             Self::Pread => (&[I32, I32, I32, I64, I32], Some(I32)),
             Self::Seek => (&[I32, I64, I32, I32], Some(I32)),
+            Self::SetRights => (&[I32, I64, I64], Some(I32)),
             Self::PrestatName => (&[I32; 3], Some(I32)),
             Self::Close | Self::Sync | Self::DataSync => (&[I32], Some(I32)),
             Self::Stat
@@ -100,7 +106,10 @@ impl Import {
     }
 
     pub(crate) fn requires_memory(self) -> bool {
-        !matches!(self, Self::Close | Self::Sync | Self::DataSync | Self::Exit)
+        !matches!(
+            self,
+            Self::Close | Self::SetRights | Self::Sync | Self::DataSync | Self::Exit
+        )
     }
 
     pub(crate) fn check_bindings(
@@ -116,6 +125,7 @@ impl Import {
             Self::Write if bindings.stdout => required.stdout = true,
             Self::Close
             | Self::Stat
+            | Self::SetRights
             | Self::FileStat
             | Self::Tell
             | Self::Seek
@@ -176,6 +186,10 @@ impl Import {
                     .write(memory, fuel, args)?
             }
             Self::Close => close(arguments[0], stdin.as_mut(), stdout.as_mut()),
+            Self::SetRights => descriptor_mut(arguments[0], stdin.as_mut(), stdout.as_mut())
+                .map_or(BADF, |descriptor| {
+                    descriptor.attenuate(operands[1] as u64, operands[2] as u64)
+                }),
             Self::Stat => fdstat(
                 [arguments[0], arguments[1]],
                 stdin.as_ref(),
@@ -184,13 +198,8 @@ impl Import {
                 fuel,
             )?,
             Self::Tell | Self::Seek | Self::FileStat => match stdin.as_mut() {
-                Some(input) if arguments[0] == STDIN_FD && !input.closed => match self {
-                    Self::Tell => write_descriptor_result(
-                        arguments[1],
-                        &input.position.to_le_bytes(),
-                        memory,
-                        fuel,
-                    )?,
+                Some(input) if arguments[0] == STDIN_FD => match self {
+                    Self::Tell => input.tell(arguments[1], memory, fuel)?,
                     Self::Seek => {
                         input.seek(operands[1], arguments[2], arguments[3], memory, fuel)?
                     }
@@ -198,7 +207,14 @@ impl Import {
                 },
                 _ => BADF,
             },
-            Self::Sync | Self::DataSync => sync_stdout(arguments[0], stdout.as_ref()),
+            Self::Sync | Self::DataSync => {
+                let right = if self == Self::Sync {
+                    FD_SYNC
+                } else {
+                    FD_DATASYNC
+                };
+                sync_stdout(arguments[0], stdout.as_ref(), right)
+            }
             // WASI commands only inherit explicitly bound stdio.
             Self::Prestat | Self::PrestatName => BADF,
             Self::ArgSizes | Self::EnvSizes => {
@@ -298,26 +314,73 @@ impl<'a> ArgumentList<'a> {
     }
 }
 
-fn close(fd: i32, stdin: Option<&mut Stdin<'_>>, stdout: Option<&mut Stdout>) -> i32 {
-    let closed = match fd {
-        STDIN_FD => stdin.map(|input| &mut input.closed),
-        STDOUT_FD => stdout.map(|output| &mut output.closed),
+struct Descriptor {
+    rights: u64,
+    closed: bool,
+}
+
+impl Descriptor {
+    fn new(rights: u64) -> Self {
+        Self {
+            rights,
+            closed: false,
+        }
+    }
+
+    fn status(&self, required: u64) -> i32 {
+        if self.closed {
+            BADF
+        } else if required & !self.rights != 0 {
+            NOTCAPABLE
+        } else {
+            SUCCESS
+        }
+    }
+
+    fn attenuate(&mut self, mut rights: u64, inheriting: u64) -> i32 {
+        // WASI seek includes the right to query the current position.
+        if rights & FD_SEEK != 0 {
+            rights |= FD_TELL;
+        }
+        let status = self.status(rights);
+        if status != SUCCESS {
+            return status;
+        }
+        if inheriting != 0 {
+            return NOTCAPABLE;
+        }
+        self.rights = rights;
+        SUCCESS
+    }
+}
+
+fn descriptor_mut<'a>(
+    fd: i32,
+    stdin: Option<&'a mut Stdin<'_>>,
+    stdout: Option<&'a mut Stdout>,
+) -> Option<&'a mut Descriptor> {
+    match fd {
+        STDIN_FD => stdin.map(|input| &mut input.descriptor),
+        STDOUT_FD => stdout.map(|output| &mut output.descriptor),
         _ => None,
-    };
-    if closed.is_some_and(|closed| !core::mem::replace(closed, true)) {
+    }
+}
+
+fn close(fd: i32, stdin: Option<&mut Stdin<'_>>, stdout: Option<&mut Stdout>) -> i32 {
+    if descriptor_mut(fd, stdin, stdout)
+        .is_some_and(|descriptor| !core::mem::replace(&mut descriptor.closed, true))
+    {
         SUCCESS
     } else {
         BADF
     }
 }
 
-fn sync_stdout(fd: i32, stdout: Option<&Stdout>) -> i32 {
+fn sync_stdout(fd: i32, stdout: Option<&Stdout>, required: u64) -> i32 {
     // Captured output is already in its final bounded memory buffer.
-    if fd == STDOUT_FD && stdout.is_some_and(|output| !output.closed) {
-        SUCCESS
-    } else {
-        BADF
-    }
+    stdout
+        .filter(|_| fd == STDOUT_FD)
+        .map_or(BADF, |output| output.descriptor.status(required))
 }
 
 fn fdstat(
@@ -327,20 +390,19 @@ fn fdstat(
     memory: &mut Memory,
     fuel: &mut Fuel,
 ) -> Result<i32, Error> {
-    let (file_type, rights) = match fd {
-        STDIN_FD if stdin.is_some_and(|input| !input.closed) => (
-            FILETYPE_REGULAR_FILE,
-            FD_READ | FD_SEEK | FD_TELL | FD_FILESTAT_GET,
-        ),
-        STDOUT_FD if stdout.is_some_and(|output| !output.closed) => {
-            (0, FD_WRITE | FD_SYNC | FD_DATASYNC)
-        }
-        _ => return Ok(BADF),
+    let descriptor = match fd {
+        STDIN_FD => stdin.map(|input| (FILETYPE_REGULAR_FILE, &input.descriptor)),
+        STDOUT_FD => stdout.map(|output| (0, &output.descriptor)),
+        _ => None,
+    };
+    let Some((file_type, descriptor)) = descriptor.filter(|(_, descriptor)| !descriptor.closed)
+    else {
+        return Ok(BADF);
     };
     // Both streams have zero flags and no inheriting rights.
     let mut stat = [0; FDSTAT_BYTES];
     stat[0] = file_type;
-    stat[8..16].copy_from_slice(&rights.to_le_bytes());
+    stat[8..16].copy_from_slice(&descriptor.rights.to_le_bytes());
     write_descriptor_result(result, &stat, memory, fuel)
 }
 
@@ -396,7 +458,7 @@ fn read_iovecs(
 pub(crate) struct Stdin<'a> {
     bytes: &'a [u8],
     position: u64,
-    closed: bool,
+    descriptor: Descriptor,
 }
 
 impl<'a> Stdin<'a> {
@@ -407,16 +469,28 @@ impl<'a> Stdin<'a> {
         Ok(Self {
             bytes,
             position: 0,
-            closed: false,
+            descriptor: Descriptor::new(STDIN_RIGHTS),
         })
     }
 
     fn filestat(&self, result: i32, memory: &mut Memory, fuel: &mut Fuel) -> Result<i32, Error> {
+        let status = self.descriptor.status(FD_FILESTAT_GET);
+        if status != SUCCESS {
+            return Ok(status);
+        }
         // The sealed view exposes its size and type with no underlying filesystem metadata.
         let mut stat = [0; FILESTAT_BYTES];
         stat[16] = FILETYPE_REGULAR_FILE;
         stat[32..40].copy_from_slice(&(self.bytes.len() as u64).to_le_bytes());
         write_descriptor_result(result, &stat, memory, fuel)
+    }
+
+    fn tell(&self, result: i32, memory: &mut Memory, fuel: &mut Fuel) -> Result<i32, Error> {
+        let status = self.descriptor.status(FD_TELL);
+        if status != SUCCESS {
+            return Ok(status);
+        }
+        write_descriptor_result(result, &self.position.to_le_bytes(), memory, fuel)
     }
 
     fn seek(
@@ -427,6 +501,15 @@ impl<'a> Stdin<'a> {
         memory: &mut Memory,
         fuel: &mut Fuel,
     ) -> Result<i32, Error> {
+        let right = if origin == 1 && offset == 0 {
+            FD_TELL
+        } else {
+            FD_SEEK
+        };
+        let status = self.descriptor.status(right);
+        if status != SUCCESS {
+            return Ok(status);
+        }
         let base = match origin {
             0 => 0,
             1 => self.position,
@@ -450,8 +533,17 @@ impl<'a> Stdin<'a> {
         [fd, iovecs, count, result]: [i32; 4],
         offset: Option<u64>,
     ) -> Result<i32, Error> {
-        if fd != STDIN_FD || self.closed {
+        if fd != STDIN_FD {
             return Ok(BADF);
+        }
+        let required = if offset.is_some() {
+            FD_READ | FD_SEEK
+        } else {
+            FD_READ
+        };
+        let status = self.descriptor.status(required);
+        if status != SUCCESS {
+            return Ok(status);
         }
         let (descriptors, count) = match read_iovecs(memory, iovecs, count, result) {
             Ok(value) => value,
@@ -489,7 +581,7 @@ pub(crate) struct Stdout {
     bytes: [u8; MAX_STDOUT_BYTES],
     length: usize,
     capacity: usize,
-    closed: bool,
+    descriptor: Descriptor,
 }
 
 impl Stdout {
@@ -498,7 +590,7 @@ impl Stdout {
             bytes: [0; MAX_STDOUT_BYTES],
             length: 0,
             capacity: capacity.min(MAX_STDOUT_BYTES),
-            closed: false,
+            descriptor: Descriptor::new(STDOUT_RIGHTS),
         }
     }
 
@@ -512,8 +604,12 @@ impl Stdout {
         fuel: &mut Fuel,
         [fd, iovecs, count, written]: [i32; 4],
     ) -> Result<i32, Error> {
-        if fd != STDOUT_FD || self.closed {
+        if fd != STDOUT_FD {
             return Ok(BADF);
+        }
+        let status = self.descriptor.status(FD_WRITE);
+        if status != SUCCESS {
+            return Ok(status);
         }
         let (descriptors, count) = match read_iovecs(memory, iovecs, count, written) {
             Ok(value) => value,
@@ -662,6 +758,48 @@ mod tests {
     }
 
     #[test]
+    fn descriptor_rights_can_only_shrink_and_gate_later_calls() {
+        let mut memory = Memory::new(Some(MemoryLimits {
+            initial: 1,
+            maximum: 1,
+        }));
+        let mut fuel = Fuel::new(32).unwrap();
+        let mut input = Stdin::new(b"AB").unwrap();
+        assert_eq!(input.descriptor.attenuate(FD_SEEK, 0), SUCCESS);
+        assert_eq!(input.descriptor.rights, FD_SEEK | FD_TELL);
+        assert_eq!(input.descriptor.attenuate(FD_TELL, 0), SUCCESS);
+        assert_eq!(input.descriptor.attenuate(FD_READ, 0), NOTCAPABLE);
+        assert_eq!(input.descriptor.attenuate(0, FD_READ), NOTCAPABLE);
+        assert_eq!(
+            input.read(&mut memory, &mut fuel, [0, 0, 1, 16], None),
+            Ok(NOTCAPABLE)
+        );
+        assert_eq!(input.filestat(0, &mut memory, &mut fuel), Ok(NOTCAPABLE));
+        assert_eq!(input.seek(1, 0, 0, &mut memory, &mut fuel), Ok(NOTCAPABLE));
+        assert_eq!(input.seek(0, 1, 0, &mut memory, &mut fuel), Ok(SUCCESS));
+        assert_eq!(
+            fdstat([0, 8], Some(&input), None, &mut memory, &mut fuel),
+            Ok(SUCCESS)
+        );
+        let mut rights = [0; 8];
+        memory.read(16, 0, &mut rights).unwrap();
+        assert_eq!(u64::from_le_bytes(rights), FD_TELL);
+        assert_eq!(close(0, Some(&mut input), None), SUCCESS);
+        assert_eq!(input.descriptor.attenuate(0, 0), BADF);
+
+        let mut stdout = Stdout::new(16);
+        assert_eq!(stdout.descriptor.attenuate(FD_DATASYNC, 0), SUCCESS);
+        assert_eq!(
+            stdout.write(&mut memory, &mut fuel, [1, 0, 1, 16]),
+            Ok(NOTCAPABLE)
+        );
+        assert_eq!(sync_stdout(1, Some(&stdout), FD_SYNC), NOTCAPABLE);
+        assert_eq!(sync_stdout(1, Some(&stdout), FD_DATASYNC), SUCCESS);
+        assert!(stdout.captured().is_empty());
+        assert_eq!(fuel.remaining(), 0);
+    }
+
+    #[test]
     fn stdin_seeks_use_wide_offsets_and_commit_only_after_returning_position() {
         let mut memory = Memory::new(Some(MemoryLimits {
             initial: 1,
@@ -717,11 +855,11 @@ mod tests {
             stdout.write(&mut memory, &mut fuel, [1, 0, 1, 32]),
             Ok(SUCCESS)
         );
-        assert_eq!(sync_stdout(1, Some(&stdout)), SUCCESS);
-        assert_eq!(sync_stdout(0, Some(&stdout)), BADF);
-        assert_eq!(sync_stdout(1, None), BADF);
+        assert_eq!(sync_stdout(1, Some(&stdout), FD_SYNC), SUCCESS);
+        assert_eq!(sync_stdout(0, Some(&stdout), FD_SYNC), BADF);
+        assert_eq!(sync_stdout(1, None, FD_SYNC), BADF);
         assert_eq!(close(1, Some(&mut stdin), Some(&mut stdout)), SUCCESS);
-        assert_eq!(sync_stdout(1, Some(&stdout)), BADF);
+        assert_eq!(sync_stdout(1, Some(&stdout), FD_SYNC), BADF);
         assert_eq!(close(1, Some(&mut stdin), Some(&mut stdout)), BADF);
         assert_eq!(close(2, Some(&mut stdin), Some(&mut stdout)), BADF);
         assert_eq!(close(0, None, Some(&mut stdout)), BADF);
