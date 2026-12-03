@@ -1,12 +1,15 @@
 """Resolve native boot inputs from a release checksum manifest."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import file_digest, sha256
 import os
 from pathlib import Path
 import re
 import stat
+from tempfile import TemporaryDirectory
 
+from bundle_archive import unpack_release_archive
 from host_json import decode_json
 from machine_artifact import EMPTY_EXTENDED_TREE
 from machine_checkpoint import EMPTY_CHECKPOINT
@@ -102,6 +105,23 @@ def release_measurements(directory, expected=None, *, publisher_key=None):
             raise ValueError("ambiguous release checksum entry")
         sums[name] = match[1].decode("ascii")
     return manifest, sums
+
+
+@contextmanager
+def native_bundle_directory(path, *, expected=None):
+    if path.is_dir():
+        yield path
+        return
+    with TemporaryDirectory(prefix="clv-native-archive-") as temporary:
+        directory = unpack_release_archive(path, Path(temporary), maximum_file_bytes=NATIVE_RELEASE_MAX_FILE_BYTES,
+                                           flat=True)
+        _, sums = release_measurements(directory, expected)
+        admitted = sums.keys() | {"SHA256SUMS"}
+        if (directory / RELEASE_SIGNATURE).is_file():
+            admitted.add(RELEASE_SIGNATURE)
+        if {entry.name for entry in directory.iterdir()} != admitted:
+            raise ValueError("the archive contents differ from the signed native bundle")
+        yield directory
 
 
 def verify_release_files(directory, expected=None, *, publisher_key=None):

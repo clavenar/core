@@ -21,7 +21,8 @@ import tomllib
 from native_release import (
     ROOT, compatible_abi_versions, package_version, portable_module, release_signer, source_revision, write_score_input,
 )
-from release_archive import package_archive, publish_bundle, unpack_release_archive
+from bundle_archive import unpack_release_archive
+from release_archive import package_archive, publish_bundle
 from release_qualification import (
     MAX_QUALIFICATION_BYTES, decode_signed_qualification, qualification_digest,
     read_signed_qualification, verify_native_qualification,
@@ -52,7 +53,7 @@ BROKER_FILES = (
 LAUNCHER_DIRECTORY = "platforms/qemu-riscv64-virt"
 LAUNCHER_MANIFEST = f"{LAUNCHER_DIRECTORY}/LAUNCHER-SHA256SUMS"
 NATIVE_BRIDGE_FILES = tuple(f"platforms/qemu-riscv64-virt/{name}.py" for name in (
-    "boot_bundle", "boot_images", "host_bridge", "machine_account",
+    "boot_bundle", "boot_images", "bundle_archive", "host_bridge", "machine_account",
     "machine_artifact", "machine_checkpoint", "machine_goal", "machine_lease", "machine_record",
     "machine_resources", "machine_checkpoint_backup", "machine_tree_backup", "native_tap", "qemu_artifacts", "qemu_native",
     "release_qualification", "replay_backend", "ssh_signatures", "uboot_media", "uefi_media",

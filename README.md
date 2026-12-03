@@ -666,8 +666,9 @@ where recorded. The report must provide a measurement for each requested
 architecture.
 Use the signed report when booting a native bundle by adding
 `--qualification REPORT --qualification-publisher-key PUBLIC_KEY` to
-`host_bridge.py --bundle`. The launcher verifies the approved native
-release and records the qualification digest in leased machine records.
+`host_bridge.py --bundle`. Supply a release directory or its `.tar.gz`
+archive. The launcher verifies the archived files in a private directory
+and records the qualification digest in leased machine records.
 The verifier runs the packaged quantized and floating-point models when
 present and checks both scores on the native targets and Hosted modes.
 Paired qualification runs both models from the AMD64 release archive on

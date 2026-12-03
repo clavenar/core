@@ -1,7 +1,6 @@
 """Build a native release ELF and optionally assemble a boot bundle."""
 
 import argparse
-from contextlib import contextmanager
 from fcntl import LOCK_EX, flock
 from hashlib import file_digest, sha256
 import json
@@ -25,14 +24,14 @@ from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
 from boot_bundle import (
     APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, NATIVE_ABI_PROBE_ELF,
-    NATIVE_READ_GRANT_ELF, NATIVE_RELEASE_MAX_FILE_BYTES, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES, PORTABLE_SCORE_INPUTS,
+    NATIVE_READ_GRANT_ELF, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES, PORTABLE_SCORE_INPUTS,
     PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, PORTABLE_WORKER_ELF, PUBLICATION_PROGRAMS,
-    RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key,
-    read_approved_command, read_approved_stdin, release_measurements, validate_compatible_abi_versions,
+    RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key, native_bundle_directory,
+    read_approved_command, read_approved_stdin, validate_compatible_abi_versions,
 )
 from ssh_signatures import sign as sign_ssh
 from native_sdk import build_score_module, build_sdk
-from release_archive import package_archive, publish_bundle, unpack_release_archive
+from release_archive import package_archive, publish_bundle
 from rv64_image import build_rv64_image, build_uboot_media
 from qemu_native import TARGETS, machine, virtio
 from qemu_artifacts import (
@@ -463,23 +462,6 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
 def release_signer(private_key, publisher_key):
     public = publisher_key or private_key.with_name(private_key.name + ".pub")
     return private_key.resolve(), load_publisher_key(public)
-
-
-@contextmanager
-def native_bundle_directory(path, *, expected=None):
-    if path.is_dir():
-        yield path
-        return
-    with TemporaryDirectory(prefix="clv-native-archive-") as temporary:
-        directory = unpack_release_archive(path, Path(temporary), maximum_file_bytes=NATIVE_RELEASE_MAX_FILE_BYTES,
-                                           flat=True)
-        _, sums = release_measurements(directory, expected)
-        admitted = sums.keys() | {"SHA256SUMS"}
-        if (directory / RELEASE_SIGNATURE).is_file():
-            admitted.add(RELEASE_SIGNATURE)
-        if {entry.name for entry in directory.iterdir()} != admitted:
-            raise ValueError("the archive contents differ from the signed native bundle")
-        yield directory
 
 
 def verify_bundle(path, publisher_key):

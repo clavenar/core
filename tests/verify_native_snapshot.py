@@ -14,13 +14,10 @@ from tempfile import TemporaryDirectory
 from time import monotonic, monotonic_ns, sleep
 
 from qemu_monitor import qmp_session
-from test_qemu_guest_only import ACCEL, ARCH, ROOT, TARGET_DIR, QemuShell, build_kernel
-from boot_bundle import NATIVE_RELEASE_MAX_FILE_BYTES, boot_bundle, load_publisher_key
+from test_qemu_guest_only import ACCEL, ARCH, TARGET_DIR, QemuShell, build_kernel
+from boot_bundle import NATIVE_RELEASE_MAX_FILE_BYTES, boot_bundle, load_publisher_key, native_bundle_directory
 from boot_images import digest_argument, snapshot as copy_boot_input
 from qemu_native import machine
-
-sys.path.insert(0, str(ROOT / "xtask"))
-from native_release import native_bundle_directory
 
 MARKER = b"private RamFS marker before full-machine save"
 MAX_KERNEL_BYTES = 64 << 20

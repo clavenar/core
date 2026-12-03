@@ -16,7 +16,7 @@ from test_clavenard import ROOT
 from boot_images import digest_argument, snapshot
 from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_SCORE_INPUTS, boot_bundle, load_publisher_key, portable_fuel_limit,
-    portable_module_limit, read_approved_command, read_approved_stdin, read_limited,
+    native_bundle_directory, portable_module_limit, read_approved_command, read_approved_stdin, read_limited,
 )
 from host_json import decode_json
 from machine_goal import packaged_wasi_command
@@ -24,7 +24,7 @@ from ssh_signatures import sign as sign_ssh
 
 sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import hosted_bundle_directory, machine_profile, verify_bundle, wasm_profile
-from native_release import native_bundle_directory, release_signer
+from native_release import release_signer
 from release_qualification import QUALIFICATION_NAMESPACE, qualification_bytes, read_signed_qualification
 
 

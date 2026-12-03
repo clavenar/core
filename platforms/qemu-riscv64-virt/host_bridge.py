@@ -2,7 +2,7 @@
 
 import argparse
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import ExitStack, closing
 from functools import partial
 import json
 import os
@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 from typing import BinaryIO, NamedTuple
 from uuid import uuid4
 
-from boot_bundle import boot_bundle, command_boot_archive, load_publisher_key
+from boot_bundle import boot_bundle, command_boot_archive, load_publisher_key, native_bundle_directory
 from boot_images import digest_argument, snapshot
 from bridge_protocol import (
     BUDGET_EXHAUSTED, CHECKPOINT_LOOKUP, CHECKPOINT_SEARCH, COMBINED_PLAN, COMBINED_TOOL,
@@ -616,7 +616,7 @@ def main() -> int:
     lease_options.add_argument("--machine-dir", type=Path, help="new directory for the machine lifecycle record")
     lease_options.add_argument("--review-ms", type=int, help="time to approve a retained file after the guest finishes")
     lease_options.add_argument("--artifact-path", type=artifact_path, help="exact committed guest file to retain for review")
-    lease_options.add_argument("--bundle", type=Path, help="boot a native release bundle")
+    lease_options.add_argument("--bundle", type=Path, help="boot a native release directory or archive")
     lease_options.add_argument("--bundle-sha256", type=digest_argument, help="pin the release SHA256SUMS file")
     lease_options.add_argument("--bundle-publisher-key", type=Path, help="verify the release with this OpenSSH public key")
     lease_options.add_argument("--qualification", type=Path, help="require a signed paired deployment report before boot")
@@ -720,6 +720,11 @@ def main() -> int:
         help="host response to exercise (interactive default: search)",
     )
     args = parser.parse_args()
+    with ExitStack() as boot_sources:
+        return run_command(parser, lease_options, args, boot_sources)
+
+
+def run_command(parser, lease_options, args, boot_sources):
     if (args.qualification is None) != (args.qualification_publisher_key is None):
         parser.error("--qualification and --qualification-publisher-key are used together")
     if args.qualification is not None and args.bundle is None:
@@ -911,8 +916,10 @@ def main() -> int:
             parser.error("--bundle supplies the kernel, initrd and their digests")
         try:
             publisher = load_publisher_key(args.bundle_publisher_key) if args.bundle_publisher_key else None
-            bundle = boot_bundle(args.bundle, args.bundle_sha256, verify_files=args.qualification is not None,
-                                 publisher_key=publisher)
+            directory = boot_sources.enter_context(native_bundle_directory(args.bundle, expected=args.bundle_sha256))
+            bundle = boot_bundle(directory, args.bundle_sha256, publisher_key=publisher,
+                                 verify_files=directory != args.bundle or args.qualification is not None)
+            args.bundle = directory
             if args.qualification is not None:
                 qualification_key = load_publisher_key(args.qualification_publisher_key)
                 report = read_signed_qualification(args.qualification, qualification_key)
