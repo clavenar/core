@@ -7,6 +7,7 @@ from subprocess import check_output, run
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = "riscv64gc-unknown-none-elf"
+USER_IMAGE_MAX_BYTES = 80 * 1024  # Match the mapped image limit in clv-abi.
 
 
 def native_abi_sha256(root=ROOT):
@@ -47,7 +48,7 @@ def build_cargo_example(target_dir, example, *, target=TARGET, root=ROOT, offlin
         "cargo", "rustc", "--locked", *(["--offline"] if offline else []), "-p", "clv", "--example", example,
         "--target", target, "--target-dir", target_dir, "--release", "--",
         "-C", f"link-arg=-T{root / 'userspace' / script}",
-        "-C", "link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536",
+        "-C", f"link-arg=--defsym=USER_IMAGE_MAX_BYTES={USER_IMAGE_MAX_BYTES}",
         *(["-C", "relocation-model=static"] if amd64 else []),
         "-C", "link-arg=--no-relax", "-C", "link-arg=--strip-all",
     ], cwd=root, check=True)

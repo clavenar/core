@@ -17,7 +17,7 @@ panic = "abort"
 [profile.release]
 panic = "abort"
 
-# The same interpreter must fit in the SDK's 64 KiB native program image.
+# Optimize the SDK and interpreter for the bounded native program image.
 [profile.release.package.clv]
 opt-level = "z"
 

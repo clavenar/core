@@ -3,7 +3,7 @@ use clavenar_kernel_portable::cpio;
 
 const EXTERNAL_FILE_NAMES: [&[u8]; 2] = [b"external.elf", b"external2.elf"];
 pub(crate) const EXTERNAL_IMAGE_COUNT: usize = EXTERNAL_FILE_NAMES.len();
-pub(crate) const MAX_EXTERNAL_ELF_BYTES: usize = clv_abi::USER_IMAGE_MAX_BYTES * 2;
+pub(crate) const MAX_EXTERNAL_ELF_BYTES: usize = 128 * 1024;
 pub(crate) const MAX_BOOT_PAYLOAD_BYTES: usize = MAX_EXTERNAL_ELF_BYTES * EXTERNAL_IMAGE_COUNT
     + crate::fs::ramfs::INITRD_FILE_COUNT * (clv_abi::wasm::MAX_MODULE_BYTES + 184)
     + 1024; // External names, the directory, trailer and final sector padding.

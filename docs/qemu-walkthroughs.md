@@ -937,9 +937,9 @@ The loader accepts static, little-endian ELF64 executables with a
 read/execute segment at `0x00400000`. An external ELF may also supply a
 separate read/write segment. The first instruction at the entry
 must be 16-bit aligned and entirely present in the file-backed segment.
-The build and loader use the same image limits. The shell gets 108 KiB,
-`echo` 16 KiB, `grep` 32 KiB and TLS-enabled `netd` 208 KiB. Other
-images use the standard 64 KiB limit. [Bundled image limits](../native/kernel/src/image_limits.rs)
+The build and loader use the same image limits. The RV64 shell gets 108 KiB,
+`hello` 72 KiB, `echo` 16 KiB, `grep` 32 KiB and TLS-enabled `netd` 208 KiB.
+The standard mapped limit is 80 KiB. [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 When linking directly with `userspace/user.ld`, pass the applicable
 `--defsym=USER_IMAGE_MAX_BYTES=<bytes>` to the linker. The loader allocates
@@ -957,8 +957,8 @@ runs `echo` for a background goal monitor. When a NIC initializes, task 7
 runs `netd` with its MAC address. Tasks 8 and 9 are available for the
 boot-loaded `external` and `external2` ELFs. Tasks 3, 5 and 6 share the
 read/execute pages of one ELF. Each task receives its ID in `a0` and has
-its own Sv39 root and read/write, non-executable stack. The shell, `hello`
-and each external ELF have an 8 KiB stack. `netd` has a 16 KiB
+its own Sv39 root and read/write, non-executable stack. The shell has an
+8 KiB stack. `hello` and each external ELF have a 44 KiB stack. `netd` has a 16 KiB
 stack in the standard build, 24 KiB with `http-probe` and 96 KiB with
 `tls-probe`. The other tasks have 4 KiB each.
 An unmapped 4 KiB guard page sits between the last mapped user image page
@@ -993,7 +993,7 @@ the external fixture separately and supply the resulting ELF via `-initrd`.
 ```sh
 rustc --edition 2024 --target riscv64gc-unknown-none-elf \
   -C panic=abort -C "link-arg=-T$PWD/userspace/user.ld" \
-  -C link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536 \
+  -C link-arg=--defsym=USER_IMAGE_MAX_BYTES=81920 \
   -C link-arg=--no-relax -C link-arg=--strip-all \
   tests/fixtures/external_probe.rs -o target/external.elf
 
@@ -1004,7 +1004,7 @@ qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \
 
 QEMU passes the ELF as a raw boot payload. The kernel checks the payload
 range before reading it and accepts a file up to 128 KiB. Its loadable
-segments fit within a 64 KiB user image. The kernel maps the image in its
+segments fit within an 80 KiB user image. The kernel maps the image in its
 own Sv39 task and waits for the boot shell to launch it.
 
 ```text
@@ -1028,7 +1028,7 @@ Pass `programs.cpio` to QEMU's `-initrd` option. A single uncompressed
 `newc` archive of up to 260 KiB can contain `external.elf`, `external2.elf`
 or both. Include both names as separate lines in the CPIO input to load
 two programs. Run the second with `run external2`. Each ELF file has a
-128 KiB input limit and a 64 KiB mapped image limit. A malformed archive
+128 KiB input limit and an 80 KiB mapped image limit. A malformed archive
 or duplicate entry disables both external slots. If the archive is valid,
 a malformed ELF disables its own slot. [CPIO format](https://docs.kernel.org/driver-api/early-userspace/buffer-format.html)
 
@@ -1082,7 +1082,7 @@ crates. [Example source](../userspace/libclv/examples/read_grant.rs)
 cargo rustc --locked -p clv --example read_grant \
   --target riscv64gc-unknown-none-elf --release -- \
   -C "link-arg=-T$PWD/userspace/user.ld" \
-  -C link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536 \
+  -C link-arg=--defsym=USER_IMAGE_MAX_BYTES=81920 \
   -C link-arg=--no-relax -C link-arg=--strip-all
 ```
 
