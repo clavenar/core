@@ -224,7 +224,7 @@ def ollama_plan_fixture(actions):
 
 class QemuShell:
     def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=None,
-                 qemu_args=(), pass_fds=(), env=None, arch=ARCH, accel=None, qemu_executable=None):
+                 qemu_args=(), pass_fds=(), env=None, arch=ARCH, accel=None, qemu_executable=None, opensbi=None):
         if accel is None:
             accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg"
         kernel = kernel or TARGET_DIR / TARGETS[arch] / "release" / "clavenar-kernel"
@@ -232,11 +232,11 @@ class QemuShell:
         self.broker_pending = bytearray()
         self.with_broker = bool(broker_args)
         if self.with_broker:
-            if qemu_executable is not None:
-                raise ValueError("a brokered QEMU launch requires its executable pin through the broker")
+            if qemu_executable is not None or opensbi is not None:
+                raise ValueError("use broker arguments to pin QEMU or OpenSBI for a brokered launch")
             args = [sys.executable, "-B", HOST_BRIDGE, "--arch", arch, "--accel", accel, *broker_args]
         else:
-            platform = machine(arch, accel)
+            platform = machine(arch, accel, opensbi=opensbi)
             if qemu_executable is not None:
                 platform[0] = qemu_executable
             args = [

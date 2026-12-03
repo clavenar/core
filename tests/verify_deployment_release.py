@@ -74,6 +74,12 @@ def native_snapshot_profiles(kvm):
     return profiles
 
 
+def saved_native_snapshot(snapshots, profile):
+    entry = snapshots.get(profile) if isinstance(snapshots, dict) else None
+    saved = entry.get("snapshot") if isinstance(entry, dict) else None
+    return saved if isinstance(saved, dict) else {}
+
+
 def verify_saved_boot_pins(report, options):
     qemu_pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
     if not any((options.uefi_code_sha256, options.uefi_vars_sha256,
@@ -93,6 +99,8 @@ def verify_saved_boot_pins(report, options):
     direct = [run for sample in samples if isinstance(sample.get("native"), list)
               for run in sample["native"] if isinstance(run, dict)]
     uboot = [sample["rv64_uboot"] for sample in samples if isinstance(sample.get("rv64_uboot"), dict)]
+    has_snapshots = "native_snapshots" in acceptance
+    snapshots = acceptance.get("native_snapshots")
     if options.rv64_uboot_sha256 is not None and (not uboot or any(
         not isinstance(run.get("firmware"), dict) or run["firmware"].get("code_sha256") != options.rv64_uboot_sha256
         for run in uboot
@@ -100,18 +108,17 @@ def verify_saved_boot_pins(report, options):
         raise ValueError("the signed RV64 U-Boot firmware differs from its approval")
     if options.rv64_opensbi_sha256 is not None:
         runs = [run for run in direct if run.get("architecture") == "rv64"] + uboot
+        snapshot_run = saved_native_snapshot(snapshots, "rv64-tcg")
+        if "opensbi_sha256" in snapshot_run:
+            runs.append(snapshot_run)
         if not runs or any(run.get("opensbi_sha256") != options.rv64_opensbi_sha256 for run in runs):
             raise ValueError("the signed RV64 OpenSBI firmware differs from its approval")
-    has_snapshots = "native_snapshots" in acceptance
-    snapshots = acceptance.get("native_snapshots")
     for arch, accel in native_snapshot_profiles(kvm=True):
         pin = qemu_pins[arch]
         if not has_snapshots or pin is None:
             continue
         name = f"{arch}-{accel}"
-        entry = snapshots.get(name) if isinstance(snapshots, dict) else None
-        saved = entry.get("snapshot") if isinstance(entry, dict) else None
-        runtime = saved.get("runtime") if isinstance(saved, dict) else None
+        runtime = saved_native_snapshot(snapshots, name).get("runtime")
         if not isinstance(runtime, dict) or runtime.get("qemu_sha256") != pin:
             raise ValueError(f"the signed {name} snapshot differs from the approved QEMU executable")
     for arch, pin in qemu_pins.items():
@@ -950,6 +957,10 @@ def verify_native_snapshots(report, options):
             qemu_pin = qemu_pins[arch]
             if qemu_pin is not None:
                 command.extend(("--qemu-sha256", qemu_pin))
+            opensbi_pin = None
+            if arch == "rv64" and options.rv64_opensbi_firmware is not None:
+                opensbi_pin = options.rv64_opensbi_sha256
+                command.extend(("--opensbi-firmware", options.rv64_opensbi_firmware, "--opensbi-sha256", opensbi_pin))
             environment = os.environ | {"CLV_TEST_ARCH": arch, "CLV_AMD64_ACCEL": accel}
             saved = run(command, capture_output=True, timeout=45, env=environment)
             if saved.returncode:
@@ -958,6 +969,8 @@ def verify_native_snapshots(report, options):
             manifest = snapshot["manifest_sha256"]
             common = {"arch": arch, "accel": accel, "release": release, "manifest_sha256": manifest,
                       "initrd_sha256": native["initrd_sha256"], "offline_goal_recovered": True}
+            if opensbi_pin is not None:
+                common["opensbi_sha256"] = opensbi_pin
             if (snapshot["version"] != 2 or snapshot["kernel_sha256"] != native["kernel_sha256"]
                     or any(snapshot.get(field) != value for field, value in common.items())):
                 raise ValueError(f"{name} saved snapshot differs from the approved release")
@@ -1131,7 +1144,7 @@ def main():
     parser.add_argument("--amd64-qemu-sha256", type=digest_argument, help="pin QEMU for AMD64 snapshots or WASI, including Hosted KVM")
     parser.add_argument("--rv64-uboot-firmware", type=Path, help="also execute the packaged WASI command on RV64 U-Boot media")
     parser.add_argument("--rv64-uboot-sha256", type=digest_argument, help="pin the U-Boot firmware used for the WASI check")
-    parser.add_argument("--rv64-opensbi-firmware", type=Path, help="use this OpenSBI binary for the RV64 WASI checks")
+    parser.add_argument("--rv64-opensbi-firmware", type=Path, help="use this OpenSBI binary for RV64 WASI or snapshots")
     parser.add_argument("--rv64-opensbi-sha256", type=digest_argument, help="pin the OpenSBI binary")
     parser.add_argument("--wasi-uefi", choices=("optical", "usb"), help="also run the packaged WASI command from AMD64 UEFI media")
     parser.add_argument("--previous-native", action="append", nargs=3, metavar=("ARCH", "DIRECTORY", "SHA256"),
@@ -1208,8 +1221,8 @@ def main():
         parser.error("the RV64 U-Boot check requires --wasi-command or --qualify-paired")
     if not reviewing and (options.rv64_opensbi_firmware is None) != (options.rv64_opensbi_sha256 is None):
         parser.error("--rv64-opensbi-firmware and --rv64-opensbi-sha256 are used together")
-    if options.rv64_opensbi_firmware is not None and not (options.wasi_command or options.qualify_paired):
-        parser.error("the RV64 OpenSBI pin requires --wasi-command or --qualify-paired")
+    if options.rv64_opensbi_firmware is not None and not (options.wasi_command or options.qualify_paired or options.native_snapshots):
+        parser.error("the RV64 OpenSBI pin requires a WASI command, snapshot check or paired qualification")
     if (options.rv64_qemu_sha256 is not None or options.amd64_qemu_sha256 is not None) and not (
             options.wasi_command or options.qualify_paired or options.native_snapshots or reviewing):
         parser.error("QEMU pins require a WASI command, snapshot check or paired qualification")
@@ -1315,7 +1328,7 @@ def main():
             check_standalone_inputs(report)
         if options.qualify_paired and not (report.get("native_sdk_sha256") and report["wasi_stream_sha256"]):
             raise ValueError("paired qualification requires the packaged native SDK and portable stdio fixture")
-        firmware_check = options.rv64_uboot_firmware or options.rv64_opensbi_firmware
+        firmware_check = options.rv64_uboot_firmware or (not options.native_snapshots and options.rv64_opensbi_firmware)
         qemu_wasi_check = not options.native_snapshots and (options.rv64_qemu_sha256 or options.amd64_qemu_sha256)
         if (options.qualify_paired and options.wasi_command is None and (firmware_check or qemu_wasi_check)
                 and not any(name in report for name in PORTABLE_SCORE_INPUTS)):

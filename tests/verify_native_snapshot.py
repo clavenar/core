@@ -23,7 +23,9 @@ MARKER = b"private RamFS marker before full-machine save"
 MAX_KERNEL_BYTES = 64 << 20
 MAX_SNAPSHOT_BYTES = 512 << 20
 MAX_MANIFEST_BYTES = 16 << 10
+MAX_OPENSBI_BYTES = 2 << 20
 INITRD = "portable.cpio"
+OPENSBI = "opensbi.bin"
 
 
 def expect_line(guest, command, expected):
@@ -69,13 +71,19 @@ def digest_file(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
-def runtime_identity(guest, command):
+def runtime_identity(guest, command, opensbi):
     executable = Path("/proc") / str(guest.guest.pid) / "exe"
     args = guest.guest.args
+    arguments = args[1:args.index("-kernel")]
+    if opensbi is not None:
+        firmware = arguments.index("-bios") + 1
+        if arguments[firmware] != str(opensbi):
+            raise RuntimeError("QEMU did not start with the verified OpenSBI firmware")
+        arguments[firmware] = OPENSBI
     return {
         "qemu_sha256": digest_file(executable),
         "qemu_version": command("query-version"),
-        "machine_arguments": args[1:args.index("-kernel")],
+        "machine_arguments": arguments,
     }
 
 
@@ -99,7 +107,7 @@ def measured_qemu(directory, expected):
     return copy_boot_input(Path(source), local, expected, maximum=64 << 20, executable=True).path
 
 
-def verify(kernel, directory, *, release=None, qemu_sha256=None):
+def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None):
     guest_kernel = directory / "clavenar-kernel"
     boot = {"version": 1}
     if release is None:
@@ -111,6 +119,9 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None):
                 "release": {field: release.identity[field] for field in
                             ("manifest_sha256", "revision", "version", "publisher_key_sha256")
                             if field in release.identity}}
+    if opensbi is not None:
+        boot["opensbi_sha256"] = opensbi.digest
+    firmware = opensbi.path if opensbi is not None else None
     kernel_digest = digest_file(guest_kernel)
     snapshot = directory / "vm.state"
     source_monitor = directory / "source.qmp"
@@ -118,7 +129,7 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None):
 
     options = (*qmp_options(source_monitor), *initrd_options(directory))
     emulator = measured_qemu(directory, qemu_sha256) if qemu_sha256 is not None else None
-    with closing(QemuShell(kernel=guest_kernel, qemu_args=options, qemu_executable=emulator)) as source:
+    with closing(QemuShell(kernel=guest_kernel, qemu_args=options, qemu_executable=emulator, opensbi=firmware)) as source:
         source.read_prompt("boot the snapshot source")
         source.command(f"write /snapshot-marker {MARKER.decode('ascii')}")
         expect_line(source, "cat /snapshot-marker", MARKER)
@@ -131,7 +142,7 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None):
         expect_line(source, "agent status", suspended)
         expect_line(source, "goal status", b"egress=offline")
         with qmp_session(source_monitor) as command:
-            runtime = runtime_identity(source, command)
+            runtime = runtime_identity(source, command, firmware)
             command("stop")
             require_paused(command)
             started = monotonic_ns()
@@ -140,7 +151,7 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None):
             saved_ns = monotonic_ns() - started
 
     snapshot_digest = digest_file(snapshot)
-    restored_ns = verify_restore(directory, runtime, child[1])
+    restored_ns = verify_restore(directory, runtime, child[1], opensbi=firmware)
     return {
         **boot,
         "arch": ARCH,
@@ -156,14 +167,15 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None):
     }
 
 
-def verify_restore(directory, runtime, child):
+def verify_restore(directory, runtime, child, *, opensbi=None):
     destination_monitor = directory / "destination.qmp"
     options = (*qmp_options(destination_monitor), *initrd_options(directory), "-incoming", "defer", "-S")
     emulator = measured_qemu(directory, runtime.get("qemu_sha256"))
-    with closing(QemuShell(kernel=directory / "clavenar-kernel", qemu_args=options, qemu_executable=emulator)) as restored:
+    with closing(QemuShell(kernel=directory / "clavenar-kernel", qemu_args=options,
+                          qemu_executable=emulator, opensbi=opensbi)) as restored:
         wait_for_monitor(destination_monitor, restored)
         with qmp_session(destination_monitor) as command:
-            if runtime_identity(restored, command) != runtime:
+            if runtime_identity(restored, command, opensbi) != runtime:
                 raise RuntimeError("The destination QEMU runtime differs from the source")
             started = monotonic_ns()
             command("migrate-incoming", uri=f"file:{directory / 'vm.state'}")
@@ -195,6 +207,8 @@ def retain(directory, destination, report):
         ]
         if "initrd_sha256" in report:
             files.append((INITRD, report["initrd_sha256"]))
+        if "opensbi_sha256" in report:
+            files.append((OPENSBI, report["opensbi_sha256"]))
         for name, digest in files:
             target = destination / name
             with (directory / name).open("rb") as source, target.open("xb") as output:
@@ -276,9 +290,16 @@ def restore(bundle, pin, directory):
             raise ValueError("The snapshot lacks its native release measurement")
         checked_copy(bundle / INITRD, directory / INITRD, report.get("initrd_sha256"), NATIVE_RELEASE_MAX_FILE_BYTES)
         boot = {"release": release, "initrd_sha256": report["initrd_sha256"]}
+    opensbi = None
+    if "opensbi_sha256" in report:
+        expected = report["opensbi_sha256"]
+        if ARCH != "rv64" or not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
+            raise ValueError("The snapshot has an invalid OpenSBI firmware measurement")
+        opensbi = copy_boot_input(bundle / OPENSBI, directory / OPENSBI, expected, maximum=MAX_OPENSBI_BYTES).path
+        boot["opensbi_sha256"] = expected
     checked_copy(bundle / "vm.state", directory / "vm.state",
                  report.get("snapshot_sha256"), size, exact=True)
-    restored_ns = verify_restore(directory, report["runtime"], child.encode("ascii"))
+    restored_ns = verify_restore(directory, report["runtime"], child.encode("ascii"), opensbi=opensbi)
     return {"arch": ARCH, "accel": ACCEL, "manifest_sha256": pin, **boot,
             "restore_ns": restored_ns, "offline_goal_recovered": True}
 
@@ -291,6 +312,8 @@ def main():
     parser.add_argument("--bundle-sha256", type=digest_argument, help="Approved SHA-256 digest of the release manifest")
     parser.add_argument("--bundle-publisher-key", type=Path, help="Approved publisher key for the native release")
     parser.add_argument("--qemu-sha256", type=digest_argument, help="Pin the QEMU executable before saving a snapshot")
+    parser.add_argument("--opensbi-firmware", type=Path, help="Save an RV64 snapshot using this OpenSBI firmware")
+    parser.add_argument("--opensbi-sha256", type=digest_argument, help="Approved SHA-256 digest of the OpenSBI firmware")
     parser.add_argument("--output", type=Path, help="New directory for the verified state and manifest")
     parser.add_argument("--restore", type=Path, help="Verify and restore a retained offline snapshot")
     parser.add_argument("--manifest-sha256", help="Approved SHA-256 digest of snapshot.json")
@@ -299,24 +322,34 @@ def main():
         parser.error("--manifest-sha256 requires --restore")
     if (args.bundle is None) != (args.bundle_sha256 is None) or (args.bundle_publisher_key is not None and args.bundle is None):
         parser.error("release snapshots require --bundle and --bundle-sha256")
+    if (args.opensbi_firmware is None) != (args.opensbi_sha256 is None):
+        parser.error("--opensbi-firmware and --opensbi-sha256 are used together")
+    if args.opensbi_firmware is not None and ARCH != "rv64":
+        parser.error("OpenSBI firmware requires an RV64 snapshot")
     if args.restore is not None and (args.output is not None or args.kernel is not None or args.bundle is not None
-                                     or args.qemu_sha256 is not None
+                                     or args.qemu_sha256 is not None or args.opensbi_firmware is not None
                                      or not re.fullmatch(r"[0-9a-f]{64}", args.manifest_sha256 or "")):
         parser.error("--restore requires --manifest-sha256 and supplies the kernel and QEMU pins")
     try:
         with TemporaryDirectory(prefix="clavenar-vm-snapshot-") as work:
             directory = Path(work)
+            opensbi = None
+            if args.opensbi_firmware is not None:
+                opensbi = copy_boot_input(args.opensbi_firmware, directory / OPENSBI, args.opensbi_sha256,
+                                          maximum=MAX_OPENSBI_BYTES)
             if args.restore is not None:
                 report = restore(args.restore, args.manifest_sha256, directory)
             elif args.bundle is None:
-                report = verify(args.kernel or build_kernel(TARGET_DIR), directory, qemu_sha256=args.qemu_sha256)
+                report = verify(args.kernel or build_kernel(TARGET_DIR), directory,
+                                qemu_sha256=args.qemu_sha256, opensbi=opensbi)
             else:
                 publisher = load_publisher_key(args.bundle_publisher_key) if args.bundle_publisher_key else None
                 with native_bundle_directory(args.bundle, expected=args.bundle_sha256) as path:
                     bundle = boot_bundle(path, args.bundle_sha256, verify_files=True, publisher_key=publisher)
                     if bundle.arch != ARCH:
                         raise ValueError("The release architecture differs from this invocation")
-                    report = verify(bundle.kernel, directory, release=bundle, qemu_sha256=args.qemu_sha256)
+                    report = verify(bundle.kernel, directory, release=bundle,
+                                    qemu_sha256=args.qemu_sha256, opensbi=opensbi)
             if args.output is not None:
                 report["manifest_sha256"] = retain(directory, args.output, report)
     except (OSError, RuntimeError, ValueError, TypeError) as error:

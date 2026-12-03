@@ -754,6 +754,9 @@ host elapsed time for each transfer. It also measures the running QEMU
 executable and checks the machine settings of both processes.
 Use `--qemu-sha256` to pin the executable before saving. The restore
 checks the saved executable digest and starts a verified private copy.
+On RV64, use `--opensbi-firmware PATH --opensbi-sha256 SHA256` to boot
+with an approved OpenSBI binary. A retained snapshot includes the firmware.
+Restore verifies and boots that copy.
 Use `--output PATH` to retain the verified kernel, state and manifest
 in a new private directory. The report prints the retained manifest's
 SHA-256 digest. The experiment removes its temporary files at exit.

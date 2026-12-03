@@ -574,7 +574,8 @@ Add `--native-snapshots` to save and separately restore an offline VM from
 each approved native bundle. The report retains the release, boot inputs,
 QEMU runtime and snapshot digests. With `--kvm`, the snapshot check covers
 RV64 TCG, AMD64 TCG and AMD64 KVM. The corresponding QEMU pins also apply
-to the snapshot save and restore when supplied.
+to the snapshot save and restore when supplied. An RV64 OpenSBI pin retains
+the measured firmware with that snapshot and uses it for the separate restore.
 To qualify the packaged Hosted KVM path and its restored output, add
 `--hosted-kvm` and prefix the verifier command with
 `systemd-run --user --wait --pipe --collect --same-dir -p Delegate=yes -p DelegateSubgroup=manager`.
