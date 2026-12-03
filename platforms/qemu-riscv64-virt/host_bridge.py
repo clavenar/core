@@ -768,8 +768,8 @@ def run_command(parser, lease_options, args, boot_sources):
             parser.error("--firmware-from-qualification requires a signed reference boot profile and firmware files")
         if any((args.opensbi_sha256, args.uboot_firmware_sha256, args.uefi_code_sha256, args.uefi_vars_sha256)):
             parser.error("--firmware-from-qualification supplies the firmware SHA-256 pins")
-    if ((args.release_withdrawals is not None or args.release_withdrawals_publisher_key is not None)
-            and args.bundle is None):
+    if args.bundle is None and any(option is not None for option in (
+            args.release_withdrawals, args.release_withdrawals_publisher_key, args.release_withdrawals_sha256)):
         parser.error("release withdrawal checks require --bundle")
     pinned_bundle = args.bundle is not None and (args.bundle_sha256 is not None or args.qualification is not None)
     if bool(args.wasi_command) != bool(args.module_sha256) or bool(args.wasi_stdin_file) != bool(args.stdin_sha256):
@@ -966,7 +966,8 @@ def run_command(parser, lease_options, args, boot_sources):
             parser.error("--bundle supplies the kernel, initrd and their digests")
         try:
             publisher = load_publisher_key(args.bundle_publisher_key) if args.bundle_publisher_key else None
-            withdrawals = load_withdrawals(args.release_withdrawals, args.release_withdrawals_publisher_key)
+            withdrawals = load_withdrawals(args.release_withdrawals, args.release_withdrawals_publisher_key,
+                                           expected_sha256=args.release_withdrawals_sha256)
             qualified = None
             if args.qualification is not None:
                 qualification_key = load_publisher_key(args.qualification_publisher_key)

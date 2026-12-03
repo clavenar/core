@@ -980,7 +980,8 @@ def run_release_command(args):
     release_action = installation_action or args.verify is not None
     qualification = None
     pin = args.manifest_sha256
-    withdrawals = load_withdrawals(args.release_withdrawals, args.release_withdrawals_publisher_key)
+    withdrawals = load_withdrawals(args.release_withdrawals, args.release_withdrawals_publisher_key,
+                                   expected_sha256=args.release_withdrawals_sha256)
     if withdrawals is not None and not (release_action or args.machine_profile is not None):
         raise ValueError("release withdrawal checks require a deployment operation or Goal Machine profile")
     if args.qualification is not None:

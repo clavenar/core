@@ -29,6 +29,11 @@ manifest digest appears in the list. Hosted also checks the list before
 selecting an installed release or rolling back to it. Approved Hosted
 operations and leased Native machines record the list's digest.
 
+Pass `--release-withdrawals-sha256 DIGEST` to require the exact list you
+approved. The launcher, installer and verifiers check that digest and
+the signature. Offline deployment review records the list applied at
+review time in `reviewed_release_withdrawals_sha256`.
+
 The Hosted `--machine-profile` command also accepts the withdrawal options.
 It pins the list, signature and publisher key in the Goal Machine profile.
 The daemon retains private copies, and the measured launcher checks the list

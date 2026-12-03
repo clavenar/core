@@ -1072,7 +1072,8 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
                                      or (args.qualification is None and not re.fullmatch(r"[0-9a-f]{64}", args.manifest_sha256 or ""))):
         parser.error("--restore requires a manifest digest or a signed qualification and supplies its own boot inputs")
     try:
-        withdrawals = load_withdrawals(args.release_withdrawals, args.release_withdrawals_publisher_key)
+        withdrawals = load_withdrawals(args.release_withdrawals, args.release_withdrawals_publisher_key,
+                                       expected_sha256=args.release_withdrawals_sha256)
         if withdrawals is not None and args.bundle is None and args.restore is None:
             raise ValueError("Release withdrawals require a native release bundle or a retained release snapshot")
         with TemporaryDirectory(prefix="clavenar-vm-snapshot-") as work:

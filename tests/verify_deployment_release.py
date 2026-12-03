@@ -2206,7 +2206,8 @@ def main():
         parser.error("--kvm requires an execution check with --bubblewrap")
     sources = ExitStack()
     try:
-        withdrawals = load_withdrawals(options.release_withdrawals, options.release_withdrawals_publisher_key)
+        withdrawals = load_withdrawals(options.release_withdrawals, options.release_withdrawals_publisher_key,
+                                       expected_sha256=options.release_withdrawals_sha256)
         qualified, qualification_publisher = read_pinned_qualification(options) if reviewing else (None, None)
         approved_archives = None
         if options.require_archive_digests:
@@ -2273,6 +2274,8 @@ def main():
             verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256)
             verify_saved_boot_pins(qualified, options)
             result = qualified | {"qualification_publisher_key_sha256": qualification_publisher}
+            if withdrawals is not None:
+                result["reviewed_release_withdrawals_sha256"] = withdrawals.sha256
             if options.native_snapshot_archive is not None:
                 with TemporaryDirectory(prefix="clv-retained-snapshots-") as work:
                     result["verified_native_snapshot_profiles"] = verify_snapshot_collection(

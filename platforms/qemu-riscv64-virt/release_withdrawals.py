@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from boot_bundle import load_publisher_key, read_limited
+from boot_images import digest_argument
 from host_json import decode_json
 from ssh_signatures import MAX_SIGNATURE_BYTES, verify as verify_ssh
 
@@ -32,17 +33,23 @@ class ReleaseWithdrawals:
 def add_withdrawal_options(parser):
     parser.add_argument("--release-withdrawals", type=Path, help="signed list of withdrawn release manifests")
     parser.add_argument("--release-withdrawals-publisher-key", type=Path, help="approved Ed25519 key for release withdrawals")
+    parser.add_argument("--release-withdrawals-sha256", type=digest_argument, help="approved SHA-256 of the withdrawal list")
 
 
-def load_withdrawals(path, key_path):
+def load_withdrawals(path, key_path, *, expected_sha256=None):
     if (path is None) != (key_path is None):
         raise ValueError("--release-withdrawals and --release-withdrawals-publisher-key are used together")
     if path is None:
+        if expected_sha256 is not None:
+            raise ValueError("--release-withdrawals-sha256 requires a signed withdrawal list")
         return None
     key = load_publisher_key(key_path)
     signature_path = path.with_name(path.name + ".sig").resolve()
     path = path.resolve()
     payload = read_limited(path, MAX_WITHDRAWALS_BYTES)
+    digest = sha256(payload).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise ValueError("the release withdrawals differ from the approved SHA-256 digest")
     signature = read_limited(signature_path, MAX_SIGNATURE_BYTES)
     if not verify_ssh(payload, signature, WITHDRAWALS_SIGNER, key, WITHDRAWALS_NAMESPACE):
         raise ValueError("the release withdrawals differ from the approved signer")
@@ -55,6 +62,6 @@ def load_withdrawals(path, key_path):
             or not all(isinstance(pin, str) and re.fullmatch(r"[a-f0-9]{64}", pin) for pin in manifests)
             or len(manifests) != len(set(manifests))):
         raise ValueError("expected distinct withdrawn release manifest digests")
-    return ReleaseWithdrawals(manifests=frozenset(manifests), sha256=sha256(payload).hexdigest(),
+    return ReleaseWithdrawals(manifests=frozenset(manifests), sha256=digest,
                               path=path, signature_path=signature_path, signature_sha256=sha256(signature).hexdigest(),
                               publisher_key=key)
