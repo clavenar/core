@@ -2,13 +2,13 @@
 
 import argparse
 from base64 import b64decode, b64encode
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import os
 import json
 from pathlib import Path
 import sys
 import re
-from shutil import copyfile, copytree
+from shutil import copyfile, copytree, which
 from subprocess import check_output, run
 from tempfile import TemporaryDirectory
 
@@ -18,7 +18,7 @@ from machine_goal import public_rank_result
 from boot_bundle import boot_bundle
 from boot_images import digest_argument, snapshot
 from uefi_media import verify_payloads
-from qemu_native import uefi_arguments
+from qemu_native import machine, uefi_arguments
 
 
 def boot_media(image, code, initial_variables, directory, banner, *, commands, disk=(), usb=False):
@@ -214,6 +214,7 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
         platforms.append((amd64, "kvm"))
     measured = resources and all(bundle.identity.get("offline_goal_policy") == 1 for bundle, _ in platforms)
     samples = 2 if measured else 1
+    qemu_pins = {}
     trials = []
     for sample in range(1, samples + 1):
         for bundle, accel in platforms:
@@ -222,7 +223,14 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
                      "bundle_sha256": bundle.identity["manifest_sha256"]}
             if measured:
                 trial["name"] = f"{name}-{sample}"
-                trial["boot"] = {"kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256}
+                if bundle.arch not in qemu_pins:
+                    executable = which(machine(bundle.arch, accel)[0], path=os.defpath)
+                    if executable is None:
+                        raise ValueError(f"the measured {bundle.arch} file experiment requires QEMU")
+                    with open(executable, "rb") as binary:
+                        qemu_pins[bundle.arch] = file_digest(binary, "sha256").hexdigest()
+                trial["boot"] = {"kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256,
+                                 "qemu_sha256": qemu_pins[bundle.arch]}
                 trial["executor"] = name
             trials.append(trial)
     plan = {"version": 5 if measured else 2, "module_sha256": measurements["module_sha256"],
@@ -303,6 +311,16 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
         normalized_key = " ".join(coordinator_key.read_text(encoding="ascii").split()[:2])
         if report["coordinator_key_sha256"] != sha256(normalized_key.encode("ascii")).hexdigest():
             raise ValueError("the merged report lacks the approved coordinator identity")
+        if any(trial["qemu_sha256"] != qemu_pins[trial["architecture"]] for trial in report["trials"]):
+            raise ValueError("the merged report differs from the approved QEMU executables")
+        damaged_report = dict(report)
+        damaged_report["trials"] = [report["trials"][0] | {"qemu_sha256": "0" * 64}, *report["trials"][1:]]
+        changed = coordinator / "wrong-qemu-report.json"
+        changed.write_text(json.dumps(damaged_report, sort_keys=True))
+        denied = run([*command, "--verify-report", changed, "--report-sha256", sha256(changed.read_bytes()).hexdigest()],
+                     capture_output=True, timeout=10)
+        if denied.returncode == 0 or b"pinned trial boot differs" not in denied.stderr:
+            raise ValueError("the reviewer admitted an unapproved QEMU measurement")
         reviewer = scratch / "file-experiment-review"
         copytree(output, reviewer)
         recheck = [*command, "--verify-report", reviewer / "report.json", "--report-sha256", report["report_sha256"],

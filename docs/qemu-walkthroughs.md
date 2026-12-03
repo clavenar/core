@@ -269,6 +269,10 @@ A version 3 plan also requires `input.backup_sha256`, `resources` set to
 `initrd_sha256`. Use the kernel and `portable.cpio` entries from each
 approved `SHA256SUMS` manifest. All trials on one architecture use the
 same release and boot pins. Run the plan in a delegated cgroup v2 service.
+The `boot` object can also contain `qemu_sha256` for the approved
+QEMU executable. Workers check that pin before starting a VM. Rank
+reports and shard verification retain the confirmed digest.
+
 Set `plan` to the JSON file, `approved_tree` to the approved restore
 directory and `results` to a new directory. Use the same `rv64_bundle`
 and `amd64_bundle` variables as in the rank example above.

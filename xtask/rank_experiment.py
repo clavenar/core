@@ -41,6 +41,7 @@ HOST_LIMITS = {"pids_max": 32, "memory_bytes": 384 * 1024**2, "swap_bytes": 0, "
 DIGEST = re.compile(r"[0-9a-f]{64}")
 MACHINE_ID = re.compile(r"[a-f0-9]{32}")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+BUNDLE_BOOT_PINS = {"kernel_sha256", "initrd_sha256"}
 
 
 def valid_counts(counts):
@@ -66,6 +67,10 @@ class Trial:
     boot: dict[str, str] | None = None
     executor: str | None = None
     board: str | None = None
+
+    @property
+    def qemu_sha256(self):
+        return self.boot.get("qemu_sha256") if self.boot is not None else None
 
     @classmethod
     def from_json(cls, value, *, file_input=False, pinned_boot=False, named_executor=False):
@@ -97,7 +102,7 @@ class Trial:
         if not valid_digest(digest):
             raise ValueError("a lowercase native manifest SHA-256 is required")
         boot = value.get("boot")
-        if pinned_boot and (not isinstance(boot, dict) or set(boot) != {"kernel_sha256", "initrd_sha256"}
+        if pinned_boot and (not isinstance(boot, dict) or set(boot) - {"qemu_sha256"} != BUNDLE_BOOT_PINS
                             or not all(valid_digest(pin) for pin in boot.values())):
             raise ValueError("a measured trial requires kernel and initrd SHA-256 pins")
         executor = value.get("executor")
@@ -201,7 +206,7 @@ def approve(trials, bundles):
         if trial.bundle_sha256 != approved["manifest_sha256"]:
             raise ValueError("trials on one platform must use the approved release")
         if trial.boot is not None and (approved.get("offline_goal_policy") != 1
-                                      or any(approved[key] != value for key, value in trial.boot.items())):
+                                      or any(approved[key] != trial.boot[key] for key in BUNDLE_BOOT_PINS)):
             raise ValueError("the trial boot pins or offline policy differ from its release")
     if len(modules) != 1:
         raise ValueError("rank trials must use identical portable module bytes")
@@ -230,6 +235,8 @@ def measure(trial, bundle, module, directory, resources, boot, source):
                "--lease-ms", "12000", "--machine-dir", record]
     if trial.board is not None:
         command.extend(["--board", trial.board])
+    if trial.qemu_sha256 is not None:
+        command.extend(["--qemu-sha256", trial.qemu_sha256])
     if source is None:
         command.extend(["--run-goal", "local-rank", "--rank-result", "--rank-counts", *map(str, trial.counts)])
     else:
@@ -316,6 +323,9 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
             raise ValueError("measured machine receipt lacks its original archive identity")
     if boot.get("offline_goal_policy") == 1 and goal.get("egress_policy") != "offline":
         raise ValueError(f"rank trial {trial.name} lacks an offline goal confirmation")
+    qemu = trial.qemu_sha256
+    if qemu is not None and (receipt.get("qemu_request_sha256"), receipt.get("qemu_sha256")) != (qemu, qemu):
+        raise ValueError(f"rank trial {trial.name} differs from the admitted QEMU executable")
     if (receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
             or receipt.get("board") != trial.board
             or receipt["release"]["manifest_sha256"] != trial.bundle_sha256
@@ -336,8 +346,9 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
     policy = {"egress": "offline"} if boot.get("offline_goal_policy") == 1 else {}
     limits = {"host_limits": HOST_LIMITS} if resources else {}
     board = {} if trial.board is None else {"board": trial.board}
+    runtime = {} if qemu is None else {"qemu_sha256": receipt["qemu_sha256"]}
     return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel, **board,
-            **duration, **policy, **limits,
+            **duration, **policy, **limits, **runtime,
             **workload, "machine_id": receipt["machine_id"],
             "bundle_sha256": trial.bundle_sha256, "kernel_sha256": receipt["kernel_sha256"],
             "initrd_sha256": receipt["initrd_sha256"],
