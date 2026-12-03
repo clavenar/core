@@ -1225,7 +1225,7 @@ function type and return up to two results. Branches to a loop carry
 its parameters back to the entry point. The interpreter checks both
 branches of a conditional. An `if` can omit `else` when its parameters
 also satisfy its result type.
-Control constructs can nest four levels deep.
+Control constructs can nest eight levels deep.
 [WebAssembly block type encoding](https://webassembly.github.io/spec/core/binary/instructions.html#binary-blocktype)
 `br` and `br_if` can exit an enclosing block, conditional or function.
 `return` exits the function directly. A taken branch carries the target's
@@ -1442,10 +1442,14 @@ produces `Wasm module rejected`.
 
 #### Run a quantized linear model
 
-`userspace/portable/linear_score.rs` runs one quantized inference with the
+`userspace/portable/linear_score.rs` runs quantized inference with the
 `clavenar_math.dot_i16` import. Its sealed stdin contains 64 signed
 little-endian 16-bit weights followed by 64 signed 16-bit features.
-It captures the wrapping signed 32-bit score in stdout.
+It captures the wrapping signed 32-bit score in stdout. Core 0.10.151
+also accepts two or three consecutive 64-value feature vectors after the
+same weights. Stdout carries the scores in input order. For three
+vectors, set `"fuel":2047` in the goal specification and decode the reply
+with `unpack("<Iiii", ...)`.
 
 From Core, set `bundle` to the extracted native release and `bundle_pin`
 to its approved checksum manifest digest. With Core 0.10.132 or later,

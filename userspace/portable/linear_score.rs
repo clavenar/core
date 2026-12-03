@@ -1,19 +1,27 @@
-//! Runs one linear inference over sealed WASI stdin.
+//! Runs bounded linear inference over sealed WASI stdin.
 //!
-//! The default build uses 64 little-endian i16 weights and 64 i16 features.
+//! The default build uses 64 little-endian i16 weights and up to three
+//! vectors of 64 i16 features each.
 //! The `float_model` build accepts 32 or 64 little-endian f32 values per vector.
 //! Add `float_dot` to use the interpreter's bounded floating-point dot product.
-//! Stdout carries the four-byte score, in the chosen format's result type.
+//! Stdout carries one four-byte score per feature vector.
 
 #![no_std]
 
 use core::mem::MaybeUninit;
 
 const BASE_INPUT_BYTES: usize = 256;
+const QUANTIZED_VECTOR_BYTES: usize = 64 * size_of::<i16>();
+const MAX_QUANTIZED_VECTORS: usize = 3;
 const INPUT_CAPACITY: usize = if cfg!(float_model) {
     2 * BASE_INPUT_BYTES
 } else {
-    BASE_INPUT_BYTES
+    (1 + MAX_QUANTIZED_VECTORS) * QUANTIZED_VECTOR_BYTES
+};
+const OUTPUT_CAPACITY: usize = if cfg!(float_model) {
+    4
+} else {
+    MAX_QUANTIZED_VECTORS * 4
 };
 
 #[repr(C)]
@@ -93,6 +101,29 @@ fn product<const OFFSET: usize>(weights: &[u8; 16], features: &[u8; 16]) -> f32 
     weight * feature
 }
 
+#[cfg(not(float_model))]
+fn scores(input: &[u8], output: &mut [u8; OUTPUT_CAPACITY]) -> Option<usize> {
+    let (weights, features) = input.split_at_checked(QUANTIZED_VECTOR_BYTES)?;
+    let (vectors, remainder) = features.as_chunks::<QUANTIZED_VECTOR_BYTES>();
+    if vectors.is_empty() || !remainder.is_empty() {
+        return None;
+    }
+    for (features, result) in vectors.iter().zip(output.as_chunks_mut::<4>().0) {
+        *result = score(weights, features);
+    }
+    Some(vectors.len() * 4)
+}
+
+#[cfg(float_model)]
+fn scores(input: &[u8], output: &mut [u8; OUTPUT_CAPACITY]) -> Option<usize> {
+    if !matches!(input.len(), BASE_INPUT_BYTES | INPUT_CAPACITY) {
+        return None;
+    }
+    let (weights, features) = input.split_at(input.len() / 2);
+    *output = score(weights, features);
+    Some(output.len())
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() {
     let mut input = MaybeUninit::<[u8; INPUT_CAPACITY]>::uninit();
@@ -103,21 +134,22 @@ pub extern "C" fn _start() {
     let mut read = 0;
     // Both destinations live for the duration of fd_read.
     let status = unsafe { fd_read(0, &source, 1, &mut read) };
-    if status != 0 || read != BASE_INPUT_BYTES && read != INPUT_CAPACITY {
+    if status != 0 || read > INPUT_CAPACITY {
         unsafe { proc_exit(2) }
     }
 
     // SAFETY: The reported length is within the buffer and fd_read initialized that prefix.
     let input = unsafe { core::slice::from_raw_parts(input.as_ptr().cast(), read) };
-    let (weights, features) = input.split_at(read / 2);
-    let mut score = score(weights, features);
+    let mut output = [0; OUTPUT_CAPACITY];
+    let Some(length) = scores(input, &mut output) else {
+        unsafe { proc_exit(2) }
+    };
     let destination = Iovec {
-        base: score.as_mut_ptr(),
-        length: score.len(),
+        base: output.as_mut_ptr(),
+        length,
     };
     let mut written = 0;
-    // fd_write reads at most the four bytes in score.
-    if unsafe { fd_write(1, &destination, 1, &mut written) } != 0 || written != score.len() {
+    if unsafe { fd_write(1, &destination, 1, &mut written) } != 0 || written != length {
         unsafe { proc_exit(1) }
     }
 }

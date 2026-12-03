@@ -30,7 +30,7 @@ const MAX_INSTRUCTIONS: usize = 512;
 const _: () = assert!(MAX_INSTRUCTIONS < u16::MAX as usize);
 const MAX_OPERANDS: usize = 12;
 const MAX_LOCALS: usize = 16;
-const MAX_NESTING: usize = 4;
+const MAX_NESTING: usize = 8;
 const MAX_TYPES: usize = 12;
 const MAX_FUNCTIONS: usize = 16;
 const _: () = assert!(MAX_FUNCTIONS <= u16::BITS as usize);
