@@ -7,6 +7,10 @@ on:
         description: Full commit SHA of the earlier Core release to upgrade from
         required: false
         type: string
+      required_abi_versions:
+        description: Space-separated native ABI versions required for the full paired qualification
+        required: false
+        type: string
       uefi_replay_run:
         description: Completed Paired deployment run ID whose AMD64 UEFI bundle should be replayed
         required: false
@@ -235,6 +239,7 @@ jobs:
       - name: Build and verify the paired release
         env:
           PREVIOUS_REVISION: ${{ steps.baseline.outputs.revision }}
+          REQUIRED_ABI_VERSIONS: ${{ inputs.required_abi_versions }}
         run: |
           output="$RUNNER_TEMP/deployment"
           fixture="$RUNNER_TEMP/deployment-network"
@@ -278,6 +283,10 @@ jobs:
             --previous-native-publisher-key "$output/publisher.pub" --previous-hosted-publisher-key "$output/publisher.pub"
             --require-abi-continuity
           )
+          read -r -a abi_versions <<< "${REQUIRED_ABI_VERSIONS//$'\n'/ }"
+          for version in "${abi_versions[@]}"; do
+            releases+=(--require-abi-version "$version")
+          done
 
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
@@ -385,6 +394,9 @@ jobs:
           report = json.loads((output / "deployment.json").read_bytes())
           assert report["revision"] == os.environ["GITHUB_SHA"]
           assert report["previous_native"]["revision"] == os.environ["PREVIOUS_REVISION"]
+          if required := set(os.environ["REQUIRED_ABI_VERSIONS"].split()):
+              assert set(report["verified_abi_versions"]) == required
+              assert report["qualification"]["required_abi_versions"] == report["verified_abi_versions"]
           assert set(report["acceptance"]["native_snapshots"]) == {
               "rv64-tcg", "rv64-tcg-uboot", "amd64-tcg", "amd64-kvm",
               "amd64-tcg-optical", "amd64-tcg-usb", "amd64-kvm-optical", "amd64-kvm-usb",
@@ -426,7 +438,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FIXTURE_RUN_ID: ${{ inputs.uefi_replay_run }}
+          REQUIRED_ABI_VERSIONS: ${{ inputs.required_abi_versions }}
         run: |
+          if [[ -n "${REQUIRED_ABI_VERSIONS//[[:space:]]/}" ]]; then
+            echo '::error::required_abi_versions applies to full paired qualification'
+            exit 1
+          fi
           [[ "$FIXTURE_RUN_ID" =~ ^[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FIXTURE_RUN_ID" | python3 -c '
           import json, os, re, sys
