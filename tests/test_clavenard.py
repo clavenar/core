@@ -37,7 +37,11 @@ def connect(runtime):
     stream = socket.socket(socket.AF_UNIX)
     stream.settimeout(4)
     try:
-        stream.connect(str(runtime / "clavenard.sock"))
+        directory = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            stream.connect(f"/proc/self/fd/{directory}/clavenard.sock")
+        finally:
+            os.close(directory)
     except OSError:
         stream.close()
         raise
@@ -189,7 +193,7 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], summary)
         with sqlite3.connect(path) as database:
-            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 15)
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 16)
 
     def test_grant_input_checks_native_export_identity_and_byte_count(self):
         data = b"reviewed native input"
@@ -1004,12 +1008,16 @@ class ControlPlaneTest(unittest.TestCase):
         self.assertFalse((self.runtime / "clavenard.sock").exists())
 
     def test_socket_is_recovered_after_daemon_loss(self):
-        with serve(self.runtime) as process:
+        runtime = self.runtime / ("workspace-" * 14)
+        with serve(runtime) as process:
             process.kill()
             process.wait(timeout=3)
-        self.assertTrue((self.runtime / "clavenard.sock").is_socket())
-        with serve(self.runtime):
-            require(self.runtime, "features", "features")
+        path = runtime / "clavenard.sock"
+        self.assertTrue(path.is_socket())
+        with serve(runtime):
+            run([DAEMON, "features", runtime], check=True, capture_output=True, timeout=3)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertFalse(path.exists())
 
 
 class OllamaFixture:

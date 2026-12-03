@@ -61,8 +61,7 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
     ensure_private_directory(runtime)?;
     // Claim the runtime before recovering state. Bind the socket once recovery succeeds.
     let lock = lock_directory(runtime, "clavenard.lock")?;
-    let socket = runtime.join(SOCKET_NAME);
-    remove_stale_socket(&socket)?;
+    remove_stale_socket(runtime)?;
     let shutdown = Shutdown::register()?;
     let store = state.map(Store::open).transpose()?;
     let sandbox = match (profile, machine) {
@@ -123,7 +122,7 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
         worker_slots,
         effective_uid(),
     )?;
-    let endpoint = Endpoint::bind(socket, lock)?;
+    let endpoint = Endpoint::bind(runtime, lock)?;
     crate::notify::ready()?;
     let mut clients: Vec<Client> = Vec::new();
 
@@ -204,8 +203,9 @@ struct Endpoint {
 }
 
 impl Endpoint {
-    fn bind(socket: PathBuf, lock: File) -> io::Result<Self> {
-        let listener = UnixListener::bind(&socket)?;
+    fn bind(runtime: &Path, lock: File) -> io::Result<Self> {
+        let socket = runtime.join(SOCKET_NAME);
+        let listener = with_socket_address(runtime, |address| UnixListener::bind(address))?;
         let info = fs::symlink_metadata(&socket)?;
         let endpoint = Self {
             listener,
@@ -228,8 +228,24 @@ impl Drop for Endpoint {
     }
 }
 
-fn remove_stale_socket(socket: &Path) -> io::Result<()> {
-    let info = match fs::symlink_metadata(socket) {
+fn with_socket_address<T>(
+    runtime: &Path,
+    operation: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<T> {
+    // Keep the socket in the runtime directory using an address that fits in sockaddr_un.
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(runtime)?;
+    let address = Path::new("/proc/self/fd")
+        .join(directory.as_raw_fd().to_string())
+        .join(SOCKET_NAME);
+    operation(&address)
+}
+
+fn remove_stale_socket(runtime: &Path) -> io::Result<()> {
+    let socket = runtime.join(SOCKET_NAME);
+    let info = match fs::symlink_metadata(&socket) {
         Ok(info) => info,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
@@ -240,7 +256,7 @@ fn remove_stale_socket(socket: &Path) -> io::Result<()> {
             "runtime socket path is occupied",
         ));
     }
-    match UnixStream::connect(socket) {
+    match with_socket_address(runtime, |address| UnixStream::connect(address)) {
         Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => fs::remove_file(socket),
         Err(error) => Err(error),
         Ok(_) => Err(io::Error::new(
@@ -252,7 +268,7 @@ fn remove_stale_socket(socket: &Path) -> io::Result<()> {
 
 pub fn call(runtime: &Path, operation: Operation) -> io::Result<Response> {
     verify_runtime(runtime)?;
-    let mut stream = UnixStream::connect(runtime.join(SOCKET_NAME))?;
+    let mut stream = with_socket_address(runtime, |address| UnixStream::connect(address))?;
     verify_peer(&stream)?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     protocol::write_request(
