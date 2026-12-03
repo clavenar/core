@@ -3,6 +3,7 @@
 
 use clv::goal::{EgressPolicy, running_create_support};
 use clv::wasm::{WasmLimits, running_limits};
+use clv_abi::{ABI_COMPATIBILITY_BASELINE, AbiVersion};
 use core::panic::PanicInfo;
 
 #[unsafe(no_mangle)]
@@ -16,6 +17,14 @@ pub extern "C" fn _start() -> ! {
     }
     if running_limits() != Some(WasmLimits::CURRENT) {
         clv::exit(6);
+    }
+    if !clv::supports_abi_version(ABI_COMPATIBILITY_BASELINE)
+        || clv::supports_abi_version(AbiVersion {
+            patch: ABI_COMPATIBILITY_BASELINE.patch - 1,
+            ..ABI_COMPATIBILITY_BASELINE
+        })
+    {
+        clv::exit(7);
     }
     let Some(support) = running_create_support() else {
         clv::exit(3);

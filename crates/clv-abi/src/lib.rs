@@ -473,6 +473,14 @@ pub const SYSCALL_ERROR: usize = usize::MAX;
 pub const PROBE_VALUE: usize = 42;
 /// Request and result marker for the native ABI version query.
 pub const PROBE_ABI_VERSION: usize = 0x434c_5641;
+/// Request and result marker for checking support for an explicit ABI version.
+pub const PROBE_ABI_COMPATIBILITY: usize = 0x434c_5643;
+/// The first ABI covered by the SDK compatibility query.
+pub const ABI_COMPATIBILITY_BASELINE: AbiVersion = AbiVersion {
+    major: 0,
+    minor: 0,
+    patch: 215,
+};
 /// Request and result marker for the native CPU feature query.
 pub const PROBE_CPU_FEATURES: usize = 0x434c_5650;
 

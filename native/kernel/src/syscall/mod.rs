@@ -32,7 +32,8 @@ use clv_abi::goal::{
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::wasm::{PROBE_WASM_LIMITS, READ_VERIFY_WASI_STDIN, WasmLimits};
 use clv_abi::{
-    ABI_VERSION, ChildEvent, FileReadError, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT, PROBE_ABI_VERSION,
+    ABI_COMPATIBILITY_BASELINE, ABI_VERSION, AbiVersion, ChildEvent, FileReadError,
+    NO_CHILD_HANDLE, NO_DIRECTORY_GRANT, PROBE_ABI_COMPATIBILITY, PROBE_ABI_VERSION,
     PROBE_CPU_FEATURES, PROBE_VALUE, PROGRAM_HELLO, PipeStream, Program, READ_CONSOLE_WAIT,
     READ_SHOW_PROTECTED, READ_VERIFY_SHA256, ReplyKind, RequestKind, SPAWN_STDIO,
     SYS_AGENT_DELEGATE, SYS_AGENT_DELEGATE_WITH_FILE, SYS_AGENT_DELEGATE_WITH_FILE_ARG,
@@ -103,6 +104,16 @@ pub(crate) fn dispatch(
             frame.results()[2] = ABI_VERSION.minor;
             frame.results()[3] = ABI_VERSION.patch;
             PROBE_ABI_VERSION
+        }
+        SYS_PROBE if a0 == PROBE_ABI_COMPATIBILITY => {
+            let requested = AbiVersion {
+                major: a1,
+                minor: a2,
+                patch: a3,
+            };
+            let supported = requested == ABI_VERSION || requested == ABI_COMPATIBILITY_BASELINE;
+            frame.results()[1..].copy_from_slice(&[usize::from(supported), 0, 0]);
+            PROBE_ABI_COMPATIBILITY
         }
         SYS_PROBE if a0 == PROBE_CPU_FEATURES => {
             let mask = frame.cpu_features().mask();

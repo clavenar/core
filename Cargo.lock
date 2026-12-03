@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "clavenar-kernel"
-version = "0.10.136"
+version = "0.10.137"
 dependencies = [
  "clavenar-kernel-portable",
  "clv-abi",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "clv-abi"
-version = "0.0.215"
+version = "0.0.216"
 
 [[package]]
 name = "clv-wasm"

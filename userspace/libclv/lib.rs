@@ -15,12 +15,13 @@ pub mod wasm;
 use clv_abi::agent::{RECV_PROTECTED, RECV_SHOW_PROTECTED};
 use clv_abi::{
     AbiVersion, ChildEvent, CompletionKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT,
-    NativeCpuFeatures, PROBE_ABI_VERSION, PROBE_CPU_FEATURES, READ_CONSOLE_WAIT, ReplyKind,
-    RequestKind, SPAWN_STDIO, SYS_EVENT_WAIT, SYS_EXIT, SYS_MESSAGE_RECV, SYS_MESSAGE_SEND,
-    SYS_PROBE, SYS_READ_CONSOLE, SYS_REPLY_RECV, SYS_REPLY_SEND, SYS_REQUEST_RECV, SYS_SPAWN,
-    SYS_SPAWN_AT, SYS_SPAWN_AT_WITH_MESSAGE, SYS_SPAWN_REQUEST, SYS_SPAWN_WITH_FILE,
-    SYS_SPAWN_WITH_FILE_ARG, SYS_SPAWN_WITH_FILE_PIPE, SYS_SPAWN_WITH_MESSAGE, SYS_TIMER_FIRED,
-    SYS_WAIT, SYS_WRITE_CONSOLE, SYSCALL_ERROR, WAIT_SHOW_PROTECTED, WaitCompletion,
+    NativeCpuFeatures, PROBE_ABI_COMPATIBILITY, PROBE_ABI_VERSION, PROBE_CPU_FEATURES,
+    READ_CONSOLE_WAIT, ReplyKind, RequestKind, SPAWN_STDIO, SYS_EVENT_WAIT, SYS_EXIT,
+    SYS_MESSAGE_RECV, SYS_MESSAGE_SEND, SYS_PROBE, SYS_READ_CONSOLE, SYS_REPLY_RECV,
+    SYS_REPLY_SEND, SYS_REQUEST_RECV, SYS_SPAWN, SYS_SPAWN_AT, SYS_SPAWN_AT_WITH_MESSAGE,
+    SYS_SPAWN_REQUEST, SYS_SPAWN_WITH_FILE, SYS_SPAWN_WITH_FILE_ARG, SYS_SPAWN_WITH_FILE_PIPE,
+    SYS_SPAWN_WITH_MESSAGE, SYS_TIMER_FIRED, SYS_WAIT, SYS_WRITE_CONSOLE, SYSCALL_ERROR,
+    WAIT_SHOW_PROTECTED, WaitCompletion,
 };
 use core::arch::asm;
 
@@ -147,6 +148,25 @@ pub fn running_abi_version() -> Option<AbiVersion> {
         minor,
         patch,
     })
+}
+
+/// Checks whether the kernel supports the requested SDK ABI.
+pub fn supports_abi_version(required: AbiVersion) -> bool {
+    let Some(running) = running_abi_version() else {
+        return false;
+    };
+    if running == required {
+        return true;
+    }
+    let (marker, supported, reserved0, reserved1) = ecall(
+        SYS_PROBE,
+        PROBE_ABI_COMPATIBILITY,
+        required.major,
+        required.minor,
+        required.patch,
+        0,
+    );
+    marker == PROBE_ABI_COMPATIBILITY && supported == 1 && reserved0 == 0 && reserved1 == 0
 }
 
 /// Queries the CPU features the native kernel has enabled for this task.
