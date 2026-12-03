@@ -10,6 +10,7 @@ import re
 from select import select
 from shutil import copyfile, copyfileobj, which
 from stat import S_ISREG
+from struct import pack
 import sys
 from tempfile import TemporaryDirectory
 import termios
@@ -18,10 +19,14 @@ import tty
 
 from qemu_monitor import qmp_session
 from test_qemu_guest_only import ACCEL, ARCH, PROMPT, ROOT, TARGET_DIR, QemuShell, build_kernel
-from boot_bundle import NATIVE_RELEASE_MAX_FILE_BYTES, boot_bundle, load_publisher_key, native_bundle_directory
+from boot_bundle import (
+    NATIVE_RELEASE_MAX_FILE_BYTES, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES,
+    boot_bundle, load_publisher_key, native_bundle_directory, portable_fuel_limit,
+)
 from boot_images import digest_argument, snapshot as copy_boot_input
 from bundle_archive import unpack_release_archive
 from machine_artifact import TREE_MAX_BYTES, load_base
+from machine_goal import packaged_wasi_command
 from machine_record import sync_directory
 from qemu_native import QEMU_SANDBOX_ARGS, machine, uboot_arguments, uefi_arguments
 from release_qualification import qualification_digest, read_signed_qualification
@@ -53,12 +58,68 @@ OVMF_VARS = "ovmf-vars.fd"
 UBOOT_ELF = "uboot.elf"
 UBOOT_VOLUME = "uboot.img"
 SNAPSHOT_PROFILE = re.compile(r"rv64-tcg(-uboot)?|amd64-(tcg|kvm)(-(optical|usb))?")
+WASI_SNAPSHOT_RESULTS = {"linear_score": pack("<Ii", 0, 159), "float_score": pack("<If", 0, 22.0)}
 
 
 def expect_line(guest, command, expected):
     output = guest.command(command)
     if expected not in output.splitlines():
         raise RuntimeError(f"{command!r} did not report {expected!r}: {output!r}")
+
+
+def packaged_snapshot_sample(release, name):
+    command = packaged_wasi_command(release.identity, name)
+    return {"name": name, "module_sha256": command["sha256"], "module_bytes": command["bytes"],
+            "input_sha256": command["input"]["sha256"], "input_bytes": command["input"]["bytes"],
+            "worker_sha256": command["worker_sha256"], "fuel": portable_fuel_limit(release.metadata),
+            "result_sha256": sha256(WASI_SNAPSHOT_RESULTS[name]).hexdigest()}
+
+
+def verify_snapshot_sample(sample):
+    if not isinstance(sample, dict) or set(sample) != {
+        "name", "module_sha256", "module_bytes", "input_sha256", "input_bytes", "worker_sha256", "fuel", "result_sha256"
+    }:
+        raise ValueError("The snapshot has invalid WASI sample measurements")
+    name = sample["name"]
+    if not isinstance(name, str) or name not in WASI_SNAPSHOT_RESULTS:
+        raise ValueError("The snapshot names an unsupported WASI sample")
+    if (any(not isinstance(sample[key], str) or re.fullmatch(r"[0-9a-f]{64}", sample[key]) is None
+            for key in ("module_sha256", "input_sha256", "worker_sha256"))
+            or any(type(sample[key]) is not int or not 0 < sample[key] <= limit for key, limit in (
+                ("module_bytes", PORTABLE_MODULE_BYTES), ("input_bytes", PORTABLE_STDIN_BYTES), ("fuel", PORTABLE_MAX_FUEL)))
+            or sample["result_sha256"] != sha256(WASI_SNAPSHOT_RESULTS[name]).hexdigest()):
+        raise ValueError("The snapshot differs from the approved WASI sample measurements")
+    return sample
+
+
+def start_offline_goal(guest, sample):
+    if sample is None:
+        guest.command("goal create --egress offline")
+        return guest.command("agent run --suspended hello")
+    reads = sample["module_bytes"] + sample["input_bytes"]
+    result = guest.command(f"goal create --egress offline --agent-sha256 {sample['worker_sha256']} "
+                           f"--read-under /initrd --read-bytes {reads} --reply-bytes 8")
+    if re.search(rb"(?m)^goal created 0x[0-9a-f]{16}\r?$", result) is None:
+        raise RuntimeError(f"The offline WASI goal did not start: {result!r}")
+    expect_line(guest, "goal grant-file --directory /initrd", b"file granted")
+    name = sample["name"]
+    return guest.command(f"agent run --suspended external --wasm-file {name}.wasm "
+                         f"--module-sha256 {sample['module_sha256']} --fuel {sample['fuel']} --wasi-command --wasi-stdout "
+                         f"--wasi-stdin {PORTABLE_SCORE_INPUTS[name]} --stdin-sha256 {sample['input_sha256']}")
+
+
+def verify_restored_wasi(guest, child, sample):
+    expect_line(guest, "recv external", b"WASI exit status 0")
+    audit = guest.command("goal audit --wasm")
+    fields = [f"{name}={value}".encode("ascii") for name, value in (
+        ("expected_sha256", sample["module_sha256"]), ("expected_stdin_sha256", sample["input_sha256"]),
+        ("verified_module_bytes", sample["module_bytes"]), ("verified_stdin_bytes", sample["input_bytes"]),
+        ("result_sha256", sample["result_sha256"]), ("fuel", sample["fuel"]), ("reply_bytes", 8),
+        ("reply", "wasi-exit"), ("queued", "yes"), ("collected", "yes"), ("completion", "exited"),
+    )]
+    rows = [line.split() for line in audit.splitlines() if b" child=" + child + b" " in line]
+    if len(rows) != 1 or any(field not in rows[0] for field in fields):
+        raise RuntimeError(f"The restored WASI reply differs from its approval: {audit!r}")
 
 
 def qmp_options(socket):
@@ -212,7 +273,7 @@ def verify_tree_journal(guest, journal):
 
 
 def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, uefi=None, uboot=None,
-           journal=None, retain_qemu=False):
+           journal=None, retain_qemu=False, wasi_sample=None):
     guest_kernel = directory / "clavenar-kernel"
     boot = {"version": 1}
     if release is None:
@@ -226,6 +287,9 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
                             if field in release.identity}}
     if opensbi is not None:
         boot["opensbi_sha256"] = opensbi.digest
+    sample = packaged_snapshot_sample(release, wasi_sample) if wasi_sample is not None else None
+    if sample is not None:
+        boot["wasi_sample"] = sample
     firmware = opensbi.path if opensbi is not None else None
     boot_args, memory = snapshot_boot_options(directory, uefi, uboot)
     kernel_digest = digest_file(guest_kernel)
@@ -247,8 +311,7 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
             verify_tree_journal(source, journal)
         source.command(f"write /snapshot-marker {MARKER.decode('ascii')}")
         expect_line(source, "cat /snapshot-marker", MARKER)
-        source.command("goal create --egress offline")
-        launch = source.command("agent run --suspended hello")
+        launch = start_offline_goal(source, sample)
         child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", launch)
         if child is None:
             raise RuntimeError(f"The offline agent did not launch: {launch!r}")
@@ -274,7 +337,8 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
     if uboot is not None:
         boot.update(version=5, uboot=uboot)
     snapshot_digest = digest_file(snapshot)
-    restored_ns = verify_restore(directory, runtime, child[1], opensbi=firmware, uefi=uefi, uboot=uboot, journal=journal)
+    restored_ns = verify_restore(directory, runtime, child[1], opensbi=firmware, uefi=uefi, uboot=uboot,
+                                 journal=journal, wasi_sample=sample)
     return {
         **boot,
         "arch": ARCH,
@@ -319,7 +383,7 @@ def restored_console(guest):
 
 
 def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi=None, uefi=None, uboot=None,
-                   journal=None, console=False):
+                   journal=None, console=False, wasi_sample=None):
     destination_monitor = directory / "destination.qmp"
     boot_args, memory = snapshot_boot_options(directory, uefi, uboot, restoring=True)
     options = (*QEMU_SANDBOX_ARGS, *qmp_options(destination_monitor), *(() if boot_args else initrd_options(directory)),
@@ -350,7 +414,10 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
             restored_console(restored)
         else:
             expect_line(restored, "agent resume", b"agent resumed")
-            expect_line(restored, "wait hello", b"hello exited 0x0000000000000000")
+            program = "external" if wasi_sample is not None else "hello"
+            expect_line(restored, f"wait {program}", f"{program} exited 0x0000000000000000".encode("ascii"))
+            if wasi_sample is not None:
+                verify_restored_wasi(restored, child, wasi_sample)
             expect_line(restored, "goal close", b"goal closed")
 
     return restored_ns
@@ -522,6 +589,12 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     if release is not None:
         checked_copy(bundle / INITRD, directory / INITRD, report.get("initrd_sha256"), NATIVE_RELEASE_MAX_FILE_BYTES)
         boot = {"release": release, "initrd_sha256": report["initrd_sha256"]}
+    sample = None
+    if "wasi_sample" in report:
+        if release is None:
+            raise ValueError("A WASI sample requires a snapshot with an approved native release")
+        sample = verify_snapshot_sample(report["wasi_sample"])
+        boot["wasi_sample"] = sample
     if journal is not None:
         measured = stage_tree_journal(bundle / TREE_JOURNAL, directory, journal["sha256"])
         if measured != journal:
@@ -556,7 +629,8 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
                          "snapshot_bytes": size, "kernel_sha256": report["kernel_sha256"],
                          "required_qemu_sha256": qemu_pin}
     restored_ns = verify_restore(directory, report["runtime"], child.encode("ascii"), arch=arch, accel=accel,
-                                 opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal, console=console)
+                                 opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal, console=console,
+                                 wasi_sample=sample)
     outcome = "offline_console_opened" if console else "offline_goal_recovered"
     return result | {"restore_ns": restored_ns, "qemu_seccomp": True, outcome: True}
 
@@ -670,6 +744,7 @@ def main():
     source.add_argument("--bundle", type=Path, help="Native release directory or archive")
     parser.add_argument("--bundle-sha256", type=digest_argument, help="Approved SHA-256 digest of the release manifest")
     parser.add_argument("--bundle-publisher-key", type=Path, help="Approved publisher key for the native release")
+    parser.add_argument("--wasi-sample", choices=WASI_SNAPSHOT_RESULTS, help="Suspend a packaged WASI sample before saving")
     parser.add_argument("--qemu-sha256", type=digest_argument, help="Pin the QEMU executable before saving a snapshot")
     parser.add_argument("--retain-qemu", action="store_true", help="Include the measured QEMU executable in the snapshot")
     parser.add_argument("--opensbi-firmware", type=Path, help="Save an RV64 snapshot using this OpenSBI firmware")
@@ -705,6 +780,8 @@ def main():
         parser.error("--manifest-sha256 requires --restore")
     if (args.bundle is None) != (args.bundle_sha256 is None) or (args.bundle_publisher_key is not None and args.bundle is None):
         parser.error("release snapshots require --bundle and --bundle-sha256")
+    if args.wasi_sample is not None and (args.bundle is None or args.restore is not None):
+        parser.error("--wasi-sample requires saving a snapshot from an approved native bundle")
     if (args.opensbi_firmware is None) != (args.opensbi_sha256 is None):
         parser.error("--opensbi-firmware and --opensbi-sha256 are used together")
     if args.opensbi_firmware is not None and ARCH != "rv64":
@@ -767,7 +844,7 @@ def main():
                                if args.tree_journal is not None else None)
                     report = verify(bundle.kernel, directory, release=bundle,
                                     qemu_sha256=args.qemu_sha256, opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal,
-                                    retain_qemu=args.retain_qemu)
+                                    retain_qemu=args.retain_qemu, wasi_sample=args.wasi_sample)
             if withdrawals is not None:
                 report["release_withdrawals_sha256"] = withdrawals.sha256
             if args.output is not None:

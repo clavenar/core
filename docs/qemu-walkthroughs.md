@@ -774,6 +774,10 @@ To snapshot a packaged release, pass `--bundle PATH --bundle-sha256 SHA256`.
 Use the native archive or directory and its approved checksum manifest
 digest. Add `--bundle-publisher-key PUBLIC_KEY` for publisher verification.
 The saved snapshot includes the measured boot archive and release identity.
+Add `--wasi-sample linear_score` or `--wasi-sample float_score` to suspend
+the measured worker for a packaged model. On automated restore the worker
+resumes with its sealed input and the verifier checks its WASI result and
+audit against the approved module, input and reply digests.
 Add `--tree-journal "$approved_tree" --tree-journal-sha256 "$tree_sha256"`
 to attach a committed native RamFS journal. The snapshot retains the exact
 journal bytes and checks the committed generation and revision before save
@@ -842,6 +846,8 @@ future restore. A fresh guest recovery still requires a normal restore.
 Run the restore command from an interactive terminal with `--console`
 to inspect the restored guest. After the same artifact and runtime checks,
 `agent status` shows the suspended child. Run `agent resume` when ready.
+For a packaged WASI sample, collect the result with `wait external` and
+`recv external` after resuming it.
 Press Ctrl+C to stop the private VM. The retained archive stays available
 for another restore and the journal remains attached read-only.
 
