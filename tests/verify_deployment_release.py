@@ -211,6 +211,25 @@ def verify_additional_qualifications(primary, identity, archives, options):
     return results
 
 
+def require_qualification_distributions(primary, additional, required):
+    hosts = [primary["qualification"].get("verification_host"),
+             *(entry["verification_host"] for entry in additional)]
+    measured = set()
+    for host in hosts:
+        if not isinstance(host, dict) or host.get("system") != "Linux":
+            continue
+        distribution = host.get("distribution")
+        if isinstance(distribution, dict):
+            identifier, version = distribution.get("id"), distribution.get("version_id")
+            if all(isinstance(value, str) and value for value in (identifier, version)):
+                measured.add((identifier, version))
+    missing = {tuple(pair) for pair in required} - measured
+    if missing:
+        names = ", ".join(f"{identifier} {version}" for identifier, version in sorted(missing))
+        raise ValueError(f"the approved release lacks a signed qualification for {names}")
+    return [{"id": identifier, "version_id": version} for identifier, version in sorted(measured)]
+
+
 def open_deployment_sources(options, sources, *, approved_archives=None):
     archive_receipts = {}
     archive_dir = None
@@ -1970,6 +1989,8 @@ def main():
     parser.add_argument("--qualification-publisher-key", type=Path, help="approved Ed25519 key for the saved report")
     parser.add_argument("--additional-qualification", action="append", type=Path, nargs=2, metavar=("REPORT", "PUBLIC_KEY"),
                         help="verify another signed qualification for the same deployment")
+    parser.add_argument("--require-qualification-distribution", action="append", nargs=2, metavar=("ID", "VERSION"),
+                        help="require a signed Linux qualification from this distribution and version")
     add_withdrawal_options(parser)
     parser.add_argument("--require-archive-digests", action="store_true", help="match each supplied archive to its signed download digest")
     parser.add_argument("--native-recovery", action="store_true", help="qualify both native checkpoint and tree handoffs")
@@ -2045,6 +2066,10 @@ def main():
     reviewing = options.verify_qualification is not None
     if options.additional_qualification and not reviewing:
         parser.error("--additional-qualification requires --verify-qualification")
+    if options.require_qualification_distribution:
+        if not reviewing:
+            parser.error("--require-qualification-distribution requires --verify-qualification")
+        options.require_archive_digests = True
     if options.native_snapshot_archive is not None and not reviewing:
         if options.native_snapshot_archive.exists() or options.native_snapshot_archive.is_symlink():
             parser.error("--native-snapshot-archive requires a new output file")
@@ -2255,8 +2280,13 @@ def main():
                     )
             if continuity is not None:
                 result["abi_continuity"] = continuity
+            additional = []
             if options.additional_qualification:
-                result["additional_qualifications"] = verify_additional_qualifications(qualified, report, archives, options)
+                additional = verify_additional_qualifications(qualified, report, archives, options)
+                result["additional_qualifications"] = additional
+            if options.require_qualification_distribution:
+                result["qualified_distributions"] = require_qualification_distributions(
+                    qualified, additional, options.require_qualification_distribution)
             print(json.dumps(result, sort_keys=True))
             return
         if continuity is not None:

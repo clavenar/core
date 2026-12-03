@@ -733,6 +733,10 @@ to verify further signed reports for the same deployment. Each report must
 match the approved release and any supplied emulator, firmware and archive
 pins. The result includes each verified report digest, signing key fingerprint
 and recorded verification environment.
+Repeat `--require-qualification-distribution ID VERSION` to require specific
+Linux environments, such as `debian 13` and `ubuntu 26.04`. Offline review
+matches every supplied compressed archive against each report and records
+the verified distributions as `qualified_distributions`.
 For offline verification against approved firmware, supply the relevant
 `--uefi-code-sha256`, `--uefi-vars-sha256`, `--rv64-uboot-sha256` or
 `--rv64-opensbi-sha256` digests. The saved report must contain matching
