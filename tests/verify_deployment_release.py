@@ -664,11 +664,15 @@ def previous_native_identity(report, inputs, *, publisher_key=None):
             paired[architecture]["native_read_grant_sha256"] = identity["native_read_grant"]["sha256"]
         if "publication_programs" in identity:
             paired[architecture]["publication_programs"] = identity["publication_programs"]
+        if "goal_create_support" in identity:
+            paired[architecture]["goal_create_support"] = identity["goal_create_support"]
         if "publisher_key_sha256" in identity:
             paired[architecture]["publisher_key_sha256"] = identity["publisher_key_sha256"]
     if (paired.keys() != report["native"].keys() or len(identities) != 1
             or len({"publication_programs" in entry for entry in paired.values()}) != 1):
         raise ValueError("the previous native bundles must come from one paired release")
+    if paired["rv64"].get("goal_create_support") != paired["amd64"].get("goal_create_support"):
+        raise ValueError("the previous native bundles declare different goal creation support")
     (revision, version, abi, abi_source, compatible), = identities
     if revision == report["revision"]:
         raise ValueError("the previous native bundles must differ from the candidate revision")
@@ -677,6 +681,22 @@ def previous_native_identity(report, inputs, *, publisher_key=None):
     if compatible is not None:
         previous["compatible_abi_versions"] = list(compatible)
     return previous
+
+
+def preserve_goal_create_support(candidate, previous):
+    old = previous["native"]["rv64"].get("goal_create_support")
+    if old is None:
+        return None
+    new = candidate["native"]["rv64"].get("goal_create_support")
+    if new is None:
+        raise ValueError("the candidate drops the published goal creation support measurement")
+    if old["layout_bitmap"] & new["layout_bitmap"] != old["layout_bitmap"]:
+        raise ValueError("the candidate drops previously advertised goal creation layouts")
+    if old["egress_bitmap"] & new["egress_bitmap"] != old["egress_bitmap"]:
+        raise ValueError("the candidate drops previously advertised goal egress policies")
+    if new["maximum_request_bytes"] < old["maximum_request_bytes"]:
+        raise ValueError("the candidate reduces the advertised goal creation request capacity")
+    return {"previous": old, "candidate": new}
 
 
 def verify_abi_continuity(candidate, previous):
@@ -691,7 +711,10 @@ def verify_abi_continuity(candidate, previous):
     dropped = [version for version in previous_versions if version not in candidate_versions]
     if dropped:
         raise ValueError(f"the candidate drops previously advertised ABI versions {', '.join(dropped)}")
-    return {"previous_abi_version": old, "candidate_abi_version": new, "preserved_abi_versions": previous_versions}
+    result = {"previous_abi_version": old, "candidate_abi_version": new, "preserved_abi_versions": previous_versions}
+    if support := preserve_goal_create_support(candidate, previous):
+        result["goal_create_support"] = support
+    return result
 
 
 def sdk_abi_sources(bundle, expected):
@@ -2178,6 +2201,12 @@ def main():
                 report["retained_native_sdk"] = retained
         if continuity is not None:
             continuity.update(verify_sdk_continuity(report, options))
+            retained_support = {}
+            for abi, release in report.get("retained_native_sdk", {}).items():
+                if support := preserve_goal_create_support(report, release):
+                    retained_support[abi] = support
+            if retained_support:
+                continuity["retained_goal_create_support"] = retained_support
         if options.require_retained_wasi:
             report["retained_wasi"], options.retained_wasi_sources = retained_wasi_inputs(options.retained_native_sdk)
             with (options.hosted_bundle / "bin/clavenar-wasm-worker").open("rb") as worker:

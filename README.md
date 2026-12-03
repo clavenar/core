@@ -703,6 +703,8 @@ selectors and register error values listed by the verifier. It also checks
 native program selectors and the representation and numeric values of
 selected enums used in messages, registers and durable records. These
 comparisons use each supplied retained SDK pair as well.
+The candidate also preserves published goal creation layouts, egress
+policies and request capacity from the previous release and retained pairs.
 Offline review evaluates the rule against the supplied approved releases.
 Add `--retained-hosted-migration BUNDLE SHA256` to check a package with an
 earlier ledger schema alongside the preceding release. The signed report
