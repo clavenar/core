@@ -75,6 +75,12 @@ def build_cargo_example(target_dir, example):
     return compile_example(target_dir, example, target=TARGET)
 
 
+def shell_program_archive(image):
+    archive = image.with_suffix(".cpio")
+    archive.write_bytes(newc_archive(((b"external.elf", image.read_bytes()),)))
+    return archive
+
+
 def shell_instruction_clock(shift):
     if ACCEL == "kvm":
         return ()  # KVM uses a hardware timer and does not support -icount.
@@ -382,6 +388,9 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b" program=external", boot)
                 # A raw PC module is an explicit direct-boot workload.
                 if ARCH == "amd64":
+                    completion = b"AMD64 user exited status=42 task="
+                    if completion not in boot:
+                        boot += self.shell.read_until(completion, "direct ELF completion")
                     self.assertIn(b"external ELF", boot.splitlines())
                 else:
                     self.assertNotIn(b"external ELF", boot)
@@ -403,7 +412,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         with TemporaryDirectory(prefix="clavenar-wasm-") as directory:
             worker = build_cargo_example(Path(directory), "wasm_const")
             digest = sha256(worker.read_bytes()).hexdigest()
-            with self.boot_shell(qemu_args=("-initrd", str(worker))):
+            with self.boot_shell(qemu_args=("-initrd", shell_program_archive(worker))):
                 self.shell.command("run external")
                 self.expect_line("wait external", b"external exited 0x000000000000002a")
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
@@ -938,12 +947,14 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal close", b"goal closed")
 
     def test_external_elf_discovers_native_goal_layouts(self):
-        image = build_cargo_example(TARGET_DIR, "abi_probe")
-        with self.boot_shell(qemu_args=("-initrd", str(image))) as boot:
-            self.assertIn(b" program=external", boot)
-            output = self.shell.command("run external")
-            output += self.expect_line("wait external", b"external exited 0x0000000000000000")
-            self.assertNotIn(b"user probe", output)
+        with TemporaryDirectory(prefix="clavenar-layout-probe-") as temporary:
+            image = build_cargo_example(Path(temporary), "abi_probe")
+            digest = sha256(image.read_bytes()).hexdigest()
+            with self.boot_shell(qemu_args=("-initrd", shell_program_archive(image))) as boot:
+                self.assertIn(f"User ELF measured program=external sha256={digest}".encode(), boot.splitlines())
+                output = self.shell.command("run external")
+                output += self.expect_line("wait external", b"external exited 0x0000000000000000")
+                self.assertNotIn(b"user probe", output)
 
     def test_external_elf_loads_from_a_valid_newc_archive(self):
         with TemporaryDirectory(prefix="clavenar-initramfs-") as directory:
@@ -967,11 +978,12 @@ class GuestOnlyShellTest(unittest.TestCase):
                 "symlink": symlink,
                 "trailing-record": valid + b"unexpected",
             }
+            rejected = b"AMD64 boot module rejected" if ARCH == "amd64" else b"User initramfs archive invalid"
             for name, payload in cases.items():
                 with self.subTest(case=name):
                     archive.write_bytes(payload)
                     with self.boot_shell(qemu_args=args) as boot:
-                        self.assertIn(b"User initramfs archive invalid", boot.splitlines())
+                        self.assertIn(rejected, boot.splitlines())
                         self.expect_line("run external", b"external could not start")
                         self.expect_line("cat /hello.txt", HELLO_TEXT)
 
@@ -1015,8 +1027,9 @@ class GuestOnlyShellTest(unittest.TestCase):
         with TemporaryDirectory(prefix="clavenar-review-timeout-") as directory:
             path = Path(directory) / "external.elf"
             build_external_probe(path, source="tests/fixtures/external_review_timeout.rs")
+            archive = shell_program_archive(path)
             for goal_timeout in (False, True):
-                with self.subTest(goal_timeout=goal_timeout), self.boot_shell(qemu_args=("-initrd", str(path))):
+                with self.subTest(goal_timeout=goal_timeout), self.boot_shell(qemu_args=("-initrd", archive)):
                     self.shell.command("mkdir /work")
                     timeout = " --timeout-ms 600" if goal_timeout else ""
                     goal = self.create_goal(
@@ -1048,7 +1061,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         with TemporaryDirectory(prefix="clavenar-external-data-") as directory:
             path = Path(directory) / "external.elf"
             build_external_probe(path, writable=True)
-            with self.boot_shell(qemu_args=("-initrd", str(path))) as boot:
+            with self.boot_shell(qemu_args=("-initrd", shell_program_archive(path))) as boot:
                 self.assertIn(b" program=external", boot)
                 for _ in range(2):
                     run_output = self.shell.command("run external")
@@ -1145,7 +1158,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         with TemporaryDirectory(prefix="clavenar-external-file-") as directory:
             path = Path(directory) / "external.elf"
             build_external_probe(path, read_file=True)
-            with self.boot_shell(qemu_args=("-initrd", str(path))):
+            with self.boot_shell(qemu_args=("-initrd", shell_program_archive(path))):
                 self.create_goal("--read-bytes 18")
                 self.expect_line("goal grant-file /hello.txt", b"file granted")
                 run_output = self.shell.command("goal run external")

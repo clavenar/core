@@ -17,7 +17,7 @@ import tomllib
 from test_qemu_guest_only import (
     ARCH, HELLO_TEXT, HOST_SEARCH_TEXT, ROOT, TARGET, QemuShell, bridge, build_cargo_example,
     build_external_probe, host_bridge,
-    mcp_search_fixture, ollama_plan_fixture, shell_instruction_clock,
+    mcp_search_fixture, ollama_plan_fixture, shell_instruction_clock, shell_program_archive,
 )
 from boot_bundle import PUBLICATION_PROGRAMS, boot_bundle, read_build_metadata, verify_release_files
 from qemu_artifacts import newc_archive
@@ -176,7 +176,7 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
     with TemporaryDirectory(prefix="clavenar-boot-bundle-") as directory:
         program = Path(directory) / "external.elf"
         build_external_probe(program, writable=True)
-        with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", str(program)))) as guest:
+        with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", shell_program_archive(program)))) as guest:
             boot = guest.read_prompt("external ELF boot")
             assert banner in boot.splitlines() and b" program=external" in boot, boot
             for _ in range(2):
