@@ -3,7 +3,6 @@
 import argparse
 from contextlib import closing, contextmanager
 from fcntl import LOCK_EX, LOCK_NB, flock
-from gzip import GzipFile
 from hashlib import file_digest, sha256
 import json
 import os
@@ -16,13 +15,13 @@ import stat
 from shutil import copyfile, copytree
 from subprocess import DEVNULL, check_output, run
 import sys
-import tarfile
 from tempfile import TemporaryDirectory
 import tomllib
 
 from native_release import (
     ROOT, compatible_abi_versions, package_version, portable_module, release_signer, source_revision, write_score_input,
 )
+from release_archive import package_archive, publish_bundle
 from boot_bundle import (
     APPROVED_WASI_COMMAND, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
     PORTABLE_STDIN_BYTES, RELEASE_SIGNATURE, boot_bundle,
@@ -281,19 +280,6 @@ def write_manifest(directory):
     return payload
 
 
-def package_archive(directory, archive):
-    with archive.open("xb") as output:
-        with GzipFile(fileobj=output, filename="", mode="wb", mtime=0) as compressed:
-            with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as tar:
-                for name, path in sorted(package_files(directory).items()):
-                    entry = tarfile.TarInfo(f"{directory.name}/{name}")
-                    with path.open("rb") as source:
-                        info = os.fstat(source.fileno())
-                        entry.size = info.st_size
-                        entry.mode = stat.S_IMODE(info.st_mode)
-                        tar.addfile(entry, source)
-
-
 def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=False, signer=None):
     hosted_version = package_version("hosted/clavenard/Cargo.toml")
     kernel_version = package_version("native/kernel/Cargo.toml")
@@ -381,16 +367,16 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
             signature.write_bytes(sign_ssh(manifest, private_key, HOSTED_SIGNATURE_NAMESPACE))
             signature.chmod(0o644)
             verify_bundle(directory, publisher_key=publisher_key)
+        packed = None
         if archive:
             packed = Path(staging) / archive_path.name
-            package_archive(directory, packed)
+            package_archive(directory, packed, package_files(directory))
             if rebuild_verified:
                 repeated = Path(staging) / "independent.tar.gz"
-                package_archive(directory, repeated)
+                package_archive(directory, repeated, package_files(directory))
                 if digest(packed) != digest(repeated):
                     raise ValueError("the independently packed Hosted archives differ")
-            os.link(packed, archive_path)
-        directory.rename(destination)
+        publish_bundle(directory, destination, packed)
     return destination
 
 

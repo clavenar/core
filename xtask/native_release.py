@@ -31,6 +31,7 @@ from boot_bundle import (
 )
 from ssh_signatures import sign as sign_ssh
 from native_sdk import build_score_module, build_sdk
+from release_archive import package_archive, publish_bundle
 from rv64_image import build_rv64_image, build_uboot_media
 from qemu_native import TARGETS, machine, virtio
 from qemu_artifacts import (
@@ -138,7 +139,7 @@ def bundled_workers(directory, arch, organizer):
 
 
 def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_media=False, uboot_media=False,
-           signer=None, approved_command=None, approved_input=None):
+           signer=None, approved_command=None, approved_input=None, archive=False):
     version = package_version("native/kernel/Cargo.toml")
     suffix = "-tls" if network is not None else ""
     label = "riscv64" if arch == "rv64" else arch
@@ -147,6 +148,9 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
     destination = directory / (name + media_suffix)
     if destination.exists():
         raise SystemExit(f"Bundle already exists at {destination}")
+    archive_path = destination.with_name(destination.name + ".tar.gz")
+    if archive and archive_path.exists():
+        raise SystemExit(f"Archive already exists at {archive_path}")
     directory.mkdir(parents=True, exist_ok=True)
     with (ROOT / "rust-toolchain.toml").open("rb") as source:
         toolchain = tomllib.load(source)["toolchain"]["channel"]
@@ -181,6 +185,8 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         metadata["network_profile"] = network
     if rebuild_verified:
         metadata["rebuild_verified"] = True
+        if archive:
+            metadata["archive_rebuild_verified"] = True
 
     with TemporaryDirectory(prefix=".clavenar-release-", dir=directory) as staging:
         output = Path(staging) / destination.name
@@ -434,9 +440,22 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
             signature = sign_ssh(manifest, private_key, RELEASE_SIGNATURE_NAMESPACE)
             (output / RELEASE_SIGNATURE).write_bytes(signature)
             boot_bundle(output, publisher_key=publisher_key)
+        packed = None
+        if archive:
+            files = {path.name: path for path in output.iterdir()}
+            for path in files.values():
+                path.chmod(0o644)
+            packed = Path(staging) / archive_path.name
+            package_archive(output, packed, files)
+            if rebuild_verified:
+                repeated = Path(staging) / "independent.tar.gz"
+                package_archive(output, repeated, files)
+                with packed.open("rb") as first, repeated.open("rb") as second:
+                    if file_digest(first, "sha256").digest() != file_digest(second, "sha256").digest():
+                        raise SystemExit("The independently packed native archives differ.")
         if source_revision(Path(staging)) != revision:
             raise SystemExit("The Git revision changed during the release build.")
-        output.rename(destination)
+        publish_bundle(output, destination, packed)
     return destination
 
 
@@ -450,6 +469,7 @@ def main():
     parser.add_argument("--arch", choices=TARGETS, default="rv64", help="native architecture")
     parser.add_argument("--target-dir", type=Path, help="directory for Cargo build artifacts")
     parser.add_argument("--bundle-dir", type=Path, help="directory for the versioned boot bundle")
+    parser.add_argument("--archive", action="store_true", help="also write a versioned .tar.gz archive")
     parser.add_argument("--network-profile", type=Path, help="TOML profile for a native TLS build")
     parser.add_argument("--uefi-media", action="store_true", help="include an AMD64 UEFI boot ISO in the bundle")
     parser.add_argument("--uboot-media", action="store_true", help="include a FAT boot volume for RV64 U-Boot")
@@ -466,7 +486,7 @@ def main():
     if args.verify_bundle is not None:
         if (args.publisher_key is None or args.bundle_dir is not None or args.signing_key is not None
                 or args.target_dir is not None or args.network_profile is not None
-                or args.uefi_media or args.uboot_media or args.verify_reproducible
+                or args.uefi_media or args.uboot_media or args.verify_reproducible or args.archive
                 or any(item is not None for item in (args.wasi_command, args.module_sha256,
                                                     args.wasi_stdin_file, args.stdin_sha256))):
             parser.error("--verify-bundle requires --publisher-key and takes no build options")
@@ -476,6 +496,8 @@ def main():
             parser.exit(1, f"{error}\n")
         print(json.dumps({"arch": verified.arch, **verified.identity}, sort_keys=True))
         return
+    if args.archive and args.bundle_dir is None:
+        parser.error("--archive requires --bundle-dir")
     signer = None
     if args.signing_key is not None:
         if args.bundle_dir is None:
@@ -523,8 +545,11 @@ def main():
             image = bundle(image, args.bundle_dir.resolve(), revision, network,
                            args.verify_reproducible, args.arch, uefi_media=args.uefi_media,
                            uboot_media=args.uboot_media, signer=signer,
-                           approved_command=approved_command, approved_input=approved_input)
+                           approved_command=approved_command, approved_input=approved_input,
+                           archive=args.archive)
     print(image)
+    if args.archive:
+        print(image.with_name(image.name + ".tar.gz"))
 
 
 if __name__ == "__main__":

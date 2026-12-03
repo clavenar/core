@@ -1075,6 +1075,11 @@ Verification checks every listed file and prints the approved release
 identity, including the SHA-256 digest of the publisher key.
 [OpenSSH signatures](https://man.openbsd.org/ssh-keygen.1#ALLOWED_SIGNERS)
 
+Add `--archive` to produce a `.tar.gz` beside the versioned bundle directory.
+With `--verify-reproducible`, the builder packs the archive twice and compares
+the bytes. Extract the archive and use `--verify-bundle` with the approved
+publisher key before booting a signed release.
+
 In the printed bundle directory, follow `BOOT.txt` to check the SHA-256
 checksums and start QEMU. The packager checks that the checkout is clean
 and still at its starting revision before publishing the directory.
