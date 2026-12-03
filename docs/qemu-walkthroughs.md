@@ -1128,10 +1128,14 @@ table with function indices or `ref.func` and `ref.null` expressions.
 `table.init` and `table.copy` cost one fuel unit per entry plus the
 instruction charge. `table.copy` supports overlapping slices, and
 `table.size` returns the number of slots. `elem.drop` removes the passive
-source for the current run. An indirect call to a null slot traps.
-A function can declare up to eight
-`i32` locals, initialized to zero on each run, and access them with
-`local.get`, `local.set` and `local.tee`.
+source for the current run. `table.get` and `table.set` read and write
+`funcref` values. An out-of-range index or an indirect call to a null
+slot traps. `ref.null func` creates a null reference and `ref.is_null`
+returns `1` for null or `0` for an initialized reference.
+A function can declare up to eight locals and access them with `local.get`,
+`local.set` and `local.tee`. Integer locals start at zero and `funcref`
+locals start as null.
+[WebAssembly table instructions](https://webassembly.github.io/spec/core/exec/instructions.html#table-instructions)
 An `if` with an `i32` result needs an `else` branch that returns the same
 type. An empty-result `if` can update locals and permits an omitted `else`.
 The interpreter checks both branches. A `block` can return an `i32` or
@@ -1239,7 +1243,7 @@ command status. The four status bytes and all captured stdout count
 toward the reply budget.
 
 SDK callers can also bind descriptor 0 through `parse_with_wasi` and
-`run_i32_with_wasi`. An explicit input slice supplies up to 64 bytes.
+`run_i32_with_wasi`. An explicit input slice supplies up to 256 bytes.
 `fd_read` checks up to four iovecs before writing to linear memory,
 charges fuel for each byte delivered, and returns zero bytes at EOF.
 `fd_pread` applies the same checks to an explicit unsigned 64-bit offset

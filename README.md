@@ -1016,6 +1016,9 @@ A single function table with up to 16 entries supports typed `call_indirect`
 dispatch. Active segments initialize the table, and `table.init` can copy
 passive elements during execution. `elem.drop` discards a segment for the
 current run. Each evaluation starts with a fresh table.
+Code can copy a nullable function reference between slots with `table.get`
+and `table.set`. `ref.null func` supplies a null value, and `ref.is_null`
+checks it before indirect dispatch.
 The bounded `run` entry takes up to four `i32` arguments and returns an `i32`.
 [WebAssembly integer instructions](https://webassembly.github.io/spec/core/exec/instructions.html#numeric-instructions)
 The SHA-256 values appear in `build.json` and the guest launch commands.

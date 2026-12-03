@@ -206,7 +206,7 @@ impl Global {
             1 => true,
             _ => return Err(Error::InvalidModule),
         };
-        let initial = section.integer_expression(kind)?;
+        let initial = section.constant_expression(kind)?;
         Ok(Self {
             initial,
             kind,
@@ -253,12 +253,11 @@ impl Table {
         })
     }
 
-    fn get(&self, index: usize) -> Option<usize> {
+    fn get(&self, index: usize) -> Result<Option<u8>, Error> {
         self.entries[..self.length]
             .get(index)
             .copied()
-            .flatten()
-            .map(usize::from)
+            .ok_or(Error::Trap)
     }
 
     fn range(&self, start: usize, length: usize) -> Result<Range<usize>, Error> {
@@ -395,6 +394,9 @@ enum Instruction {
     ElementDrop(u8),
     TableCopy,
     TableSize,
+    TableGet,
+    TableSet,
+    RefIsNull,
     Load {
         offset: u32,
         width: u8,
@@ -646,7 +648,7 @@ impl Module {
                     2 => return Err(Error::InvalidModule),
                     _ => return Err(Error::UnsupportedModule),
                 }
-                let offset = data.integer_expression(I32)? as u32;
+                let offset = data.constant_expression(I32)? as u32;
                 let bytes = data.vector()?;
                 let memory = decoded.memory.as_mut().ok_or(Error::InvalidModule)?;
                 memory.write(offset, 0, bytes)?;
@@ -714,7 +716,7 @@ impl Module {
                 if mode == 2 && elements.leb32(false)? != 0 {
                     return Err(Error::InvalidModule);
                 }
-                Some(elements.integer_expression(I32)? as u32 as usize)
+                Some(elements.constant_expression(I32)? as u32 as usize)
             } else {
                 None
             };
@@ -1054,6 +1056,30 @@ impl Module {
                         .length as i64;
                     depth += 1;
                 }
+                Instruction::TableGet => {
+                    let top = &mut operands[depth - 1];
+                    let index = execution
+                        .table
+                        .as_ref()
+                        .expect("validated table.get")
+                        .get(*top as u32 as usize)?;
+                    // A zero-initialized local is null. Live references carry index + 1.
+                    *top = index.map_or(0, |index| i64::from(index) + 1);
+                }
+                Instruction::TableSet => {
+                    depth -= 2;
+                    let index = operands[depth] as u32 as usize;
+                    let reference = operands[depth + 1];
+                    execution
+                        .table
+                        .as_mut()
+                        .expect("validated table.set")
+                        .slots(index, 1)?[0] = (reference != 0).then(|| (reference - 1) as u8);
+                }
+                Instruction::RefIsNull => {
+                    let top = &mut operands[depth - 1];
+                    *top = i64::from(*top == 0);
+                }
                 Instruction::Load {
                     offset,
                     width,
@@ -1093,9 +1119,10 @@ impl Module {
                             let index = execution
                                 .table
                                 .as_ref()
-                                .and_then(|table| table.get(slot))
+                                .expect("validated call_indirect")
+                                .get(slot)?
                                 .ok_or(Error::Trap)?;
-                            let function = self.functions[index];
+                            let function = self.functions[usize::from(index)];
                             if function.signature != self.signatures[usize::from(signature)] {
                                 return Err(Error::Trap);
                             }
@@ -1197,16 +1224,18 @@ enum OperandType {
     #[default]
     I32,
     I64,
+    FuncRef,
     Unknown,
 }
 
-use OperandType::{I32, I64, Unknown};
+use OperandType::{FuncRef, I32, I64, Unknown};
 
 impl OperandType {
     fn decode(value: u8) -> Result<Self, Error> {
         match value {
             0x7f => Ok(I32),
             0x7e => Ok(I64),
+            0x70 => Ok(FuncRef),
             _ => Err(Error::UnsupportedModule),
         }
     }
@@ -1457,7 +1486,11 @@ fn parse_sequence(
                 let right = stack.pop(expected)?;
                 let expected = if right == Unknown { expected } else { right };
                 let left = stack.pop(expected)?;
-                stack.push(if left == Unknown { expected } else { left })?;
+                let selected = if left == Unknown { expected } else { left };
+                if opcode == 0x1b && selected == FuncRef {
+                    return Err(Error::InvalidModule);
+                }
+                stack.push(selected)?;
                 module.push_instruction(Instruction::Select)?;
                 continue;
             }
@@ -1528,6 +1561,16 @@ fn parse_sequence(
                     )
                 }
             }
+            0x25 | 0x26 => {
+                if module.table.is_none() || body.leb32(false)? != 0 {
+                    return Err(Error::InvalidModule);
+                }
+                if opcode == 0x25 {
+                    (Instruction::TableGet, &[I32], Some(FuncRef))
+                } else {
+                    (Instruction::TableSet, &[I32, FuncRef], None)
+                }
+            }
             0x28 | 0x29 | 0x2c..=0x35 => {
                 let width = match opcode {
                     0x2c | 0x2d | 0x30 | 0x31 => 1,
@@ -1591,6 +1634,8 @@ fn parse_sequence(
             0x79..=0x7b | 0xc2..=0xc4 => (Instruction::Unary(opcode), &[I64], Some(I64)),
             0x7c..=0x8a => (Instruction::Binary(opcode), &[I64, I64], Some(I64)),
             0xac..=0xad => (Instruction::Unary(opcode), &[I32], Some(I64)),
+            0xd0 if body.byte()? == 0x70 => (Instruction::Const(0), &[], Some(FuncRef)),
+            0xd1 => (Instruction::RefIsNull, &[FuncRef], Some(I32)),
             0xfc => {
                 let bulk = body.leb32(false)?;
                 match bulk {
@@ -1841,10 +1886,11 @@ impl<'a> Reader<'a> {
         Ok(count)
     }
 
-    fn integer_expression(&mut self, kind: OperandType) -> Result<i64, Error> {
+    fn constant_expression(&mut self, kind: OperandType) -> Result<i64, Error> {
         let value = match (kind, self.byte()?) {
             (I32, 0x41) => i64::from(self.leb32(true)? as i32),
             (I64, 0x42) => self.signed_i64()?,
+            (FuncRef, 0xd0) if self.byte()? == 0x70 => 0,
             _ => return Err(Error::UnsupportedModule),
         };
         if self.byte()? != 0x0b {
@@ -2193,6 +2239,40 @@ mod tests {
         assert_eq!(compiled.run_i32_with_args(&[1]), Err(Error::Trap));
         bytes[after_exports + 9] = 3;
         assert_eq!(eval_i32_with_args(&bytes, &[0]), Err(Error::InvalidModule));
+    }
+
+    #[test]
+    fn function_references_are_typed_and_table_mutations_are_local() {
+        let types = [1, 0x60, 0, 1, 0x7f];
+        let helper = [0, 0x41, 42, 0x0b];
+        let build = |body: &[u8]| {
+            let mut bytes = with_functions(&types, &[0, 0], 0, &[body, &helper]);
+            bytes.splice(20..20, [4, 4, 1, 0x70, 0, 2]);
+            bytes.splice(35..35, [9, 7, 1, 0, 0x41, 0, 0x0b, 1, 1]);
+            bytes
+        };
+        let copy_and_clear = [
+            1, 1, 0x70, // one local, initially null
+            0x41, 1, 0x41, 0, 0x25, 0, 0x26, 0, // copy slot 0 to slot 1
+            0x41, 1, 0x11, 0, 0, // call the copied function
+            0x41, 0, 0x20, 0, 0x26, 0, // clear slot 0 with the local
+            0x41, 0, 0x25, 0, 0xd1, 0x6a, 0x0b, // add its null status
+        ];
+        let parsed = Module::parse(&build(&copy_and_clear)).unwrap();
+        assert_eq!(parsed.run_i32(), Ok(43));
+        assert_eq!(parsed.run_i32(), Ok(43));
+
+        let null = [0, 0xd0, 0x70, 0xd1, 0x0b];
+        assert_eq!(eval_i32(&build(&null)), Ok(1));
+        for invalid in [
+            &[0, 0x41, 0, 0xd1, 0x0b][..],
+            &[0, 0x41, 0, 0x41, 1, 0x26, 0, 0x41, 0, 0x0b],
+            &[0, 0xd0, 0x70, 0xd0, 0x70, 0x41, 0, 0x1b, 0xd1, 0x0b],
+        ] {
+            assert_eq!(eval_i32(&build(invalid)), Err(Error::InvalidModule));
+        }
+        let missing_slot = [0, 0x41, 2, 0x25, 0, 0xd1, 0x0b];
+        assert_eq!(eval_i32(&build(&missing_slot)), Err(Error::Trap));
     }
 
     #[test]
