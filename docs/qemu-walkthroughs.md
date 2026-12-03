@@ -877,6 +877,10 @@ The verifier checks the supplied digest, copies and measures the saved
 kernel and VM state, and compares the new QEMU process with the measured
 runtime before loading the state. It then verifies and resumes the saved
 offline child.
+Add `--cancel-goal` to cancel a suspended child after restore and close
+its goal. The report records the child's handle and the confirmed
+`requested` cancellation in `goal_cancellation`. Each restore uses its
+own private copy of the snapshot.
 Pass the compressed snapshot to `--restore` to recover an archive.
 Add `--archive-sha256` with the recorded archive digest to approve the
 exact compressed bytes before extraction.

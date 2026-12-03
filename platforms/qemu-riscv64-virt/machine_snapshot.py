@@ -590,7 +590,7 @@ def restored_console(guest):
 
 
 def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi=None, uefi=None, uboot=None,
-                   journal=None, console=False, wasi_sample=None, pending_wasi_reply=False, cgroup_fd=None):
+                   journal=None, console=False, wasi_sample=None, pending_wasi_reply=False, cancel_goal=False, cgroup_fd=None):
     destination_monitor = directory / "destination.qmp"
     boot_args, memory = snapshot_boot_options(directory, uefi, uboot, restoring=True)
     options = (*QEMU_SANDBOX_ARGS, *qmp_options(destination_monitor), *(() if boot_args else initrd_options(directory)),
@@ -629,14 +629,20 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
         if console:
             restored_console(restored)
         else:
-            if not pending_wasi_reply:
-                expect_line(restored, "agent resume", b"agent resumed")
-                if wasi_sample is None:
-                    expect_line(restored, "wait hello", b"hello exited 0x0000000000000000")
-                else:
-                    wait_wasi_reply(restored)
-            if wasi_sample is not None:
-                recovery["wasi_reply"] = verify_wasi_reply(restored, child, wasi_sample, collect=True)
+            if cancel_goal:
+                program = "hello" if wasi_sample is None else "external"
+                expect_line(restored, "goal cancel", b"goal cancelled")
+                expect_line(restored, f"wait {program}", f"{program} cancelled reason=requested".encode("ascii"))
+                recovery["goal_cancellation"] = {"child": child.decode("ascii"), "reason": "requested"}
+            else:
+                if not pending_wasi_reply:
+                    expect_line(restored, "agent resume", b"agent resumed")
+                    if wasi_sample is None:
+                        expect_line(restored, "wait hello", b"hello exited 0x0000000000000000")
+                    else:
+                        wait_wasi_reply(restored)
+                if wasi_sample is not None:
+                    recovery["wasi_reply"] = verify_wasi_reply(restored, child, wasi_sample, collect=True)
             expect_line(restored, "goal close", b"goal closed")
 
     return recovery
@@ -742,7 +748,7 @@ def checked_copy(source, target, digest, limit, *, exact=False):
 
 
 def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, withdrawals=None,
-            verify_only=False, console=False, require_wasi_reply=False, cgroup_fd=None):
+            verify_only=False, console=False, require_wasi_reply=False, cancel_goal=False, cgroup_fd=None):
     with open_regular(bundle / "snapshot.json") as source:
         payload = source.read(MAX_MANIFEST_BYTES + 1)
     if len(payload) > MAX_MANIFEST_BYTES or sha256(payload).hexdigest() != pin:
@@ -768,6 +774,8 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
             raise ValueError("Release withdrawals require a snapshot with a native release measurement")
         withdrawals.check(release["manifest_sha256"])
     pending_wasi_reply = "wasi_reply_child" in report
+    if cancel_goal and pending_wasi_reply:
+        raise ValueError("Cancellation requires a snapshot with a suspended child")
     child = report.get("wasi_reply_child" if pending_wasi_reply else "suspended_child")
     size = report.get("snapshot_bytes")
     if (report.get("offline_goal_recovered") is not True
@@ -870,18 +878,20 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
                          "required_qemu_sha256": qemu_pin}
     recovery = verify_restore(directory, report["runtime"], child.encode("ascii"), arch=arch, accel=accel,
                               opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal, console=console,
-                              wasi_sample=sample, pending_wasi_reply=pending_wasi_reply, cgroup_fd=cgroup_fd)
+                              wasi_sample=sample, pending_wasi_reply=pending_wasi_reply, cancel_goal=cancel_goal,
+                              cgroup_fd=cgroup_fd)
     outcome = "offline_console_opened" if console else "offline_goal_recovered"
     return result | recovery | {"qemu_seccomp": True, outcome: True}
 
 
 def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL, withdrawals=None,
-                  verify_only=False, console=False, require_wasi_reply=False, cgroup_fd=None):
+                  verify_only=False, console=False, require_wasi_reply=False, cancel_goal=False, cgroup_fd=None):
     if source.is_dir():
         if archive_pin is not None:
             raise ValueError("--archive-sha256 requires a compressed snapshot")
         return restore(source, pin, directory, arch=arch, accel=accel, withdrawals=withdrawals,
-                       verify_only=verify_only, console=console, require_wasi_reply=require_wasi_reply, cgroup_fd=cgroup_fd)
+                       verify_only=verify_only, console=console, require_wasi_reply=require_wasi_reply,
+                       cancel_goal=cancel_goal, cgroup_fd=cgroup_fd)
     packed = copy_boot_input(source, directory / "snapshot.tar.gz", archive_pin, maximum=MAX_SNAPSHOT_ARCHIVE_BYTES)
     expanded = directory / "archive"
     expanded.mkdir()
@@ -889,7 +899,7 @@ def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL
                                     maximum_archive_bytes=MAX_SNAPSHOT_ARCHIVE_BYTES)
     restored = restore(bundle, pin, directory, arch=arch, accel=accel, archived=True,
                        withdrawals=withdrawals, verify_only=verify_only, console=console,
-                       require_wasi_reply=require_wasi_reply, cgroup_fd=cgroup_fd)
+                       require_wasi_reply=require_wasi_reply, cancel_goal=cancel_goal, cgroup_fd=cgroup_fd)
     return restored | {"archive_sha256": packed.digest, "archive_bytes": packed.path.stat().st_size}
 
 
@@ -945,7 +955,7 @@ def open_snapshot_collection(report, path, directory):
 
 
 def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawals=None, verify_only=False,
-                             console=False, require_wasi_reply=False, cgroup_fd=None):
+                             console=False, require_wasi_reply=False, cancel_goal=False, cgroup_fd=None):
     arch, accel, *suffix = profile.split("-")
     acceptance = report.get("acceptance")
     receipts = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
@@ -972,7 +982,7 @@ def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawa
     restored = restore_input(snapshots / f"{profile}.tar.gz", manifest, directory,
                              saved["archive_sha256"], arch=arch, accel=accel,
                              withdrawals=withdrawals, verify_only=verify_only, console=console,
-                             require_wasi_reply=require_wasi_reply, cgroup_fd=cgroup_fd)
+                             require_wasi_reply=require_wasi_reply, cancel_goal=cancel_goal, cgroup_fd=cgroup_fd)
     boot_fields = ("initrd_sha256", "opensbi_sha256", "uboot", "uefi", "tree_journal", "qemu_executable")
     if restored.get("release") != release or any(restored.get(field) != saved.get(field) for field in boot_fields):
         raise ValueError("the restored boot assets differ from the signed snapshot receipt")
@@ -982,7 +992,7 @@ def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawa
         raise ValueError("the restored WASI sample differs from the signed snapshot receipt")
     if "wasi_reply" in saved:
         verify_snapshot_wasi_reply(restored.get("wasi_sample"), saved["wasi_reply"])
-        if restored.get("offline_goal_recovered") and restored.get("wasi_reply") != saved["wasi_reply"]:
+        if restored.get("offline_goal_recovered") and not cancel_goal and restored.get("wasi_reply") != saved["wasi_reply"]:
             raise ValueError("the restored WASI reply differs from the signed snapshot receipt")
     runtime = saved.get("runtime")
     if restored.get("qemu_libraries") != (runtime.get("qemu_libraries") if isinstance(runtime, dict) else None):
@@ -1024,7 +1034,8 @@ def restore_qualified(options, directory, withdrawals, *, require_wasi_reply, cg
     snapshots = open_snapshot_collection(report, options.restore, directory)
     restored = restore_snapshot_profile(report, snapshots, directory, options.snapshot_profile,
                                         withdrawals=withdrawals, verify_only=options.verify_only,
-                                        console=options.console, require_wasi_reply=require_wasi_reply, cgroup_fd=cgroup_fd)
+                                        console=options.console, require_wasi_reply=require_wasi_reply,
+                                        cancel_goal=options.cancel_goal, cgroup_fd=cgroup_fd)
     if options.verify_only and require_wasi_reply:
         restored["wasi_reply"] = qualified_snapshot_reply(report, options.snapshot_profile, restored)
         restored["wasi_reply_source"] = "qualification"
@@ -1072,6 +1083,7 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     operation.add_argument("--verify-only", action="store_true", help="Check the approved snapshot files offline")
     operation.add_argument("--console", action="store_true", help="Inspect the restored guest in a terminal")
     operation.add_argument("--wasi-result", action="store_true", help="Write the recovered typed WASI reply to stdout")
+    operation.add_argument("--cancel-goal", action="store_true", help="Cancel the restored goal while its child is suspended")
     parser.add_argument("--export-wasi-result", type=Path, help="Save the verified typed WASI reply to a private file")
     parser.add_argument("--manifest-sha256", help="Approved SHA-256 digest of snapshot.json")
     parser.add_argument("--archive-sha256", type=digest_argument, help="Approved SHA-256 digest of the compressed snapshot")
@@ -1091,10 +1103,12 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
         parser.error("--systemd-resources requires live snapshot execution on Linux")
     if args.wasi_result and args.restore is None:
         parser.error("--wasi-result requires --restore")
+    if args.cancel_goal and args.restore is None:
+        parser.error("--cancel-goal requires --restore")
     if args.export_wasi_result is not None and args.restore is None:
         parser.error("--export-wasi-result requires --restore")
-    if args.export_wasi_result is not None and (args.console or args.wasi_result):
-        parser.error("--export-wasi-result cannot be used with --console or --wasi-result")
+    if args.export_wasi_result is not None and (args.console or args.wasi_result or args.cancel_goal):
+        parser.error("--export-wasi-result is mutually exclusive with --console, --wasi-result and --cancel-goal")
     if args.export_wasi_result is not None and args.verify_only and args.qualification is None:
         parser.error("offline WASI result export requires --qualification")
     require_wasi_reply = args.wasi_result or args.export_wasi_result is not None
@@ -1170,7 +1184,7 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
                 report = restore_input(args.restore, args.manifest_sha256, directory, args.archive_sha256,
                                        arch=arch, accel=accel, withdrawals=withdrawals,
                                        verify_only=args.verify_only, console=args.console, require_wasi_reply=require_wasi_reply,
-                                       cgroup_fd=cgroup_fd)
+                                       cancel_goal=args.cancel_goal, cgroup_fd=cgroup_fd)
             elif args.bundle is None:
                 report = verify(args.kernel or build_default_kernel(arch), directory, arch=arch, accel=accel,
                                 qemu_sha256=args.qemu_sha256, opensbi=opensbi, retain_qemu=args.retain_qemu,
