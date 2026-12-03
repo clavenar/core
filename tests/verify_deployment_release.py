@@ -80,6 +80,7 @@ WASM_LIMIT_QUERIES = {
     "wasm_launch_limits": ("--launch-limits", verify_wasm_launch_limits, "Wasm launch limits"),
 }
 NATIVE_ABI_PROFILES = {"rv64": ("rv64", "tcg"), "amd64": ("amd64", "kvm"), "amd64_tcg": ("amd64", "tcg")}
+NATIVE_UPGRADE_DIRECTIONS = (("rv64", "rv64"), ("amd64", "amd64"), ("rv64", "amd64"), ("amd64", "rv64"))
 RETAINED_WASI_RESULT_SHA256 = sha256(pack("<Ii", 0, 159)).hexdigest()
 
 
@@ -146,8 +147,10 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None):
     if any(report.get(field) != value for field, value in identity.items()):
         raise ValueError("the signed qualification differs from the approved deployment")
     acceptance = report.get("acceptance")
+    if not isinstance(acceptance, dict):
+        raise ValueError("the signed qualification lacks deployment observations")
     if "native_abi_probe_sha256" in identity["native"]["rv64"]:
-        profiles = acceptance.get("native_abi") if isinstance(acceptance, dict) else None
+        profiles = acceptance.get("native_abi")
         if not isinstance(profiles, dict) or profiles.keys() != NATIVE_ABI_PROFILES.keys():
             raise ValueError("the signed qualification lacks the three native ABI execution profiles")
         for profile, (arch, accel) in NATIVE_ABI_PROFILES.items():
@@ -157,18 +160,19 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None):
         if hosted_field not in identity:
             continue
         limits = identity[hosted_field]
-        if not isinstance(acceptance, dict) or acceptance.get(hosted_field) != limits:
+        if acceptance.get(hosted_field) != limits:
             raise ValueError(f"the signed report lacks the approved Hosted {description}")
         confirm_native_abi_measurement(acceptance, field, limits, f"the Hosted {description}")
     if "goal_create_support" in identity["native"]["rv64"]:
         support = identity["native"]["rv64"]["goal_create_support"]
         confirm_native_abi_measurement(acceptance, "goal_create_support", support, "the approved goal creation support")
     if previous_hosted_pin is not None:
-        transition = acceptance.get("hosted_upgrade") if isinstance(acceptance, dict) else None
-        if not isinstance(transition, dict) or transition.get("restored_manifest_sha256") != previous_hosted_pin:
-            raise ValueError("the signed Hosted rollback differs from the approved previous release")
+        confirm_hosted_transition(identity, acceptance.get("hosted_upgrade"), previous_hosted_pin,
+                                  identity.get("previous_hosted_publisher_key_sha256"))
+    if "previous_native" in identity:
+        confirm_signed_native_upgrades(identity, acceptance.get("native_upgrade"), acceptance.get("native_abi", {}))
     if "retained_native_sdk" in identity:
-        measured = acceptance.get("retained_native_sdk") if isinstance(acceptance, dict) else None
+        measured = acceptance.get("retained_native_sdk")
         if not isinstance(measured, dict) or measured.keys() != identity["retained_native_sdk"].keys():
             raise ValueError("the signed report lacks the retained native SDK results")
         for abi, release in identity["retained_native_sdk"].items():
@@ -177,10 +181,10 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None):
                 proof = profiles.get(f"{arch}-{accel}") if isinstance(profiles, dict) else None
                 confirm_retained_sdk_result(report, release, arch, accel, proof)
     if "retained_wasi" in identity:
-        results = acceptance.get("retained_wasi") if isinstance(acceptance, dict) else None
+        results = acceptance.get("retained_wasi")
         confirm_retained_wasi_results(report, results)
     if "retained_hosted_migration" in identity:
-        transition = acceptance.get("retained_hosted_migration") if isinstance(acceptance, dict) else None
+        transition = acceptance.get("retained_hosted_migration")
         confirm_retained_hosted_migration(report, transition)
 
 
@@ -1142,15 +1146,122 @@ def verify_native_recovery(report, options):
     return evidence
 
 
-def verify_native_upgrade(report, options, native_abi):
+def confirm_native_upgrade_receipt(report, observed, source, target, accelerator, native_abi):
     previous = report["previous_native"]
+    current = report["native"][target]
+    for name, release, arch in (("previous", previous, source), ("candidate", report, target)):
+        identity = observed[name]
+        boot = release["native"][arch]
+        if (identity["architecture"] != arch or identity["revision"] != release["revision"]
+                or identity["core_version"] != release["core_version"]
+                or identity["abi_version"] != release["abi_version" if name == "previous" else "core_abi_version"]
+                or identity["abi_source_sha256"] != release["abi_source_sha256"]
+                or identity.get("publisher_key_sha256") != boot.get("publisher_key_sha256")
+                or any(identity[key] != boot[key] for key in ("manifest_sha256", "kernel_sha256", "initrd_sha256"))):
+            raise ValueError("native upgrade evidence differs from its pinned boot images")
+    if observed["amd64_accelerator"] != accelerator:
+        raise ValueError("native upgrade evidence has a different accelerator")
+    required = {"tree", "checkpoint-resume", "checkpoint-cancel", "managed-publication", "tree-backup",
+                "managed-checkpoint", "interrupted-checkpoint"}
+    old_boot = previous["native"][source]
+    same_abi = previous["abi_version"] == report["core_abi_version"]
+    probe = same_abi and "native_abi_probe_sha256" in old_boot
+    reader = "native_read_grant_sha256" in old_boot
+    compatible = report.get("compatible_abi_versions", ())
+    publication = "publication_programs" in old_boot and (same_abi or previous["abi_version"] in compatible)
+    if source == target and (probe or reader):
+        expected = {"architecture": target, "accelerator": accelerator if target == "amd64" else "tcg",
+                    "abi_version": report["core_abi_version"], "abi_source_sha256": report["abi_source_sha256"],
+                    "kernel_sha256": current["kernel_sha256"], "manifest_sha256": current["manifest_sha256"],
+                    "sdk_manifest_sha256": old_boot["manifest_sha256"]}
+        if probe:
+            required.add("retained-sdk-abi")
+            evidence = "retained_sdk_abi_probe"
+            expected["probe_sha256"] = old_boot["native_abi_probe_sha256"]
+            if "compatible_abi_versions" in previous:
+                expected["compatible_abi_versions"] = previous["compatible_abi_versions"]
+        else:
+            evidence = "retained_sdk_file_grant"
+            expected.update(sdk_abi_version=previous["abi_version"], sdk_abi_source_sha256=previous["abi_source_sha256"])
+        retained = observed.get(evidence, {})
+        if probe:
+            for field, (_, _, description) in WASM_LIMIT_QUERIES.items():
+                if field in retained:
+                    limits = retained[field]
+                    candidate_limits = native_abi.get(target, {}).get(field)
+                    if limits is None or candidate_limits not in (None, limits):
+                        raise ValueError(f"the retained SDK probe measured different {description}")
+                    expected[field] = limits
+        if reader:
+            refused = (previous["abi_version"] != report["core_abi_version"]
+                       and retained.get("read_grant", {}).get("abi_version_refused") is True)
+            required.add("retained-sdk-abi-refusal" if refused else "retained-sdk-file-grant")
+            charges = {"abi_version_refused": True} if refused else {"read_bytes": 18, "reply_bytes": 18}
+            expected["read_grant"] = {"sha256": old_boot["native_read_grant_sha256"], **charges}
+        if retained != expected:
+            raise ValueError("the retained SDK program differs from the approved upgrade")
+    if source == target and publication:
+        required.add("retained-sdk-publication")
+        expected = {"architecture": target, "accelerator": accelerator if target == "amd64" else "tcg",
+                    "kernel_sha256": current["kernel_sha256"], "manifest_sha256": current["manifest_sha256"],
+                    "sdk_manifest_sha256": old_boot["manifest_sha256"], "sdk_abi_version": previous["abi_version"],
+                    "programs": old_boot["publication_programs"]}
+        if observed.get("retained_sdk_publication") != expected:
+            raise ValueError("the retained SDK publication programs differ from the approved upgrade")
+    if report["native"][target].get("goal_create_layouts") == 1:
+        required.add("goal-layout-probe")
+        probes = observed["goal_layout_probe"]
+        if probes["candidate"]["support"] != "available" or probes["previous"]["support"] not in ("legacy", "available"):
+            raise ValueError("the booted candidate lacks its declared goal creation capability")
+    compact = observed["compact_tree"]
+    local_checkpoints = observed["local_checkpoints"]
+    if (compact["original_generation"] != 1 or compact["updated_generation"] != 2
+            or compact["original_sha256"] == compact["updated_sha256"]
+            or [receipt["phase"] for receipt in local_checkpoints] != ["completed", "cancelled"]
+            or any(receipt["paused_sha256"] == receipt["terminal_sha256"] for receipt in local_checkpoints)):
+        raise ValueError("the native upgrade did not retain the compact journal and checkpoint transitions")
+    if previous["native"][source]["extended_tree"]:
+        required.update(("extended-tree", "extended-conversion", "pruned-tree", "reviewed-updates"))
+        extended = observed["extended_tree"]
+        converted, pruned, updates = (observed[key] for key in ("converted_tree", "pruned_tree", "reviewed_updates"))
+        if (extended["files"] != 8 or extended["generation"] != 8 or converted["generation"] != 1
+                or converted["legacy_sha256"] == converted["converted_sha256"]
+                or pruned["original_sha256"] == pruned["pruned_sha256"] or pruned["next_generation"] != 3
+                or updates["generations"] != [1, 2, 3]
+                or len({updates[key] for key in ("initial_sha256", "replacement_sha256", "deletion_sha256")}) != 3):
+            raise ValueError("the native upgrade did not retain the confirmed extended journal transitions")
+    if report["offline_goal_policy"] == 1:
+        required.add("offline-rollback")
+        rollback = "read-only" if previous["native"][source]["offline_goal_policy"] == 1 else "unsupported"
+        receipt = observed["offline_rollback_evidence"]
+        if (observed["offline_rollback"] != rollback or receipt["inspection"] != rollback
+                or receipt["paused_sha256"] == receipt["completed_sha256"]):
+            raise ValueError("the native rollback observation differs from the previous release capabilities")
+    if not required <= set(observed["checks"]):
+        raise ValueError("native upgrade evidence is missing required recovery checks")
+
+
+def confirm_signed_native_upgrades(report, observations, native_abi):
+    if not isinstance(observations, list) or len(observations) != len(NATIVE_UPGRADE_DIRECTIONS):
+        raise ValueError("the signed report lacks the four native upgrade handoffs")
+    try:
+        by_direction = {(row["previous"]["architecture"], row["candidate"]["architecture"]): row
+                        for row in observations}
+        if by_direction.keys() != set(NATIVE_UPGRADE_DIRECTIONS):
+            raise ValueError("the signed report lacks the four native upgrade handoffs")
+        for source, target in NATIVE_UPGRADE_DIRECTIONS:
+            confirm_native_upgrade_receipt(report, by_direction[source, target], source, target, "kvm", native_abi)
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ValueError("the signed report has malformed native upgrade evidence") from error
+
+
+def verify_native_upgrade(report, options, native_abi):
     roots = {arch: (Path(directory).resolve(), pin) for arch, directory, pin in options.previous_native}
     candidates = {"rv64": options.rv64_bundle, "amd64": options.amd64_bundle}
     accelerator = "kvm" if options.kvm else "tcg"
     environment = os.environ | {"CLV_AMD64_ACCEL": accelerator}
     results = []
-    directions = (("rv64", "rv64"), ("amd64", "amd64"), ("rv64", "amd64"), ("amd64", "rv64"))
-    for source, target in directions:
+    for source, target in NATIVE_UPGRADE_DIRECTIONS:
         old, old_pin = roots[source]
         current = report["native"][target]
         command = [sys.executable, "-B", ROOT / "tests/verify_native_pair.py", old, candidates[target],
@@ -1164,96 +1275,7 @@ def verify_native_upgrade(report, options, native_abi):
         if result.returncode:
             raise ValueError(f"native upgrade acceptance failed {result.stderr.decode(errors='replace').strip()}")
         observed = json.loads(result.stdout)
-        for name, release, arch in (("previous", previous, source), ("candidate", report, target)):
-            identity = observed[name]
-            boot = release["native"][arch]
-            if (identity["architecture"] != arch or identity["revision"] != release["revision"]
-                    or identity["core_version"] != release["core_version"]
-                    or identity["abi_version"] != release["abi_version" if name == "previous" else "core_abi_version"]
-                    or identity["abi_source_sha256"] != release["abi_source_sha256"]
-                    or identity.get("publisher_key_sha256") != boot.get("publisher_key_sha256")
-                    or any(identity[key] != boot[key] for key in ("manifest_sha256", "kernel_sha256", "initrd_sha256"))):
-                raise ValueError("native upgrade evidence differs from its pinned boot images")
-        if observed["amd64_accelerator"] != accelerator:
-            raise ValueError("native upgrade evidence has a different accelerator")
-        required = {"tree", "checkpoint-resume", "checkpoint-cancel", "managed-publication", "tree-backup",
-                    "managed-checkpoint", "interrupted-checkpoint"}
-        old_boot = previous["native"][source]
-        same_abi = previous["abi_version"] == report["core_abi_version"]
-        probe = same_abi and "native_abi_probe_sha256" in old_boot
-        reader = "native_read_grant_sha256" in old_boot
-        compatible = report.get("compatible_abi_versions", ())
-        publication = "publication_programs" in old_boot and (same_abi or previous["abi_version"] in compatible)
-        if source == target and (probe or reader):
-            expected = {"architecture": target, "accelerator": accelerator if target == "amd64" else "tcg",
-                        "abi_version": report["core_abi_version"], "abi_source_sha256": report["abi_source_sha256"],
-                        "kernel_sha256": current["kernel_sha256"], "manifest_sha256": current["manifest_sha256"],
-                        "sdk_manifest_sha256": old_boot["manifest_sha256"]}
-            if probe:
-                required.add("retained-sdk-abi")
-                evidence = "retained_sdk_abi_probe"
-                expected["probe_sha256"] = old_boot["native_abi_probe_sha256"]
-                if "compatible_abi_versions" in previous:
-                    expected["compatible_abi_versions"] = previous["compatible_abi_versions"]
-            else:
-                evidence = "retained_sdk_file_grant"
-                expected.update(sdk_abi_version=previous["abi_version"], sdk_abi_source_sha256=previous["abi_source_sha256"])
-            retained = observed.get(evidence, {})
-            if probe:
-                for field, (_, _, description) in WASM_LIMIT_QUERIES.items():
-                    if field in retained:
-                        limits = retained[field]
-                        candidate_limits = native_abi.get(target, {}).get(field)
-                        if limits is None or candidate_limits not in (None, limits):
-                            raise ValueError(f"the retained SDK probe measured different {description}")
-                        expected[field] = limits
-            if reader:
-                refused = (previous["abi_version"] != report["core_abi_version"]
-                           and retained.get("read_grant", {}).get("abi_version_refused") is True)
-                required.add("retained-sdk-abi-refusal" if refused else "retained-sdk-file-grant")
-                charges = {"abi_version_refused": True} if refused else {"read_bytes": 18, "reply_bytes": 18}
-                expected["read_grant"] = {"sha256": old_boot["native_read_grant_sha256"], **charges}
-            if retained != expected:
-                raise ValueError("the retained SDK program differs from the approved upgrade")
-        if source == target and publication:
-            required.add("retained-sdk-publication")
-            expected = {"architecture": target, "accelerator": accelerator if target == "amd64" else "tcg",
-                        "kernel_sha256": current["kernel_sha256"], "manifest_sha256": current["manifest_sha256"],
-                        "sdk_manifest_sha256": old_boot["manifest_sha256"], "sdk_abi_version": previous["abi_version"],
-                        "programs": old_boot["publication_programs"]}
-            if observed.get("retained_sdk_publication") != expected:
-                raise ValueError("the retained SDK publication programs differ from the approved upgrade")
-        if report["native"][target].get("goal_create_layouts") == 1:
-            required.add("goal-layout-probe")
-            probes = observed["goal_layout_probe"]
-            if probes["candidate"]["support"] != "available" or probes["previous"]["support"] not in ("legacy", "available"):
-                raise ValueError("the booted candidate lacks its declared goal creation capability")
-        compact = observed["compact_tree"]
-        local_checkpoints = observed["local_checkpoints"]
-        if (compact["original_generation"] != 1 or compact["updated_generation"] != 2
-                or compact["original_sha256"] == compact["updated_sha256"]
-                or [receipt["phase"] for receipt in local_checkpoints] != ["completed", "cancelled"]
-                or any(receipt["paused_sha256"] == receipt["terminal_sha256"] for receipt in local_checkpoints)):
-            raise ValueError("the native upgrade did not retain the compact journal and checkpoint transitions")
-        if previous["native"][source]["extended_tree"]:
-            required.update(("extended-tree", "extended-conversion", "pruned-tree", "reviewed-updates"))
-            extended = observed["extended_tree"]
-            converted, pruned, updates = (observed[key] for key in ("converted_tree", "pruned_tree", "reviewed_updates"))
-            if (extended["files"] != 8 or extended["generation"] != 8 or converted["generation"] != 1
-                    or converted["legacy_sha256"] == converted["converted_sha256"]
-                    or pruned["original_sha256"] == pruned["pruned_sha256"] or pruned["next_generation"] != 3
-                    or updates["generations"] != [1, 2, 3]
-                    or len({updates[key] for key in ("initial_sha256", "replacement_sha256", "deletion_sha256")}) != 3):
-                raise ValueError("the native upgrade did not retain the confirmed extended journal transitions")
-        if report["offline_goal_policy"] == 1:
-            required.add("offline-rollback")
-            rollback = "read-only" if previous["native"][source]["offline_goal_policy"] == 1 else "unsupported"
-            receipt = observed["offline_rollback_evidence"]
-            if (observed["offline_rollback"] != rollback or receipt["inspection"] != rollback
-                    or receipt["paused_sha256"] == receipt["completed_sha256"]):
-                raise ValueError("the native rollback observation differs from the previous release capabilities")
-        if not required <= set(observed["checks"]):
-            raise ValueError("native upgrade evidence is missing required recovery checks")
+        confirm_native_upgrade_receipt(report, observed, source, target, accelerator, native_abi)
         results.append(observed)
     return results
 

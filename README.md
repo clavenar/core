@@ -693,8 +693,12 @@ For a Native boot or a Hosted verify or install, pass
 The command measures the compressed download before extracting it and
 records the matching digest and byte count.
 Provide the previous native and Hosted bundles and their pins to recheck
-the recorded upgrade and rollback sources. Include the previous publisher
-keys when the qualification recorded their signatures.
+the recorded upgrade and rollback sources. Offline review checks all four
+native handoffs, including the retained SDK, confirmed journal transitions
+and rollback policy. It also checks the Hosted package selections and
+the backup and preserved ledger required for a schema-changing rollback.
+Include the previous publisher keys when the qualification recorded their
+signatures.
 Add `--require-abi-continuity` with the previous native pair to require
 every previously advertised ABI version on the candidate. A release that
 reports the same ABI version must carry the same measured ABI sources.
