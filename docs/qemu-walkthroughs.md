@@ -754,6 +754,7 @@ executable and checks the machine settings of both processes.
 The source and restore processes run with QEMU's seccomp sandbox. Each
 live report includes `qemu_seccomp` after checking the emulator's filters.
 [QEMU seccomp options](https://www.qemu.org/docs/master/system/invocation.html)
+On Linux, QEMU also exits if the snapshot verifier process dies.
 Use `--qemu-sha256` to pin the executable before saving. The restore
 checks the saved executable digest and starts a verified private copy.
 On RV64, use `--opensbi-firmware PATH --opensbi-sha256 SHA256` to boot

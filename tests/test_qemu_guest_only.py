@@ -36,6 +36,7 @@ KERNEL = TARGET_DIR / TARGET / "release" / "clavenar-kernel"
 
 import bridge_protocol as bridge
 import host_bridge
+from machine_lease import owned_command
 from native_policy import CASES as NATIVE_POLICY_CASES, source_identity, write_report
 from network_fixture import check_ethernet_echo
 from qemu_monitor import block_stats, qmp_session
@@ -225,7 +226,7 @@ def ollama_plan_fixture(actions):
 class QemuShell:
     def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=None,
                  boot_args=(), qemu_args=(), pass_fds=(), env=None, arch=ARCH, accel=None,
-                 qemu_executable=None, opensbi=None, memory_mib=128):
+                 qemu_executable=None, opensbi=None, memory_mib=128, owned=False):
         if accel is None:
             accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg"
         kernel = kernel or TARGET_DIR / TARGETS[arch] / "release" / "clavenar-kernel"
@@ -253,8 +254,9 @@ class QemuShell:
                     "-drive", f"file={filename},format=raw,if=none,id=journal,cache=writeback,readonly={mode}",
                     "-device", virtio(arch, "blk", "drive=journal"),
                 ])
+        self.launch_arguments = args
         self.guest = Popen(
-            args,
+            owned_command(args) if owned else args,
             cwd=ROOT,
             stdin=PIPE,
             stdout=PIPE,

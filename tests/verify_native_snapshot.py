@@ -111,7 +111,7 @@ def require_qemu_sandbox(guest):
 
 def runtime_identity(guest, command, opensbi, boot_args):
     executable = Path("/proc") / str(guest.guest.pid) / "exe"
-    args = guest.guest.args
+    args = guest.launch_arguments
     arguments = args[1:args.index(boot_args[0] if boot_args else "-kernel")]
     if opensbi is not None:
         firmware = arguments.index("-bios") + 1
@@ -241,7 +241,7 @@ def verify(kernel, directory, *, release=None, qemu_sha256=None, opensbi=None, u
         boot["qemu_executable"] = emulator.name
     disk = directory / TREE_JOURNAL if journal is not None else None
     with closing(QemuShell(disk, read_only=True, kernel=guest_kernel, boot_args=boot_args, qemu_args=options,
-                          qemu_executable=emulator, opensbi=firmware, memory_mib=memory)) as source:
+                          qemu_executable=emulator, opensbi=firmware, memory_mib=memory, owned=True)) as source:
         source.read_prompt("boot the snapshot source")
         if journal is not None:
             verify_tree_journal(source, journal)
@@ -328,7 +328,8 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
     disk = directory / TREE_JOURNAL if journal is not None else None
     with closing(QemuShell(disk, read_only=True, kernel=directory / "clavenar-kernel", boot_args=boot_args,
                           qemu_args=options,
-                          arch=arch, accel=accel, qemu_executable=emulator, opensbi=opensbi, memory_mib=memory)) as restored:
+                          arch=arch, accel=accel, qemu_executable=emulator, opensbi=opensbi,
+                          memory_mib=memory, owned=True)) as restored:
         wait_for_monitor(destination_monitor, restored)
         with qmp_session(destination_monitor) as command:
             if runtime_identity(restored, command, opensbi, boot_args) != runtime:
