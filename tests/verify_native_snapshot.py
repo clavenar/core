@@ -9,16 +9,23 @@ from pathlib import Path
 import re
 from shutil import copyfile, copyfileobj
 from stat import S_ISREG
+import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, monotonic_ns, sleep
 
 from qemu_monitor import qmp_session
-from test_qemu_guest_only import ACCEL, ARCH, TARGET_DIR, QemuShell, build_kernel
+from test_qemu_guest_only import ACCEL, ARCH, ROOT, TARGET_DIR, QemuShell, build_kernel
+from boot_bundle import NATIVE_RELEASE_MAX_FILE_BYTES, boot_bundle, load_publisher_key
+from boot_images import digest_argument
+
+sys.path.insert(0, str(ROOT / "xtask"))
+from native_release import native_bundle_directory
 
 MARKER = b"private RamFS marker before full-machine save"
 MAX_KERNEL_BYTES = 64 << 20
 MAX_SNAPSHOT_BYTES = 512 << 20
 MAX_MANIFEST_BYTES = 16 << 10
+INITRD = "portable.cpio"
 
 
 def expect_line(guest, command, expected):
@@ -74,15 +81,30 @@ def runtime_identity(guest, command):
     }
 
 
-def verify(kernel, directory):
+def initrd_options(directory):
+    initrd = directory / INITRD
+    return ("-initrd", initrd) if initrd.is_file() else ()
+
+
+def verify(kernel, directory, *, release=None):
     guest_kernel = directory / "clavenar-kernel"
-    copyfile(kernel, guest_kernel)
+    boot = {"version": 1}
+    if release is None:
+        copyfile(kernel, guest_kernel)
+    else:
+        checked_copy(kernel, guest_kernel, release.kernel_sha256, MAX_KERNEL_BYTES)
+        checked_copy(release.initrd, directory / INITRD, release.initrd_sha256, NATIVE_RELEASE_MAX_FILE_BYTES)
+        boot = {"version": 2, "initrd_sha256": release.initrd_sha256,
+                "release": {field: release.identity[field] for field in
+                            ("manifest_sha256", "revision", "version", "publisher_key_sha256")
+                            if field in release.identity}}
     kernel_digest = digest_file(guest_kernel)
     snapshot = directory / "vm.state"
     source_monitor = directory / "source.qmp"
     uri = f"file:{snapshot}"
 
-    with closing(QemuShell(kernel=guest_kernel, qemu_args=qmp_options(source_monitor))) as source:
+    options = (*qmp_options(source_monitor), *initrd_options(directory))
+    with closing(QemuShell(kernel=guest_kernel, qemu_args=options)) as source:
         source.read_prompt("boot the snapshot source")
         source.command(f"write /snapshot-marker {MARKER.decode('ascii')}")
         expect_line(source, "cat /snapshot-marker", MARKER)
@@ -106,7 +128,7 @@ def verify(kernel, directory):
     snapshot_digest = digest_file(snapshot)
     restored_ns = verify_restore(directory, runtime, child[1])
     return {
-        "version": 1,
+        **boot,
         "arch": ARCH,
         "accel": ACCEL,
         "runtime": runtime,
@@ -122,7 +144,7 @@ def verify(kernel, directory):
 
 def verify_restore(directory, runtime, child):
     destination_monitor = directory / "destination.qmp"
-    options = (*qmp_options(destination_monitor), "-incoming", "defer", "-S")
+    options = (*qmp_options(destination_monitor), *initrd_options(directory), "-incoming", "defer", "-S")
     with closing(QemuShell(kernel=directory / "clavenar-kernel", qemu_args=options)) as restored:
         wait_for_monitor(destination_monitor, restored)
         with qmp_session(destination_monitor) as command:
@@ -152,10 +174,13 @@ def retain(directory, destination, report):
     destination.mkdir(mode=0o700)
     created = []
     try:
-        for name, digest in (
+        files = [
             ("clavenar-kernel", report["kernel_sha256"]),
             ("vm.state", report["snapshot_sha256"]),
-        ):
+        ]
+        if "initrd_sha256" in report:
+            files.append((INITRD, report["initrd_sha256"]))
+        for name, digest in files:
             target = destination / name
             with (directory / name).open("rb") as source, target.open("xb") as output:
                 created.append(target)
@@ -216,7 +241,7 @@ def restore(bundle, pin, directory):
     if len(payload) > MAX_MANIFEST_BYTES or sha256(payload).hexdigest() != pin:
         raise ValueError("The snapshot manifest does not match the approved digest")
     report = json.loads(payload)
-    if not isinstance(report, dict) or type(report.get("version")) is not int or report["version"] != 1:
+    if not isinstance(report, dict) or type(report.get("version")) is not int or report["version"] not in (1, 2):
         raise ValueError("Unsupported snapshot manifest version")
     if report.get("arch") != ARCH or report.get("accel") != ACCEL:
         raise ValueError("The snapshot architecture or accelerator differs from this invocation")
@@ -229,23 +254,36 @@ def restore(bundle, pin, directory):
         raise ValueError("The manifest does not describe a verified offline snapshot")
     checked_copy(bundle / "clavenar-kernel", directory / "clavenar-kernel",
                  report.get("kernel_sha256"), MAX_KERNEL_BYTES)
+    boot = {}
+    if report["version"] == 2:
+        release = report.get("release")
+        if not isinstance(release, dict) or not re.fullmatch(r"[0-9a-f]{64}", release.get("manifest_sha256", "")):
+            raise ValueError("The snapshot lacks its native release measurement")
+        checked_copy(bundle / INITRD, directory / INITRD, report.get("initrd_sha256"), NATIVE_RELEASE_MAX_FILE_BYTES)
+        boot = {"release": release, "initrd_sha256": report["initrd_sha256"]}
     checked_copy(bundle / "vm.state", directory / "vm.state",
                  report.get("snapshot_sha256"), size, exact=True)
     restored_ns = verify_restore(directory, report["runtime"], child.encode("ascii"))
-    return {"arch": ARCH, "accel": ACCEL, "manifest_sha256": pin,
+    return {"arch": ARCH, "accel": ACCEL, "manifest_sha256": pin, **boot,
             "restore_ns": restored_ns, "offline_goal_recovered": True}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kernel", type=Path, help="Prebuilt native kernel for the selected architecture")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--kernel", type=Path, help="Prebuilt native kernel for the selected architecture")
+    source.add_argument("--bundle", type=Path, help="Native release directory or archive")
+    parser.add_argument("--bundle-sha256", type=digest_argument, help="Approved SHA-256 digest of the release manifest")
+    parser.add_argument("--bundle-publisher-key", type=Path, help="Approved publisher key for the native release")
     parser.add_argument("--output", type=Path, help="New directory for the verified state and manifest")
     parser.add_argument("--restore", type=Path, help="Verify and restore a retained offline snapshot")
     parser.add_argument("--manifest-sha256", help="Approved SHA-256 digest of snapshot.json")
     args = parser.parse_args()
     if args.restore is None and args.manifest_sha256 is not None:
         parser.error("--manifest-sha256 requires --restore")
-    if args.restore is not None and (args.output is not None or args.kernel is not None
+    if (args.bundle is None) != (args.bundle_sha256 is None) or (args.bundle_publisher_key is not None and args.bundle is None):
+        parser.error("release snapshots require --bundle and --bundle-sha256")
+    if args.restore is not None and (args.output is not None or args.kernel is not None or args.bundle is not None
                                      or not re.fullmatch(r"[0-9a-f]{64}", args.manifest_sha256 or "")):
         parser.error("--restore requires --manifest-sha256 and supplies its own kernel")
     try:
@@ -253,11 +291,18 @@ def main():
             directory = Path(work)
             if args.restore is not None:
                 report = restore(args.restore, args.manifest_sha256, directory)
-            else:
+            elif args.bundle is None:
                 report = verify(args.kernel or build_kernel(TARGET_DIR), directory)
-                if args.output is not None:
-                    report["manifest_sha256"] = retain(directory, args.output, report)
-    except (OSError, RuntimeError, ValueError) as error:
+            else:
+                publisher = load_publisher_key(args.bundle_publisher_key) if args.bundle_publisher_key else None
+                with native_bundle_directory(args.bundle, expected=args.bundle_sha256) as path:
+                    bundle = boot_bundle(path, args.bundle_sha256, verify_files=True, publisher_key=publisher)
+                    if bundle.arch != ARCH:
+                        raise ValueError("The release architecture differs from this invocation")
+                    report = verify(bundle.kernel, directory, release=bundle)
+            if args.output is not None:
+                report["manifest_sha256"] = retain(directory, args.output, report)
+    except (OSError, RuntimeError, ValueError, TypeError) as error:
         parser.exit(1, f"{error}\n")
     print(json.dumps(report, sort_keys=True))
 

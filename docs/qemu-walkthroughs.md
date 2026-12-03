@@ -757,6 +757,11 @@ in a new private directory. The report prints the retained manifest's
 SHA-256 digest. The experiment removes its temporary files at exit.
 [QEMU file migration](https://www.qemu.org/docs/master/devel/migration/main.html#transports)
 
+To snapshot a packaged release, pass `--bundle PATH --bundle-sha256 SHA256`.
+Use the native archive or directory and its approved checksum manifest
+digest. Add `--bundle-publisher-key PUBLIC_KEY` for publisher verification.
+The saved snapshot includes the measured boot archive and release identity.
+
 To verify a retained directory separately, keep the original
 `manifest_sha256` value and use the same architecture and accelerator
 settings as the save. Put that value in `snapshot_manifest_sha256`.
