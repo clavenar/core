@@ -510,6 +510,8 @@ command across the two native guests and the Hosted Linux worker. Use
 --stdin-sha256 SHA256` for one input shared by all three runs. An optional
 `--wasi-result-sha256` pins the expected status and stdout bytes. The
 report records the matching reply digest and measured boot inputs.
+With `--hosted-kvm`, the daemon runs the same command in its delegated
+AMD64 Goal Machine and the report includes its matching receipt.
 
 To bind the native policy suite to this release, record a JSON receipt
 for each target from the same clean revision. Pass each receipt as

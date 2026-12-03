@@ -14,7 +14,7 @@ from boot_images import digest_argument
 from boot_bundle import boot_bundle, load_publisher_key, read_approved_command, read_approved_stdin
 
 sys.path.insert(0, str(ROOT / "xtask"))
-from hosted_release import verify_bundle, wasm_profile
+from hosted_release import machine_profile, verify_bundle, wasm_profile
 
 
 def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None, expected_version=None, *,
@@ -402,44 +402,56 @@ def check_standalone_results(report):
             raise ValueError("the standalone organizer did not confirm both publication refusals")
 
 
-def verify_wasi_command(report, options):
+def run_hosted_wasi(runtime, daemon, backend, profile, module_pin, data, input_pin):
     from test_clavenard import await_outcome, create, require, serve
     from verify_hosted_wasm import confirm_portable_audit
 
+    runtime.mkdir(mode=0o700)
+    config = runtime / "profile.json"
+    config.write_text(json.dumps(profile))
+    with serve(runtime, backend, config, "--state", runtime / "state", daemon=daemon):
+        measured = require(runtime, "features", "features")["sandbox"]
+        goal = create(runtime, "Verify the approved WASI command", egress="offline")
+        if data is not None:
+            grant = require(runtime, "goal-grant-input", "goal-input", id=goal, data_hex=data.hex())["input"]
+            if grant["sha256"] != input_pin or grant["bytes"] != len(data):
+                raise ValueError("the Hosted grant differs from the approved WASI input")
+        require(runtime, "goal-start", "goal", id=goal)
+        summary = await_outcome(runtime, goal)
+        if (summary["state"] != "succeeded" or summary["exit_code"] != 0 or summary["egress"] != "offline"
+                or summary["module_sha256"] != module_pin or summary["worker_sha256"] != measured["worker_sha256"]
+                or summary["sandbox_sha256"] != measured["policy_sha256"]):
+            raise ValueError("the Hosted worker did not confirm the approved WASI command")
+        output = bytes.fromhex(require(runtime, "goal-result", "goal-result", id=goal)["stdout_hex"])
+        if not 4 <= len(output) <= 64:
+            raise ValueError("the Hosted WASI reply exceeds the portable command limits")
+        audit = confirm_portable_audit(runtime, goal, summary)
+        if data is not None and (audit["record"]["input"]["sha256"] != input_pin
+                                 or audit["record"]["input"]["state"] != "dispatched"):
+            raise ValueError("the Hosted audit lacks the approved WASI input")
+        return summary, output
+
+
+def verify_wasi_command(report, options):
     code = read_approved_command(options.wasi_command, options.module_sha256)
     data = (read_approved_stdin(options.wasi_stdin_file, options.stdin_sha256)
             if options.wasi_stdin_file is not None else None)
     hosted = options.hosted_bundle.resolve()
+    daemon = hosted / "bin/clavenard"
     publisher = load_publisher_key(options.hosted_publisher_key) if options.hosted_publisher_key is not None else None
-    with TemporaryDirectory(prefix="clv-wasi-deployment-") as directory:
+    with TemporaryDirectory(prefix="clv-wasi-") as directory:
         runtime = Path(directory)
         module = runtime / "command.wasm"
         module.write_bytes(code)
         profile = wasm_profile(hosted, options.manifest_sha256, options.bubblewrap.resolve(),
                                command=module, command_pin=options.module_sha256, command_args=options.wasi_arg,
                                command_stdin=data is not None, command_result=True, publisher_key=publisher)
-        config = runtime / "sandbox.json"
-        config.write_text(json.dumps(profile))
-        with serve(runtime, "--sandbox", config, "--state", runtime / "state", daemon=hosted / "bin/clavenard"):
-            goal = create(runtime, "Verify the approved WASI command", egress="offline")
-            if data is not None:
-                grant = require(runtime, "goal-grant-input", "goal-input", id=goal, data_hex=data.hex())["input"]
-                if grant["sha256"] != options.stdin_sha256 or grant["bytes"] != len(data):
-                    raise ValueError("the Hosted grant differs from the approved WASI input")
-            require(runtime, "goal-start", "goal", id=goal)
-            summary = await_outcome(runtime, goal)
-            if (summary["state"] != "succeeded" or summary["exit_code"] != 0 or summary["egress"] != "offline"
-                    or summary["module_sha256"] != options.module_sha256
-                    or summary["worker_sha256"] != profile["worker"]["sha256"]):
-                raise ValueError("the Hosted worker did not confirm the approved WASI command")
-            output = bytes.fromhex(require(runtime, "goal-result", "goal-result", id=goal)["stdout_hex"])
-            digest = sha256(output).hexdigest()
-            if not 4 <= len(output) <= 64 or options.wasi_result_sha256 not in (None, digest):
-                raise ValueError("the Hosted WASI reply differs from its approval or size limit")
-            audit = confirm_portable_audit(runtime, goal, summary)
-            if data is not None and (audit["record"]["input"]["sha256"] != options.stdin_sha256
-                                     or audit["record"]["input"]["state"] != "dispatched"):
-                raise ValueError("the Hosted audit lacks the approved WASI input")
+        summary, output = run_hosted_wasi(runtime / "hosted", daemon, "--sandbox", profile,
+                                          options.module_sha256, data, options.stdin_sha256)
+        digest = sha256(output).hexdigest()
+        if options.wasi_result_sha256 not in (None, digest):
+            raise ValueError("the Hosted WASI reply differs from its approval")
+        status = int.from_bytes(output[:4], "little")
 
         spec = runtime / "goal.json"
         spec_bytes = json.dumps({"schema": 1, "definition": "wasi-command", "arguments": options.wasi_arg,
@@ -481,11 +493,30 @@ def verify_wasi_command(report, options):
             native_results.append({"architecture": arch, "accelerator": accelerator,
                                    "kernel_sha256": record["kernel_sha256"], "initrd_sha256": record["initrd_sha256"],
                                    "result_sha256": digest, "guest_cpu_ns": guest["cpu_ns"]})
-        return {"module_sha256": options.module_sha256, "input_sha256": options.stdin_sha256,
-                "arguments": options.wasi_arg, "wasi_status": int.from_bytes(output[:4], "little"),
-                "stdout_bytes": len(output) - 4, "result_sha256": digest, "goal_spec_sha256": spec_pin,
-                "hosted": {"worker_sha256": summary["worker_sha256"], "policy_sha256": summary["sandbox_sha256"]},
-                "native": native_results}
+        result = {"module_sha256": options.module_sha256, "input_sha256": options.stdin_sha256,
+                  "arguments": options.wasi_arg, "wasi_status": status, "stdout_bytes": len(output) - 4,
+                  "result_sha256": digest, "goal_spec_sha256": spec_pin,
+                  "hosted": {"worker_sha256": summary["worker_sha256"], "policy_sha256": summary["sandbox_sha256"]},
+                  "native": native_results}
+        if options.hosted_kvm:
+            expected = report["native"]["amd64"]
+            native_publisher = (load_publisher_key(options.native_publisher_key)
+                                if options.native_publisher_key is not None else None)
+            profile = machine_profile(hosted, options.manifest_sha256, options.amd64_bundle, expected["manifest_sha256"],
+                                      publisher_key=native_publisher, wasi_stdin=data is not None,
+                                      wasi_module=module, module_pin=options.module_sha256,
+                                      wasi_goal={"arguments": options.wasi_arg, "expected_result_sha256": digest})
+            machine, kvm_output = run_hosted_wasi(runtime / "hosted-kvm", daemon, "--machine", profile,
+                                                   options.module_sha256, data, options.stdin_sha256)
+            receipt = machine["machine"]
+            if (kvm_output != output or receipt["wasi_status"] != status or receipt["output_sha256"] != digest
+                    or receipt["kernel_sha256"] != expected["kernel_sha256"]
+                    or receipt["bundle_sha256"] != expected["manifest_sha256"]
+                    or receipt["launcher_manifest_sha256"] != report["launcher_manifest_sha256"]
+                    or receipt["guest_cpu_ns"] <= 0):
+                raise ValueError("the Hosted KVM WASI reply differs from the approved deployment")
+            result["hosted_kvm"] = receipt | {"policy_sha256": machine["sandbox_sha256"]}
+        return result
 
 
 def run_acceptance(report, options):
