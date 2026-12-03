@@ -1008,7 +1008,7 @@ reads the bundled `stdin.bin`. The command example exercises an explicit
 argument, the empty environment, captured stdout and WASI exit.
 Portable modules can use 64-bit integer intermediates, including arithmetic,
 comparisons, conversions and loads and stores in linear memory. Internal
-functions and control-flow blocks can return a single `i32` or `i64`.
+functions and control-flow blocks can return up to two typed values.
 Globals of either integer type are initialized fresh for every evaluation.
 Modules can initialize linear memory from passive data with `memory.init`
 and discard those segments with `data.drop` for the current evaluation.

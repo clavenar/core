@@ -23,6 +23,7 @@ pub const MAX_PARAMETERS: usize = 4;
 pub const MAX_EXECUTION_STEPS: usize = 1_024;
 // WASI path_open has nine parameters. The caller-facing run ABI stays at four.
 const MAX_FUNCTION_PARAMETERS: usize = 9;
+const MAX_FUNCTION_RESULTS: usize = 2;
 const MAX_INSTRUCTIONS: usize = 128;
 const _: () = assert!(MAX_INSTRUCTIONS < u8::MAX as usize);
 const MAX_OPERANDS: usize = 12;
@@ -131,9 +132,9 @@ impl EntryKind {
     fn accepts(self, signature: Signature) -> bool {
         match self {
             Self::Function => {
-                signature.result == Some(I32) && signature.parameters().iter().all(|&ty| ty == I32)
+                signature.results() == [I32] && signature.parameters().iter().all(|&ty| ty == I32)
             }
-            Self::Command => signature.arity == 0 && signature.result.is_none(),
+            Self::Command => signature.arity == 0 && signature.results().is_empty(),
         }
     }
 }
@@ -142,12 +143,17 @@ impl EntryKind {
 struct Signature {
     parameters: [OperandType; MAX_FUNCTION_PARAMETERS],
     arity: u8,
-    result: Option<OperandType>,
+    results: [OperandType; MAX_FUNCTION_RESULTS],
+    result_count: u8,
 }
 
 impl Signature {
     fn parameters(&self) -> &[OperandType] {
         &self.parameters[..usize::from(self.arity)]
+    }
+
+    fn results(&self) -> &[OperandType] {
+        &self.results[..usize::from(self.result_count)]
     }
 
     fn read(types: &mut Reader<'_>) -> Result<Self, Error> {
@@ -159,15 +165,16 @@ impl Signature {
         for parameter in &mut parameters[..arity] {
             *parameter = OperandType::decode(types.byte()?)?;
         }
-        let result = match types.leb32(false)? {
-            0 => None,
-            1 => Some(OperandType::decode(types.byte()?)?),
-            _ => return Err(Error::UnsupportedModule),
-        };
+        let result_count = types.count(MAX_FUNCTION_RESULTS)?;
+        let mut results = [I32; MAX_FUNCTION_RESULTS];
+        for result in &mut results[..result_count] {
+            *result = OperandType::decode(types.byte()?)?;
+        }
         Ok(Self {
             parameters,
             arity: arity as u8,
-            result,
+            results,
+            result_count: result_count as u8,
         })
     }
 }
@@ -189,8 +196,14 @@ enum FunctionKind {
 }
 
 enum FunctionOutcome {
-    Returned(i64),
+    Returned([i64; MAX_FUNCTION_RESULTS]),
     Exited(u32),
+}
+
+impl FunctionOutcome {
+    fn returned_i32(value: i32) -> Self {
+        Self::Returned([i64::from(value), 0])
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -527,7 +540,9 @@ impl Module {
                 let signature = *signatures[..type_count]
                     .get(signature_index)
                     .ok_or(Error::InvalidModule)?;
-                if (signature.parameters(), signature.result) != expected {
+                if (signature.parameters(), signature.results())
+                    != (expected.0, expected.1.as_slice())
+                {
                     return Err(Error::InvalidModule);
                 }
                 functions_by_index[index] = Function {
@@ -639,7 +654,7 @@ impl Module {
                 parameters.len() + parse_locals(&mut body, &mut locals[parameters.len()..])?;
             let start = decoded.length as u8;
             let mut labels = [Label::new(0, &[]); MAX_NESTING + 1];
-            labels[0] = Label::new(0, signature.result.as_slice());
+            labels[0] = Label::new(0, signature.results());
             parse_sequence(
                 &mut body,
                 &mut decoded,
@@ -647,8 +662,8 @@ impl Module {
                 &mut labels,
                 0,
                 Signature {
-                    result: signature.result,
-                    ..Signature::default()
+                    arity: 0,
+                    ..signature
                 },
                 declared_data,
             )?
@@ -832,7 +847,7 @@ impl Module {
             stdin,
             stdout,
         )?;
-        let FunctionOutcome::Returned(value) = outcome else {
+        let FunctionOutcome::Returned([value, ..]) = outcome else {
             unreachable!("only a WASI command can call proc_exit");
         };
         Ok((value as i32, length))
@@ -1201,16 +1216,14 @@ impl Module {
                             &execution.memory,
                             execution.fuel,
                         )
-                        .map(|result| FunctionOutcome::Returned(i64::from(result))),
+                        .map(FunctionOutcome::returned_i32),
                     }?;
-                    let FunctionOutcome::Returned(value) = outcome else {
+                    let FunctionOutcome::Returned(values) = outcome else {
                         return Ok(outcome);
                     };
-                    depth = input;
-                    if callee.signature.result.is_some() {
-                        operands[depth] = value;
-                        depth += 1;
-                    }
+                    let count = usize::from(callee.signature.result_count);
+                    depth = input + count;
+                    operands[input..depth].copy_from_slice(&values[..count]);
                 }
                 Instruction::Const(value) => {
                     operands[depth] = value;
@@ -1241,7 +1254,7 @@ impl Module {
                 }
             }
         }
-        Ok(FunctionOutcome::Returned(operands[0]))
+        Ok(FunctionOutcome::Returned([operands[0], operands[1]]))
     }
 }
 
@@ -1357,10 +1370,8 @@ impl Operands {
         self.depth = self.base;
     }
 
-    fn finish(mut self, result: Option<OperandType>) -> Result<(), Error> {
-        if let Some(result) = result {
-            self.pop(result)?;
-        }
+    fn finish(mut self, results: &[OperandType]) -> Result<(), Error> {
+        self.pop_types(results)?;
         (self.depth == self.base)
             .then_some(())
             .ok_or(Error::InvalidModule)
@@ -1441,7 +1452,7 @@ fn parse_sequence(
                 continue;
             }
             0x0b | 0x05 => {
-                stack.finish(signature.result)?;
+                stack.finish(signature.results())?;
                 return Ok(if opcode == 0x0b {
                     Terminator::End
                 } else {
@@ -1501,13 +1512,13 @@ fn parse_sequence(
                 }
                 let signature = body.block_signature(&module.signatures[..module.type_count])?;
                 let parameters = signature.parameters();
-                let results = signature.result.as_slice();
+                let results = signature.results();
                 if opcode == 0x04 {
                     stack.pop(I32)?;
                 }
                 stack.pop_types(parameters)?;
                 let inner = nesting + 1;
-                // A loop branch re-enters with its parameters. Other labels carry their result.
+                // A loop branch re-enters with its parameters. Other labels carry their results.
                 let carried = if opcode == 0x03 { parameters } else { results };
                 labels[inner] = Label::new(stack.depth, carried);
                 if opcode == 0x03 {
@@ -1540,6 +1551,28 @@ fn parse_sequence(
                 stack.push_types(results)?;
                 continue;
             }
+            0x10 | 0x11 => {
+                let index = body.leb32(false)? as usize;
+                let (instruction, signature) = if opcode == 0x10 {
+                    let callee = module.functions[..module.function_count]
+                        .get(index)
+                        .ok_or(Error::InvalidModule)?;
+                    (Instruction::Call(index as u8), callee.signature)
+                } else {
+                    let signature = module.signatures[..module.type_count]
+                        .get(index)
+                        .ok_or(Error::InvalidModule)?;
+                    if module.table.is_none() || body.leb32(false)? != 0 {
+                        return Err(Error::InvalidModule);
+                    }
+                    stack.pop(I32)?;
+                    (Instruction::CallIndirect(index as u8), *signature)
+                };
+                stack.pop_types(signature.parameters())?;
+                stack.push_types(signature.results())?;
+                module.push_instruction(instruction)?;
+                continue;
+            }
             0x1b | 0x1c => {
                 let expected = if opcode == 0x1c {
                     if body.leb32(false)? != 1 {
@@ -1565,32 +1598,6 @@ fn parse_sequence(
         }
         let (instruction, inputs, result): (_, &[OperandType], _) = match opcode {
             0x01 => (Instruction::Nop, &[], None),
-            0x10 => {
-                let index = body.leb32(false)? as usize;
-                let callee = module.functions[..module.function_count]
-                    .get(index)
-                    .ok_or(Error::InvalidModule)?;
-                (
-                    Instruction::Call(index as u8),
-                    callee.signature.parameters(),
-                    callee.signature.result,
-                )
-            }
-            0x11 => {
-                let index = body.leb32(false)? as usize;
-                let signature = module.signatures[..module.type_count]
-                    .get(index)
-                    .ok_or(Error::InvalidModule)?;
-                if module.table.is_none() || body.leb32(false)? != 0 {
-                    return Err(Error::InvalidModule);
-                }
-                stack.pop(I32)?;
-                (
-                    Instruction::CallIndirect(index as u8),
-                    signature.parameters(),
-                    signature.result,
-                )
-            }
             0x1a => (Instruction::Drop, &[Unknown], None),
             0x20..=0x22 => {
                 let index = body.leb32(false)? as usize;
@@ -1973,7 +1980,8 @@ impl<'a> Reader<'a> {
                 Ok(Signature::default())
             }
             0x41..=0x7f => Ok(Signature {
-                result: Some(OperandType::decode(self.byte()?)?),
+                results: [OperandType::decode(self.byte()?)?, I32],
+                result_count: 1,
                 ..Signature::default()
             }),
             _ => signatures
@@ -2364,6 +2372,23 @@ mod tests {
             eval_i32(&with_functions(&types, &[0], 0, &[&entry])),
             Ok(43)
         );
+    }
+
+    #[test]
+    fn calls_and_branches_preserve_both_results_in_order() {
+        let types = [2, 0x60, 0, 1, 0x7f, 0x60, 0, 2, 0x7f, 0x7e];
+        let entry = [
+            0, 0x41, 5, 0x10, 1, 0xa7, 0x6a, 0x6a, // add a direct call's results
+            0x41, 0, 0x11, 1, 0, 0xa7, 0x6a, 0x6a, 0x0b, // add the indirect call's results
+        ];
+        let helper = [0, 0x02, 1, 0x41, 7, 0x41, 40, 0x42, 3, 0x0c, 0, 0x0b, 0x0b];
+        let mut bytes = with_functions(&types, &[0, 1], 0, &[&entry, &helper]);
+        bytes.splice(25..25, [4, 4, 1, 0x70, 0, 1]);
+        bytes.splice(40..40, [9, 7, 1, 0, 0x41, 0, 0x0b, 1, 1]);
+        assert_eq!(eval_i32(&bytes), Ok(91));
+
+        let invalid_entry = with_functions(&types, &[0, 1], 1, &[&entry, &helper]);
+        assert_eq!(eval_i32(&invalid_entry), Err(Error::UnsupportedModule));
     }
 
     #[test]

@@ -1193,7 +1193,7 @@ A function can declare up to eight locals and access them with `local.get`,
 locals start as null.
 [WebAssembly table instructions](https://webassembly.github.io/spec/core/exec/instructions.html#table-instructions)
 A block, loop or conditional can take typed parameters from a declared
-function type and return zero or one result. Branches to a loop carry
+function type and return up to two results. Branches to a loop carry
 its parameters back to the entry point. The interpreter checks both
 branches of a conditional. An `if` can omit `else` when its parameters
 also satisfy its result type.
@@ -1201,11 +1201,10 @@ Control constructs can nest four levels deep.
 [WebAssembly block type encoding](https://webassembly.github.io/spec/core/binary/instructions.html#binary-blocktype)
 `br` and `br_if` can exit an enclosing block, conditional or function.
 `return` exits the function directly. A taken branch carries the target's
-result and discards its other operands.
+values and discards its other operands.
 `br_table` selects a validated target using an unsigned index and uses
 the default target for an index outside the table.
-For an enclosing `loop`, the branch goes back to the loop entry with
-no arguments. The default allowance is 1,024 units of fuel, with one
+The default allowance is 1,024 units of fuel, with one
 unit charged per dispatched instruction before any extra memory charges.
 Exhaustion returns `Wasm execution limit reached` with a zero-byte reply.
 `unreachable` returns the trap reply when executed. Validation still checks

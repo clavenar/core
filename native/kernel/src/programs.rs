@@ -32,7 +32,7 @@ const SHELL_STACK_PAGES: usize = 2;
 // Includes a 2 KiB Wasm file, validation state and bounded call frames.
 const AGENT_STACK_PAGES: usize = 7;
 // The SDK worker retains the launch request and stream buffers across evaluation.
-const EXTERNAL_STACK_PAGES: usize = 9;
+const EXTERNAL_STACK_PAGES: usize = 11;
 // TLS certificate verification uses the most stack when both probes are built.
 const NETD_STACK_PAGES: usize = if cfg!(feature = "tls-probe") {
     24
