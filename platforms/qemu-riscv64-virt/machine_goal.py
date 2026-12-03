@@ -618,12 +618,9 @@ def public_wasi_result(record):
     return reply
 
 
-def wasi_command_steps(spec, release):
+def wasi_command_options(spec):
     if set(spec) - {"arguments", "fuel", "reply_bytes", "expected_result_sha256"} != {"schema", "definition"}:
         raise ValueError("unexpected fields for a WASI command goal")
-    command = (release or {}).get("approved_wasi_command")
-    if command is None or release.get("offline_goal_policy") != 1:
-        raise ValueError("wasi-command requires an offline release with an approved command")
     fuel = spec.get("fuel", 1024)
     if type(fuel) is not int or not 1 <= fuel <= 1024:
         raise ValueError("wasi-command fuel must be an integer between 1 and 1024")
@@ -646,15 +643,23 @@ def wasi_command_steps(spec, release):
         else:
             raise ValueError("the Clavenar shell cannot quote this WASI argument")
         options.append(" --wasi-arg " + literal.replace("{", "{{").replace("}", "}}"))
+    expected = spec.get("expected_result_sha256")
+    if "expected_result_sha256" in spec and (not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None):
+        raise ValueError("the expected WASI reply requires a lowercase SHA-256 digest")
+    return fuel, reply_limit, options
 
+
+def wasi_command_steps(spec, release):
+    command = (release or {}).get("approved_wasi_command")
+    if command is None or release.get("offline_goal_policy") != 1:
+        raise ValueError("wasi-command requires an offline release with an approved command")
+    fuel, reply_limit, options = wasi_command_options(spec)
+    arity = len(options)
     pin, length, worker = command["sha256"], command["bytes"], command["worker_sha256"]
     measurement = {"module_sha256": pin, "module_bytes": length, "expected_worker_sha256": worker,
                    "agent_program": "external", "fuel_limit": fuel, "reply_limit": reply_limit}
     if "expected_result_sha256" in spec:
-        expected = spec["expected_result_sha256"]
-        if not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
-            raise ValueError("the expected WASI reply requires a lowercase SHA-256 digest")
-        measurement["expected_result_sha256"] = expected
+        measurement["expected_result_sha256"] = spec["expected_result_sha256"]
     reads = length
     stdin_audit = b""
     if stdin := command.get("input"):
@@ -668,7 +673,7 @@ def wasi_command_steps(spec, release):
     result = rb"(?m)^WASI exit status (?P<wasi_status>[0-9]{1,10})\r?$(?:\nWasm stdout \"" + stdout + rb"\"\r?$)?"
     audit = (
         rb"(?m)^agent=" + HANDLE + rb" child=(?P<wasm_child>" + HANDLE + rb") "
-        + f"source=file args={len(arguments)} fuel={fuel} stdout=enabled expected_sha256={pin} ".encode("ascii")
+        + f"source=file args={arity} fuel={fuel} stdout=enabled expected_sha256={pin} ".encode("ascii")
         + rb"reply=wasi-exit reply_bytes=(?P<reply_bytes>[0-9]+) queued=yes collected=yes completion=exited "
         + f"verified_module_bytes={length} ".encode("ascii")
         + rb"result_sha256=(?P<result_sha256>[0-9a-f]{64}) entry=command" + stdin_audit + rb"\r?$"

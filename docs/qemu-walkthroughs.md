@@ -386,6 +386,22 @@ The reviewer checks the package pins and signatures, reconstructs the
 report from the machine records, and checks its exact bytes against the
 approved report.
 
+### Compare a packaged WASI command in signed shards
+
+Use plan version 6 with native bundles containing the same approved WASI
+command. Keep the module digest, executor keys, trial boot pins and
+delegated resources from version 5. Replace the top-level `input` field
+with `command`. It requires `expected_result_sha256` for the four-byte
+WASI status followed by stdout. You can also supply `arguments`, `fuel`
+and `reply_bytes`. If the bundles include sealed stdin, put its `sha256`
+and `bytes` in `command.input`.
+
+Execute, export and merge using the same signed shard commands. The bundles
+carry the module and stdin, so omit `--tree-from-machine`. The merged
+report binds each trial to the command specification and records its
+status, reply digest and resource measurements. A reviewer can reconstruct
+the merged report from the signed packages using `--verify-packages`.
+
 ## Inspect a native checkpoint without a broker
 
 From the Core root, set `bundle` to an extracted native release bundle.

@@ -20,10 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = ROOT / "platforms/qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
 
-from boot_bundle import boot_bundle
+from boot_bundle import PORTABLE_STDIN_BYTES, boot_bundle
 from host_json import decode_json
 from machine_artifact import approved_tree_seed, install_verified
-from machine_goal import INPUT_METRICS, public_rank_result
+from machine_goal import INPUT_METRICS, WASI_COMMAND_GOAL, public_rank_result, public_wasi_result, wasi_command_options
 from machine_record import read_status, sync_directory
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, sign as sign_ssh, valid_public_key, verify as verify_ssh
 
@@ -78,14 +78,14 @@ class Trial:
         return self.boot.get("opensbi_sha256") if self.boot is not None else None
 
     @classmethod
-    def from_json(cls, value, *, file_input=False, pinned_boot=False, named_executor=False):
+    def from_json(cls, value, *, rank_counts=True, pinned_boot=False, named_executor=False, board_allowed=True):
         if not isinstance(value, dict):
             raise ValueError("expected a rank trial object")
         fields = {"name", "arch", "accel", "bundle_sha256"}
-        if not file_input:
+        if rank_counts:
             fields.add("counts")
-            if "board" in value:
-                fields.add("board")
+        if board_allowed and "board" in value:
+            fields.add("board")
         if pinned_boot:
             fields.add("boot")
         if named_executor:
@@ -102,7 +102,7 @@ class Trial:
         board = value.get("board")
         if "board" in value and (arch, accel, board) != ("rv64", "tcg", "sifive_u"):
             raise ValueError("unsupported rank trial board")
-        if not file_input and not valid_counts(counts):
+        if rank_counts and not valid_counts(counts):
             raise ValueError("two integer counts from zero through 127 are required")
         if not valid_digest(digest):
             raise ValueError("a lowercase native manifest SHA-256 is required")
@@ -138,25 +138,51 @@ def confirm_coordinator(path, data, key_path):
     return sha256(public.encode("ascii")).hexdigest()
 
 
+def wasi_source(command):
+    if (not isinstance(command, dict) or "expected_result_sha256" not in command
+            or {"schema", "definition"} & command.keys()):
+        raise ValueError("a WASI experiment requires a command and an expected reply digest")
+    if "input" in command:
+        source = command["input"]
+        if (not isinstance(source, dict) or set(source) != {"sha256", "bytes"} or not valid_digest(source["sha256"])
+                or type(source["bytes"]) is not int or not 0 <= source["bytes"] <= PORTABLE_STDIN_BYTES):
+            raise ValueError("WASI experiment stdin requires a digest and byte count")
+    spec = {"schema": 1, "definition": WASI_COMMAND_GOAL, **{key: value for key, value in command.items() if key != "input"}}
+    wasi_command_options(spec)
+    encoded = report_bytes(spec)
+    return {"command": command, "spec": encoded, "spec_sha256": sha256(encoded).hexdigest()}
+
+
+def matches_wasi_input(command, model):
+    expected, actual = command.get("input"), model.get("input")
+    if expected is None:
+        return actual is None
+    return isinstance(actual, dict) and all(actual.get(key) == value for key, value in expected.items())
+
+
 def parse_plan(data):
     value = decode_json(data)
     version = value.get("version") if isinstance(value, dict) else None
-    if type(version) is not int or version not in (1, 2, 3, 4, 5):
-        raise ValueError("expected a version 1 through 5 rank experiment plan")
-    file_input = version >= 2
+    if type(version) is not int or version not in (1, 2, 3, 4, 5, 6):
+        raise ValueError("expected a version 1 through 6 experiment plan")
+    file_input = 2 <= version <= 5
+    wasm_command = version == 6
     measured = version >= 3
     named = version >= 4
-    fields = {"version", "trials", "module_sha256", "input"} if file_input else {"version", "trials"}
-    keys = set(value) if file_input else set(value) - {"module_sha256"}
+    fields = {"version", "trials"}
+    if file_input or wasm_command:
+        fields.update(("module_sha256", "input" if file_input else "command"))
+    keys = set(value) if version != 1 else set(value) - {"module_sha256"}
     if measured:
         fields.add("resources")
         if value.get("resources") is not True:
             raise ValueError("a measured plan requires delegated resources")
-    if version == 5:
+    if version >= 5:
         fields.add("executor_keys")
     if keys != fields or not isinstance(value["trials"], list) or not 2 <= len(value["trials"]) <= MAX_TRIALS:
         raise ValueError("expected a rank plan with two to eight trials")
     selected = value.get("input") if file_input else None
+    command = wasi_source(value["command"]) if wasm_command else None
     if file_input:
         if (not isinstance(selected, dict)
                 or set(selected) - {"backup_sha256"} != {"guest_path", "tree_sha256", "sha256"}
@@ -169,14 +195,15 @@ def parse_plan(data):
     declared = value.get("module_sha256")
     if "module_sha256" in value and not valid_digest(declared):
         raise ValueError("the rank plan module SHA-256 must be lowercase hexadecimal")
-    trials = [Trial.from_json(item, file_input=file_input, pinned_boot=measured, named_executor=named)
+    trials = [Trial.from_json(item, rank_counts=not (file_input or wasm_command), pinned_boot=measured,
+                              named_executor=named, board_allowed=not file_input)
               for item in value["trials"]]
     if len({trial.name for trial in trials}) != len(trials):
         raise ValueError("rank trial names must be distinct")
     if named and len(executor_names(trials)) < 2:
         raise ValueError("a worker-assigned plan requires at least two executors")
     executor_keys = {}
-    if version == 5:
+    if version >= 5:
         executor_keys = value["executor_keys"]
         if (not isinstance(executor_keys, dict) or set(executor_keys) != set(executor_names(trials))
                 or not all(valid_public_key(key) for key in executor_keys.values())
@@ -188,10 +215,10 @@ def parse_plan(data):
             inputs = (trial.bundle_sha256, trial.boot)
             if admitted.setdefault(trial.arch, inputs) != inputs:
                 raise ValueError("measured trials on one architecture require identical boot pins")
-    return sha256(data).hexdigest(), trials, declared, selected, measured, executor_keys
+    return sha256(data).hexdigest(), trials, declared, selected, measured, executor_keys, command
 
 
-def approve(trials, bundles):
+def approve(trials, bundles, command=None):
     checked = {}
     modules = set()
     for trial in trials:
@@ -202,10 +229,13 @@ def approve(trials, bundles):
             native = boot_bundle(bundle, trial.bundle_sha256, verify_files=True)
             if native.arch != trial.arch:
                 raise ValueError("trial bundle architecture differs")
-            workload = WORD_COUNTER if trial.counts is None else "local_rank"
+            workload = ("approved_wasi_command" if command is not None
+                        else WORD_COUNTER if trial.counts is None else "local_rank")
             model = native.identity.get(workload)
             if model is None:
                 raise ValueError(f"{native.arch} release lacks the measured {workload} module")
+            if command is not None and not matches_wasi_input(command, model):
+                raise ValueError(f"{native.arch} release does not provide the approved sealed WASI input")
             checked[native.arch] = native.identity | {"kernel_sha256": native.kernel_sha256,
                                                      "initrd_sha256": native.initrd_sha256}
             modules.add(model["sha256"])
@@ -248,6 +278,8 @@ def measure(trial, bundle, module, directory, resources, boot, source, opensbi):
         command.extend(["--opensbi-firmware", opensbi, "--opensbi-sha256", trial.opensbi_sha256])
     if source is None:
         command.extend(["--run-goal", "local-rank", "--rank-result", "--rank-counts", *map(str, trial.counts)])
+    elif "command" in source:
+        command.extend(["--goal-spec", source["spec_path"], "--goal-sha256", source["spec_sha256"], "--wasi-result"])
     else:
         selected = source["input"]
         command.extend(["--run-goal", "measure-input", "--input-metric", "words",
@@ -304,6 +336,21 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
         if not valid_counts(counts) or counts != list(trial.counts) or goal["read_bytes"] != goal["module_bytes"]:
             raise ValueError(f"rank trial {trial.name} differs from the admitted counts")
         workload = {"counts": counts, "score": goal["score"]}
+    elif "command" in source:
+        output = public_wasi_result(receipt)
+        command = source["command"]
+        expected = command["expected_result_sha256"]
+        model = receipt["release"]["approved_wasi_command"]
+        stdin = command.get("input", {})
+        if (goal["spec_sha256"] != source["spec_sha256"] or goal["result_sha256"] != expected
+                or goal.get("expected_result_sha256") != expected or model["sha256"] != module
+                or goal["module_bytes"] != model["bytes"] or goal["worker_sha256"] != model["worker_sha256"]
+                or not matches_wasi_input(command, model) or goal.get("input_sha256") != stdin.get("sha256")
+                or goal.get("input_bytes") != stdin.get("bytes")
+                or goal["read_bytes"] != model["bytes"] + stdin.get("bytes", 0)):
+            raise ValueError(f"WASI trial {trial.name} differs from the approved command or reply")
+        workload = {"goal_spec_sha256": source["spec_sha256"], "wasi_status": goal["wasi_status"],
+                    "reply_bytes": len(output)}
     else:
         output = b""
         selected = source["input"]
@@ -325,7 +372,7 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
         if "backup_sha256" in approval:
             workload["backup_sha256"] = approval["backup_sha256"]
 
-    if trial.boot is not None:
+    if trial.boot is not None and source is not None and "input" in source:
         saved = receipt["input_tree"]
         if (saved.get("source_machine_id") != source["approval"]["source_machine_id"]
                 or saved.get("backup_sha256") != source["input"]["backup_sha256"]):
@@ -369,7 +416,12 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
 def compare(results):
     groups = {}
     for trial in results:
-        key = ("counts", tuple(trial["counts"])) if "counts" in trial else ("input_sha256", trial["input"]["sha256"])
+        if "counts" in trial:
+            key = "counts", tuple(trial["counts"])
+        elif "goal_spec_sha256" in trial:
+            key = "goal_spec_sha256", trial["goal_spec_sha256"]
+        else:
+            key = "input_sha256", trial["input"]["sha256"]
         groups.setdefault(key, []).append(trial)
     comparisons = []
     for (field, value), trials in groups.items():
@@ -467,6 +519,9 @@ def run_experiment(options, report, trials, bundles, module, boots, source):
                 raise ValueError("the experiment already has a completed report")
         else:
             write_record(directory, "plan.json", json.dumps(identity, sort_keys=True).encode())
+        if source is not None and "command" in source:
+            write_record(directory, "wasi-goal.json", source["spec"])
+            source = source | {"spec_path": directory / "wasi-goal.json"}
         approved = report.copy()
         report.update(execute(trials, bundles, module, directory, options.workers, options.resources,
                               boots, source, options.opensbi_firmware))
@@ -646,20 +701,29 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
     if not isinstance(entries, list) or len(entries) != len(trials):
         raise ValueError("rank report has missing or extra trials")
     selected = report.get("input")
+    command = report.get("command")
     boots = boots or {}
     machines = set()
     for trial, receipt in zip(trials, entries, strict=True):
         if not isinstance(receipt, dict):
             raise ValueError("expected a rank trial receipt object")
         verify_trial_evidence(receipt, trial.boot, boots.get(trial.arch))
-        if selected is None:
+        if command is not None:
+            status, size = receipt["wasi_status"], receipt["reply_bytes"]
+            workload_matches = (receipt["goal_spec_sha256"] == source["spec_sha256"]
+                                and type(status) is int and 0 <= status < 2**32
+                                and type(size) is int and 4 <= size <= command.get("reply_bytes", 64))
+            digest = command["expected_result_sha256"]
+        elif selected is None:
             value = receipt["score"]
             counts = receipt["counts"]
             workload_matches = (valid_counts(counts) and counts == list(trial.counts)
                                 and type(value) is int and -(2**31) <= value < 2**31)
+            digest = sha256(value.to_bytes(4, "little", signed=True)).hexdigest() if workload_matches else None
         else:
             value = receipt["word_count"]
             workload_matches = valid_file_result(receipt, selected, source)
+            digest = sha256(value.to_bytes(4, "little", signed=True)).hexdigest() if workload_matches else None
         machine = receipt["machine_id"]
         if (not workload_matches or not valid_machine_id(machine) or machine in machines
                 or receipt["name"] != trial.name or receipt["bundle_sha256"] != trial.bundle_sha256
@@ -667,7 +731,7 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
                 or receipt.get("board") != trial.board
                 or type(receipt["guest_cpu_ns"]) is not int or receipt["guest_cpu_ns"] <= 0
                 or not valid_digest(receipt["kernel_sha256"])
-                or receipt["result_sha256"] != sha256(value.to_bytes(4, "little", signed=True)).hexdigest()):
+                or receipt["result_sha256"] != digest):
             raise ValueError("rank report trial attribution differs")
         machines.add(machine)
     if confirmed["comparisons"] != compare(entries):
@@ -795,7 +859,7 @@ def main():
                            help="run one deterministic zero-based partition of the plan")
     partition.add_argument("--executor", help="select the trials assigned to this executor by the plan")
     parser.add_argument("--export-shard", type=Path, help="export a verified shard and its machine records")
-    parser.add_argument("--signing-key", type=Path, help="sign a version 5 plan's shard with an enrolled key")
+    parser.add_argument("--signing-key", type=Path, help="sign a shard with an executor key enrolled in the plan")
     merge = parser.add_mutually_exclusive_group()
     merge.add_argument("--merge-report", action="append", nargs=2, metavar=("FILE", "SHA256"),
                        help="verify and merge one report per planned shard")
@@ -811,14 +875,12 @@ def main():
         parser.error("verify a saved report with its SHA-256 and without --output")
     if options.verify_records and options.verify_report is None:
         parser.error("--verify-records requires a pinned report")
-    if options.verify_packages and (options.verify_report is None or options.tree_from_machine is None):
-        parser.error("--verify-packages requires a pinned merged report and approved file input")
+    if options.verify_packages and options.verify_report is None:
+        parser.error("--verify-packages requires a pinned merged report")
     if options.export_shard and (not options.verify_records or (options.shard is None and not options.executor)):
         parser.error("--export-shard requires a verified partition of a multi-shard plan")
     if options.signing_key and not options.export_shard:
         parser.error("--signing-key requires --export-shard")
-    if options.merge_shard and options.tree_from_machine is None:
-        parser.error("--merge-shard requires --tree-from-machine to verify the approved input")
     merge_inputs = options.merge_report or options.merge_shard
     if options.merge_output and not merge_inputs:
         parser.error("--merge-output requires --merge-report or --merge-shard")
@@ -831,20 +893,20 @@ def main():
         plan_bytes = read_regular(options.plan, MAX_PLAN_BYTES)
         coordinator = (confirm_coordinator(options.plan, plan_bytes, options.coordinator_key)
                        if options.coordinator_key else None)
-        plan_sha256, trials, declared, selected, measured, executor_keys = parse_plan(plan_bytes)
+        plan_sha256, trials, declared, selected, measured, executor_keys, command = parse_plan(plan_bytes)
         if executor_keys and options.merge_report:
             raise ValueError("a signed plan requires one signed package from each executor")
         if options.export_shard and bool(options.signing_key) != bool(executor_keys):
-            raise ValueError("use --signing-key for shard exports from a version 5 plan")
+            raise ValueError("use --signing-key for shard exports from a signed plan")
         if measured:
             options.resources = True
         elif options.verify_packages or options.merge_shard or options.export_shard:
-            raise ValueError("shard packages require a measured file plan")
-        if options.verify_records and selected is not None and options.tree_from_machine is None:
+            raise ValueError("shard packages require a measured plan")
+        if (options.verify_records or options.merge_shard or options.verify_packages) and selected is not None and options.tree_from_machine is None:
             raise ValueError("verify file trial records with the approved input")
         if selected is None and options.tree_from_machine is not None:
             raise ValueError("--tree-from-machine requires a file experiment plan")
-        source = None
+        source = command
         if selected is not None and (options.output or options.tree_from_machine):
             source = admit_file(options.tree_from_machine, selected)
         report = {"plan_sha256": plan_sha256}
@@ -859,6 +921,8 @@ def main():
             report["measured_resources"] = True
         if selected is not None:
             report["input"] = selected
+        if command is not None:
+            report["command"] = command["command"]
         if merge_inputs:
             if declared is None:
                 raise ValueError("merging shards requires the approved plan module SHA-256")
@@ -897,7 +961,7 @@ def main():
         if options.verify_report is not None and declared is not None and not bundles:
             module = declared
         else:
-            module, boots = approve(trials, bundles)
+            module, boots = approve(trials, bundles, command["command"] if command is not None else None)
         if declared is not None and declared != module:
             raise ValueError("native release module SHA-256 differs from the rank plan")
         report["module_sha256"] = module
