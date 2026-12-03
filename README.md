@@ -834,6 +834,13 @@ requirement in its signed report. Offline review checks the recorded
 filesystem for every native profile in the primary and additional reports.
 Each profile needs a measured filesystem to satisfy this requirement.
 
+Pass `--require-native-journal-retirement` with Core 0.10.331 or later
+to qualify a checkpoint flush that outlasts the guest storage deadline.
+The verifier checks that the live guest keeps the previous checkpoint and
+the attempted receipt. It releases the held flush, then checks the exact
+receipt on a read-only reboot. Use the same option in offline review to
+require these measurements for every native profile in each report.
+
 For offline verification against approved firmware, supply the relevant
 `--uefi-code-sha256`, `--uefi-vars-sha256`, `--rv64-uboot-sha256` or
 `--rv64-opensbi-sha256` digests. The saved report must contain matching

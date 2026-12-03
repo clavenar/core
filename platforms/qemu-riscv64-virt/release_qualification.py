@@ -30,6 +30,7 @@ NATIVE_ABI_PROFILES = {"rv64": ("rv64", "tcg"), "amd64": ("amd64", "kvm"), "amd6
 NATIVE_DEVICE_PROFILES = set(NATIVE_ABI_PROFILES.values())
 STORAGE_FILESYSTEM = re.compile(r"[A-Za-z0-9._+-]{1,48}")
 NATIVE_ABI_ALL_PROFILES_SINCE = (0, 10, 139)
+NATIVE_JOURNAL_RETIREMENT_SINCE = (0, 10, 331)
 RETAINED_WASI_RESULT_SHA256 = sha256(pack("<Ii", 0, 159)).hexdigest()
 
 
@@ -257,6 +258,14 @@ def confirm_native_device_profile(release, sample, arch, accel):
         if not isinstance(filesystem, str) or STORAGE_FILESYSTEM.fullmatch(filesystem) is None:
             raise ValueError(f"the {arch}-{accel} journal measurement has an invalid storage filesystem")
     confirm_journal_metrics(sample)
+    if "checkpoint_flush_timeout" in sample:
+        require_checkpoint_retirement_support(sample["core_version"])
+        confirm_checkpoint_flush_timeout(sample["checkpoint_flush_timeout"])
+
+
+def require_checkpoint_retirement_support(core_version):
+    if tuple(map(int, core_version.split("."))) < NATIVE_JOURNAL_RETIREMENT_SINCE:
+        raise ValueError("checkpoint flush timeout recovery requires Core 0.10.331 or later")
 
 
 def require_journal_filesystem(profile, filesystem, approved):
@@ -274,6 +283,13 @@ def require_native_journal_filesystems(samples, approved):
         filesystem = sample.get("storage_filesystem") if sample["schema"] == 3 else None
         verified.add(require_journal_filesystem(profile, filesystem, approved))
     return sorted(verified)
+
+
+def require_native_journal_retirement(samples):
+    for sample in samples:
+        if "checkpoint_flush_timeout" not in sample:
+            profile = f"{sample['architecture']}-{sample['accelerator']}"
+            raise ValueError(f"the {profile} journal measurement lacks checkpoint flush timeout recovery")
 
 
 def confirm_signed_native_device_io(report):
@@ -309,6 +325,10 @@ def confirm_signed_native_device_io(report):
                 or filesystems != sorted(set(filesystems))):
             raise ValueError("the signed qualification has invalid native journal filesystem requirements")
         require_native_journal_filesystems(samples, filesystems)
+    if "required_native_journal_retirement" in qualification:
+        if qualification["required_native_journal_retirement"] is not True:
+            raise ValueError("the signed qualification has an invalid native journal retirement requirement")
+        require_native_journal_retirement(samples)
 
 
 def compare_native_device_io(samples):
@@ -379,6 +399,33 @@ def require_journal_digest(observation):
     pin = observation.get("journal_sha256")
     if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
         raise ValueError("the native journal measurement lacks a journal digest")
+
+
+def confirm_checkpoint_flush_timeout(observation):
+    try:
+        timeout, late, recovered = (observation[phase] for phase in ("timeout", "late_flush", "read_only_recovery"))
+        for phase, metrics in (("checkpoint flush timeout", timeout), ("late checkpoint flush", late),
+                               ("read-only checkpoint recovery", recovered)):
+            require_counters(metrics, phase)
+        if (timeout["wr_bytes"], timeout["wr_operations"], timeout["flush_operations"]) != (SECTOR_BYTES, 1, 0):
+            raise ValueError("the checkpoint timeout did not leave one write and an unfinished flush")
+        if (late["wr_bytes"], late["wr_operations"], late["flush_operations"]) != (0, 0, 1):
+            raise ValueError("the late checkpoint completion did not finish one flush")
+        require_passive(recovered, "read-only checkpoint recovery")
+        attempt = observation["attempt"]
+        terminal = observation["recovered_checkpoint"]
+        if (type(observation["live_generation"]) is not int or observation["live_generation"] != 1
+                or type(attempt["generation"]) is not int or attempt["generation"] != 2
+                or attempt["cause"] != "flush-timeout"
+                or type(terminal["generation"]) is not int or terminal["generation"] != 2
+                or terminal["state"] != "confirmed" or terminal["phase"] != "cancelled"
+                or terminal["checksum"] != attempt["checksum"]
+                or re.fullmatch(r"[0-9a-f]{8}", terminal["checksum"]) is None):
+            raise ValueError("the late checkpoint recovery differs from the unconfirmed receipt")
+        measured_digest(terminal, "original checkpoint digest", "source_sha256")
+        require_journal_digest(observation)
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ValueError("the native journal measurement has malformed checkpoint timeout recovery") from error
 
 
 def verify_native_qualification(bundle, report):

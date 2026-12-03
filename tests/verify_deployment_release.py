@@ -43,7 +43,7 @@ from release_qualification import (
     archive_approval, compare_native_device_io,
     confirm_native_abi_receipt, confirm_native_device_profile, confirm_retained_sdk_result, confirm_retained_wasi_results,
     qualification_bytes, qualification_digest, read_signed_qualification, require_native_journal_filesystems,
-    verify_native_qualification,
+    require_native_journal_retirement, verify_native_qualification,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 
@@ -71,7 +71,7 @@ ABI_WIRE_ENUMS = set(b"""
     ChildCancelReason CloseResult CommitResult CompletionKind ControlResult DelegationDenial DenialAction DenialWatchPhase
     DiscardResult EgressDenial EgressOperation EgressPolicy FileGrantAction FileGrantDenial FileReadError FileSearchExit
     FrameOperation GoalBudgetScope GoalCancelReason GrantKind GrantedFileChange HttpsPeer HttpsRequest
-    HttpsStatus JournalWriteState ModuleSource NativeCheckpointFailure PipeStream PlanIntent
+    HttpsStatus JournalFailureCause JournalWriteState ModuleSource NativeCheckpointFailure PipeStream PlanIntent
     PublicationAuditView PublicationError ReadAuditView ReadLimitScope RenameDenial RenameJournalFormat
     ReplyKind RequestKind
 """.split())
@@ -217,6 +217,9 @@ def verify_additional_qualifications(primary, identity, archives, options, *,
             result["verified_native_journal_filesystems"] = require_native_journal_filesystems(
                 report["native_device_io"], options.required_journal_filesystems
             )
+        if options.require_native_journal_retirement:
+            require_native_journal_retirement(report["native_device_io"])
+            result["verified_native_journal_retirement"] = True
         if scoped_pins:
             result["verified_boot_pins"] = scoped_pins
         if path in coverage_directories:
@@ -1344,7 +1347,8 @@ def measure_native_devices(report, options):
             try:
                 result = verify(directory, boot["manifest_sha256"], accelerator, qemu_pin=qemu_pins[arch],
                                 work_dir=options.native_journal_work_dir,
-                                approved_filesystems=options.required_journal_filesystems)
+                                approved_filesystems=options.required_journal_filesystems,
+                                require_retirement=options.require_native_journal_retirement)
                 confirm_native_device_profile(report, result, arch, accelerator)
             except (AssertionError, ValueError) as error:
                 raise ValueError(f"native journal measurement failed on {arch}-{accelerator}: {error}") from error
@@ -2362,6 +2366,8 @@ def main():
     parser.add_argument("--require-native-journal-filesystem", action="append", metavar="FILESYSTEM",
                         dest="required_journal_filesystems", default=[],
                         help="require every native journal measurement to use an approved filesystem type")
+    parser.add_argument("--require-native-journal-retirement", action="store_true",
+                        help="require checkpoint flush timeout and late recovery evidence on each native profile")
     options = parser.parse_args()
     if any(STORAGE_FILESYSTEM.fullmatch(value) is None for value in options.required_journal_filesystems):
         parser.error("--require-native-journal-filesystem expects a Linux filesystem type")
@@ -2491,6 +2497,8 @@ def main():
         parser.error("--native-journal-work-dir requires native journal measurement")
     if options.required_journal_filesystems and not (options.measure_native_devices or reviewing):
         parser.error("--require-native-journal-filesystem requires native journal measurement or signed review")
+    if options.require_native_journal_retirement and not (options.measure_native_devices or reviewing):
+        parser.error("--require-native-journal-retirement requires native journal measurement or signed review")
     if options.require_policy_kvm and not (options.policy_receipt or options.native_coverage_directory):
         parser.error("--require-policy-kvm requires --policy-receipt")
     if options.qualify_standalone:
@@ -2648,6 +2656,9 @@ def main():
                 result["verified_native_journal_filesystems"] = require_native_journal_filesystems(
                     qualified["native_device_io"], options.required_journal_filesystems
                 )
+            if options.require_native_journal_retirement:
+                require_native_journal_retirement(qualified["native_device_io"])
+                result["verified_native_journal_retirement"] = True
             if coverage:
                 result["verified_native_coverage"] = coverage
             if withdrawals is not None:
@@ -2729,6 +2740,8 @@ def main():
                     report["qualification"]["required_abi_versions"] = required_abi
                 if options.required_journal_filesystems:
                     report["qualification"]["required_native_journal_filesystems"] = options.required_journal_filesystems
+                if options.require_native_journal_retirement:
+                    report["qualification"]["required_native_journal_retirement"] = True
         if packed_snapshots is not None:
             package_archive(snapshot_directory, packed_snapshots, {entry.name: entry for entry in snapshot_directory.iterdir()})
             packed_snapshots.chmod(0o600)
