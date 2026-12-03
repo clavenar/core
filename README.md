@@ -587,6 +587,15 @@ two refused publications on each producer. Populate Cargo's dependency
 cache before running the gate. Its native recovery fixtures build offline.
 [Standalone organizer walkthrough](docs/qemu-walkthroughs.md#run-and-recover-a-native-organizer-publication)
 
+For the combined signed QEMU and Hosted qualification, use
+`--qualify-paired` with the standalone gate's inputs and the systemd
+wrapper above. Supply both publisher keys, the full policy and network
+receipt matrices, the OVMF files and their pins, and the previous
+native and Hosted bundles and their pins. The verifier checks the
+receipt matrices before booting the guests. The report lists the
+standalone organizer, packaged SDK, device measurements, managed UEFI,
+signed firmware trials, Hosted KVM and upgrade and rollback checks.
+
 ### Keep a Hosted goal offline
 
 Run this from a shell that can access the running daemon's control socket.

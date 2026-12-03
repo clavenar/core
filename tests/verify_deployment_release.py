@@ -783,6 +783,7 @@ def main():
     from native_tap import tap_name
 
     parser.add_argument("--qualify-standalone", action="store_true", help="run the pinned Phase 15 deployment qualification")
+    parser.add_argument("--qualify-paired", action="store_true", help="run the signed QEMU and Hosted deployment qualification")
     parser.add_argument("--native-recovery", action="store_true", help="qualify both native checkpoint and tree handoffs")
     parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
@@ -816,6 +817,32 @@ def main():
     parser.add_argument("--measure-native-devices", action="store_true",
                         help="measure native journal I/O across the approved QEMU targets")
     options = parser.parse_args()
+    if options.qualify_paired:
+        required = {
+            "--native-publisher-key": options.native_publisher_key,
+            "--hosted-publisher-key": options.hosted_publisher_key,
+            "--policy-receipt": options.policy_receipt,
+            "--native-network-receipt": options.native_network_receipt,
+            "--uefi-code": options.uefi_code,
+            "--uefi-vars": options.uefi_vars,
+            "--uefi-code-sha256": options.uefi_code_sha256,
+            "--uefi-vars-sha256": options.uefi_vars_sha256,
+            "--previous-native": options.previous_native,
+            "--previous-hosted-bundle": options.previous_hosted_bundle,
+            "--previous-hosted-sha256": options.previous_hosted_sha256,
+        }
+        missing = [flag for flag, value in required.items() if not value]
+        if missing:
+            parser.error(f"--qualify-paired requires {', '.join(missing)}")
+        options.qualify_standalone = True
+        options.require_policy_kvm = True
+        options.require_network_kvm = True
+        options.kvm = True
+        options.hosted_kvm = True
+        options.managed_uefi = True
+        options.file_experiment = True
+        options.experiment_resources = True
+        options.measure_native_devices = True
     if options.wasi_command is not None:
         if options.bubblewrap is None or options.module_sha256 is None:
             parser.error("--wasi-command requires --bubblewrap and --module-sha256")
@@ -890,15 +917,17 @@ def main():
                         or host.get("core_abi_version") != previous["abi_version"]
                         or host.get("core_abi_source_sha256") != previous["abi_source_sha256"]):
                     raise ValueError("the previous Hosted and native bundles do not form the same release")
-        if options.measure_native_devices:
-            report["native_device_io"] = measure_native_devices(report, options)
-            report["native_device_equivalence"] = compare_native_device_io(report["native_device_io"])
         if options.native_network_receipt:
             report["native_network"] = verify_network_receipts(report, options)
         if options.policy_receipt:
             report["native_policy"] = verify_policy_receipts(report, options)
         if options.qualify_standalone:
             check_standalone_inputs(report)
+        if options.qualify_paired and not (report.get("native_sdk_sha256") and report["wasi_stream_sha256"]):
+            raise ValueError("paired qualification requires the packaged native SDK and portable stdio fixture")
+        if options.measure_native_devices:
+            report["native_device_io"] = measure_native_devices(report, options)
+            report["native_device_equivalence"] = compare_native_device_io(report["native_device_io"])
         if options.bubblewrap is not None:
             report["acceptance"] = run_acceptance(report, options)
         if options.qualify_standalone:
@@ -908,6 +937,10 @@ def main():
                 "amd64_accelerator": "kvm" if options.kvm else "tcg",
                 "checks": sorted(report["acceptance"]),
             }
+            if options.qualify_paired:
+                report["qualification"]["profile"] = "paired-qemu-linux"
+                report["qualification"]["checks"].extend(("native_device_io", "native_network", "native_policy"))
+                report["qualification"]["checks"].sort()
         print(json.dumps(report, sort_keys=True))
     except (OSError, ValueError, TypeError) as error:
         parser.error(str(error))
