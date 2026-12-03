@@ -250,6 +250,32 @@ This checkpoint covers the supported QEMU and Linux profiles on one
 host. Physical hardware qualification, accelerator and multi-host
 deployment, and the production release review remain open.
 
+## Core 0.10.117 qualification
+
+The reproducibly built RV64, AMD64 and Hosted packages passed publisher
+verification. RV64 TCG, AMD64 TCG and AMD64 KVM each passed all 153 native
+policy cases and 222 network cases. The full suites passed 209 RV64, 34
+AMD64 and 83 Hosted checks. The packaged SDK probe confirmed the ABI
+version and the new query for Wasm module, input and fuel limits.
+[Native ABI checks](docs/native-syscall-abi.md#native-policy-conformance) ·
+[Network fixture receipts](docs/qemu-walkthroughs.md#verify-native-network-fixture-receipts)
+
+The standalone TAP fixture passed with AMD64 TCG and KVM. In both
+directions the native organizer made one approved call, published a
+reviewed archive and rejected both the local-miss and transmit allowance
+cases. RV64 and Hosted measured the same recovered files from the
+managed AMD64 UEFI release. The firmware experiment ran two trials per
+profile using three signed shards on one host. The separately collected
+device report measured the same journal operations on all three profiles.
+[Standalone organizer](docs/qemu-walkthroughs.md#run-and-recover-a-native-organizer-publication) ·
+[Signed firmware trials](docs/qemu-walkthroughs.md#transfer-measured-shard-results)
+
+Four native upgrade directions passed for both tested source releases.
+Hosted switched and rolled back within schema 15 from Core 0.10.116.
+The upgrade from Core 0.7.199 migrated schema 14 to 15 and rolled back
+with the approved pre-upgrade backup. The combined gate is available
+with `--qualify-paired`. [Verify one deployment revision](README.md#verify-one-deployment-revision)
+
 ## v0.8 hardening
 
 Core 0.8.1 maps up to four adjacent 2 MiB supervisor regions on RV64
@@ -295,7 +321,7 @@ architecture. Individual cases can build instrumented fixtures.
 | 13–14 · Persistence and recovery | Separate VirtIO block journals restore reviewed files and selected search checkpoints across boots. Shell status views show each journal's confirmed generation. The shell and `netd` can run during an automatic local pause save. The shell sleeps during durable rename commits, host checkpoint launches, checkpoint resumes and cancellations while other tasks run. Host checkpoint recovery uses receipt lookups after an abrupt stop. After a fault or missed service deadline, `netd` can restart under a fixed budget. A VirtIO RNG interrupt wakes recovery when the seed arrives. | [Durable rename batch](docs/qemu-walkthroughs.md#persist-two-renames-in-one-commit) · [Both journals in one boot](docs/qemu-walkthroughs.md#use-both-durable-journals-in-one-boot) · [Interrupted rename recovery](docs/qemu-walkthroughs.md#verify-abrupt-stops-during-a-durable-rename) · [Durable commit wait](docs/qemu-walkthroughs.md#verify-a-durable-commit-wait) · [Local checkpoint pause wait](docs/qemu-walkthroughs.md#verify-a-local-checkpoint-pause-disk-wait) · [Host checkpoint launch wait](docs/qemu-walkthroughs.md#verify-a-host-checkpoint-launch-disk-wait) · [Checkpoint resume wait](docs/qemu-walkthroughs.md#verify-a-checkpoint-resume-disk-wait) · [Checkpoint cancellation wait](docs/qemu-walkthroughs.md#verify-a-checkpoint-cancellation-disk-wait) · [Host receipt retry](docs/qemu-walkthroughs.md#verify-a-blocking-checkpoint-receipt-wait) · [Abrupt-stop recovery](docs/qemu-walkthroughs.md#verify-host-checkpoint-recovery-after-an-abrupt-stop) · [Service recovery](docs/qemu-walkthroughs.md#restart-netd-after-a-fault) |
 | 15 · Native networking | `netd` serves Ethernet through TCP. Goal grants authorize HTTPS GET and MCP discovery and calls to one of four build-approved peers under Ethernet transmit and receive budgets. Agents sleep until the result is ready. The native organizer stages a rename after a local match and a successful native MCP search. | [Ethernet fixture](docs/qemu-walkthroughs.md#exchange-an-ethernet-frame-over-virtio-net) · [HTTPS result wait and budgets](docs/qemu-walkthroughs.md#fetch-an-https-response-over-native-tcp) · [Peer selection](docs/qemu-walkthroughs.md#select-an-https-peer-per-goal) · [MCP across a Linux route](docs/qemu-walkthroughs.md#call-mcp-across-a-linux-route) · [Native organizer](docs/qemu-walkthroughs.md#run-the-organizer-with-native-mcp) |
 | 16 · Information flow | Guest-only goals protect file names, output and completion details and refuse publication. Offline goals deny external calls and keep local checkpoint recovery and independently reviewed publication available. Hosted records the offline policy in the goal, checkpoint and audit. | [Guest-only goal](docs/qemu-walkthroughs.md#use-a-guest-only-goal) · [Publication denial](docs/qemu-walkthroughs.md#block-guest-only-rename-publication) · [Egress audit](docs/native-syscall-abi.md#egress-denial-audit) |
-| 17 · AMD64 conformance | Core 0.9.399 runs the same 153 policy cases on RV64 TCG, AMD64 TCG and AMD64 KVM. Paired releases transfer protected search checkpoints and reviewed file trees across architectures and versions. The deployment verifier binds the case roster and ABI sources to the approved revision. | [Native release interoperability](docs/qemu-walkthroughs.md#exchange-journals-between-native-releases) |
+| 17 · AMD64 conformance | Core 0.10.117 runs the same 153 policy cases on RV64 TCG, AMD64 TCG and AMD64 KVM. Paired releases transfer protected search checkpoints and reviewed file trees across architectures and versions. The deployment verifier binds the case roster and ABI sources to the approved revision. | [Native release interoperability](docs/qemu-walkthroughs.md#exchange-journals-between-native-releases) |
 | 18 · Portable execution | Both native targets and Hosted run the shared Wasm interpreter with bounded integer and floating-point operations. Paired packages execute the same pinned WASI commands with sealed stdin and bounded stdout, verify fuel rejection and compare results. Local examples include integer and floating-point models and file counters. Physical boards and accelerators remain open. | [Portable worker](docs/qemu-walkthroughs.md#evaluate-a-webassembly-function-in-an-external-elf) · [Local inference](docs/qemu-walkthroughs.md#run-a-quantized-linear-model) · [Wasm audit](docs/native-syscall-abi.md#webassembly-launch-audit) |
 | 19 · Native experiments | Measured file plans run the approved archive twice per platform across RV64 TCG, AMD64 TCG and AMD64 KVM. A worker runs its named assignment with its own native bundle. The coordinator uses its own archive approval and the plan's Ed25519 keys to verify signed shard packages. A copy of the merged report and its packages supports offline re-verification of guest CPU, lease duration, cgroup measurements and the trial results. | [Measured file experiment](docs/qemu-walkthroughs.md#measure-an-approved-file-across-native-machines) · [Shard transfer](docs/qemu-walkthroughs.md#transfer-measured-shard-results) |
 
