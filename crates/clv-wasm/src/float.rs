@@ -12,17 +12,56 @@ fn is_nan(bits: u32) -> bool {
     bits & !SIGN > INFINITY
 }
 
-fn ordered_bits(bits: u32) -> u32 {
-    if bits & SIGN == 0 { bits | SIGN } else { !bits }
+#[derive(Clone, Copy)]
+struct BinaryFormat {
+    sign: u64,
+    infinity: u64,
+    canonical_nan: u64,
+    first_arithmetic: u8,
+    arithmetic_offset: u32,
 }
 
-fn compare(left: u32, right: u32) -> Option<Ordering> {
-    if is_nan(left) || is_nan(right) {
-        None
-    } else if (left | right) & !SIGN == 0 {
-        Some(Equal)
-    } else {
-        Some(ordered_bits(left).cmp(&ordered_bits(right)))
+impl BinaryFormat {
+    const SINGLE: Self = Self {
+        sign: SIGN as u64,
+        infinity: INFINITY as u64,
+        canonical_nan: CANONICAL_NAN as u64,
+        first_arithmetic: 0x92,
+        arithmetic_offset: 0,
+    };
+
+    const DOUBLE: Self = Self {
+        sign: 1 << 63,
+        infinity: 0x7ff0_0000_0000_0000,
+        canonical_nan: 0x7ff8_0000_0000_0000,
+        first_arithmetic: 0xa0,
+        arithmetic_offset: 4,
+    };
+
+    fn mask(self) -> u64 {
+        self.sign | (self.sign - 1)
+    }
+
+    fn is_nan(self, bits: u64) -> bool {
+        bits & !self.sign > self.infinity
+    }
+
+    fn ordered_bits(self, bits: u64) -> u64 {
+        if bits & self.sign == 0 {
+            bits | self.sign
+        } else {
+            bits ^ self.mask()
+        }
+    }
+
+    fn compare(self, left: u64, right: u64) -> Option<Ordering> {
+        if self.is_nan(left) || self.is_nan(right) {
+            None
+        } else if (left | right) & !self.sign == 0 {
+            Some(Equal)
+        } else {
+            Some(self.ordered_bits(left).cmp(&self.ordered_bits(right)))
+        }
     }
 }
 
@@ -108,30 +147,45 @@ fn square_root(bits: u32) -> u32 {
     (((exponent / 2 + EXPONENT_BIAS as i32 - 1) as u32) << FRACTION_BITS) + rounded as u32
 }
 
-pub(super) fn binary(opcode: u8, left: u32, right: u32) -> i32 {
+pub(super) fn binary(opcode: u8, left: i64, right: i64) -> i64 {
+    let single = matches!(opcode, 0x5b..=0x60 | 0x92..=0x98);
+    let format = if single {
+        BinaryFormat::SINGLE
+    } else {
+        BinaryFormat::DOUBLE
+    };
+    let left = left as u64 & format.mask();
+    let right = right as u64 & format.mask();
     let bits = match opcode {
-        0x5b => u32::from(compare(left, right) == Some(Equal)),
-        0x5c => u32::from(compare(left, right) != Some(Equal)),
-        0x5d => u32::from(compare(left, right) == Some(Less)),
-        0x5e => u32::from(compare(left, right) == Some(Greater)),
-        0x5f => u32::from(matches!(compare(left, right), Some(Less | Equal))),
-        0x60 => u32::from(matches!(compare(left, right), Some(Greater | Equal))),
-        0x92..=0x95 => {
-            let result = arithmetic(u32::from(opcode - 0x92), left, right);
-            if is_nan(result) {
-                CANONICAL_NAN
+        0x5b | 0x61 => u64::from(format.compare(left, right) == Some(Equal)),
+        0x5c | 0x62 => u64::from(format.compare(left, right) != Some(Equal)),
+        0x5d | 0x63 => u64::from(format.compare(left, right) == Some(Less)),
+        0x5e | 0x64 => u64::from(format.compare(left, right) == Some(Greater)),
+        0x5f | 0x65 => u64::from(matches!(format.compare(left, right), Some(Less | Equal))),
+        0x60 | 0x66 => u64::from(matches!(format.compare(left, right), Some(Greater | Equal))),
+        0x92..=0x95 | 0xa0..=0xa3 => {
+            let operation = u32::from(opcode - format.first_arithmetic) + format.arithmetic_offset;
+            let result = arithmetic(operation, left, right) & format.mask();
+            if format.is_nan(result) {
+                format.canonical_nan
             } else {
                 result
             }
         }
-        0x96 | 0x97 if is_nan(left) || is_nan(right) => CANONICAL_NAN,
-        0x96 if ordered_bits(left) > ordered_bits(right) => right,
-        0x97 if ordered_bits(left) < ordered_bits(right) => right,
-        0x96 | 0x97 => left,
-        0x98 => (left & !SIGN) | (right & SIGN),
-        _ => unreachable!("decoded f32 binary instruction"),
+        0x96 | 0x97 | 0xa4 | 0xa5 if format.is_nan(left) || format.is_nan(right) => {
+            format.canonical_nan
+        }
+        0x96 | 0xa4 if format.ordered_bits(left) > format.ordered_bits(right) => right,
+        0x97 | 0xa5 if format.ordered_bits(left) < format.ordered_bits(right) => right,
+        0x96 | 0x97 | 0xa4 | 0xa5 => left,
+        0x98 | 0xa6 => (left & !format.sign) | (right & format.sign),
+        _ => unreachable!("decoded floating-point binary instruction"),
     };
-    bits as i32
+    if single {
+        i64::from(bits as i32)
+    } else {
+        bits as i64
+    }
 }
 
 pub(super) fn from_integer(value: i64, signed: bool) -> i64 {
@@ -214,39 +268,52 @@ pub(super) fn to_integer(
 
 #[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")))]
 unsafe extern "sysv64" {
-    fn clavenar_wasm_f32_arithmetic(operation: u32, left: u32, right: u32) -> u32;
+    fn clavenar_wasm_float_arithmetic(operation: u32, left: u64, right: u64) -> u64;
 }
 
 #[cfg(target_arch = "riscv64")]
 unsafe extern "C" {
-    fn clavenar_wasm_f32_arithmetic(operation: u32, left: u32, right: u32) -> u32;
+    fn clavenar_wasm_float_arithmetic(operation: u32, left: u64, right: u64) -> u64;
 }
 
 #[cfg(any(
     target_arch = "riscv64",
     all(target_arch = "x86_64", any(target_os = "linux", target_os = "none"))
 ))]
-fn arithmetic(operation: u32, left: u32, right: u32) -> u32 {
-    // SAFETY: The dispatcher supplies one of the four operations. Native
-    // SDK workers confirm that the caller has the required registers.
-    unsafe { clavenar_wasm_f32_arithmetic(operation, left, right) }
+fn arithmetic(operation: u32, left: u64, right: u64) -> u64 {
+    // SAFETY: The dispatcher supplies an operation in 0..=7. Native workers
+    // confirm that the caller has the required registers.
+    unsafe { clavenar_wasm_float_arithmetic(operation, left, right) }
 }
 
 #[cfg(not(any(
     target_arch = "riscv64",
     all(target_arch = "x86_64", any(target_os = "linux", target_os = "none"))
 )))]
-fn arithmetic(operation: u32, left: u32, right: u32) -> u32 {
-    let left = f32::from_bits(left);
-    let right = f32::from_bits(right);
-    let result = match operation {
-        0 => left + right,
-        1 => left - right,
-        2 => left * right,
-        3 => left / right,
-        _ => unreachable!("decoded f32 arithmetic operation"),
-    };
-    result.to_bits()
+fn arithmetic(operation: u32, left: u64, right: u64) -> u64 {
+    if operation < 4 {
+        let left = f32::from_bits(left as u32);
+        let right = f32::from_bits(right as u32);
+        let result = match operation {
+            0 => left + right,
+            1 => left - right,
+            2 => left * right,
+            3 => left / right,
+            _ => unreachable!(),
+        };
+        u64::from(result.to_bits())
+    } else {
+        let left = f64::from_bits(left);
+        let right = f64::from_bits(right);
+        let result = match operation {
+            4 => left + right,
+            5 => left - right,
+            6 => left * right,
+            7 => left / right,
+            _ => unreachable!(),
+        };
+        result.to_bits()
+    }
 }
 
 // Set round-to-nearest and enable subnormals for the instruction, then
@@ -254,17 +321,19 @@ fn arithmetic(operation: u32, left: u32, right: u32) -> u32 {
 #[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")))]
 core::arch::global_asm!(
     r#"
-    .pushsection .text.clavenar_wasm_f32_arithmetic, "ax", @progbits
-    .global clavenar_wasm_f32_arithmetic
-    .hidden clavenar_wasm_f32_arithmetic
-    .type clavenar_wasm_f32_arithmetic, @function
-clavenar_wasm_f32_arithmetic:
+    .pushsection .text.clavenar_wasm_float_arithmetic, "ax", @progbits
+    .global clavenar_wasm_float_arithmetic
+    .hidden clavenar_wasm_float_arithmetic
+    .type clavenar_wasm_float_arithmetic, @function
+clavenar_wasm_float_arithmetic:
     sub rsp, 16
     stmxcsr [rsp]
     mov dword ptr [rsp + 4], 0x1f80
     ldmxcsr [rsp + 4]
-    movd xmm0, esi
-    movd xmm1, edx
+    movq xmm0, rsi
+    movq xmm1, rdx
+    cmp edi, 4
+    jae 6f
     test edi, edi
     jz 2f
     cmp edi, 1
@@ -272,21 +341,38 @@ clavenar_wasm_f32_arithmetic:
     cmp edi, 2
     je 4f
     divss xmm0, xmm1
-    jmp 5f
+    jmp 9f
 2:
     addss xmm0, xmm1
-    jmp 5f
+    jmp 9f
 3:
     subss xmm0, xmm1
-    jmp 5f
+    jmp 9f
 4:
     mulss xmm0, xmm1
+    jmp 9f
+6:
+    je 7f
+    cmp edi, 5
+    je 8f
+    cmp edi, 6
+    je 5f
+    divsd xmm0, xmm1
+    jmp 9f
 5:
-    movd eax, xmm0
+    mulsd xmm0, xmm1
+    jmp 9f
+7:
+    addsd xmm0, xmm1
+    jmp 9f
+8:
+    subsd xmm0, xmm1
+9:
+    movq rax, xmm0
     ldmxcsr [rsp]
     add rsp, 16
     ret
-    .size clavenar_wasm_f32_arithmetic, . - clavenar_wasm_f32_arithmetic
+    .size clavenar_wasm_float_arithmetic, . - clavenar_wasm_float_arithmetic
     .popsection
 "#
 );
@@ -296,12 +382,14 @@ clavenar_wasm_f32_arithmetic:
 #[cfg(target_arch = "riscv64")]
 core::arch::global_asm!(
     r#"
-    .pushsection .text.clavenar_wasm_f32_arithmetic, "ax", @progbits
-    .global clavenar_wasm_f32_arithmetic
-    .hidden clavenar_wasm_f32_arithmetic
-    .type clavenar_wasm_f32_arithmetic, @function
-clavenar_wasm_f32_arithmetic:
+    .pushsection .text.clavenar_wasm_float_arithmetic, "ax", @progbits
+    .global clavenar_wasm_float_arithmetic
+    .hidden clavenar_wasm_float_arithmetic
+    .type clavenar_wasm_float_arithmetic, @function
+clavenar_wasm_float_arithmetic:
     frcsr t0
+    andi t1, a0, 4
+    bnez t1, 6f
     fmv.w.x ft0, a1
     fmv.w.x ft1, a2
     beqz a0, 2f
@@ -321,9 +409,32 @@ clavenar_wasm_f32_arithmetic:
     fmul.s ft0, ft0, ft1, rne
 5:
     fmv.x.w a0, ft0
+    j 9f
+6:
+    fmv.d.x ft0, a1
+    fmv.d.x ft1, a2
+    li t1, 4
+    beq a0, t1, 7f
+    li t1, 5
+    beq a0, t1, 8f
+    li t1, 6
+    beq a0, t1, 1f
+    fdiv.d ft0, ft0, ft1, rne
+    j 2f
+1:
+    fmul.d ft0, ft0, ft1, rne
+    j 2f
+7:
+    fadd.d ft0, ft0, ft1, rne
+    j 2f
+8:
+    fsub.d ft0, ft0, ft1, rne
+2:
+    fmv.x.d a0, ft0
+9:
     fscsr t0
     ret
-    .size clavenar_wasm_f32_arithmetic, . - clavenar_wasm_f32_arithmetic
+    .size clavenar_wasm_float_arithmetic, . - clavenar_wasm_float_arithmetic
     .popsection
 "#
 );

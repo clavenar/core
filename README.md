@@ -1052,13 +1052,14 @@ argument, the empty environment, captured stdout and WASI exit.
 Portable modules can use 64-bit integer intermediates, including arithmetic,
 comparisons, conversions and loads and stores in linear memory. Internal
 functions and control-flow blocks can return up to two typed values.
-The bounded `f32` profile supports comparison, basic arithmetic, rounding,
-square root and raw bit transport through locals, globals and memory.
-Arithmetic rounds to nearest with ties to even and uses a canonical NaN.
-Native workers query CPU support for `f32.add`, `f32.sub`, `f32.mul` and
-`f32.div`. Integer conversions
-support signed and unsigned 32- and 64-bit values, including trapping
-and saturating results when converting from `f32`. [WebAssembly numerics](https://webassembly.github.io/spec/core/exec/numerics.html)
+The bounded `f32` and `f64` profiles support comparisons, addition,
+subtraction, multiplication, division and bit-preserving loads, stores
+and reinterpretation. Values can pass through locals, globals and typed
+blocks. Arithmetic rounds to nearest with ties to even and uses a
+canonical NaN. Native workers query CPU support before using hardware
+arithmetic. The `f32` profile also supports rounding, square root and
+conversions with signed and unsigned 32- and 64-bit integers.
+[WebAssembly numerics](https://webassembly.github.io/spec/core/exec/numerics.html)
 Globals are initialized fresh for every evaluation.
 Modules can initialize linear memory from passive data with `memory.init`
 and discard those segments with `data.drop` for the current evaluation.
