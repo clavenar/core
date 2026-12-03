@@ -1105,6 +1105,10 @@ current evaluation. Later calls check those rights and return
 `NOTCAPABLE` for operations the module has dropped. Seeking includes
 the right to report the current position. Both descriptors have zero
 inheriting rights.
+`poll_oneoff` reports the number of bytes available to read from the
+sealed input or write to the capture buffer. Each call accepts up to
+four subscriptions and charges for the subscription, event and result
+bytes. Clock subscriptions return `NOTSUP` in the event.
 `fd_sync` and `fd_datasync` return success on open, bound stdout because
 writes reach the capture buffer synchronously. An unbound, closed or
 other descriptor returns `BADF`. The capture stays inside the evaluation

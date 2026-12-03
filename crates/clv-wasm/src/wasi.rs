@@ -1,3 +1,5 @@
+mod poll;
+
 use crate::memory::Memory;
 use crate::{
     EntryKind, Error, Execution, Fuel, FunctionOutcome, MAX_FUNCTION_PARAMETERS, OperandType,
@@ -22,14 +24,16 @@ const FD_SYNC: u64 = 1 << 4;
 const FD_TELL: u64 = 1 << 5;
 const FD_WRITE: u64 = 1 << 6;
 const FD_FILESTAT_GET: u64 = 1 << 21;
-const STDIN_RIGHTS: u64 = FD_READ | FD_SEEK | FD_TELL | FD_FILESTAT_GET;
-const STDOUT_RIGHTS: u64 = FD_WRITE | FD_SYNC | FD_DATASYNC;
+const FD_POLL: u64 = 1 << 27;
+const STDIN_RIGHTS: u64 = FD_READ | FD_SEEK | FD_TELL | FD_FILESTAT_GET | FD_POLL;
+const STDOUT_RIGHTS: u64 = FD_WRITE | FD_SYNC | FD_DATASYNC | FD_POLL;
 
 const SUCCESS: i32 = 0;
 const BADF: i32 = 8;
 const FAULT: i32 = 21;
 const INVAL: i32 = 28;
 const NOSPC: i32 = 51;
+const NOTSUP: i32 = 58;
 const NOTCAPABLE: i32 = 76;
 
 #[derive(Clone, Copy, Default)]
@@ -46,6 +50,7 @@ pub(crate) enum Import {
     Close,
     Stat,
     SetRights,
+    Poll,
     FileStat,
     Tell,
     Seek,
@@ -69,6 +74,7 @@ impl Import {
             b"fd_close" => Self::Close,
             b"fd_fdstat_get" => Self::Stat,
             b"fd_fdstat_set_rights" => Self::SetRights,
+            b"poll_oneoff" => Self::Poll,
             b"fd_filestat_get" => Self::FileStat,
             b"fd_tell" => Self::Tell,
             b"fd_seek" => Self::Seek,
@@ -87,7 +93,7 @@ impl Import {
 
     pub(crate) fn signature(self) -> (&'static [OperandType], Option<OperandType>) {
         match self {
-            Self::Read | Self::Write => (&[I32; 4], Some(I32)),
+            Self::Read | Self::Write | Self::Poll => (&[I32; 4], Some(I32)),
             Self::Pread => (&[I32, I32, I32, I64, I32], Some(I32)),
             Self::Seek => (&[I32, I64, I32, I32], Some(I32)),
             Self::SetRights => (&[I32, I64, I64], Some(I32)),
@@ -126,6 +132,7 @@ impl Import {
             Self::Close
             | Self::Stat
             | Self::SetRights
+            | Self::Poll
             | Self::FileStat
             | Self::Tell
             | Self::Seek
@@ -192,6 +199,15 @@ impl Import {
                 }),
             Self::Stat => fdstat(
                 [arguments[0], arguments[1]],
+                stdin.as_ref(),
+                stdout.as_ref(),
+                memory,
+                fuel,
+            )?,
+            Self::Poll => poll::poll_oneoff(
+                arguments
+                    .try_into()
+                    .expect("validated poll_oneoff signature"),
                 stdin.as_ref(),
                 stdout.as_ref(),
                 memory,
@@ -717,8 +733,7 @@ mod tests {
         memory.read(8, 0, &mut observed).unwrap();
         let mut expected = [0; FDSTAT_BYTES];
         expected[0] = FILETYPE_REGULAR_FILE;
-        expected[8..16]
-            .copy_from_slice(&(FD_READ | FD_SEEK | FD_TELL | FD_FILESTAT_GET).to_le_bytes());
+        expected[8..16].copy_from_slice(&STDIN_RIGHTS.to_le_bytes());
         assert_eq!(observed, expected);
         assert_eq!(close(0, Some(&mut input), None), SUCCESS);
         assert_eq!(

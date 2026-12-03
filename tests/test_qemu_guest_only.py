@@ -839,12 +839,12 @@ class GuestOnlyShellTest(unittest.TestCase):
             empty_pin = sha256(b"").hexdigest()
             with self.boot_shell(qemu_args=("-initrd", str(archive))):
                 for bindings, fd, rights in (
-                    ("--wasi-stdout", 1, 81),
+                    ("--wasi-stdout", 1, 134217809),
                     ("--wasi-stdout", 0, -8),
-                    (f"--wasi-stdin empty.bin --stdin-sha256 {empty_pin}", 0, 2097190),
+                    (f"--wasi-stdin empty.bin --stdin-sha256 {empty_pin}", 0, 136314918),
                     ("--wasi-stdin empty.bin", 1, -8),
-                    ("--wasi-stdin empty.bin --wasi-stdout", 0, 2097190),
-                    ("--wasi-stdin empty.bin --wasi-stdout", 1, 81),
+                    ("--wasi-stdin empty.bin --wasi-stdout", 0, 136314918),
+                    ("--wasi-stdin empty.bin --wasi-stdout", 1, 134217809),
                     ("--wasi-stdin empty.bin --wasi-stdout", 3, -8),
                 ):
                     self.create_goal(f"--read-under /initrd --read-bytes {len(module)} --reply-bytes 4")
