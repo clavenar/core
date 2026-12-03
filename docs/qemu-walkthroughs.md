@@ -1020,12 +1020,15 @@ file under a directory grant. The launch selects one of two entry points.
 
 The loader validates every function body before execution. A module can
 have up to six signatures, eight named exports and ten functions total.
-Those functions can include imports from the nine supported WASI Preview 1
-calls. The launch controls which streams the module can use.
+Up to nine of those functions can be WASI Preview 1 imports. The launch
+controls which streams the module can use.
+An optional Wasm start function with no parameters or results initializes
+the instance before either entry point runs. Its instructions share the
+requested fuel allowance. [WebAssembly start function](https://webassembly.github.io/spec/core/exec/modules.html#instantiation)
 Functions can call each other with `call`. Each call gets fresh locals.
 The evaluation shares one instruction allowance across the call stack
 and traps if it needs more than four active frames.
-A module can declare up to four `i32` globals with constant initial
+A module can declare up to four integer globals with constant initial
 values. Calls share the globals within an evaluation. Each new evaluation
 restores the initial values, and validation disallows writes to immutable globals.
 A module can declare one memory32 with a limit of one 64 KiB page.
@@ -1038,9 +1041,10 @@ space for eight 32-byte chunks containing nonzero data. An out-of-range
 access or a write that needs more chunks returns the trap reply.
 `memory.copy` handles overlapping ranges. It and `memory.fill` charge one
 additional unit of fuel per byte before changing memory.
-A module can initialize memory from up to four active data segments.
-The loader checks each range and applies the segments in source order.
-Every evaluation begins with that initial memory.
+A module supports up to four data segments. The loader applies active
+segments in source order and checks their ranges. An evaluation can
+copy passive segments using `memory.init` or release them with
+`data.drop`.
 The regression suite compiles a Rust lookup module for
 `wasm32-unknown-unknown`, copies it to a granted directory and evaluates
 it with two different indices. [Lookup module](../tests/fixtures/wasm_lookup.rs) · [WebAssembly memory instructions](https://webassembly.github.io/spec/core/exec/instructions.html#exec-memory-grow)

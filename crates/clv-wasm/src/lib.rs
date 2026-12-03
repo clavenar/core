@@ -98,6 +98,7 @@ pub struct Module {
     bindings: WasiBindings,
     entry: usize,
     entry_kind: EntryKind,
+    initializer: Option<u8>,
     globals: [Global; MAX_GLOBALS],
     global_count: usize,
     memory: Option<Memory>,
@@ -424,6 +425,7 @@ impl Module {
             bindings,
             entry: 0,
             entry_kind,
+            initializer: None,
             globals: [Global::default(); MAX_GLOBALS],
             global_count: 0,
             memory: None,
@@ -465,6 +467,15 @@ impl Module {
         decoded.entry = decoded.read_exports(&mut exports)?;
         exports.finish()?;
 
+        if let Some(mut initializer) = module.optional_section(8)? {
+            let index = initializer.leb32(false)? as usize;
+            initializer.finish()?;
+            if index >= function_count || decoded.functions[index].signature != Signature::default()
+            {
+                return Err(Error::InvalidModule);
+            }
+            decoded.initializer = Some(index as u8);
+        }
         if let Some(mut elements) = module.optional_section(9)? {
             decoded.read_elements(&mut elements)?;
             elements.finish()?;
@@ -744,12 +755,26 @@ impl Module {
         for (slot, &argument) in operands.iter_mut().zip(arguments) {
             *slot = i64::from(argument);
         }
-        let value = self.run_function(
-            function,
-            &operands[..arguments.len()],
-            &mut execution,
-            MAX_CALL_FRAMES,
-        )?;
+        let initialized = self
+            .initializer
+            .map(|index| {
+                self.run_function(
+                    self.functions[usize::from(index)],
+                    &[],
+                    &mut execution,
+                    MAX_CALL_FRAMES,
+                )
+            })
+            .transpose()?;
+        let value = match initialized {
+            Some(exit @ FunctionOutcome::Exited(_)) => exit,
+            _ => self.run_function(
+                function,
+                &operands[..arguments.len()],
+                &mut execution,
+                MAX_CALL_FRAMES,
+            )?,
+        };
         let written = match (stdout, execution.stdout) {
             (Some(output), Some(capture)) => {
                 let bytes = capture.captured();
@@ -1724,6 +1749,30 @@ mod tests {
             bytes.extend(*body);
         }
         bytes
+    }
+
+    #[test]
+    fn runs_the_initializer_with_fresh_globals_and_shared_fuel() {
+        let mut bytes = with_functions(
+            &[2, 0x60, 0, 0, 0x60, 0, 1, 0x7f],
+            &[0, 1],
+            1,
+            &[b"\0\x23\0\x41\x01\x6a\x24\0\x0b", b"\0\x23\0\x0b"],
+        );
+        bytes.splice(32..32, [8, 1, 0]);
+        bytes.splice(23..23, [6, 6, 1, 0x7f, 1, 0x41, 41, 0x0b]);
+        let parsed = Module::parse(&bytes).unwrap();
+        assert_eq!(parsed.run_i32(), Ok(42));
+        assert_eq!(parsed.run_i32(), Ok(42));
+        assert_eq!(
+            parsed.run_i32_metered(&[], &mut Fuel::new(4).unwrap()),
+            Err(Error::FuelExhausted),
+        );
+
+        bytes[42] = 1; // The exported function has a result, so it cannot initialize the module.
+        assert!(matches!(Module::parse(&bytes), Err(Error::InvalidModule)));
+        bytes[42] = 2;
+        assert!(matches!(Module::parse(&bytes), Err(Error::InvalidModule)));
     }
 
     #[test]
