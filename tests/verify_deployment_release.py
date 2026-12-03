@@ -181,15 +181,29 @@ def verify_uefi_snapshot_receipts(acceptance):
         saved = saved_native_snapshot(snapshots, name)
         restored = snapshots[name].get("restored") if isinstance(snapshots[name], dict) else None
         boot = saved.get("uefi")
-        if (saved.get("version") != 3 or saved.get("accel") != accel or saved.get("arch") != "amd64"
+        if (saved.get("version") not in (3, 4) or saved.get("accel") != accel or saved.get("arch") != "amd64"
                 or not isinstance(boot, dict) or boot.get("medium") != medium
                 or any(boot.get(field) != digest for field, digest in measurements.items())
                 or not isinstance(boot.get("variables_sha256"), str)
                 or re.fullmatch(r"[0-9a-f]{64}", boot["variables_sha256"]) is None
                 or not isinstance(restored, dict) or restored.get("offline_goal_recovered") is not True
                 or any(restored.get(field) != saved.get(field) for field in
-                       ("arch", "accel", "uefi", "release", "manifest_sha256", "archive_sha256", "archive_bytes"))):
+                       ("arch", "accel", "uefi", "release", "tree_journal", "manifest_sha256",
+                        "archive_sha256", "archive_bytes"))):
             raise ValueError(f"the {name} snapshot differs from the measured UEFI boot or restore")
+
+
+def verify_snapshot_tree_receipts(snapshots, expected):
+    if not isinstance(snapshots, dict) or not snapshots:
+        raise ValueError("the deployment lacks its approved tree journal snapshots")
+    for profile, entry in snapshots.items():
+        saved = saved_native_snapshot(snapshots, profile)
+        restored = entry.get("restored") if isinstance(entry, dict) else None
+        journal = saved.get("tree_journal")
+        if (saved.get("version") != 4 or not isinstance(journal, dict) or journal.get("sha256") != expected
+                or journal.get("read_only") is not True or not isinstance(restored, dict)
+                or restored.get("tree_journal") != journal or restored.get("offline_goal_recovered") is not True):
+            raise ValueError(f"the {profile} snapshot differs from the approved read-only tree journal")
 
 
 def verify_saved_boot_pins(report, options):
@@ -197,6 +211,9 @@ def verify_saved_boot_pins(report, options):
     acceptance = report.get("acceptance")
     if isinstance(acceptance, dict):
         verify_uefi_snapshot_receipts(acceptance)
+    if options.tree_journal_sha256 is not None:
+        snapshots = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
+        verify_snapshot_tree_receipts(snapshots, options.tree_journal_sha256)
     if not any((options.uefi_code_sha256, options.uefi_vars_sha256,
                 options.rv64_uboot_sha256, options.rv64_opensbi_sha256, *qemu_pins.values())):
         return
@@ -1109,6 +1126,9 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
                 command.extend(("--uefi-boot", medium, "--uefi-code", options.uefi_code,
                                 "--uefi-code-sha256", options.uefi_code_sha256, "--uefi-vars", options.uefi_vars,
                                 "--uefi-vars-sha256", options.uefi_vars_sha256))
+            if options.tree_journal is not None:
+                command.extend(("--tree-journal", options.tree_journal,
+                                "--tree-journal-sha256", options.tree_journal_sha256))
             environment = os.environ | {"CLV_TEST_ARCH": arch, "CLV_AMD64_ACCEL": accel}
             saved = run(command, capture_output=True, timeout=45, env=environment)
             if saved.returncode:
@@ -1124,7 +1144,11 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
                 common["opensbi_sha256"] = opensbi_pin
             if medium is not None:
                 common["uefi"] = snapshot.get("uefi")
-            if (snapshot["version"] != (3 if medium is not None else 2) or snapshot["kernel_sha256"] != native["kernel_sha256"]
+            expected_version = 3 if medium is not None else 2
+            if options.tree_journal is not None:
+                common["tree_journal"] = snapshot.get("tree_journal")
+                expected_version = 4
+            if (snapshot["version"] != expected_version or snapshot["kernel_sha256"] != native["kernel_sha256"]
                     or any(snapshot.get(field) != value for field, value in common.items())):
                 raise ValueError(f"{name} saved snapshot differs from the approved release")
             if qemu_pin is not None and snapshot["runtime"]["qemu_sha256"] != qemu_pin:
@@ -1138,6 +1162,8 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             if any(recovery.get(field) != value for field, value in common.items()):
                 raise ValueError(f"{name} restored snapshot differs from the approved release")
             results[name] = {"snapshot": snapshot, "restored": recovery}
+    if options.tree_journal is not None:
+        verify_snapshot_tree_receipts(results, options.tree_journal_sha256)
     return results
 
 
@@ -1331,6 +1357,8 @@ def main():
     parser.add_argument("--native-snapshots", action="store_true", help="verify saved native release VM snapshots")
     parser.add_argument("--native-snapshot-archive", type=Path,
                         help="retain the checked VM snapshots in one archive or verify it against a signed report")
+    parser.add_argument("--tree-journal", type=Path, help="attach an approved read-only native journal to each snapshot")
+    parser.add_argument("--tree-journal-sha256", type=digest_argument, help="pin the tree journal used by the snapshots")
     parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
@@ -1385,13 +1413,17 @@ def main():
     if reviewing:
         if any((options.bubblewrap, options.qualify_paired, options.qualify_standalone,
                 options.policy_receipt, options.native_network_receipt, options.measure_native_devices, options.native_snapshots,
-                options.uefi_code, options.uefi_vars, options.rv64_uboot_firmware, options.rv64_opensbi_firmware)):
+                options.uefi_code, options.uefi_vars, options.rv64_uboot_firmware, options.rv64_opensbi_firmware,
+                options.tree_journal)):
             parser.error("--verify-qualification checks the saved report independently of execution and fixture inputs")
         if not (options.revision and options.native_publisher_key and options.hosted_publisher_key):
             parser.error("--verify-qualification requires the revision and bundle publisher keys")
         options.require_reproducible = True
     elif options.manifest_sha256 is None:
         parser.error("--manifest-sha256 is required unless reviewing a signed qualification")
+    if not reviewing and ((options.tree_journal is None) != (options.tree_journal_sha256 is None)
+                          or (options.tree_journal is not None and not options.native_snapshots)):
+        parser.error("--tree-journal requires a snapshot check and --tree-journal-sha256")
     if options.qualify_paired:
         required = {
             "--native-publisher-key": options.native_publisher_key,

@@ -588,6 +588,10 @@ private archive. The report records its digest and byte length. Pass the
 same archive with `--verify-qualification` to verify its exact bytes and
 each snapshot's signed measurement offline.
 [Restore a selected profile](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot)
+Add `--tree-journal FILE --tree-journal-sha256 SHA256` to the snapshot check
+to attach the same committed RamFS journal read-only on every profile.
+During offline review, `--tree-journal-sha256` checks the saved and
+restored journal measurements against that approval.
 To qualify the packaged Hosted KVM path and its restored output, add
 `--hosted-kvm` and prefix the verifier command with
 `systemd-run --user --wait --pipe --collect --same-dir -p Delegate=yes -p DelegateSubgroup=manager`.
