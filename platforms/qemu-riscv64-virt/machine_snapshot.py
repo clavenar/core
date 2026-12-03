@@ -32,7 +32,7 @@ from machine_goal import (
 )
 from machine_record import sync_directory
 from machine_resources import Limits, configured_limits, final_usage, systemd_parent, worker_group
-from qemu_native import QEMU_SANDBOX_ARGS, machine, uboot_arguments, uefi_arguments
+from qemu_native import QEMU_SANDBOX_ARGS, UEFI_OPTICAL_BOOT_INDEX, machine, uboot_arguments, uefi_arguments
 from qemu_shell import ARCH, PROMPT, QemuShell
 from release_qualification import qualification_digest, read_signed_qualification
 from release_withdrawals import add_withdrawal_options, load_withdrawals
@@ -417,8 +417,11 @@ def stage_uefi(release, directory, options):
     variables.path.chmod(0o600)
     with TemporaryDirectory(prefix="uefi-payloads-", dir=directory) as work:
         loader = verify_uefi_payloads(image.path, Path(work), release.kernel_sha256, release.initrd_sha256)
-    return {"medium": options.uefi_boot, "image_sha256": image.digest, "code_sha256": code.digest,
-            "initial_variables_sha256": variables.digest, "efi_loader_sha256": loader}
+    receipt = {"medium": options.uefi_boot, "image_sha256": image.digest, "code_sha256": code.digest,
+               "initial_variables_sha256": variables.digest, "efi_loader_sha256": loader}
+    if options.uefi_boot == "optical":
+        receipt["optical_boot_index"] = UEFI_OPTICAL_BOOT_INDEX
+    return receipt
 
 
 def stage_uboot(release, directory, options):
@@ -444,7 +447,8 @@ def snapshot_boot_options(directory, uefi, uboot, *, restoring=False):
         variables = copy_boot_input(variables, directory / "restore-vars.fd",
                                     uefi["variables_sha256"], maximum=MAX_OVMF_BYTES).path
         variables.chmod(0o600)
-    return uefi_arguments(directory / UEFI_IMAGE, directory / OVMF_CODE, variables, uefi["medium"]), 128
+    return uefi_arguments(directory / UEFI_IMAGE, directory / OVMF_CODE, variables, uefi["medium"],
+                          optical_boot_index=uefi.get("optical_boot_index")), 128
 
 
 def stage_tree_journal(source, directory, digest):
@@ -802,6 +806,9 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
                        for field in ("image_sha256", "code_sha256", "variables_sha256",
                                      "initial_variables_sha256", "efi_loader_sha256"))):
             raise ValueError("The snapshot has invalid UEFI boot measurements")
+        if "optical_boot_index" in uefi and (uefi["medium"] != "optical"
+                or type(uefi["optical_boot_index"]) is not int or uefi["optical_boot_index"] != UEFI_OPTICAL_BOOT_INDEX):
+            raise ValueError("The snapshot has an unsupported optical boot index")
     journal = None
     if report["version"] == 4 or (report["version"] == 5 and "tree_journal" in report):
         journal = report.get("tree_journal")

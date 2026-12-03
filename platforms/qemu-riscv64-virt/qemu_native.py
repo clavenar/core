@@ -4,6 +4,7 @@ from subprocess import run
 
 TARGETS = {"rv64": "riscv64gc-unknown-none-elf", "amd64": "x86_64-unknown-none"}
 QEMU_SANDBOX_ARGS = ("-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny")
+UEFI_OPTICAL_BOOT_INDEX = 1
 
 
 def kernel_path(arch):
@@ -32,16 +33,19 @@ def dump_virt_dtb(path):
     return path.read_bytes()
 
 
-def uefi_arguments(image, code, variables, medium):
+def uefi_arguments(image, code, variables, medium, *, optical_boot_index=UEFI_OPTICAL_BOOT_INDEX):
     if medium not in ("optical", "usb"):
         raise ValueError(f"unsupported UEFI boot medium {medium}")
     code = str(code.resolve()).replace(",", ",,")
     variables = str(variables.resolve()).replace(",", ",,")
     flash = ("-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={code}",
              "-drive", f"if=pflash,unit=1,format=raw,file={variables}")
-    if medium == "optical":
-        return (*flash, "-boot", "order=d", "-cdrom", image)
     path = str(image.resolve()).replace(",", ",,")
+    if medium == "optical":
+        if optical_boot_index is None:
+            return (*flash, "-boot", "order=d", "-cdrom", image)
+        return (*flash, "-drive", f"if=none,id=ueficd,file={path},media=cdrom,format=raw,readonly=on",
+                "-device", f"ide-cd,bus=ide.1,unit=0,drive=ueficd,bootindex={optical_boot_index}")
     return (*flash, "-drive", f"if=none,id=uefiusb,file={path},format=raw,readonly=on",
             "-device", "qemu-xhci,id=xhci", "-device", "usb-storage,bus=xhci.0,drive=uefiusb,bootindex=1")
 

@@ -112,7 +112,8 @@ cp "$ovmf/OVMF_VARS_4M.fd" "$vars"
 qemu-system-x86_64 -machine pc -accel tcg -smp 1 -m 128M -nographic -nic none \
   -drive "if=pflash,unit=0,format=raw,readonly=on,file=$ovmf/OVMF_CODE_4M.fd" \
   -drive "if=pflash,unit=1,format=raw,file=$vars" \
-  -boot order=d -cdrom "$bundle/clavenar-amd64-uefi.iso"
+  -drive "if=none,id=ueficd,media=cdrom,format=raw,readonly=on,file=$bundle/clavenar-amd64-uefi.iso" \
+  -device ide-cd,bus=ide.1,unit=0,drive=ueficd,bootindex=1
 ```
 
 Look for `Multiboot2 usable RAM=` before the `clsh>` prompt. Run
