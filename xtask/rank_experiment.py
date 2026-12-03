@@ -25,16 +25,15 @@ from host_json import decode_json
 from machine_artifact import approved_tree_seed, install_verified
 from machine_goal import INPUT_METRICS, public_rank_result
 from machine_record import read_status, sync_directory
+from ssh_signatures import MAX_SIGNATURE_BYTES, sign as sign_ssh, valid_public_key, verify as verify_ssh
 
 MAX_PLAN_BYTES = 8192
 MAX_TRIALS = 8
 MAX_REPORT_BYTES = 16384
 MAX_MACHINE_RECORD_BYTES = 16384
-MAX_SIGNATURE_BYTES = 2048
 MAX_SHARD_BYTES = 4 * (MAX_TRIALS * ((MAX_MACHINE_RECORD_BYTES + 2) // 3)
                        + (MAX_REPORT_BYTES + 2) // 3 + (MAX_SIGNATURE_BYTES + 2) // 3) + 4096
 SHARD_SIGNATURE_NAMESPACE = "rank-shard-v1@clavenar.com"
-ED25519_KEY_PREFIX = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
 WORD_COUNTER, MAX_WORD_INPUT_BYTES = INPUT_METRICS["words"]
 HOST_LIMITS = {"pids_max": 32, "memory_bytes": 384 * 1024**2, "swap_bytes": 0, "cpu_percent": 100}
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -53,19 +52,6 @@ def valid_digest(value):
 
 def valid_machine_id(value):
     return isinstance(value, str) and MACHINE_ID.fullmatch(value) is not None
-
-
-def valid_executor_key(key):
-    if not isinstance(key, str):
-        return False
-    algorithm, _, encoded = key.partition(" ")
-    if algorithm != "ssh-ed25519" or len(encoded) != 68:
-        return False
-    try:
-        blob = b64decode(encoded, validate=True)
-    except ValueError:
-        return False
-    return blob.startswith(ED25519_KEY_PREFIX) and len(blob) == len(ED25519_KEY_PREFIX) + 32
 
 
 @dataclass(frozen=True)
@@ -162,7 +148,7 @@ def read_plan(path):
     if version == 5:
         executor_keys = value["executor_keys"]
         if (not isinstance(executor_keys, dict) or set(executor_keys) != set(executor_names(trials))
-                or not all(valid_executor_key(key) for key in executor_keys.values())
+                or not all(valid_public_key(key) for key in executor_keys.values())
                 or len(set(executor_keys.values())) != len(executor_keys)):
             raise ValueError("a signed plan requires one distinct Ed25519 public key per executor")
     if measured:
@@ -475,15 +461,7 @@ def decode_shard_bytes(encoded, limit):
 
 
 def verify_shard_signature(document, signature, executor, public_key):
-    with TemporaryDirectory(prefix="clv-shard-signature-") as temporary:
-        signature_path = Path(temporary) / "shard.sig"
-        allowed = Path(temporary) / "allowed_signers"
-        signature_path.write_bytes(signature)
-        allowed.write_text(f"{executor} {public_key}\n", encoding="ascii")
-        checked = run(["ssh-keygen", "-Y", "verify", "-I", executor, "-f", allowed,
-                       "-n", SHARD_SIGNATURE_NAMESPACE, "-s", signature_path],
-                      input=report_bytes(document), capture_output=True, timeout=5)
-    if checked.returncode:
+    if not verify_ssh(report_bytes(document), signature, executor, public_key, SHARD_SIGNATURE_NAMESPACE):
         raise ValueError("the rank shard signature differs from the executor's approved key")
 
 
@@ -523,12 +501,9 @@ def export_shard(path, report, records, *, signer=None):
     }
     if signer:
         key_path, executor, public_key = signer
-        signed = run(["ssh-keygen", "-Y", "sign", "-f", key_path, "-n", SHARD_SIGNATURE_NAMESPACE],
-                     input=report_bytes(document), capture_output=True, timeout=5)
-        if signed.returncode or not 1 <= len(signed.stdout) <= MAX_SIGNATURE_BYTES:
-            raise ValueError("could not sign the rank shard with the selected key")
-        verify_shard_signature(document, signed.stdout, executor, public_key)
-        document["signature"] = b64encode(signed.stdout).decode("ascii")
+        signature = sign_ssh(report_bytes(document), key_path, SHARD_SIGNATURE_NAMESPACE)
+        verify_shard_signature(document, signature, executor, public_key)
+        document["signature"] = b64encode(signature).decode("ascii")
     encoded = report_bytes(document)
 
     def confirm(existing):

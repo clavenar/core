@@ -11,6 +11,11 @@ from host_json import decode_json
 from machine_artifact import EMPTY_EXTENDED_TREE
 from machine_checkpoint import EMPTY_CHECKPOINT
 from qemu_native import TARGETS
+from ssh_signatures import MAX_SIGNATURE_BYTES, valid_public_key, verify as verify_ssh
+
+RELEASE_SIGNATURE = "SHA256SUMS.sig"
+RELEASE_SIGNATURE_NAMESPACE = "native-release-v1@clavenar.com"
+RELEASE_SIGNER = "clavenar-native-release"
 
 
 @dataclass(frozen=True)
@@ -54,11 +59,24 @@ def verified_network_profile(metadata, kernel_name):
     return profile
 
 
-def release_measurements(directory, expected=None):
+def load_publisher_key(path):
+    lines = read_limited(path, 1024).decode("ascii").splitlines()
+    parts = lines[0].split(None, 2) if len(lines) == 1 else ()
+    key = " ".join(parts[:2])
+    if not valid_public_key(key):
+        raise ValueError("the publisher key must be one OpenSSH Ed25519 public key")
+    return key
+
+
+def release_measurements(directory, expected=None, *, publisher_key=None):
     raw = read_limited(directory / "SHA256SUMS", 16384)
     manifest = sha256(raw).hexdigest()
     if expected is not None and manifest != expected:
         raise ValueError("release checksum manifest SHA-256 mismatch")
+    if publisher_key is not None:
+        signature = read_limited(directory / RELEASE_SIGNATURE, MAX_SIGNATURE_BYTES)
+        if not verify_ssh(raw, signature, RELEASE_SIGNER, publisher_key, RELEASE_SIGNATURE_NAMESPACE):
+            raise ValueError("the release signature differs from the approved publisher key")
     sums = {}
     for line in raw.splitlines():
         match = re.fullmatch(rb"([0-9a-f]{64})  ([A-Za-z0-9_.-]+)", line)
@@ -71,8 +89,8 @@ def release_measurements(directory, expected=None):
     return manifest, sums
 
 
-def verify_release_files(directory, expected=None):
-    manifest, sums = release_measurements(directory, expected)
+def verify_release_files(directory, expected=None, *, publisher_key=None):
+    manifest, sums = release_measurements(directory, expected, publisher_key=publisher_key)
     for name, pin in sums.items():
         path = directory / name
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
@@ -125,10 +143,10 @@ def portable_stdin_module(directory, metadata, sums, identifier, *, field=None):
     return {"name": name, "sha256": digest, "bytes": len(module)}
 
 
-def boot_bundle(directory, expected=None, *, verify_files=False):
+def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=None):
     """Resolve pinned boot inputs and retain the metadata that passed verification."""
-    if verify_files:
-        manifest, sums = verify_release_files(directory, expected)
+    if verify_files or publisher_key is not None:
+        manifest, sums = verify_release_files(directory, expected, publisher_key=publisher_key)
     else:
         manifest, sums = release_measurements(directory, expected)
     metadata = read_build_metadata(directory, sums.get("build.json"))
@@ -144,6 +162,8 @@ def boot_bundle(directory, expected=None, *, verify_files=False):
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("missing release source revision")
     release = {"manifest_sha256": manifest, "revision": revision, "version": metadata["kernel_version"]}
+    if publisher_key is not None:
+        release["publisher_key_sha256"] = sha256(publisher_key.encode("ascii")).hexdigest()
     media = boot_media_metadata(arch, metadata, sums)
     if media is not None:
         release["boot_media"] = media

@@ -781,6 +781,25 @@ From a clean Git checkout, build a versioned boot bundle.
 python3 -B xtask/rv64_release.py --bundle-dir target/release-bundles
 ```
 
+To sign a native bundle with an OpenSSH Ed25519 publisher key, use the
+shared packager with the target architecture. The packager signs the exact
+`SHA256SUMS` bytes and verifies the signature before publishing the directory.
+
+```sh
+python3 -B xtask/native_release.py --arch rv64 --bundle-dir target/release-bundles \
+  --signing-key "$publisher_private_key"
+
+python3 -B xtask/native_release.py --verify-bundle "$native_bundle" \
+  --publisher-key "$publisher_public_key"
+```
+
+By default the public key for the build comes from the signing key's
+companion `.pub` file. Pass `--publisher-key` when it is stored elsewhere.
+Give the verifier a publisher key obtained through a trusted channel.
+Verification checks every listed file and prints the approved release
+identity, including the SHA-256 digest of the publisher key.
+[OpenSSH signatures](https://man.openbsd.org/ssh-keygen.1#ALLOWED_SIGNERS)
+
 In the printed bundle directory, follow `BOOT.txt` to check the SHA-256
 checksums and start QEMU. The packager checks that the checkout is clean
 and still at its starting revision before publishing the directory.

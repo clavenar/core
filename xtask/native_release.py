@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
+from boot_bundle import RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key
+from ssh_signatures import sign as sign_ssh
 from qemu_native import TARGETS, machine, virtio
 from qemu_artifacts import (
     build_cargo_example, build_wasm_fixture, build_wasm_module, native_abi_sha256,
@@ -105,7 +107,8 @@ def bundled_workers(directory, arch, organizer):
             for entry, example in examples.items()}
 
 
-def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_media=False):
+def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_media=False,
+           signer=None):
     version = package_version("native/kernel/Cargo.toml")
     suffix = "-tls" if network is not None else ""
     label = "riscv64" if arch == "rv64" else arch
@@ -295,7 +298,13 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         for path in sorted(output.iterdir()):
             with path.open("rb") as artifact:
                 checksums.append(f"{file_digest(artifact, 'sha256').hexdigest()}  {path.name}\n")
-        (output / "SHA256SUMS").write_text("".join(checksums))
+        manifest = "".join(checksums).encode("ascii")
+        (output / "SHA256SUMS").write_bytes(manifest)
+        if signer is not None:
+            private_key, publisher_key = signer
+            signature = sign_ssh(manifest, private_key, RELEASE_SIGNATURE_NAMESPACE)
+            (output / RELEASE_SIGNATURE).write_bytes(signature)
+            boot_bundle(output, publisher_key=publisher_key)
         if source_revision(Path(staging)) != revision:
             raise SystemExit("The Git revision changed during the release build.")
         output.rename(destination)
@@ -311,7 +320,32 @@ def main():
     parser.add_argument("--uefi-media", action="store_true", help="include an AMD64 UEFI boot ISO in the bundle")
     parser.add_argument("--verify-reproducible", action="store_true",
                         help="independently rebuild the ELF and any bundled worker, Wasm modules or UEFI image")
+    parser.add_argument("--signing-key", type=Path, help="OpenSSH Ed25519 key for a boot bundle")
+    parser.add_argument("--publisher-key", type=Path, help="Trusted OpenSSH Ed25519 public key")
+    parser.add_argument("--verify-bundle", type=Path, help="verify a bundle against its publisher key")
     args = parser.parse_args()
+    if args.verify_bundle is not None:
+        if (args.publisher_key is None or args.bundle_dir is not None or args.signing_key is not None
+                or args.target_dir is not None or args.network_profile is not None
+                or args.uefi_media or args.verify_reproducible):
+            parser.error("--verify-bundle requires --publisher-key and takes no build options")
+        try:
+            verified = boot_bundle(args.verify_bundle, publisher_key=load_publisher_key(args.publisher_key))
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"{error}\n")
+        print(json.dumps({"arch": verified.arch, **verified.identity}, sort_keys=True))
+        return
+    signer = None
+    if args.signing_key is not None:
+        if args.bundle_dir is None:
+            parser.error("--signing-key requires --bundle-dir")
+        public = args.publisher_key or args.signing_key.with_name(args.signing_key.name + ".pub")
+        try:
+            signer = args.signing_key.resolve(), load_publisher_key(public)
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"{error}\n")
+    elif args.publisher_key is not None:
+        parser.error("--publisher-key requires --signing-key or --verify-bundle")
     if args.uefi_media and (args.arch != "amd64" or args.bundle_dir is None):
         parser.error("--uefi-media requires --arch amd64 and --bundle-dir")
     revision = source_revision() if args.bundle_dir else None
@@ -329,7 +363,8 @@ def main():
             raise SystemExit("The network profile or a trust anchor changed during the release build.")
         if args.bundle_dir:
             image = bundle(image, args.bundle_dir.resolve(), revision, network,
-                           args.verify_reproducible, args.arch, uefi_media=args.uefi_media)
+                           args.verify_reproducible, args.arch, uefi_media=args.uefi_media,
+                           signer=signer)
     print(image)
 
 
