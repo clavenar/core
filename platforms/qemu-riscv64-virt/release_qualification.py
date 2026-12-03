@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 import re
 
-from boot_bundle import read_limited
+from boot_bundle import read_limited, validate_compatible_abi_versions
 from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
@@ -25,7 +25,9 @@ COUNTERS = (
     "rd_total_time_ns", "wr_total_time_ns", "flush_total_time_ns",
 )
 BLOCK_TRANSPORT = {"rv64": "virtio-mmio", "amd64": "virtio-pci"}
-NATIVE_DEVICE_PROFILES = {("rv64", "tcg"), ("amd64", "tcg"), ("amd64", "kvm")}
+NATIVE_ABI_PROFILES = {"rv64": ("rv64", "tcg"), "amd64": ("amd64", "kvm"), "amd64_tcg": ("amd64", "tcg")}
+NATIVE_DEVICE_PROFILES = set(NATIVE_ABI_PROFILES.values())
+NATIVE_ABI_ALL_PROFILES_SINCE = (0, 10, 139)
 
 
 def qualification_bytes(report):
@@ -60,8 +62,61 @@ def decode_signed_qualification(data, publisher_key):
             or qualification.get("core_version") != report.get("core_version")
             or not PAIRED_CHECKS <= set(checks)):
         raise ValueError("the signed report lacks the paired QEMU and Linux qualification")
+    confirm_signed_native_abi(report)
     confirm_signed_native_device_io(report)
     return report
+
+
+def confirm_native_abi_receipt(report, arch, accel, receipt):
+    approved = report["native"][arch]
+    boot = {"architecture": arch, "accelerator": accel, "kernel_sha256": approved["kernel_sha256"],
+            "manifest_sha256": approved["manifest_sha256"], "sdk_manifest_sha256": approved["manifest_sha256"]}
+    expected = boot | {"probe_sha256": approved["native_abi_probe_sha256"], "abi_version": report["core_abi_version"],
+                       "abi_source_sha256": report["abi_source_sha256"],
+                       "compatible_abi_versions": report.get("compatible_abi_versions"),
+                       "goal_create_support": approved.get("goal_create_support")}
+    if not isinstance(receipt, dict) or any(receipt.get(field) != value for field, value in expected.items()):
+        raise ValueError(f"the {arch} {accel} ABI probe evidence differs from the paired release")
+    if "native_read_grant_sha256" in approved:
+        reader = receipt.get("read_grant")
+        expected_reader = {"sha256": approved["native_read_grant_sha256"], "read_bytes": 18, "reply_bytes": 18}
+        if not isinstance(reader, dict) or any(reader.get(field) != value for field, value in expected_reader.items()):
+            raise ValueError(f"the {arch} {accel} file grant differs from the approved SDK and reply charges")
+    if "publication_programs" in approved:
+        publication = receipt.get("publication")
+        expected_publication = boot | {"programs": approved["publication_programs"], "sdk_abi_version": report["core_abi_version"]}
+        if (not isinstance(publication, dict)
+                or any(publication.get(field) != value for field, value in expected_publication.items())):
+            raise ValueError(f"the {arch} {accel} publication evidence differs from the paired release")
+
+
+def confirm_signed_native_abi(report):
+    acceptance = report.get("acceptance")
+    profiles = acceptance.get("native_abi") if isinstance(acceptance, dict) else None
+    qualification = report["qualification"]
+    core_version = report.get("core_version")
+    if not isinstance(core_version, str) or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", core_version) is None:
+        raise ValueError("the signed report has an invalid Core version")
+    legacy = (tuple(map(int, core_version.split("."))) < NATIVE_ABI_ALL_PROFILES_SINCE
+              and "required_abi_versions" not in qualification)
+    required_profiles = NATIVE_ABI_PROFILES.keys()
+    if (not isinstance(profiles, dict) or profiles.keys() != required_profiles
+            and not (legacy and profiles.keys() == required_profiles - {"amd64_tcg"})):
+        raise ValueError("the signed qualification lacks the three native ABI execution profiles")
+    try:
+        for profile, receipt in profiles.items():
+            arch, accel = NATIVE_ABI_PROFILES[profile]
+            confirm_native_abi_receipt(report, arch, accel, receipt)
+        current = report["core_abi_version"]
+        compatible = report.get("compatible_abi_versions")
+        supported = [*validate_compatible_abi_versions([] if compatible is None else compatible, current), current]
+    except (KeyError, TypeError) as error:
+        raise ValueError("the signed report has malformed native ABI evidence") from error
+    if "required_abi_versions" in qualification:
+        required = qualification["required_abi_versions"]
+        if (not isinstance(required, list) or not required
+                or required != [version for version in supported if version in required]):
+            raise ValueError("the signed qualification does not confirm its required native ABI versions")
 
 
 def confirm_native_device_profile(release, sample, arch, accel):
@@ -185,6 +240,7 @@ def verify_native_qualification(bundle, report):
     release = bundle.identity
     expected = {"revision": release["revision"], "core_version": release["version"],
                 "core_abi_version": release.get("abi_version"), "abi_source_sha256": release.get("abi_source_sha256"),
+                "compatible_abi_versions": release.get("compatible_abi_versions"),
                 "cargo_lock_sha256": release.get("cargo_lock_sha256")}
     pins = {"manifest_sha256": release["manifest_sha256"], "kernel_sha256": bundle.kernel_sha256,
             "initrd_sha256": bundle.initrd_sha256}

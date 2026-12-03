@@ -805,6 +805,8 @@ Use the signed report when booting a native bundle by adding
 archive. The signed report can supply `--bundle-sha256` for the launch.
 The launcher verifies the archived files in a private directory and records
 the qualification digest in leased machine records.
+Native and Hosted release operations verify the signed ABI observations
+and match the ABI list to the approved bundle.
 The verifier runs the packaged quantized and floating-point models when
 present and checks both scores on the native targets and Hosted modes.
 It also compares limits measured by the Native ABI probes with the Hosted

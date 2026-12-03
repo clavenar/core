@@ -690,6 +690,7 @@ def verify_hosted_qualification(release, report):
                 "core_version": build["core_kernel_version"], "hosted_version": build["hosted_version"],
                 "launcher_manifest_sha256": build.get("launcher_manifest_sha256"),
                 "core_abi_version": build.get("core_abi_version"), "abi_source_sha256": build.get("core_abi_source_sha256"),
+                "compatible_abi_versions": build.get("compatible_abi_versions"),
                 "cargo_lock_sha256": release.get("cargo_lock_sha256")}
     if "publisher_key_sha256" in release:
         approved["hosted_publisher_key_sha256"] = release["publisher_key_sha256"]
