@@ -459,6 +459,8 @@ enum Instruction {
     Binary(u8),
     FloatUnary(u8),
     FloatBinary(u8),
+    FloatPromote,
+    FloatDemote,
     FloatFromInteger {
         source: OperandType,
         signed: bool,
@@ -1305,6 +1307,14 @@ impl Module {
                     operands[left] = float::binary(opcode, operands[left], operands[left + 1]);
                     depth -= 1;
                 }
+                Instruction::FloatPromote => {
+                    let top = &mut operands[depth - 1];
+                    *top = float::promote(*top);
+                }
+                Instruction::FloatDemote => {
+                    let top = &mut operands[depth - 1];
+                    *top = float::demote(*top);
+                }
                 Instruction::FloatFromInteger {
                     source,
                     signed,
@@ -1849,6 +1859,8 @@ fn parse_sequence(
                     Some(if double { F64 } else { F32 }),
                 )
             }
+            0xb6 => (Instruction::FloatDemote, &[F64], Some(F32)),
+            0xbb => (Instruction::FloatPromote, &[F32], Some(F64)),
             0xbc => (Instruction::Unary(opcode), &[F32], Some(I32)),
             0xbd => (Instruction::Unary(opcode), &[F64], Some(I64)),
             0xbe => (Instruction::Unary(opcode), &[I32], Some(F32)),
@@ -3074,6 +3086,48 @@ mod tests {
             body.extend(operation);
             body.push(0x0b);
             assert_eq!(eval_i32(&module(&body)), expected);
+        }
+    }
+
+    #[test]
+    fn promotes_f32_with_exact_sign_and_subnormal_bits() {
+        for (bits, expected) in [
+            ((-0.0_f32).to_bits(), (-0.0_f64).to_bits()),
+            (1, f64::from(f32::from_bits(1)).to_bits()),
+            (f32::MAX.to_bits(), f64::from(f32::MAX).to_bits()),
+            (f32::NEG_INFINITY.to_bits(), f64::NEG_INFINITY.to_bits()),
+            (0xff80_0001, 0x7ff8_0000_0000_0000),
+        ] {
+            let mut body = std::vec![0x43];
+            body.extend(bits.to_le_bytes());
+            body.extend([0xbb, 0xbd, 0x44]);
+            body.extend(expected.to_le_bytes());
+            body.extend([0xbd, 0x51, 0x0b]);
+            let compiled = Module::parse(&module(&body)).unwrap();
+            assert!(!compiled.requires_float_arithmetic());
+            assert_eq!(compiled.run_i32(), Ok(1));
+        }
+    }
+
+    #[test]
+    fn demotes_f64_with_ties_to_even_at_fraction_and_exponent_boundaries() {
+        let half_subnormal = 2.0_f64.powi(-150).to_bits();
+        let overflow_tie = (f64::from(f32::MAX) + 2.0_f64.powi(103)).to_bits();
+        for (bits, expected) in [
+            (0x3ff0_0000_1000_0000, 0x3f80_0000_u32),
+            (0x3ff0_0000_1000_0001, 0x3f80_0001),
+            (half_subnormal | (1 << 63), (-0.0_f32).to_bits()),
+            (half_subnormal + 1, 1),
+            (1, 0),
+            (overflow_tie - 1, f32::MAX.to_bits()),
+            (overflow_tie, f32::INFINITY.to_bits()),
+            (f64::NEG_INFINITY.to_bits(), f32::NEG_INFINITY.to_bits()),
+            (0xfff0_0000_0000_0001, 0x7fc0_0000),
+        ] {
+            let mut body = std::vec![0x44];
+            body.extend(bits.to_le_bytes());
+            body.extend([0xb6, 0xbc, 0x0b]);
+            assert_eq!(eval_i32(&module(&body)), Ok(expected as i32));
         }
     }
 

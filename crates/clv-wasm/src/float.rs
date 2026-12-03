@@ -76,6 +76,19 @@ impl Format {
             bits as i64
         }
     }
+
+    fn normalized_parts(self, magnitude: u64) -> (u64, i32) {
+        let implicit_bit = 1 << self.fraction_bits;
+        let fraction = magnitude & (implicit_bit - 1);
+        let exponent_field = magnitude >> self.fraction_bits;
+        let bias = self.exponent_bias as i32;
+        if exponent_field == 0 {
+            let shift = self.fraction_bits - fraction.ilog2();
+            (fraction << shift, 1 - bias - shift as i32)
+        } else {
+            (implicit_bit | fraction, exponent_field as i32 - bias)
+        }
+    }
 }
 
 pub(super) fn unary(opcode: u8, operand: i64) -> i64 {
@@ -142,16 +155,8 @@ fn square_root(format: Format, bits: u64) -> u64 {
         return bits;
     }
 
-    let implicit_bit = 1 << format.fraction_bits;
-    let fraction = bits & (implicit_bit - 1);
-    let exponent_field = bits >> format.fraction_bits;
     let bias = format.exponent_bias as i32;
-    let (mut significand, mut exponent) = if exponent_field == 0 {
-        let shift = format.fraction_bits - fraction.ilog2();
-        (fraction << shift, 1 - bias - shift as i32)
-    } else {
-        (implicit_bit | fraction, exponent_field as i32 - bias)
-    };
+    let (mut significand, mut exponent) = format.normalized_parts(magnitude);
     if exponent & 1 != 0 {
         significand <<= 1;
         exponent -= 1;
@@ -163,6 +168,63 @@ fn square_root(format: Format, bits: u64) -> u64 {
     // radicand rounds up exactly when its remainder exceeds root.
     let rounded = root + u128::from(scaled - root * root > root);
     (((exponent / 2 + bias - 1) as u64) << format.fraction_bits) + rounded as u64
+}
+
+pub(super) fn promote(operand: i64) -> i64 {
+    let single = Format::SINGLE;
+    let double = Format::DOUBLE;
+    let bits = operand as u32 as u64;
+    let sign = (bits & single.sign) << 32;
+    let magnitude = bits & !single.sign;
+    let value = match magnitude {
+        0 => sign,
+        n if n == single.infinity => sign | double.infinity,
+        n if n > single.infinity => double.canonical_nan,
+        _ => {
+            let (significand, exponent) = single.normalized_parts(magnitude);
+            let bias = (exponent + double.exponent_bias as i32 - 1) as u64;
+            let significand = significand << (double.fraction_bits - single.fraction_bits);
+            sign | ((bias << double.fraction_bits) + significand)
+        }
+    };
+    double.operand(value)
+}
+
+pub(super) fn demote(operand: i64) -> i64 {
+    let single = Format::SINGLE;
+    let double = Format::DOUBLE;
+    let bits = operand as u64;
+    let sign = (bits & double.sign) >> 32;
+    let magnitude = bits & !double.sign;
+    let value = match magnitude {
+        0 => sign,
+        n if n == double.infinity => sign | single.infinity,
+        n if n > double.infinity => single.canonical_nan,
+        _ => {
+            let (significand, exponent) = double.normalized_parts(magnitude);
+            let minimum_exponent = 1 - single.exponent_bias as i32;
+            let subnormal_shift = (minimum_exponent - exponent).max(0) as u32;
+            let shift = double.fraction_bits - single.fraction_bits + subnormal_shift;
+            if exponent > single.exponent_bias as i32 {
+                sign | single.infinity
+            } else if shift >= u64::BITS {
+                sign
+            } else {
+                let bias = (exponent - minimum_exponent).max(0) as u64;
+                let significand = round_shifted(significand, shift);
+                sign | ((bias << single.fraction_bits) + significand)
+            }
+        }
+    };
+    single.operand(value)
+}
+
+fn round_shifted(value: u64, shift: u32) -> u64 {
+    let kept = value >> shift;
+    let discarded = value & ((1 << shift) - 1);
+    let halfway = 1 << (shift - 1);
+    let round_up = discarded > halfway || discarded == halfway && kept & 1 != 0;
+    kept + u64::from(round_up)
 }
 
 pub(super) fn binary(opcode: u8, left: i64, right: i64) -> i64 {
@@ -210,12 +272,7 @@ pub(super) fn from_integer(value: i64, signed: bool, double: bool) -> i64 {
     }
     let exponent = magnitude.ilog2();
     let significand = if exponent > format.fraction_bits {
-        let shift = exponent - format.fraction_bits;
-        let kept = magnitude >> shift;
-        let discarded = magnitude & ((1 << shift) - 1);
-        let halfway = 1 << (shift - 1);
-        let round_up = discarded > halfway || discarded == halfway && kept & 1 != 0;
-        kept + u64::from(round_up)
+        round_shifted(magnitude, exponent - format.fraction_bits)
     } else {
         magnitude << (format.fraction_bits - exponent)
     };
