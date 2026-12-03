@@ -22,7 +22,8 @@ pub const MAX_PARAMETERS: usize = 4;
 pub const MAX_EXECUTION_STEPS: usize = 1_024;
 // WASI path_open has nine parameters. The caller-facing run ABI stays at four.
 const MAX_FUNCTION_PARAMETERS: usize = 9;
-const MAX_INSTRUCTIONS: usize = 64;
+const MAX_INSTRUCTIONS: usize = 128;
+const _: () = assert!(MAX_INSTRUCTIONS < u8::MAX as usize);
 const MAX_OPERANDS: usize = 12;
 const MAX_LOCALS: usize = 8;
 const MAX_NESTING: usize = 4;
@@ -1741,12 +1742,23 @@ mod tests {
     }
 
     fn module_with_locals(locals: &[u8], instructions: &[u8]) -> Vec<u8> {
+        let mut code = std::vec![1];
+        append_leb_count(&mut code, locals.len() + instructions.len());
+        code.extend(locals);
+        code.extend(instructions);
         let mut bytes = MODULE_HEADER.to_vec();
-        let body = locals.len() + instructions.len();
-        bytes.extend([10, (body + 2) as u8, 1, body as u8]);
-        bytes.extend(locals);
-        bytes.extend(instructions);
+        bytes.push(10);
+        append_leb_count(&mut bytes, code.len());
+        bytes.extend(code);
         bytes
+    }
+
+    fn append_leb_count(bytes: &mut Vec<u8>, mut count: usize) {
+        while count >= 128 {
+            bytes.push((count & 127) as u8 | 0x80);
+            count >>= 7;
+        }
+        bytes.push(count as u8);
     }
 
     fn with_parameters(mut module: Vec<u8>, parameter_types: &[u8]) -> Vec<u8> {
@@ -2292,8 +2304,10 @@ mod tests {
         ] {
             assert_eq!(eval_i32(&module(invalid)), Err(Error::InvalidModule));
         }
-        let too_many = module(&[0x41, 0, 0x0e, MAX_INSTRUCTIONS as u8, 0x0b]);
-        assert_eq!(eval_i32(&too_many), Err(Error::LimitExceeded));
+        let mut too_many = std::vec![0x41, 0, 0x0e];
+        append_leb_count(&mut too_many, MAX_INSTRUCTIONS);
+        too_many.push(0x0b);
+        assert_eq!(eval_i32(&module(&too_many)), Err(Error::LimitExceeded));
     }
 
     #[test]

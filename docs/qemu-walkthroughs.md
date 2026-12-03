@@ -1079,7 +1079,7 @@ buffers.
 cargo test --locked --release -p clv-wasm math::tests::measure_dot_backends -- --ignored --nocapture
 ```
 
-The interpreter decodes up to 64 instructions and holds up to twelve
+The interpreter decodes up to 128 instructions and holds up to twelve
 operands. A function can declare up to eight `i32` locals, initialized to zero on
 each run, and access them with `local.get`, `local.set` and `local.tee`.
 An `if` with an `i32` result needs an `else` branch that returns the same

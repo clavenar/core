@@ -30,9 +30,9 @@ const EXTERNAL_TASK_INDEX: usize = NETD_TASK_INDEX + 1;
 pub(crate) const TASK_COUNT: usize = EXTERNAL_TASK_INDEX + EXTERNAL_IMAGE_COUNT;
 const SHELL_STACK_PAGES: usize = 2;
 // Includes a 1 KiB Wasm file, validation state and bounded call frames.
-const AGENT_STACK_PAGES: usize = 4;
+const AGENT_STACK_PAGES: usize = 5;
 // The SDK worker keeps its launch request on the stack while evaluating Wasm.
-const EXTERNAL_STACK_PAGES: usize = 5;
+const EXTERNAL_STACK_PAGES: usize = 6;
 // TLS certificate verification uses the most stack when both probes are built.
 const NETD_STACK_PAGES: usize = if cfg!(feature = "tls-probe") {
     24
