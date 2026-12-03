@@ -25,7 +25,7 @@ from boot_bundle import (
     boot_bundle, load_publisher_key,
     portable_fuel_limit,
     native_bundle_directory, portable_launch_limits, read_approved_command, read_approved_stdin, read_limited,
-    verify_wasm_launch_limits, verify_wasm_module_limits,
+    validate_compatible_abi_versions, verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES, package_archive
 from host_json import decode_json
@@ -847,6 +847,23 @@ def verify_abi_continuity(candidate, previous):
     if support := preserve_goal_create_support(candidate, previous):
         result["goal_create_support"] = support
     return result
+
+
+def abi_version_argument(value):
+    try:
+        validate_compatible_abi_versions([], value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected a three-part native ABI version") from error
+    return value
+
+
+def require_abi_versions(release, versions):
+    advertised = [*release.get("compatible_abi_versions", ()), release["core_abi_version"]]
+    if missing := sorted(set(versions) - set(advertised)):
+        raise ValueError(f"the approved release lacks required native ABI versions {', '.join(missing)}")
+    if any("native_abi_probe_sha256" not in boot for boot in release["native"].values()):
+        raise ValueError("requiring native ABI versions needs a measured ABI probe on both architectures")
+    return [version for version in advertised if version in versions]
 
 
 def preserve_wasm_limits(candidate, previous_build):
@@ -2188,6 +2205,8 @@ def main():
     parser.add_argument("--require-reproducible", action="store_true", help="require independent rebuild evidence from all three packages")
     parser.add_argument("--revision")
     parser.add_argument("--cargo-lock-sha256", type=digest_argument, help="pin the workspace Cargo.lock from the approved source revision")
+    parser.add_argument("--require-abi-version", type=abi_version_argument, action="append",
+                        help="require a specified ABI version in the measured native compatibility list")
     parser.add_argument("--policy-receipt", metavar=("FILE", "SHA256"), nargs=2, action="append",
                         help="bind qualified native policy evidence to this deployment")
     parser.add_argument("--require-policy-kvm", action="store_true", help="require an AMD64 KVM policy receipt")
@@ -2325,6 +2344,8 @@ def main():
         parser.error("--require-archive-digests requires --verify-qualification")
     if options.require_retained_sdk_coverage and not (options.qualify_paired or reviewing):
         parser.error("--require-retained-sdk-coverage requires --qualify-paired or --verify-qualification")
+    if options.require_abi_version and not (options.qualify_paired or reviewing):
+        parser.error("--require-abi-version requires --qualify-paired or --verify-qualification")
     if options.require_retained_wasi and (not (options.qualify_paired or reviewing) or not options.retained_native_sdk):
         parser.error("--require-retained-wasi requires retained native SDKs and paired qualification or signed review")
     if reviewing:
@@ -2466,6 +2487,7 @@ def main():
                                                   if options.hosted_publisher_key is not None else None))
         if options.cargo_lock_sha256 is not None and report.get("cargo_lock_sha256") != options.cargo_lock_sha256:
             raise ValueError("the packaged workspace Cargo.lock differs from the approved source")
+        required_abi = require_abi_versions(report, options.require_abi_version) if options.require_abi_version else []
         if withdrawals is not None:
             withdrawals.check(report["hosted_manifest_sha256"])
             for native in report["native"].values():
@@ -2520,6 +2542,8 @@ def main():
             verify_saved_boot_pins(qualified, options)
             coverage = verify_saved_native_coverage(qualified, report, options)
             result = qualified | {"qualification_publisher_key_sha256": qualification_publisher}
+            if required_abi:
+                result["verified_abi_versions"] = required_abi
             if coverage:
                 result["verified_native_coverage"] = coverage
             if withdrawals is not None:
@@ -2593,6 +2617,8 @@ def main():
                 report["qualification"]["verification_host"] = host
                 report["qualification"]["checks"].extend(("native_device_io", "native_network", "native_policy"))
                 report["qualification"]["checks"].sort()
+                if required_abi:
+                    report["qualification"]["required_abi_versions"] = required_abi
         if packed_snapshots is not None:
             package_archive(snapshot_directory, packed_snapshots, {entry.name: entry for entry in snapshot_directory.iterdir()})
             packed_snapshots.chmod(0o600)

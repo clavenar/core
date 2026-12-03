@@ -740,8 +740,8 @@ every previously advertised ABI version on the candidate. A release that
 reports the same ABI version must carry the same measured ABI sources.
 When the previous pair ships a native SDK, this check also verifies
 that each published syscall number stays the same. It checks the probe,
-console, launch, status, cancellation, bridge and network operation
-selectors and register error values listed by the verifier. It also checks
+console, launch, status, cancellation, bridge, network, file and Wasm
+operation selectors and register values listed by the verifier. It also checks
 native program selectors and the representation and numeric values of
 selected enums used in messages, registers and durable records. These
 comparisons use each supplied retained SDK pair as well.
@@ -752,6 +752,9 @@ interpreter, module and launch capacity across the paired release.
 Offline review evaluates the rule against the supplied approved releases.
 It also checks that the signed native ABI probe, file-grant and publication
 receipts identify the approved kernel and SDK on each execution profile.
+Repeat `--require-abi-version VERSION` to require specific versions chosen
+for a release. Paired qualification and offline review both check those
+versions against the native compatibility evidence.
 Repeat `--retained-hosted-migration BUNDLE SHA256` to check packages with
 earlier ledger schemas alongside the preceding release. The signed report
 records each direct migration, the approved backup used for rollback and
