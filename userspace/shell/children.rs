@@ -1236,9 +1236,10 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
         ReplyKind::FileData if bytes.is_empty() => print(b"empty file\r\n"),
         ReplyKind::Matches if bytes.is_empty() => {}
         ReplyKind::Echo | ReplyKind::FileData | ReplyKind::Matches => {
-            clv::write_console(bytes);
             if kind == ReplyKind::Echo || !bytes.ends_with(b"\n") {
-                print(b"\r\n");
+                print_line(&[bytes]);
+            } else {
+                clv::write_console(bytes);
             }
         }
         ReplyKind::Denied => print(b"read denied: no directory grant\r\n"),
