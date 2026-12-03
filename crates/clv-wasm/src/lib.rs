@@ -178,28 +178,31 @@ enum FunctionOutcome {
 
 #[derive(Clone, Copy, Default)]
 struct Global {
-    initial: i32,
+    initial: i64,
+    kind: OperandType,
     mutable: bool,
 }
 
 impl Global {
     fn read(section: &mut Reader<'_>) -> Result<Self, Error> {
-        if section.byte()? != 0x7f {
-            return Err(Error::UnsupportedModule);
-        }
+        let kind = OperandType::decode(section.byte()?)?;
         let mutable = match section.byte()? {
             0 => false,
             1 => true,
             _ => return Err(Error::InvalidModule),
         };
-        let initial = section.i32_expression()?;
-        Ok(Self { initial, mutable })
+        let initial = section.integer_expression(kind)?;
+        Ok(Self {
+            initial,
+            kind,
+            mutable,
+        })
     }
 }
 
 struct Execution<'a> {
     fuel: &'a mut Fuel,
-    globals: [i32; MAX_GLOBALS],
+    globals: [i64; MAX_GLOBALS],
     memory: Memory,
     stdout: Option<Stdout>,
     stdin: Option<Stdin<'a>>,
@@ -449,7 +452,7 @@ impl Module {
                     2 => return Err(Error::InvalidModule),
                     _ => return Err(Error::UnsupportedModule),
                 }
-                let offset = data.i32_expression()? as u32;
+                let offset = data.integer_expression(I32)? as u32;
                 let bytes = data.vector()?;
                 let memory = decoded.memory.as_mut().ok_or(Error::InvalidModule)?;
                 memory.write(offset, 0, bytes)?;
@@ -717,12 +720,12 @@ impl Module {
                     locals[usize::from(index)] = operands[depth - 1];
                 }
                 Instruction::GlobalGet(index) => {
-                    operands[depth] = i64::from(execution.globals[usize::from(index)]);
+                    operands[depth] = execution.globals[usize::from(index)];
                     depth += 1;
                 }
                 Instruction::GlobalSet(index) => {
                     depth -= 1;
-                    execution.globals[usize::from(index)] = operands[depth] as i32;
+                    execution.globals[usize::from(index)] = operands[depth];
                 }
                 Instruction::MemorySize => {
                     operands[depth] = i64::from(execution.memory.pages());
@@ -1158,12 +1161,16 @@ fn parse_sequence(
                     .get(index)
                     .ok_or(Error::InvalidModule)?;
                 if opcode == 0x23 {
-                    (Instruction::GlobalGet(index as u8), &[], Some(I32))
+                    (Instruction::GlobalGet(index as u8), &[], Some(global.kind))
                 } else {
                     if !global.mutable {
                         return Err(Error::InvalidModule);
                     }
-                    (Instruction::GlobalSet(index as u8), &[I32], None)
+                    (
+                        Instruction::GlobalSet(index as u8),
+                        core::slice::from_ref(&global.kind),
+                        None,
+                    )
                 }
             }
             0x28 | 0x29 | 0x2c..=0x35 => {
@@ -1428,11 +1435,12 @@ impl<'a> Reader<'a> {
         Ok(count)
     }
 
-    fn i32_expression(&mut self) -> Result<i32, Error> {
-        if self.byte()? != 0x41 {
-            return Err(Error::UnsupportedModule);
-        }
-        let value = self.leb32(true)? as i32;
+    fn integer_expression(&mut self, kind: OperandType) -> Result<i64, Error> {
+        let value = match (kind, self.byte()?) {
+            (I32, 0x41) => i64::from(self.leb32(true)? as i32),
+            (I64, 0x42) => self.signed_i64()?,
+            _ => return Err(Error::UnsupportedModule),
+        };
         if self.byte()? != 0x0b {
             return Err(Error::UnsupportedModule);
         }
@@ -2103,6 +2111,24 @@ mod tests {
             eval_i32(&module(&[0x23, 0, 0x0b])),
             Err(Error::InvalidModule)
         );
+    }
+
+    #[test]
+    fn wide_globals_preserve_type_and_reset_the_full_value() {
+        let declaration = [6, 10, 1, 0x7e, 1, 0x42, 0x80, 0x80, 0x80, 0x80, 0x10, 0x0b];
+        let increment = [
+            0x23, 0, 0x42, 0x80, 0x80, 0x80, 0x80, 0x10, 0x7c, 0x24, 0, 0x23, 0, 0x42, 32, 0x88,
+            0xa7, 0x0b,
+        ];
+        let mut bytes = module(&increment);
+        bytes.splice(19..19, declaration);
+        let compiled = Module::parse(&bytes).unwrap();
+        assert_eq!(compiled.run_i32(), Ok(2));
+        assert_eq!(compiled.run_i32(), Ok(2));
+
+        let mut mismatch = module(&[0x41, 1, 0x24, 0, 0x41, 0, 0x0b]);
+        mismatch.splice(19..19, declaration);
+        assert_eq!(eval_i32(&mismatch), Err(Error::InvalidModule));
     }
 
     #[test]
