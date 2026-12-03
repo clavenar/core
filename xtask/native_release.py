@@ -15,6 +15,7 @@ import tomllib
 
 
 from amd64_media import build_uefi_media
+from rv64_image import build_rv64_image
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -151,6 +152,12 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         output.mkdir()
         elf = output / f"{name}.elf"
         copyfile(image, elf)
+        if arch == "rv64":
+            flat = build_rv64_image(elf)
+            boot_image = elf.with_suffix(".Image")
+            boot_image.write_bytes(flat)
+            metadata["rv64_image"] = {"file": boot_image.name, "format": "riscv-image-v0.2",
+                                     "sha256": sha256(flat).hexdigest()}
         if network is not None:
             plan = "organize-file-v5.toml"
             definition = (ROOT / "userspace/hello/definitions" / plan).read_bytes()

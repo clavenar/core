@@ -1,0 +1,51 @@
+"""Flatten the native RV64 ELF into the measured RISC-V Image boot format."""
+
+from struct import Struct
+
+
+ELF_HEADER = Struct("<16sHHIQQQIHHHHHH")
+PROGRAM_HEADER = Struct("<IIQQQQQQ")
+IMAGE_HEADER = Struct("<IIQQQIIQQII")
+KERNEL_BASE = 0x80200000
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+
+def build_rv64_image(elf):
+    data = elf.read_bytes()
+    if len(data) < ELF_HEADER.size:
+        raise ValueError("the RV64 ELF header is truncated")
+    ident, kind, machine, version, entry, headers, _, _, header_size, segment_size, count, *_ = (
+        ELF_HEADER.unpack_from(data)
+    )
+    if (ident[:7] != b"\x7fELF\x02\x01\x01" or (kind, machine, version) != (2, 243, 1)
+            or entry != KERNEL_BASE or header_size != ELF_HEADER.size
+            or segment_size != PROGRAM_HEADER.size or not 1 <= count <= 16
+            or not header_size <= headers <= len(data) - count * segment_size):
+        raise ValueError("invalid native RV64 ELF layout for a flat boot image")
+    spans = []
+    for index in range(count):
+        segment, _, file_start, base, physical, file_size, memory_size, _ = PROGRAM_HEADER.unpack_from(
+            data, headers + index * segment_size
+        )
+        if segment != 1:
+            continue
+        start = base - KERNEL_BASE
+        if (physical != base or not 0 <= start < start + memory_size <= MAX_IMAGE_BYTES
+                or not file_size <= memory_size or file_start + file_size > len(data)):
+            raise ValueError("invalid native RV64 load segment")
+        spans.append((start, start + memory_size, file_start, file_size))
+    spans.sort()
+    if not spans or spans[0][0] != 0:
+        raise ValueError("the RV64 boot image must start at the kernel entry")
+    if any(first[1] > second[0] for first, second in zip(spans, spans[1:])):
+        raise ValueError("overlapping load segments in the RV64 kernel")
+    image = bytearray(spans[-1][1])
+    for start, _, file_start, size in spans:
+        image[start:start + size] = data[file_start:file_start + size]
+    if len(image) < IMAGE_HEADER.size:
+        raise ValueError("the RV64 Image boot header is truncated")
+    _, _, offset, size, flags, version, reserved1, reserved2, magic, magic2, reserved3 = IMAGE_HEADER.unpack_from(image)
+    if ((offset, size, flags, version, reserved1, reserved2, reserved3)
+            != (0x200000, len(image), 0, 2, 0, 0, 0) or (magic, magic2) != (0x5643534952, 0x05435352)):
+        raise ValueError("the kernel does not contain its matching RISC-V Image v0.2 header")
+    return image

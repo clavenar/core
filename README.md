@@ -802,6 +802,33 @@ the Cargo command with `--profile dev`. Pass
 
 [Boot with a read-only VirtIO block image](docs/qemu-walkthroughs.md#probe-a-virtio-block-device) · [Recover a marker after reboot](docs/qemu-walkthroughs.md#recover-a-virtio-block-marker-after-reboot) · [Recover a previous journal record](docs/qemu-walkthroughs.md#recover-a-previous-journal-record)
 
+### Boot the RV64 Image through U-Boot
+
+The RV64 release includes a flat `.Image` file covered by `SHA256SUMS`.
+Set `image` to that file and `uboot` to a U-Boot ELF built for
+`qemu-riscv64_smode`. Stage both the Clavenar image and a device tree in
+QEMU RAM.
+
+```sh
+work=$(mktemp -d)
+qemu-system-riscv64 -machine virt,dumpdtb="$work/virt.dtb" -m 128M -smp 1 -display none
+qemu-system-riscv64 -machine virt -m 128M -smp 1 -bios default -kernel "$uboot" \
+  -nographic -nic none \
+  -device "loader,file=$image,addr=0x82200000,force-raw=on" \
+  -device "loader,file=$work/virt.dtb,addr=0x86000000,force-raw=on"
+```
+
+Interrupt autoboot at the U-Boot console and enter these commands.
+
+```text
+setenv fdt_high ffffffffffffffff
+booti 82200000 - 86000000
+```
+
+U-Boot relocates the image to the supervisor load address. At `clsh>`,
+run `cat /hello.txt` to verify the RamFS shell.
+[RISC-V Image header](https://docs.kernel.org/arch/riscv/boot-image-header.html) · [U-Boot booti](https://docs.u-boot.org/en/stable/usage/cmd/booti.html)
+
 ### Boot the emulated SiFive HiFive Unleashed
 
 The same RV64 ELF boots on QEMU's `sifive_u` board with the default

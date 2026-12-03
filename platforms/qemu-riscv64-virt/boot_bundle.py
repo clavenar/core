@@ -165,6 +165,12 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
     images = [name for name in (base + ".elf", base + "-tls.elf") if name in sums]
     if len(images) != 1 or "portable.cpio" not in sums:
         raise ValueError("release requires one platform ELF and a portable initrd")
+    raw_image = images[0].removesuffix(".elf") + ".Image"
+    if "rv64_image" in metadata or raw_image in sums:
+        checksum = sums.get(raw_image)
+        if (arch != "rv64" or checksum is None or metadata.get("rv64_image")
+                != {"file": raw_image, "format": "riscv-image-v0.2", "sha256": checksum}):
+            raise ValueError("the flat RV64 Image differs from its release metadata")
     revision = metadata.get("git_revision")
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("missing release source revision")

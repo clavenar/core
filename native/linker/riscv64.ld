@@ -32,8 +32,11 @@ SECTIONS
         *(.data .data.* .sdata .sdata.* .got .got.*)
     } :data
 
-    .bss (NOLOAD) : {
+    .bss ALIGN(8) (NOLOAD) : {
+        __bss_start = .;
         *(.bss .bss.* .sbss .sbss.* COMMON)
+        . = ALIGN(8);
+        __bss_end = .;
     } :data
 
     .stack_guard ALIGN(0x1000) (NOLOAD) : {
