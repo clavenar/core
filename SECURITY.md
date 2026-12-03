@@ -1,14 +1,42 @@
 # Security
 
-Use GitHub private vulnerability reporting if it is enabled on this repository.
-Keep suspected vulnerabilities and sensitive reproduction details out of public
-issues and pull requests while maintainers investigate.
+## Report a vulnerability
+
+Use the repository's private vulnerability form when it is available. If
+the form is unavailable, contact a maintainer directly or open an issue
+asking where to send a confidential report. Keep issue titles and comments
+limited to that contact request. [GitHub private reporting](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/report-privately)
+
+Include the Core version and revision, the affected Native, Hosted or
+Virtual profile, and the release manifest digest when available. Describe
+the affected security boundary and observed behavior. Send relevant logs
+privately with credentials and unrelated goal data removed.
+
+## Coordinate a fix
+
+Keep the report and remediation review private while determining which
+release manifests and deployment profiles are affected. Review the fix
+against that scope and retain the evidence for the exact revision.
+[GitHub repository advisories](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/fix-reported-vulnerabilities/create-repository-advisory)
+
+Build signed replacement packages and verify their affected deployment,
+upgrade and recovery paths. Use a signed withdrawal list when an affected
+manifest should stop being accepted. Check the replacement with the same
+list before publishing it. Hosted operators can rehearse the selection or
+rollback against the stopped ledger using `--dry-run`.
+[Paired release verification](README.md#verify-one-deployment-revision) ·
+[Hosted release selection](README.md#switch-or-roll-back-an-installed-hosted-release)
+
+Coordinate the advisory with the fixed release. Identify the affected
+versions, replacement manifest digests, and any backup or recovery steps
+operators need to take. Include the scope of the independent review in the
+supported release records. [Coordinated disclosure](https://docs.github.com/en/enterprise-cloud@latest/code-security/concepts/vulnerability-reporting-and-management/coordinated-disclosure)
 
 ## Withdraw a release
 
 Release operators can sign a withdrawal list containing the SHA-256 digests
 of the affected release checksum manifests. Set `manifest_digest` to the
-digest of a withdrawn `SHA256SUMS`, `withdrawals` to the output path and
+digest of a withdrawn `SHA256SUMS`, `withdrawals` to a new output path and
 `withdrawal_signing_key` to the authorized Ed25519 signing key.
 
 ```sh
@@ -21,7 +49,8 @@ PY
 ssh-keygen -Y sign -f "$withdrawal_signing_key" -n release-withdrawals-v1@clavenar.com "$withdrawals"
 ```
 
-Keep the `.sig` file beside the list. Provide the current list and its
+Keep the `.sig` file beside the list. Distribute the signed pair together
+with the approved digest of the list. Provide the current list and its
 approved public key as `--release-withdrawals FILE` and
 `--release-withdrawals-publisher-key PUBLIC_KEY`. The Native launcher,
 Hosted installer and paired deployment verifier refuse a release whose
