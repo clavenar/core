@@ -446,6 +446,25 @@ checking the signatures and confirming the same bytes in every receipt.
 Use those values in a second plan's `command.input` and supply the file
 with `--wasi-stdin-file "$reply"` when executing a version 7 plan.
 
+A version 8 plan can recover the input directly from the signed evidence.
+Keep the version 7 fields and add `command.upstream` with `plan_sha256`,
+`report_sha256` and `coordinator_key_sha256` from the approved producer run.
+Keep `command.input` pinned to the producer's reply digest and length.
+Sign the downstream plan and give workers the producer plan and its
+signature, the merged report with its adjacent shard packages, and the
+approved producer coordinator public key.
+
+Add the following option to execution, shard export, merge and review.
+
+```sh
+--wasi-input-approval "$producer_plan" "$producer_report" "$producer_key"
+```
+
+The worker verifies the producer evidence and leases the recovered reply
+as sealed stdin. The downstream report retains the three upstream pins.
+Execution uses `--wasi-command` with the downstream module, and the derived
+boot archive covers the bytes recovered from the approved report.
+
 ## Inspect a native checkpoint without a broker
 
 From the Core root, set `bundle` to an extracted native release bundle.
