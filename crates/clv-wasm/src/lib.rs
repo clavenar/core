@@ -446,8 +446,11 @@ enum Instruction {
         offset: u32,
         width: u8,
     },
-    Call(u8),
-    CallIndirect(u8),
+    Call {
+        index: u8,
+        indirect: bool,
+        tail: bool,
+    },
     Const(i64),
     Unary(u8),
     Binary(u8),
@@ -960,7 +963,7 @@ impl Module {
 
     fn run_function(
         &self,
-        function: Function,
+        mut function: Function,
         arguments: &[i64],
         execution: &mut Execution<'_>,
         frames: usize,
@@ -1184,28 +1187,39 @@ impl Module {
                         &operands[depth + 1].to_le_bytes()[..usize::from(width)],
                     )?;
                 }
-                Instruction::Call(_) | Instruction::CallIndirect(_) => {
-                    let callee = match instruction {
-                        Instruction::Call(index) => self.functions[usize::from(index)],
-                        Instruction::CallIndirect(signature) => {
-                            depth -= 1;
-                            let slot = operands[depth] as u32 as usize;
-                            let index = execution
-                                .table
-                                .as_ref()
-                                .expect("validated call_indirect")
-                                .get(slot)?
-                                .ok_or(Error::Trap)?;
-                            let function = self.functions[usize::from(index)];
-                            if function.signature != self.signatures[usize::from(signature)] {
-                                return Err(Error::Trap);
-                            }
-                            function
+                Instruction::Call {
+                    index,
+                    indirect,
+                    tail,
+                } => {
+                    let index = usize::from(index);
+                    let callee = if indirect {
+                        depth -= 1;
+                        let slot = operands[depth] as u32 as usize;
+                        let function_index = execution
+                            .table
+                            .as_ref()
+                            .expect("validated indirect call")
+                            .get(slot)?
+                            .ok_or(Error::Trap)?;
+                        let callee = self.functions[usize::from(function_index)];
+                        if callee.signature != self.signatures[index] {
+                            return Err(Error::Trap);
                         }
-                        _ => unreachable!("decoded call instruction"),
+                        callee
+                    } else {
+                        self.functions[index]
                     };
                     let input = depth - usize::from(callee.signature.arity);
                     let arguments = &operands[input..depth];
+                    if tail && callee.kind == FunctionKind::Defined {
+                        locals[..arguments.len()].copy_from_slice(arguments);
+                        locals[arguments.len()..].fill(0);
+                        depth = 0;
+                        pc = usize::from(callee.start);
+                        function = callee;
+                        continue;
+                    }
                     let outcome = match callee.kind {
                         FunctionKind::Defined => {
                             self.run_function(callee, arguments, execution, frames)
@@ -1218,6 +1232,9 @@ impl Module {
                         )
                         .map(FunctionOutcome::returned_i32),
                     }?;
+                    if tail {
+                        return Ok(outcome);
+                    }
                     let FunctionOutcome::Returned(values) = outcome else {
                         return Ok(outcome);
                     };
@@ -1551,26 +1568,39 @@ fn parse_sequence(
                 stack.push_types(results)?;
                 continue;
             }
-            0x10 | 0x11 => {
+            0x10..=0x13 => {
                 let index = body.leb32(false)? as usize;
-                let (instruction, signature) = if opcode == 0x10 {
-                    let callee = module.functions[..module.function_count]
-                        .get(index)
-                        .ok_or(Error::InvalidModule)?;
-                    (Instruction::Call(index as u8), callee.signature)
-                } else {
-                    let signature = module.signatures[..module.type_count]
+                let indirect = opcode & 1 != 0;
+                let tail = opcode & 2 != 0;
+                let signature = if indirect {
+                    let signature = *module.signatures[..module.type_count]
                         .get(index)
                         .ok_or(Error::InvalidModule)?;
                     if module.table.is_none() || body.leb32(false)? != 0 {
                         return Err(Error::InvalidModule);
                     }
                     stack.pop(I32)?;
-                    (Instruction::CallIndirect(index as u8), *signature)
+                    signature
+                } else {
+                    module.functions[..module.function_count]
+                        .get(index)
+                        .ok_or(Error::InvalidModule)?
+                        .signature
                 };
                 stack.pop_types(signature.parameters())?;
-                stack.push_types(signature.results())?;
-                module.push_instruction(instruction)?;
+                if tail {
+                    if signature.results() != labels[0].types() {
+                        return Err(Error::InvalidModule);
+                    }
+                    stack.mark_unreachable();
+                } else {
+                    stack.push_types(signature.results())?;
+                }
+                module.push_instruction(Instruction::Call {
+                    index: index as u8,
+                    indirect,
+                    tail,
+                })?;
                 continue;
             }
             0x1b | 0x1c => {
@@ -2179,7 +2209,7 @@ mod tests {
         imports.splice(15..15, [2, 7, 1, 1, b'm', 1, b'f', 0, 0]);
         assert_eq!(eval_i32(&imports), Err(Error::UnsupportedModule));
         assert_eq!(
-            eval_i32(&module(&[0x12, 0, 0x0b])),
+            eval_i32(&module(&[0x14, 0, 0x0b])),
             Err(Error::UnsupportedModule)
         );
     }
@@ -2389,6 +2419,31 @@ mod tests {
 
         let invalid_entry = with_functions(&types, &[0, 1], 1, &[&entry, &helper]);
         assert_eq!(eval_i32(&invalid_entry), Err(Error::UnsupportedModule));
+    }
+
+    #[test]
+    fn tail_calls_reuse_a_frame_and_preserve_the_instruction_budget() {
+        let types = [1, 0x60, 1, 0x7f, 1, 0x7f];
+        let mut body = [
+            1, 1, 0x7f, 0x20, 0, 0x45, 0x04, 0x40, // if the counter is zero
+            0x20, 1, 0x41, 42, 0x6a, 0x0f, 0x0b, // return a fresh local plus 42
+            0x41, 63, 0x21, 1, // change the local for this activation
+            0x20, 0, 0x41, 1, 0x6b, 0x12, 0, 0x0b, // repeat with the decremented counter
+        ];
+        let bytes = with_functions(&types, &[0], 0, &[&body]);
+        let parsed = Module::parse(&bytes).unwrap();
+        assert_eq!(
+            parsed.run_i32_metered(&[12], &mut Fuel::new(115).unwrap()),
+            Ok(42)
+        );
+        assert_eq!(
+            parsed.run_i32_metered(&[12], &mut Fuel::new(114).unwrap()),
+            Err(Error::FuelExhausted)
+        );
+
+        body[body.len() - 3] = 0x10;
+        let recursive = with_functions(&types, &[0], 0, &[&body]);
+        assert_eq!(eval_i32_with_args(&recursive, &[12]), Err(Error::Trap));
     }
 
     #[test]

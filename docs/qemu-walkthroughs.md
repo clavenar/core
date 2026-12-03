@@ -1202,6 +1202,10 @@ Control constructs can nest four levels deep.
 `br` and `br_if` can exit an enclosing block, conditional or function.
 `return` exits the function directly. A taken branch carries the target's
 values and discards its other operands.
+`return_call` and `return_call_indirect` reuse the current call frame and
+require the callee to return the same result types. Indirect tail calls
+check the table and signature. Every dispatched instruction still costs fuel.
+[WebAssembly tail calls](https://webassembly.github.io/spec/core/exec/instructions.html#exec-return-call)
 `br_table` selects a validated target using an unsigned index and uses
 the default target for an index outside the table.
 The default allowance is 1,024 units of fuel, with one
