@@ -105,6 +105,14 @@ impl<'a> Preopen<'a> {
             .map_or(BADF, |descriptor| descriptor.status(rights))
     }
 
+    pub(super) fn refuse_path_change(&self, directories: &[i32]) -> i32 {
+        // Check the directory capabilities before reading any path buffers.
+        if directories.iter().any(|&fd| self.status(fd, 0) != SUCCESS) {
+            return BADF;
+        }
+        NOTCAPABLE
+    }
+
     pub(super) fn prestat(
         &self,
         fd: i32,

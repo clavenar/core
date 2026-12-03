@@ -3920,6 +3920,51 @@ mod tests {
     }
 
     #[test]
+    fn wasi_command_refuses_rename_before_reading_paths() {
+        let mut prefix = b"\0asm\x01\0\0\0\x01\x12\x03\x60\x06\x7f\x7f\x7f\x7f\x7f\x7f\x01\x7f\x60\x01\x7f\0\x60\0\0".to_vec();
+        let imports = b"\x02\x16wasi_snapshot_preview1\x0bpath_rename\0\0\x16wasi_snapshot_preview1\x09proc_exit\0\x01";
+        prefix.extend([2, imports.len() as u8]);
+        prefix.extend(imports);
+        prefix.extend(b"\x03\x02\x01\x02\x07\x0a\x01\x06_start\0\x02");
+        let bound = WasiBindings {
+            stdin: true,
+            stdout: false,
+        };
+
+        for (from, to, bindings, expected) in [
+            (3, 3, bound, 76),
+            (3, 0, bound, 8),
+            (0, 3, bound, 8),
+            (3, 3, WasiBindings::default(), 8),
+        ] {
+            let mut bytes = prefix.clone();
+            // The import receives two paths in a module with no linear memory.
+            let body = [
+                0, 0x41, from, 0x41, 0x7f, 0x41, 1, 0x41, to, 0x41, 0x7f, 0x41, 1, 0x10, 0, 0x10,
+                1, 0x00, 0x0b,
+            ];
+            bytes.extend([10, body.len() as u8 + 2, 1, body.len() as u8]);
+            bytes.extend(body);
+            let command = Module::parse_wasi_command(&bytes, bindings).unwrap();
+            let mut fuel = Fuel::new(8).unwrap();
+            assert_eq!(
+                command.run_wasi_command(&mut fuel, Some(b"sealed"), None),
+                Ok((expected, 0))
+            );
+        }
+    }
+
+    #[test]
+    fn wasi_command_can_import_distinct_path_changes_with_the_same_signature() {
+        let mut bytes = b"\0asm\x01\0\0\0\x01\x0b\x02\x60\x03\x7f\x7f\x7f\x01\x7f\x60\0\0".to_vec();
+        let imports = b"\x02\x16wasi_snapshot_preview1\x15path_create_directory\0\0\x16wasi_snapshot_preview1\x15path_remove_directory\0\0";
+        bytes.extend([2, imports.len() as u8]);
+        bytes.extend(imports);
+        bytes.extend(b"\x03\x02\x01\x01\x07\x0a\x01\x06_start\0\x02\x0a\x04\x01\x02\0\x0b");
+        assert!(Module::parse_wasi_command(&bytes, WasiBindings::default()).is_ok());
+    }
+
+    #[test]
     fn wasi_proc_exit_unwinds_calls_with_its_unsigned_status() {
         let mut bytes = b"\0asm\x01\0\0\0\x01\x08\x02\x60\x01\x7f\0\x60\0\0".to_vec();
         bytes.extend([2, 36, 1, 22]);

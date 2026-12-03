@@ -1505,6 +1505,11 @@ file size.
 Portable path resolvers can call `path_readlink` within the sealed directory.
 The regular file and directory return `INVAL`, while absent names return
 `NOENT`. The probe leaves the result buffer intact.
+Commands may also import the Preview 1 calls for creating, removing,
+renaming, linking and changing path timestamps. A valid sealed directory
+returns `NOTCAPABLE` before any path bytes are read. A missing, closed or
+non-directory handle returns `BADF`.
+[WASI Preview 1 path imports](https://github.com/WebAssembly/WASI/blob/wasi-0.1/preview1/witx/wasi_snapshot_preview1.witx)
 [WASI libc open flags and descriptor rights](https://github.com/WebAssembly/wasi-libc/blob/main/libc-bottom-half/cloudlibc/src/libc/fcntl/openat.c)
 Commands without a bound input receive an empty preopen table.
 `fd_prestat_get` and `fd_prestat_dir_name` return `BADF` without copying

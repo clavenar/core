@@ -56,6 +56,17 @@ pub struct WasiBindings {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathChange {
+    CreateDirectory,
+    RemoveDirectory,
+    UnlinkFile,
+    SetTimes,
+    Rename,
+    Link,
+    Symlink,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Import {
     Read,
     Pread,
@@ -77,6 +88,7 @@ pub(crate) enum Import {
     ReadDirectory,
     PathFileStat,
     PathReadLink,
+    ChangePath(PathChange),
     ArgSizes,
     Args,
     EnvSizes,
@@ -107,6 +119,13 @@ impl Import {
             b"fd_readdir" => Self::ReadDirectory,
             b"path_filestat_get" => Self::PathFileStat,
             b"path_readlink" => Self::PathReadLink,
+            b"path_create_directory" => Self::ChangePath(PathChange::CreateDirectory),
+            b"path_remove_directory" => Self::ChangePath(PathChange::RemoveDirectory),
+            b"path_unlink_file" => Self::ChangePath(PathChange::UnlinkFile),
+            b"path_filestat_set_times" => Self::ChangePath(PathChange::SetTimes),
+            b"path_rename" => Self::ChangePath(PathChange::Rename),
+            b"path_link" => Self::ChangePath(PathChange::Link),
+            b"path_symlink" => Self::ChangePath(PathChange::Symlink),
             b"args_sizes_get" => Self::ArgSizes,
             b"args_get" => Self::Args,
             b"environ_sizes_get" => Self::EnvSizes,
@@ -122,6 +141,18 @@ impl Import {
             Self::Pread | Self::ReadDirectory => (&[I32, I32, I32, I64, I32], Some(I32)),
             Self::PathFileStat => (&[I32; 5], Some(I32)),
             Self::PathReadLink => (&[I32; 6], Some(I32)),
+            Self::ChangePath(change) => (
+                match change {
+                    PathChange::CreateDirectory
+                    | PathChange::RemoveDirectory
+                    | PathChange::UnlinkFile => &[I32; 3],
+                    PathChange::SetTimes => &[I32, I32, I32, I32, I64, I64, I32],
+                    PathChange::Rename => &[I32; 6],
+                    PathChange::Link => &[I32; 7],
+                    PathChange::Symlink => &[I32; 5],
+                },
+                Some(I32),
+            ),
             Self::Seek => (&[I32, I64, I32, I32], Some(I32)),
             Self::Advise => (&[I32, I64, I64, I32], Some(I32)),
             Self::SetRights => (&[I32, I64, I64], Some(I32)),
@@ -150,6 +181,7 @@ impl Import {
                 | Self::Advise
                 | Self::Sync
                 | Self::DataSync
+                | Self::ChangePath(_)
                 | Self::Exit
         )
     }
@@ -157,7 +189,11 @@ impl Import {
     pub(crate) fn opens_input_directory(self) -> bool {
         matches!(
             self,
-            Self::PathOpen | Self::ReadDirectory | Self::PathFileStat | Self::PathReadLink
+            Self::PathOpen
+                | Self::ReadDirectory
+                | Self::PathFileStat
+                | Self::PathReadLink
+                | Self::ChangePath(_)
         )
     }
 
@@ -198,6 +234,7 @@ impl Import {
             | Self::ReadDirectory
             | Self::PathFileStat
             | Self::PathReadLink
+            | Self::ChangePath(_)
                 if entry == EntryKind::Command => {}
             _ => return Err(Error::UnsupportedModule),
         }
@@ -346,6 +383,15 @@ impl Import {
                 },
                 None => BADF,
             },
+            Self::ChangePath(change) => preopen.as_ref().map_or(BADF, |directory| match change {
+                PathChange::Rename => directory.refuse_path_change(&[fd, arguments[3]]),
+                PathChange::Link => directory.refuse_path_change(&[fd, arguments[4]]),
+                PathChange::Symlink => directory.refuse_path_change(&[arguments[2]]),
+                PathChange::CreateDirectory
+                | PathChange::RemoveDirectory
+                | PathChange::UnlinkFile
+                | PathChange::SetTimes => directory.refuse_path_change(&[fd]),
+            }),
             Self::ArgSizes | Self::EnvSizes => {
                 let sizes = if self == Self::ArgSizes {
                     command_arguments.sizes()
