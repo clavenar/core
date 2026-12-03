@@ -34,6 +34,10 @@ from release_qualification import QUALIFICATION_NAMESPACE, qualification_bytes, 
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 
 
+SNAPSHOT_RESTORE_FIELDS = ("arch", "accel", "uefi", "uboot", "release", "tree_journal", "manifest_sha256",
+                           "archive_sha256", "archive_bytes", "opensbi_sha256")
+
+
 def sign_qualification(report, key_path):
     key, _ = release_signer(key_path, None)
     signature = sign_ssh(qualification_bytes(report), key, QUALIFICATION_NAMESPACE)
@@ -187,10 +191,31 @@ def verify_uefi_snapshot_receipts(acceptance):
                 or not isinstance(boot.get("variables_sha256"), str)
                 or re.fullmatch(r"[0-9a-f]{64}", boot["variables_sha256"]) is None
                 or not isinstance(restored, dict) or restored.get("offline_goal_recovered") is not True
-                or any(restored.get(field) != saved.get(field) for field in
-                       ("arch", "accel", "uefi", "release", "tree_journal", "manifest_sha256",
-                        "archive_sha256", "archive_bytes"))):
+                or any(restored.get(field) != saved.get(field) for field in SNAPSHOT_RESTORE_FIELDS)):
             raise ValueError(f"the {name} snapshot differs from the measured UEFI boot or restore")
+
+
+def verify_uboot_snapshot_receipt(acceptance):
+    snapshots = acceptance.get("native_snapshots")
+    if not isinstance(snapshots, dict) or "rv64-tcg-uboot" not in snapshots:
+        return
+    entry = snapshots["rv64-tcg-uboot"]
+    saved = saved_native_snapshot(snapshots, "rv64-tcg-uboot")
+    restored = entry.get("restored") if isinstance(entry, dict) else None
+    firmware = saved.get("uboot")
+    if (saved.get("version") != 5 or saved.get("arch") != "rv64" or saved.get("accel") != "tcg"
+            or not isinstance(firmware, dict) or firmware.get("medium") != "uboot-extlinux"
+            or any(not isinstance(firmware.get(field), str) or re.fullmatch(r"[0-9a-f]{64}", firmware[field]) is None
+                   for field in ("code_sha256", "image_sha256", "kernel_image_sha256"))
+            or not isinstance(restored, dict) or restored.get("offline_goal_recovered") is not True
+            or any(restored.get(field) != saved.get(field) for field in SNAPSHOT_RESTORE_FIELDS)):
+        raise ValueError("the RV64 U-Boot snapshot differs from its measured restore")
+    for name in ("wasi_command", *PORTABLE_SCORE_INPUTS):
+        sample = acceptance.get(name)
+        boot = sample.get("rv64_uboot") if isinstance(sample, dict) else None
+        if isinstance(boot, dict) and (boot.get("firmware") != firmware
+                                      or boot.get("opensbi_sha256") != saved.get("opensbi_sha256")):
+            raise ValueError("the RV64 U-Boot snapshot differs from the measured WASI boot")
 
 
 def verify_snapshot_tree_receipts(snapshots, expected):
@@ -200,7 +225,7 @@ def verify_snapshot_tree_receipts(snapshots, expected):
         saved = saved_native_snapshot(snapshots, profile)
         restored = entry.get("restored") if isinstance(entry, dict) else None
         journal = saved.get("tree_journal")
-        if (saved.get("version") != 4 or not isinstance(journal, dict) or journal.get("sha256") != expected
+        if (saved.get("version") not in (4, 5) or not isinstance(journal, dict) or journal.get("sha256") != expected
                 or journal.get("read_only") is not True or not isinstance(restored, dict)
                 or restored.get("tree_journal") != journal or restored.get("offline_goal_recovered") is not True):
             raise ValueError(f"the {profile} snapshot differs from the approved read-only tree journal")
@@ -211,6 +236,7 @@ def verify_saved_boot_pins(report, options):
     acceptance = report.get("acceptance")
     if isinstance(acceptance, dict):
         verify_uefi_snapshot_receipts(acceptance)
+        verify_uboot_snapshot_receipt(acceptance)
     if options.tree_journal_sha256 is not None:
         snapshots = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
         verify_snapshot_tree_receipts(snapshots, options.tree_journal_sha256)
@@ -232,9 +258,12 @@ def verify_saved_boot_pins(report, options):
     uboot = [sample["rv64_uboot"] for sample in samples if isinstance(sample.get("rv64_uboot"), dict)]
     has_snapshots = "native_snapshots" in acceptance
     snapshots = acceptance.get("native_snapshots")
-    if options.rv64_uboot_sha256 is not None and (not uboot or any(
-        not isinstance(run.get("firmware"), dict) or run["firmware"].get("code_sha256") != options.rv64_uboot_sha256
-        for run in uboot
+    uboot_snapshot = saved_native_snapshot(snapshots, "rv64-tcg-uboot")
+    firmware = [run.get("firmware") for run in uboot]
+    if uboot_snapshot:
+        firmware.append(uboot_snapshot.get("uboot"))
+    if options.rv64_uboot_sha256 is not None and (not firmware or any(
+        not isinstance(boot, dict) or boot.get("code_sha256") != options.rv64_uboot_sha256 for boot in firmware
     )):
         raise ValueError("the signed RV64 U-Boot firmware differs from its approval")
     if options.rv64_opensbi_sha256 is not None:
@@ -242,6 +271,8 @@ def verify_saved_boot_pins(report, options):
         snapshot_run = saved_native_snapshot(snapshots, "rv64-tcg")
         if "opensbi_sha256" in snapshot_run:
             runs.append(snapshot_run)
+        if uboot_snapshot:
+            runs.append(uboot_snapshot)
         if not runs or any(run.get("opensbi_sha256") != options.rv64_opensbi_sha256 for run in runs):
             raise ValueError("the signed RV64 OpenSBI firmware differs from its approval")
     for arch, accel in native_qemu_profiles(kvm=True):
@@ -251,7 +282,7 @@ def verify_saved_boot_pins(report, options):
         name = f"{arch}-{accel}"
         profiles = [name]
         if isinstance(snapshots, dict):
-            profiles.extend(profile for profile in (f"{name}-optical", f"{name}-usb") if profile in snapshots)
+            profiles.extend(f"{name}-{medium}" for medium in ("optical", "usb", "uboot") if f"{name}-{medium}" in snapshots)
         for profile in profiles:
             runtime = saved_native_snapshot(snapshots, profile).get("runtime")
             if not isinstance(runtime, dict) or runtime.get("qemu_sha256") != pin:
@@ -1097,6 +1128,8 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
     bundles = {"rv64": options.rv64_bundle, "amd64": options.amd64_bundle}
     qemu_pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
     profiles = [(arch, accel, None) for arch, accel in native_qemu_profiles(options.kvm)]
+    if options.rv64_uboot_firmware is not None:
+        profiles.append(("rv64", "tcg", "uboot"))
     if all((options.uefi_code, options.uefi_vars, options.uefi_code_sha256, options.uefi_vars_sha256)):
         profiles.extend((arch, accel, medium) for arch, accel in native_qemu_profiles(options.kvm) if arch == "amd64"
                         for medium in ("optical", "usb"))
@@ -1122,7 +1155,10 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             if arch == "rv64" and options.rv64_opensbi_firmware is not None:
                 opensbi_pin = options.rv64_opensbi_sha256
                 command.extend(("--opensbi-firmware", options.rv64_opensbi_firmware, "--opensbi-sha256", opensbi_pin))
-            if medium is not None:
+            if medium == "uboot":
+                command.extend(("--uboot-firmware", options.rv64_uboot_firmware,
+                                "--uboot-sha256", options.rv64_uboot_sha256))
+            elif medium is not None:
                 command.extend(("--uefi-boot", medium, "--uefi-code", options.uefi_code,
                                 "--uefi-code-sha256", options.uefi_code_sha256, "--uefi-vars", options.uefi_vars,
                                 "--uefi-vars-sha256", options.uefi_vars_sha256))
@@ -1142,12 +1178,19 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
                       "qemu_executable": snapshot["qemu_executable"]}
             if opensbi_pin is not None:
                 common["opensbi_sha256"] = opensbi_pin
-            if medium is not None:
-                common["uefi"] = snapshot.get("uefi")
-            expected_version = 3 if medium is not None else 2
+            expected_version = 2
             if options.tree_journal is not None:
                 common["tree_journal"] = snapshot.get("tree_journal")
                 expected_version = 4
+            if medium == "uboot":
+                firmware = snapshot.get("uboot")
+                if not isinstance(firmware, dict) or firmware.get("code_sha256") != options.rv64_uboot_sha256:
+                    raise ValueError("the RV64 snapshot differs from the approved U-Boot firmware")
+                common["uboot"] = firmware
+                expected_version = 5
+            elif medium is not None:
+                common["uefi"] = snapshot.get("uefi")
+                expected_version = max(expected_version, 3)
             if (snapshot["version"] != expected_version or snapshot["kernel_sha256"] != native["kernel_sha256"]
                     or any(snapshot.get(field) != value for field, value in common.items())):
                 raise ValueError(f"{name} saved snapshot differs from the approved release")
@@ -1324,6 +1367,7 @@ def run_acceptance(report, options, snapshot_directory=None):
     if options.uefi_code is not None:
         acceptance["amd64_uefi"] = verify_firmware(report, result_sha256, options)
     verify_uefi_snapshot_receipts(acceptance)
+    verify_uboot_snapshot_receipt(acceptance)
     return acceptance
 
 
@@ -1371,8 +1415,8 @@ def main():
     parser.add_argument("--wasi-result-sha256", type=digest_argument, help="also require an approved binary reply digest")
     parser.add_argument("--rv64-qemu-sha256", type=digest_argument, help="pin QEMU for RV64 WASI or snapshot checks")
     parser.add_argument("--amd64-qemu-sha256", type=digest_argument, help="pin QEMU for AMD64 snapshots or WASI, including Hosted KVM")
-    parser.add_argument("--rv64-uboot-firmware", type=Path, help="also execute the packaged WASI command on RV64 U-Boot media")
-    parser.add_argument("--rv64-uboot-sha256", type=digest_argument, help="pin the U-Boot firmware used for the WASI check")
+    parser.add_argument("--rv64-uboot-firmware", type=Path, help="boot the approved RV64 U-Boot media for WASI or snapshots")
+    parser.add_argument("--rv64-uboot-sha256", type=digest_argument, help="pin the U-Boot firmware")
     parser.add_argument("--rv64-opensbi-firmware", type=Path, help="use this OpenSBI binary for RV64 WASI or snapshots")
     parser.add_argument("--rv64-opensbi-sha256", type=digest_argument, help="pin the OpenSBI binary")
     parser.add_argument("--wasi-uefi", choices=("optical", "usb"), help="also run the packaged WASI command from AMD64 UEFI media")
@@ -1460,8 +1504,8 @@ def main():
         parser.error("portable command options require --wasi-command")
     if not reviewing and (options.rv64_uboot_firmware is None) != (options.rv64_uboot_sha256 is None):
         parser.error("--rv64-uboot-firmware and --rv64-uboot-sha256 are used together")
-    if options.rv64_uboot_firmware is not None and not (options.wasi_command or options.qualify_paired):
-        parser.error("the RV64 U-Boot check requires --wasi-command or --qualify-paired")
+    if options.rv64_uboot_firmware is not None and not (options.wasi_command or options.qualify_paired or options.native_snapshots):
+        parser.error("the RV64 U-Boot check requires a WASI command, snapshot check or paired qualification")
     if not reviewing and (options.rv64_opensbi_firmware is None) != (options.rv64_opensbi_sha256 is None):
         parser.error("--rv64-opensbi-firmware and --rv64-opensbi-sha256 are used together")
     if options.rv64_opensbi_firmware is not None and not (options.wasi_command or options.qualify_paired or options.native_snapshots):

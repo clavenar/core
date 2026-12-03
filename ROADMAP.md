@@ -398,7 +398,7 @@ Full paired qualification on additional hosts and physical board validation rema
 | --- | --- | --- |
 | Native RV64 | QEMU `virt` with TCG and OpenSBI | Direct ELF boot, U-Boot media, native policy and network checks, journal recovery. |
 | Native AMD64 | QEMU PC with TCG or KVM | Direct ELF boot, native policy and network checks, cross-architecture recovery. The signed model runs also exercise UEFI optical and USB media under KVM. |
-| Virtual | Offline QEMU lease and recovery on the native reference machines | Boot and review an approved leased goal. Restore offline guests with the measured kernel and emulator. Retain RV64 OpenSBI or AMD64 UEFI boot files and an approved read-only RamFS journal. |
+| Virtual | Offline QEMU lease and recovery on the native reference machines | Boot and review an approved leased goal. Restore offline guests with the measured kernel and emulator. Retain RV64 OpenSBI and U-Boot or AMD64 UEFI boot files and an approved read-only RamFS journal. |
 | Hosted Linux | AMD64 Linux with systemd, cgroup v2 and Bubblewrap | Install and verify the service, run a native Linux or Wasm worker, recover state, upgrade and roll back. Access to `/dev/kvm` enables the optional AMD64 Goal Machine. |
 
 [Verify downloads](README.md#verify-one-deployment-revision) ·

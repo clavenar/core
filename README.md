@@ -580,6 +580,8 @@ measured QEMU executable. With `--kvm`, the check covers RV64 TCG, AMD64 TCG
 and AMD64 KVM. The corresponding QEMU pins also apply to the snapshot save
 and restore when supplied. An RV64 OpenSBI pin retains
 the measured firmware with that snapshot and uses it for the separate restore.
+Supply pinned `--rv64-uboot-firmware` with an RV64 U-Boot bundle to check
+snapshot recovery through that boot volume as well.
 With pinned OVMF code and variable files, the verifier also saves and
 restores AMD64 optical and USB UEFI guests. It compares their firmware
 measurements with the separate UEFI boot check before signing the report.

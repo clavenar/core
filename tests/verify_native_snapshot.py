@@ -49,7 +49,7 @@ OVMF_CODE = "ovmf-code.fd"
 OVMF_VARS = "ovmf-vars.fd"
 UBOOT_ELF = "uboot.elf"
 UBOOT_VOLUME = "uboot.img"
-SNAPSHOT_PROFILE = re.compile(r"rv64-tcg|amd64-(tcg|kvm)(-(optical|usb))?")
+SNAPSHOT_PROFILE = re.compile(r"rv64-tcg(-uboot)?|amd64-(tcg|kvm)(-(optical|usb))?")
 
 
 def expect_line(guest, command, expected):
@@ -530,7 +530,7 @@ def open_snapshot_collection(report, path, directory):
     acceptance = report.get("acceptance")
     receipts = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
     approval = report.get("native_snapshot_archive")
-    if not isinstance(approval, dict) or not isinstance(receipts, dict) or not 1 <= len(receipts) <= 7:
+    if not isinstance(approval, dict) or not isinstance(receipts, dict) or not 1 <= len(receipts) <= 8:
         raise ValueError("the signed report lacks the retained native snapshot archive")
     measurements = {}
     for profile in receipts:
@@ -569,18 +569,21 @@ def open_snapshot_collection(report, path, directory):
 def restore_qualified(options, directory, withdrawals):
     publisher = load_publisher_key(options.qualification_publisher_key)
     report = read_signed_qualification(options.qualification, publisher)
-    arch, accel, *medium = options.snapshot_profile.split("-")
+    arch, accel, *suffix = options.snapshot_profile.split("-")
     acceptance = report.get("acceptance")
     receipts = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
     saved = saved_native_snapshot(receipts, options.snapshot_profile)
     native = report.get("native")
     approved = native.get(arch) if isinstance(native, dict) else None
     manifest = saved.get("manifest_sha256")
-    efi = saved.get("uefi")
+    firmware = saved.get("uefi") if arch == "amd64" else saved.get("uboot")
+    medium = suffix[0] if suffix else None
+    if medium == "uboot":
+        medium = "uboot-extlinux"
     if (not isinstance(approved, dict) or not isinstance(manifest, str) or re.fullmatch(r"[0-9a-f]{64}", manifest) is None
             or saved.get("arch") != arch or saved.get("accel") != accel
-            or (medium and (not isinstance(efi, dict) or efi.get("medium") != medium[0]))
-            or (not medium and efi is not None)):
+            or (medium is not None and (not isinstance(firmware, dict) or firmware.get("medium") != medium))
+            or (medium is None and firmware is not None)):
         raise ValueError("the signed qualification lacks the requested snapshot profile")
     release = {"manifest_sha256": approved.get("manifest_sha256"), "revision": report.get("revision"),
                "version": report.get("core_version"), "publisher_key_sha256": approved.get("publisher_key_sha256")}
