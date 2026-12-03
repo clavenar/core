@@ -1,6 +1,7 @@
 """Supervise one QEMU guest and its service broker under a host wall-clock lease."""
 
 import ctypes
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -86,6 +87,8 @@ def record_readiness(events, record):
             raise ValueError("the VM executable differs from the admitted QEMU pin")
         if record.data.get("opensbi_request_sha256") != receipt.get("opensbi_sha256"):
             raise ValueError("the supervisor firmware differs from the admitted OpenSBI pin")
+        if "derived_initrd_sha256" in record.data and record.data["derived_initrd_sha256"] != receipt.get("initrd_sha256"):
+            raise ValueError("the VM initrd differs from the approved command archive")
         required = record.data.get("firmware_request")
         if required is not None:
             measured = receipt.get("firmware", {})
@@ -99,7 +102,7 @@ def record_readiness(events, record):
 
 def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None, journal=None,
               cgroup_parent=None, limits=Limits(), base=None, review_ms=None, checkpoint=None,
-              retain_checkpoint=False, keep_tree=False, tree_read_only=False, tree_review_ms=None):
+              retain_checkpoint=False, keep_tree=False, tree_read_only=False, tree_review_ms=None, initrd=None):
     deadline = lease_clock() + milliseconds / 1000
     stopped = None
 
@@ -120,6 +123,13 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
               runtime_directory(record) as directory, worker_group(cgroup_parent, record, limits) as domain):
             cgroup_fd = domain.procs_fd if domain else None
             env = {**os.environ, "TMPDIR": directory, "CLV_LEASED_WORKER": "1"}
+            if initrd is not None:
+                archive = Path(directory) / "command.cpio"
+                digest = sha256(initrd).hexdigest()
+                archive.write_bytes(initrd)
+                if record:
+                    record.update(record.data["state"], derived_initrd_sha256=digest)
+                command = [*command, "--initrd", archive, "--initrd-sha256", digest]
             if checkpoint is not None:
                 checkpoint_disk = Path(directory) / "checkpoint.img"
                 if record:
@@ -167,7 +177,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                         boot_inputs_ready = (record is None or all(
                             requested not in record.data or measured in record.data
                             for requested, measured in (("firmware_request", "firmware"), ("qemu_request_sha256", "qemu_sha256"),
-                                                        ("opensbi_request_sha256", "opensbi_sha256"))
+                                                        ("opensbi_request_sha256", "opensbi_sha256"),
+                                                        ("derived_initrd_sha256", "initrd_sha256"))
                         ))
                         if goal and goal.receipt["state"] == "running" and boot_inputs_ready:
                             try:

@@ -1025,6 +1025,14 @@ after the status.
 ```json
 {"schema":1,"definition":"wasi-command","arguments":["portable demo"],"fuel":192,"reply_bytes":64}
 ```
+
+For direct QEMU boot, a bundle with `portable-worker.elf` can run a different
+command per lease. Pass `--wasi-command "$command_module" --module-sha256
+"$approved_module_sha256"` to the launcher. Add `--wasi-stdin-file
+"$input_file" --stdin-sha256 "$approved_input_sha256"` to supply sealed
+stdin. With only the stdin options, the launcher uses the bundle's approved
+command. The machine record binds the newly assembled initrd to the release,
+module and input digests. The lease removes the private initrd at cleanup.
 Follow `BOOT.txt` to boot with a private copy of `ramfs-tree.img` for reviewed
 publication or `local-checkpoint.img` for protected search recovery.
 The bundle verifier runs the portable worker while recovering the saved

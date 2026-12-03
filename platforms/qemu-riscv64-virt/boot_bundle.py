@@ -10,6 +10,7 @@ import stat
 from host_json import decode_json
 from machine_artifact import EMPTY_EXTENDED_TREE
 from machine_checkpoint import EMPTY_CHECKPOINT
+from qemu_artifacts import newc_archive
 from qemu_native import TARGETS
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, verify as verify_ssh
 
@@ -20,6 +21,7 @@ PORTABLE_MODULE_BYTES = 1024
 PORTABLE_STDIN_BYTES = 64
 APPROVED_WASI_COMMAND = "approved-command"
 APPROVED_WASI_INPUT = "approved-input.bin"
+PORTABLE_WORKER_ELF = "portable-worker.elf"
 RV64_BOOT_VOLUME = "clavenar-riscv64-uboot.img"
 
 
@@ -161,6 +163,45 @@ def portable_input(directory, metadata, sums, name, field):
     return {"name": name, "sha256": digest, "bytes": len(data)}
 
 
+def read_approved_command(path, expected):
+    code = read_limited(path, PORTABLE_MODULE_BYTES)
+    if sha256(code).hexdigest() != expected:
+        raise ValueError("the WASI command module SHA-256 differs from its approval")
+    if not code.startswith(b"\0asm\x01\0\0\0"):
+        raise ValueError("the WASI command must be a WebAssembly binary module")
+    return code
+
+
+def read_approved_stdin(path, expected):
+    data = read_limited(path, PORTABLE_STDIN_BYTES)
+    if sha256(data).hexdigest() != expected:
+        raise ValueError("the WASI stdin SHA-256 differs from its approval")
+    return data
+
+
+def command_boot_archive(bundle, module_path, module_pin, input_path, input_pin):
+    worker = bundle.identity.get("portable_worker")
+    if worker is None:
+        raise ValueError("an external WASI command or input requires a bundle with a separate portable worker")
+    if module_path is None:
+        command = bundle.identity.get("approved_wasi_command")
+        if command is None:
+            raise ValueError("a per-run input requires a packaged command or --wasi-command")
+        module_path, module_pin = bundle.directory / command["name"], command["sha256"]
+    code = read_approved_command(module_path, module_pin)
+    executable = read_limited(bundle.directory / worker["name"], 128 * 1024)
+    if not executable.startswith(b"\x7fELF") or sha256(executable).hexdigest() != worker["sha256"]:
+        raise ValueError("the portable worker differs from its approved release")
+    name = f"{APPROVED_WASI_COMMAND}.wasm"
+    command = {"name": name, "sha256": module_pin, "bytes": len(code), "worker_sha256": worker["sha256"]}
+    files = [(b"external.elf", executable), (f"wasm/{name}".encode("ascii"), code)]
+    if input_path is not None:
+        data = read_approved_stdin(input_path, input_pin)
+        command["input"] = {"name": APPROVED_WASI_INPUT, "sha256": input_pin, "bytes": len(data)}
+        files.append((f"wasm/{APPROVED_WASI_INPUT}".encode("ascii"), data))
+    return newc_archive(files), command
+
+
 def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=None):
     """Resolve pinned boot inputs and retain the metadata that passed verification."""
     if verify_files or publisher_key is not None:
@@ -282,6 +323,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if not isinstance(worker, str) or not re.fullmatch(r"[a-f0-9]{64}", worker):
             raise ValueError("release is missing a measured portable worker")
         release["local_rank"] = {"name": name, "sha256": pin, "bytes": len(model), "worker_sha256": worker}
+    if PORTABLE_WORKER_ELF in sums:
+        worker = sums[PORTABLE_WORKER_ELF]
+        if worker != metadata.get("portable_worker_sha256"):
+            raise ValueError("the standalone portable worker differs from its release measurement")
+        release["portable_worker"] = {"name": PORTABLE_WORKER_ELF, "sha256": worker}
     for identifier in ("text_bytes", "text_words"):
         module = portable_module(directory, metadata, sums, identifier, module_limit)
         if module is not None:

@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 from typing import BinaryIO, NamedTuple
 from uuid import uuid4
 
-from boot_bundle import boot_bundle, load_publisher_key
+from boot_bundle import boot_bundle, command_boot_archive, load_publisher_key
 from boot_images import digest_argument, snapshot
 from bridge_protocol import (
     BUDGET_EXHAUSTED, CHECKPOINT_LOOKUP, CHECKPOINT_SEARCH, COMBINED_PLAN, COMBINED_TOOL,
@@ -617,6 +617,10 @@ def main() -> int:
     definitions = lease_options.add_mutually_exclusive_group()
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
     definitions.add_argument("--run-goal", choices=DEFINITIONS, help="execute a native goal unattended")
+    lease_options.add_argument("--wasi-command", type=Path, help="use a caller-approved WASI command for this launch")
+    lease_options.add_argument("--module-sha256", type=digest_argument, help="required digest of the WASI command")
+    lease_options.add_argument("--wasi-stdin-file", type=Path, help="use caller-approved sealed stdin for this launch")
+    lease_options.add_argument("--stdin-sha256", type=digest_argument, help="required digest of the sealed stdin")
     lease_options.add_argument("--input-metric", choices=INPUT_METRICS, help="select the measure-input result")
     lease_options.add_argument("--private-input-result", action="store_true", help="keep the input measurement reply in the guest")
     lease_options.add_argument("--rank-counts", nargs=2, type=int, metavar=("GREETINGS", "FAREWELLS"),
@@ -707,6 +711,13 @@ def main() -> int:
         help="host response to exercise (interactive default: search)",
     )
     args = parser.parse_args()
+    if bool(args.wasi_command) != bool(args.module_sha256) or bool(args.wasi_stdin_file) != bool(args.stdin_sha256):
+        parser.error("per-run WASI files require their corresponding SHA-256 pins")
+    per_run_wasi = args.wasi_command is not None or args.wasi_stdin_file is not None
+    if per_run_wasi and not (args.bundle and args.bundle_sha256 and args.standalone and not args.native_tap
+                            and not args.uefi_boot and not args.uboot_firmware
+                            and (args.run_goal == WASI_COMMAND_GOAL or args.goal_spec)):
+        parser.error("per-run WASI files require direct standalone boot, a pinned bundle and a wasi-command goal")
     firmware_inputs = (args.uefi_code, args.uefi_vars, args.uefi_code_sha256, args.uefi_vars_sha256)
     if args.uefi_boot:
         if not (args.bundle and args.bundle_sha256 and args.standalone and not args.native_tap):
@@ -946,22 +957,30 @@ def main() -> int:
         parser.error("checkpoint transfer requires --checkpoint-from-machine and --checkpoint-sha256")
     explicit_mode = args.mode
     goal = definition = None
+    command_initrd = None
     if args.goal_sha256 and not (args.run_goal or args.goal_spec):
         parser.error("--goal-sha256 requires a goal")
     if args.run_goal or args.goal_spec:
         if args.machine_dir is None:
             parser.error("a managed goal requires --machine-dir for the result")
         try:
+            goal_release = release
+            if per_run_wasi:
+                command_initrd, command = command_boot_archive(bundle, args.wasi_command, args.module_sha256,
+                                                               args.wasi_stdin_file, args.stdin_sha256)
+                goal_release = release | {"approved_wasi_command": command}
             goal_inputs = {"tree": tree_source, "bundle": args.bundle, "input_data": input_data}
             if args.goal_spec:
-                goal = read_goal(args.goal_spec, provenance, release, **goal_inputs)
+                goal = read_goal(args.goal_spec, provenance, goal_release, **goal_inputs)
             else:
-                goal = default_goal(args.run_goal, provenance, release, args.rank_counts or (4, 1),
+                goal = default_goal(args.run_goal, provenance, goal_release, args.rank_counts or (4, 1),
                                     input_metric=args.input_metric, private_input=args.private_input_result,
                                     **goal_inputs)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         definition = goal.receipt["definition"]
+        if per_run_wasi and definition != WASI_COMMAND_GOAL:
+            parser.error("per-run WASI files require a wasi-command goal")
         if definition == WASI_COMMAND_GOAL and not (args.standalone and args.bundle_sha256 and not args.native_tap):
             parser.error("wasi-command requires an offline standalone machine and a pinned native bundle")
         if definition in NATIVE_GOALS and not args.native_tap:
@@ -1101,8 +1120,9 @@ def main() -> int:
             if args.bundle_publisher_key is not None:
                 worker_args.extend(["--bundle-publisher-key", str(args.bundle_publisher_key)])
         elif release:
-            worker_args.extend(["--arch", args.arch, "--kernel", str(args.kernel), "--kernel-sha256", args.kernel_sha256,
-                                "--initrd", str(args.initrd), "--initrd-sha256", args.initrd_sha256])
+            worker_args.extend(["--arch", args.arch, "--kernel", str(args.kernel), "--kernel-sha256", args.kernel_sha256])
+            if command_initrd is None:
+                worker_args.extend(["--initrd", str(args.initrd), "--initrd-sha256", args.initrd_sha256])
         if goal and explicit_mode is None:
             worker_args.extend(["--mode", args.mode])
         record = MachineRecord(args.machine_dir, args.arch, args.accel, args.lease_ms) if args.machine_dir else None
@@ -1162,7 +1182,7 @@ def main() -> int:
                     parser.error(str(error))
             code = supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
                              scratch=args.scratch_tree, artifact_path=args.artifact_path, review_ms=args.review_ms,
-                             goal=goal, journal=journal, retain_checkpoint=args.retain_checkpoint,
+                             goal=goal, journal=journal, retain_checkpoint=args.retain_checkpoint, initrd=command_initrd,
                              checkpoint=checkpoint, keep_tree=args.retain_tree, tree_read_only=tree_read_only,
                              tree_review_ms=args.tree_review_ms,
                              cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,

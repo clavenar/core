@@ -22,8 +22,9 @@ sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
 from boot_bundle import (
-    APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES,
-    RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key, read_limited,
+    APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, PORTABLE_MODULE_BYTES, PORTABLE_WORKER_ELF,
+    RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key,
+    read_approved_command, read_approved_stdin,
 )
 from ssh_signatures import sign as sign_ssh
 from rv64_image import build_rv64_image, build_uboot_media
@@ -193,7 +194,9 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         (output / metadata["wasi_stream_input"]).write_bytes(stream_input)
         metadata["wasi_stream_input_sha256"] = stream_input_pin
         workers = bundled_workers(Path(staging) / "cargo", arch, network is not None)
-        worker_pin = sha256(workers[b"external.elf"]).hexdigest()
+        portable_worker = workers[b"external.elf"]
+        worker_pin = sha256(portable_worker).hexdigest()
+        (output / PORTABLE_WORKER_ELF).write_bytes(portable_worker)
         if network is not None:
             metadata["native_organizer"]["worker_sha256"] = sha256(workers[b"external2.elf"]).hexdigest()
         input_assets = [(f"wasm/{metadata['wasi_stream_input']}".encode("ascii"), stream_input)]
@@ -424,11 +427,7 @@ def main():
         if not (args.bundle_dir is not None and args.wasi_command is not None and args.module_sha256 is not None):
             parser.error("--wasi-command requires --bundle-dir and --module-sha256")
         try:
-            approved_command = read_limited(args.wasi_command, PORTABLE_MODULE_BYTES)
-            if sha256(approved_command).hexdigest() != args.module_sha256:
-                raise ValueError("the WASI command module SHA-256 differs from its approval")
-            if not approved_command.startswith(b"\0asm\x01\0\0\0"):
-                raise ValueError("the WASI command must be a WebAssembly binary module")
+            approved_command = read_approved_command(args.wasi_command, args.module_sha256)
         except (OSError, ValueError) as error:
             parser.exit(1, f"{error}\n")
     approved_input = None
@@ -436,9 +435,7 @@ def main():
         if approved_command is None or args.wasi_stdin_file is None or args.stdin_sha256 is None:
             parser.error("--wasi-stdin-file requires --wasi-command and --stdin-sha256")
         try:
-            approved_input = read_limited(args.wasi_stdin_file, PORTABLE_STDIN_BYTES)
-            if sha256(approved_input).hexdigest() != args.stdin_sha256:
-                raise ValueError("the WASI stdin SHA-256 differs from its approval")
+            approved_input = read_approved_stdin(args.wasi_stdin_file, args.stdin_sha256)
         except (OSError, ValueError) as error:
             parser.exit(1, f"{error}\n")
     revision = source_revision() if args.bundle_dir else None
