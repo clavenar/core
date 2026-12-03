@@ -387,6 +387,26 @@ while restoring a suspended offline guest.
 [AMD64 CI run](https://github.com/clavenar/core/actions/runs/47105354128) ·
 [Restore an offline VM](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot)
 
+## Core 0.10.199 paired qualification
+
+Revision `5c8f60a7` passed 153 policy cases and 222 network cases on each
+of RV64 TCG, AMD64 TCG and AMD64 KVM on an AMD64 Debian 13 host. Offline
+review verified the signed measurements of 19 release and SDK archives,
+including Core 0.10.198 and the retained Core 0.7.199 Hosted package.
+
+All four native upgrades from 0.10.198 passed. The signed report also
+records the original SDK probes for ABI 0.0.215 through 0.0.220. Hosted
+exercised both immediate same-schema rollback and migration from ledger
+schema 14 to 15. The older service recovered the original audit from the
+approved backup. The upgraded ledger could then resume with its newer audit.
+
+The paired run saved and restored eight Virtual profiles, including RV64
+U-Boot and AMD64 optical and USB UEFI on TCG and KVM. Every snapshot
+recovered the same approved read-only extended RamFS journal. Offline review
+matched the archive and each contained snapshot to the signed profile.
+[Verify the paired qualification](README.md#verify-one-deployment-revision) ·
+[Restore an offline VM](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot)
+
 ## Reference deployment profiles
 
 The paired release gate exercises these profiles on an AMD64 Debian 13

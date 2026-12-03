@@ -704,6 +704,9 @@ candidate, including AMD64 KVM with `--kvm`. Specify
 exact ABI version. The report records its early refusal. Supply the same
 inputs during offline review to verify the retained SDK release identities
 and expected reader outcomes.
+Add `--require-retained-sdk-coverage` to paired qualification or offline
+review to require both retained SDK archives for every compatible ABI
+listed in the candidate's manifests.
 For offline verification against approved firmware, supply the relevant
 `--uefi-code-sha256`, `--uefi-vars-sha256`, `--rv64-uboot-sha256` or
 `--rv64-opensbi-sha256` digests. The saved report must contain matching

@@ -1473,6 +1473,8 @@ def main():
     parser.add_argument("--previous-native-publisher-key", type=Path, help="verify the previous native release's publisher")
     parser.add_argument("--retained-native-sdk", action="append", nargs=4, metavar=("ABI", "ARCH", "BUNDLE", "SHA256"),
                         help="verify original SDK programs for an advertised compatible native ABI")
+    parser.add_argument("--require-retained-sdk-coverage", action="store_true",
+                        help="require both SDK archives for every advertised compatible native ABI")
     parser.add_argument("--expect-retained-sdk-refusal", action="append", default=[], metavar="ABI",
                         help="expect the retained SDK reader to refuse a newer ABI before reading")
     parser.add_argument("--previous-hosted-bundle", type=Path, help="verify a systemd upgrade and rollback")
@@ -1506,6 +1508,8 @@ def main():
         options.native_snapshots = True
     if options.require_archive_digests and not reviewing:
         parser.error("--require-archive-digests requires --verify-qualification")
+    if options.require_retained_sdk_coverage and not (options.qualify_paired or reviewing):
+        parser.error("--require-retained-sdk-coverage requires --qualify-paired or --verify-qualification")
     if reviewing:
         if any((options.bubblewrap, options.qualify_paired, options.qualify_standalone,
                 options.policy_receipt, options.native_network_receipt, options.measure_native_devices, options.native_snapshots,
@@ -1646,10 +1650,12 @@ def main():
             publisher = (load_publisher_key(options.previous_native_publisher_key)
                          if options.previous_native_publisher_key is not None else None)
             report["previous_native"] = previous_native_identity(report, options.previous_native, publisher_key=publisher)
-        if options.retained_native_sdk:
+        if options.retained_native_sdk or options.require_retained_sdk_coverage:
             publisher = load_publisher_key(options.native_publisher_key) if options.native_publisher_key is not None else None
-            report["retained_native_sdk"] = retained_native_identity(report, options.retained_native_sdk, publisher_key=publisher,
-                                                                     expected_refusals=options.expect_retained_sdk_refusal)
+            retained = retained_native_identity(report, options.retained_native_sdk or (), publisher_key=publisher,
+                                                expected_refusals=options.expect_retained_sdk_refusal)
+            if retained:
+                report["retained_native_sdk"] = retained
         if options.previous_hosted_bundle is not None:
             publisher = (load_publisher_key(options.previous_hosted_publisher_key)
                          if options.previous_hosted_publisher_key is not None else None)
