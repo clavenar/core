@@ -538,8 +538,11 @@ def verify_sdk_programs(bundle, accel, sdk, programs, *, allow_abi_refusal=False
         for program in programs:
             file = program["name"]
             executable = snapshot(sdk.directory / file, directory / file, program["sha256"], maximum=128 * 1024)
+            # AMD64 starts a bare ELF at boot. An archive registers it for the shell launch.
+            archive = directory / "sdk.cpio"
+            archive.write_bytes(newc_archive(((b"external.elf", executable.path.read_bytes()),)))
             with closing(QemuShell(arch=bundle.arch, accel=accel, kernel=kernel.path,
-                                   qemu_args=("-initrd", executable.path))) as guest:
+                                   qemu_args=("-initrd", archive))) as guest:
                 banner = f"Clavenar kernel booted (v{bundle.identity['version']})"
                 measurement = f"User ELF measured program=external sha256={executable.digest}"
                 boot = guest.read_prompt(f"packaged {file}").splitlines()
@@ -555,8 +558,13 @@ def verify_sdk_programs(bundle, accel, sdk, programs, *, allow_abi_refusal=False
                         raise ValueError(f"the {bundle.arch} packaged ABI probe failed: {status!r}")
                     evidence["probe_sha256"] = executable.digest
                     transcript = started + status
+                    launch_echo = b"run external\r\n"
+                    _, echo, probe_output = transcript.partition(launch_echo)
+                    if not echo or launch_echo in probe_output:
+                        raise ValueError(f"the {bundle.arch} packaged ABI probe lacks one launch echo: {transcript[-4096:]!r}")
+                    # Bytes buffered ahead of the launch echo are outside this probe's output.
                     # The child can start a console write while the shell echoes wait external.
-                    lines = transcript.splitlines()
+                    lines = probe_output.splitlines()
                     if "compatible_abi_versions" in sdk.identity:
                         versions = [match[0].decode("ascii") for line in lines
                                     if (match := re.search(rb"[0-9]+\.[0-9]+\.[0-9]+$", line))]
@@ -646,9 +654,12 @@ def verify_packaged_publication(bundle, accel, *, sdk=None):
 
 def verify_goal_layout_probe(bundle, root):
     image = build_cargo_example(root / "goal-layout-probe", "goal_layout_probe", target=TARGETS[bundle.arch])
-    with bundle.boot(initrd=image) as guest:
+    executable = image.read_bytes()
+    digest = sha256(executable).hexdigest()
+    archive = root / "goal-layout-probe.cpio"
+    archive.write_bytes(newc_archive(((b"external.elf", executable),)))
+    with bundle.boot(initrd=archive) as guest:
         boot = guest.read_prompt("goal layout capability probe")
-        digest = sha256(image.read_bytes()).hexdigest()
         assert f"User ELF measured program=external sha256={digest}".encode() in boot.splitlines()
         guest.command("run external")
         status = guest.command("wait external")

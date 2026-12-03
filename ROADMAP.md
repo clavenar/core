@@ -475,11 +475,28 @@ also checked syscall number continuity over the ten retained SDK pairs
 using the same signed release inputs.
 
 The installed launcher exposes these snapshot operations through
-`host_bridge.py snapshot`. A separate Ubuntu 26.04 run passed the three
-native policy and network rosters. Its paired job stopped while reading
-an AMD64 ABI measurement from the serial console.
+`host_bridge.py snapshot`. The Ubuntu 26.04 run for Core 0.10.250 passed
+all three native policy and network rosters. Its paired job stopped when
+AMD64 direct-ELF boot and the verifier both started the ABI probe. Core
+0.10.262 loads the probe through an initramfs archive for one shell launch.
 [Offline snapshot walkthrough](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot) ·
-[Ubuntu CI run](https://github.com/clavenar/core/actions/runs/47153909844)
+[Ubuntu CI run](https://github.com/clavenar/core/actions/runs/47163793879)
+
+## Core 0.10.260 portable stdin
+
+Kernel 0.10.260 and ABI 0.0.226 accept 4,096 bytes of sealed WASI stdin.
+Signed native and Hosted packages for revision `b9b24612` ran the same
+command under RV64 TCG, AMD64 KVM, Hosted Wasm and Hosted KVM. RV64
+U-Boot and AMD64 USB UEFI returned the same typed result. All eight
+native snapshot profiles recovered the queued reply from the same input.
+
+The paired check exercised all four native upgrade directions from
+0.10.256 and verified the Hosted schema 15 to 16 upgrade and rollback.
+Core 0.10.261 raises the live Wasm working set to 8 KiB. Its command
+buffered all 4,096 input bytes at once and returned both boundary bytes.
+The paired check recovered that result on all eight native VM profiles.
+[Native WASI launch limits](docs/native-syscall-abi.md#console-and-timer-calls) ·
+[Hosted release rollback](README.md#switch-or-roll-back-an-installed-hosted-release)
 
 ## Reference deployment profiles
 
