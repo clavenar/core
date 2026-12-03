@@ -800,6 +800,22 @@ Once `clsh>` appears, type `cat /hello.txt` to check the console and
 RamFS. The automated test checks for a supervisor external interrupt
 when input arrives.
 
+The standalone Goal Machine launcher can run the packaged RV64
+classifier on this board. Use an approved RV64 bundle and its checksum
+manifest digest.
+
+```sh
+machine=$(mktemp -d)/job
+bridge=platforms/qemu-riscv64-virt/host_bridge.py
+python3 -B "$bridge" --board sifive_u --standalone \
+  --bundle "$rv64_bundle" --bundle-sha256 "$rv64_pin" \
+  --lease-ms 15000 --machine-dir "$machine" --run-goal local-rank
+python3 -B "$bridge" --machine-status "$machine"
+```
+
+The machine record identifies the emulated board and the measured
+kernel and boot archive. The launch uses serial I/O and private RamFS.
+
 ### Launch an RV64 user program from the boot archive
 
 To launch a separately compiled program on the same kernel, pass its raw

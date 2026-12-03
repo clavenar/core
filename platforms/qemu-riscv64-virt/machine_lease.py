@@ -59,6 +59,8 @@ def notify_ready(identity, session, journal=None, *, readiness="service-handshak
                    "broker_session": session, "readiness": readiness}
         if identity.firmware is not None:
             receipt["firmware"] = identity.firmware
+        if identity.board is not None:
+            receipt["board"] = identity.board
         if session is not None and journal is not None:
             info = journal.stat()
             receipt["journal_id"] = [info.st_dev, info.st_ino]
@@ -74,6 +76,8 @@ def record_readiness(events, record):
         return
     if message:
         receipt = json.loads(message)
+        if receipt.get("board") != record.data.get("board"):
+            raise ValueError("the VM board differs from the admitted platform")
         required = record.data.get("firmware_request")
         if required is not None:
             measured = receipt.get("firmware", {})

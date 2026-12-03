@@ -1,4 +1,4 @@
-"""Boot settings for the supported single-CPU native QEMU machines."""
+"""Boot settings for the supported native QEMU machines."""
 from pathlib import Path
 from subprocess import run
 
@@ -9,7 +9,11 @@ def kernel_path(arch):
     return Path("target") / TARGETS[arch] / "release" / "clavenar-kernel"
 
 
-def machine(arch, accel="tcg"):
+def machine(arch, accel="tcg", *, board=None):
+    if board is not None:
+        if (arch, accel, board) != ("rv64", "tcg", "sifive_u"):
+            raise ValueError(f"unsupported native board {arch}/{accel}/{board}")
+        return ["qemu-system-riscv64", "-machine", board, "-accel", accel, "-bios", "default"]
     if arch == "amd64":
         return ["qemu-system-x86_64", "-machine", "pc", "-accel", accel, "-no-reboot"]
     if arch != "rv64" or accel != "tcg":

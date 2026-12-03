@@ -76,6 +76,7 @@ class BootIdentity(NamedTuple):
     kernel_sha256: str
     initrd_sha256: str | None
     firmware: dict | None = None
+    board: str | None = None
 
 
 class Journal:
@@ -464,6 +465,7 @@ def run_qemu(
     kernel: Path = KERNEL,
     arch: str = "rv64",
     accel: str = "tcg",
+    board: str | None = None,
     restricted: bool = False,
     standalone: bool = False,
     checkpoint_read_only: bool = False,
@@ -490,7 +492,8 @@ def run_qemu(
             "-drive", f"file={filename},format=raw,if=none,id={drive_id},cache=writeback{mode}",
             "-device", virtio(arch, "blk", f"drive={drive_id}"),
         ])
-    command = [*machine(arch, accel), "-m", "128M", "-smp", "1", *worker_console(restricted),
+    harts = "2" if board == "sifive_u" else "1"
+    command = [*machine(arch, accel, board=board), "-m", "128M", "-smp", harts, *worker_console(restricted),
                "-nic", "none", *boot_files, *drives]
     # The VMM needs only its private temporary root.
     env = {"PATH": os.defpath, "LC_ALL": "C", "TMPDIR": os.environ["TMPDIR"]} if restricted else None
@@ -544,6 +547,12 @@ def run_qemu(
 def validate_launch_options(args, parser):
     if args.accel == "kvm" and args.arch != "amd64":
         parser.error("--accel kvm requires --arch amd64")
+    if args.board is not None:
+        if args.arch != "rv64" or args.accel != "tcg" or not args.standalone:
+            parser.error("--board sifive_u requires RV64 TCG and --standalone")
+        if any((args.native_tap, args.durable_disk, args.checkpoint_disk, args.scratch_tree,
+                args.scratch_checkpoint, args.checkpoint_from_machine)):
+            parser.error("--board sifive_u runs without VirtIO disk or network devices")
     checkpoint_disk = args.checkpoint_disk
     if args.mode == "recover" and checkpoint_disk is None:
         parser.error("--mode recover requires --checkpoint-disk")
@@ -653,6 +662,7 @@ def main() -> int:
     parser.add_argument("--native-tap", type=tap_name, help="attach an existing TAP to a pinned standalone TLS bundle")
     parser.add_argument("--arch", choices=TARGETS, help="native guest architecture")
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg", help="QEMU accelerator")
+    parser.add_argument("--board", choices=("sifive_u",), help="emulated board for a standalone RV64 guest")
     parser.add_argument("--uefi-boot", choices=("optical", "usb"), help="boot measured AMD64 UEFI media offline")
     parser.add_argument("--uefi-code", type=Path, help="OVMF read-only code image")
     parser.add_argument("--uefi-code-sha256", type=digest_argument, help="pin the OVMF code image")
@@ -1069,6 +1079,8 @@ def main() -> int:
         if record:
             transport = "native-network" if args.native_tap else "standalone" if args.standalone else "mediated"
             record.update("starting", transport=transport)
+            if args.board is not None:
+                record.update("starting", board=args.board)
             if args.native_tap:
                 record.update("starting", network={"interface": args.native_tap, **release["native_network"]})
         if record and args.uefi_boot:
@@ -1170,9 +1182,10 @@ def main() -> int:
                 uefi = uefi_arguments(image.path, code.path, variables.path, args.uefi_boot)
         except (OSError, ValueError) as error:
             parser.error(str(error))
-        identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None, firmware)
+        identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None,
+                                firmware, args.board)
         boot = partial(run_qemu, durable_disk=durable_disk, kernel=kernel.path,
-                       initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel,
+                       initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel, board=args.board,
                        restricted=os.getenv("CLV_LEASED_WORKER") == "1", standalone=args.standalone,
                        checkpoint_read_only=args.checkpoint_read_only, durable_read_only=args.durable_read_only,
                        native_tap=args.native_tap, uefi=uefi,
