@@ -512,6 +512,11 @@ command across the two native guests and the Hosted Linux worker. Use
 report records the matching reply digest and measured boot inputs.
 With `--hosted-kvm`, the daemon runs the same command in its delegated
 AMD64 Goal Machine and the report includes its matching receipt.
+An RV64 release built with `--uboot-media` can also run the command
+from its boot volume. Package the approved WASI module and input in that
+release. Add `--rv64-uboot-firmware PATH --rv64-uboot-sha256 SHA256` to the
+deployment check. The report adds the matching reply and measurements of
+the U-Boot ELF, boot volume and flat kernel Image.
 
 To bind the native policy suite to this release, record a JSON receipt
 for each target from the same clean revision. Pass each receipt as

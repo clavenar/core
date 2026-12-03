@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 from test_clavenard import ROOT
 from boot_images import digest_argument
-from boot_bundle import boot_bundle, load_publisher_key, read_approved_command, read_approved_stdin
+from boot_bundle import boot_bundle, load_publisher_key, read_approved_command, read_approved_stdin, read_limited
 
 sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import machine_profile, verify_bundle, wasm_profile
@@ -432,6 +432,27 @@ def run_hosted_wasi(runtime, daemon, backend, profile, module_pin, data, input_p
         return summary, output
 
 
+def approved_wasi_uboot(report, options, code, data, publisher):
+    native = report["native"]["rv64"]
+    bundle = boot_bundle(options.rv64_bundle, native["manifest_sha256"], verify_files=True, publisher_key=publisher)
+    media = bundle.identity.get("uboot_media")
+    if media is None or options.require_reproducible and bundle.metadata.get("uboot_media_rebuild_verified") is not True:
+        raise ValueError("the RV64 release lacks the required U-Boot media")
+    command = bundle.identity.get("approved_wasi_command")
+    if command is None or command["sha256"] != options.module_sha256 or command["bytes"] != len(code):
+        raise ValueError("the U-Boot release lacks the approved WASI command")
+    packaged_input = command.get("input")
+    actual_input = None if packaged_input is None else (packaged_input["sha256"], packaged_input["bytes"])
+    expected_input = None if data is None else (options.stdin_sha256, len(data))
+    if actual_input != expected_input:
+        raise ValueError("the U-Boot release stdin differs from the approved WASI input")
+    firmware = read_limited(options.rv64_uboot_firmware.resolve(), 8 * 1024 * 1024)
+    if sha256(firmware).hexdigest() != options.rv64_uboot_sha256:
+        raise ValueError("the RV64 U-Boot firmware differs from its approval")
+    return {"medium": "uboot-extlinux", "image_sha256": media["sha256"],
+            "code_sha256": options.rv64_uboot_sha256, "kernel_image_sha256": media["kernel_image_sha256"]}
+
+
 def verify_wasi_command(report, options):
     code = read_approved_command(options.wasi_command, options.module_sha256)
     data = (read_approved_stdin(options.wasi_stdin_file, options.stdin_sha256)
@@ -439,6 +460,10 @@ def verify_wasi_command(report, options):
     hosted = options.hosted_bundle.resolve()
     daemon = hosted / "bin/clavenard"
     publisher = load_publisher_key(options.hosted_publisher_key) if options.hosted_publisher_key is not None else None
+    native_publisher = (load_publisher_key(options.native_publisher_key)
+                        if options.native_publisher_key is not None else None)
+    uboot = (approved_wasi_uboot(report, options, code, data, native_publisher)
+             if options.rv64_uboot_firmware is not None else None)
     with TemporaryDirectory(prefix="clv-wasi-") as directory:
         runtime = Path(directory)
         module = runtime / "command.wasm"
@@ -464,44 +489,55 @@ def verify_wasi_command(report, options):
             stdin.write_bytes(data)
             stdin_options = ["--wasi-stdin-file", stdin, "--stdin-sha256", options.stdin_sha256]
 
-        native_results = []
-        for arch, bundle in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle)):
+        native_results = {}
+        targets = [("rv64", "rv64", options.rv64_bundle, None), ("amd64", "amd64", options.amd64_bundle, None)]
+        if uboot is not None:
+            targets.append(("rv64_uboot", "rv64", options.rv64_bundle, uboot))
+        for name, arch, bundle, firmware in targets:
             expected = report["native"][arch]
             accelerator = "kvm" if arch == "amd64" and options.kvm else "tcg"
-            directory = runtime / arch
+            directory = runtime / name
             launch = [sys.executable, "-B", ROOT / "platforms/qemu-riscv64-virt/host_bridge.py",
                       "--arch", arch, "--accel", accelerator, "--standalone", "--bundle", bundle.resolve(),
                       "--bundle-sha256", expected["manifest_sha256"], "--lease-ms", "12000", "--machine-dir", directory,
-                      "--wasi-result", "--goal-spec", spec, "--goal-sha256", spec_pin, "--wasi-command", module,
-                      "--module-sha256", options.module_sha256, *stdin_options]
+                      "--wasi-result", "--goal-spec", spec, "--goal-sha256", spec_pin]
+            if firmware is None:
+                launch.extend(["--wasi-command", module, "--module-sha256", options.module_sha256, *stdin_options])
+            else:
+                launch.extend(["--uboot-firmware", options.rv64_uboot_firmware.resolve(),
+                               "--uboot-firmware-sha256", options.rv64_uboot_sha256])
             if options.native_publisher_key is not None:
                 launch.extend(["--bundle-publisher-key", options.native_publisher_key.resolve()])
             result = run(launch, capture_output=True, timeout=16)
             if result.returncode or result.stdout != output:
-                raise ValueError(f"the {arch} WASI reply differed from the Hosted result")
+                raise ValueError(f"the {name} WASI reply differed from the Hosted result")
             record = json.loads((directory / "machine.json").read_bytes())
             guest = record["goal"]
+            initrd = expected["initrd_sha256"] if firmware is not None else record.get("derived_initrd_sha256")
             if (record["state"] != "finished" or record["transport"] != "standalone" or record["broker_session"] is not None
                     or record["architecture"] != arch or record["accelerator"] != accelerator
                     or record["release"]["manifest_sha256"] != expected["manifest_sha256"]
                     or record["kernel_sha256"] != expected["kernel_sha256"]
-                    or record["derived_initrd_sha256"] != record["initrd_sha256"]
+                    or record["initrd_sha256"] != initrd or record.get("firmware") != firmware
                     or guest["state"] != "completed" or guest["egress_policy"] != "offline" or guest["spec_sha256"] != spec_pin
                     or guest["module_sha256"] != options.module_sha256 or guest.get("input_sha256") != options.stdin_sha256
                     or guest["result_sha256"] != digest or guest["read_bytes"] != len(code) + len(data or b"")):
-                raise ValueError(f"the {arch} WASI receipt differs from the approved command or boot inputs")
-            native_results.append({"architecture": arch, "accelerator": accelerator,
-                                   "kernel_sha256": record["kernel_sha256"], "initrd_sha256": record["initrd_sha256"],
-                                   "result_sha256": digest, "guest_cpu_ns": guest["cpu_ns"]})
+                raise ValueError(f"the {name} WASI receipt differs from the approved command or boot inputs")
+            measurement = {"architecture": arch, "accelerator": accelerator,
+                           "kernel_sha256": record["kernel_sha256"], "initrd_sha256": record["initrd_sha256"],
+                           "result_sha256": digest, "guest_cpu_ns": guest["cpu_ns"]}
+            if firmware is not None:
+                measurement["firmware"] = firmware
+            native_results[name] = measurement
         result = {"module_sha256": options.module_sha256, "input_sha256": options.stdin_sha256,
                   "arguments": options.wasi_arg, "wasi_status": status, "stdout_bytes": len(output) - 4,
                   "result_sha256": digest, "goal_spec_sha256": spec_pin,
                   "hosted": {"worker_sha256": summary["worker_sha256"], "policy_sha256": summary["sandbox_sha256"]},
-                  "native": native_results}
+                  "native": [native_results["rv64"], native_results["amd64"]]}
+        if uboot is not None:
+            result["rv64_uboot"] = native_results["rv64_uboot"]
         if options.hosted_kvm:
             expected = report["native"]["amd64"]
-            native_publisher = (load_publisher_key(options.native_publisher_key)
-                                if options.native_publisher_key is not None else None)
             profile = machine_profile(hosted, options.manifest_sha256, options.amd64_bundle, expected["manifest_sha256"],
                                       publisher_key=native_publisher, wasi_stdin=data is not None,
                                       wasi_module=module, module_pin=options.module_sha256,
@@ -651,6 +687,8 @@ def main():
     parser.add_argument("--wasi-stdin-file", type=Path, help="supply one sealed input for all three runtimes")
     parser.add_argument("--stdin-sha256", type=digest_argument, help="pin the sealed WASI input")
     parser.add_argument("--wasi-result-sha256", type=digest_argument, help="also require an approved binary reply digest")
+    parser.add_argument("--rv64-uboot-firmware", type=Path, help="also execute the packaged WASI command on RV64 U-Boot media")
+    parser.add_argument("--rv64-uboot-sha256", type=digest_argument, help="pin the U-Boot firmware used for the WASI check")
     parser.add_argument("--previous-native", action="append", nargs=3, metavar=("ARCH", "DIRECTORY", "SHA256"),
                         help="pin one native bundle from the previous paired release")
     parser.add_argument("--previous-hosted-bundle", type=Path, help="verify a systemd upgrade and rollback")
@@ -676,6 +714,10 @@ def main():
     elif any((options.module_sha256, options.wasi_arg, options.wasi_stdin_file,
               options.stdin_sha256, options.wasi_result_sha256)):
         parser.error("portable command options require --wasi-command")
+    if (options.rv64_uboot_firmware is None) != (options.rv64_uboot_sha256 is None):
+        parser.error("--rv64-uboot-firmware and --rv64-uboot-sha256 are used together")
+    if options.rv64_uboot_firmware is not None and options.wasi_command is None:
+        parser.error("the RV64 U-Boot check requires --wasi-command")
     if options.require_network_kvm and not options.native_network_receipt:
         parser.error("--require-network-kvm requires --native-network-receipt")
     if options.measure_native_devices and not (options.rv64_sha256 and options.amd64_sha256):
