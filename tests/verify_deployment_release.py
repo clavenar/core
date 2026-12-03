@@ -131,6 +131,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             "publication_backup": publication_backup, "native": identities}
     if "publisher_key_sha256" in hosted_receipt:
         report["hosted_publisher_key_sha256"] = hosted_receipt["publisher_key_sha256"]
+    if build.get("native_wasi_sample") == 1:
+        report["hosted_native_wasi_sample"] = 1
     for name, model in score_models.items():
         sdk_checks = {f"native_sdk_{name}_rebuild_verified" in item for item in identities.values()}
         if len(sdk_checks) != 1:
@@ -676,15 +678,20 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
             result["amd64_uefi"] = native_results["amd64_uefi"]
         if options.hosted_kvm:
             expected = report["native"]["amd64"]
+            stock_sample = packaged_sample is not None and report.get("hosted_native_wasi_sample") == 1
+            kvm_goal = wasi_goal | {"packaged_sample": packaged_sample} if stock_sample else wasi_goal
+            sealed_input = None if stock_sample else data
             profile = machine_profile(hosted, options.manifest_sha256, options.amd64_bundle, expected["manifest_sha256"],
-                                      publisher_key=native_publisher, wasi_stdin=data is not None,
-                                      wasi_module=module, module_pin=options.module_sha256,
-                                      wasi_goal=wasi_goal)
+                                      publisher_key=native_publisher, wasi_stdin=sealed_input is not None,
+                                      wasi_module=None if stock_sample else module,
+                                      module_pin=None if stock_sample else options.module_sha256,
+                                      wasi_goal=kvm_goal)
             machine, kvm_output = run_hosted_wasi(runtime / "hosted-kvm", daemon, "--machine", profile,
-                                                   options.module_sha256, data, options.stdin_sha256)
+                                                   options.module_sha256, sealed_input, options.stdin_sha256)
             receipt = machine["machine"]
             if (kvm_output != output or receipt["wasi_status"] != status or receipt["output_sha256"] != digest
                     or receipt["kernel_sha256"] != expected["kernel_sha256"]
+                    or (stock_sample and receipt["initrd_sha256"] != expected["initrd_sha256"])
                     or receipt["bundle_sha256"] != expected["manifest_sha256"]
                     or receipt["launcher_manifest_sha256"] != report["launcher_manifest_sha256"]
                     or receipt["guest_cpu_ns"] <= 0):

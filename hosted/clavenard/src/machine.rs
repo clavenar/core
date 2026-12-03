@@ -169,6 +169,22 @@ struct Admission {
     wasi_module: Option<Vec<u8>>,
 }
 
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WasiSample {
+    LinearScore,
+    FloatScore,
+}
+
+impl WasiSample {
+    fn files(self) -> (&'static str, &'static str) {
+        match self {
+            Self::LinearScore => ("linear_score.wasm", "linear_score.bin"),
+            Self::FloatScore => ("float_score.wasm", "float_score.bin"),
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct WasiGoalLimits {
@@ -180,6 +196,8 @@ struct WasiGoalLimits {
     reply_bytes: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     expected_result_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    packaged_sample: Option<WasiSample>,
 }
 
 impl WasiGoalLimits {
@@ -255,6 +273,38 @@ struct MeasuredWasiCommand {
 }
 
 impl MeasuredWasiCommand {
+    fn read_sample(
+        bundle: &Path,
+        build: &Build,
+        sums: &BTreeMap<&str, &str>,
+        sample: WasiSample,
+    ) -> io::Result<Self> {
+        let (module, input) = sample.files();
+        let module_pin = sums
+            .get(module)
+            .ok_or_else(|| invalid("native bundle lacks the measured WASI sample"))?;
+        let input_pin = sums
+            .get(input)
+            .ok_or_else(|| invalid("native bundle lacks the measured WASI sample input"))?;
+        let code = read_regular(&bundle.join(module), clv_wasm::MAX_MODULE_BYTES as u64)?;
+        let data = read_regular(&bundle.join(input), build.portable_stdin_max_bytes as u64)?;
+        if !code.starts_with(b"\0asm\x01\0\0\0")
+            || sha256(&code) != *module_pin
+            || sha256(&data) != *input_pin
+        {
+            return Err(invalid("the native WASI sample differs from its manifest"));
+        }
+        Ok(Self {
+            sha256: (*module_pin).into(),
+            bytes: code.len(),
+            worker_sha256: build.portable_worker_sha256.clone(),
+            input: Some(MeasuredInput {
+                sha256: (*input_pin).into(),
+                bytes: data.len(),
+            }),
+        })
+    }
+
     fn read(bundle: &Path, build: &Build, sums: &BTreeMap<&str, &str>) -> io::Result<Self> {
         let name = "approved-command.wasm";
         let pin = build.approved_wasi_command_sha256.as_deref();
@@ -300,6 +350,12 @@ impl MeasuredWasiCommand {
 }
 
 impl MachinePlan {
+    fn packaged_sample(&self) -> Option<WasiSample> {
+        self.wasi_goal
+            .as_ref()
+            .and_then(|goal| goal.packaged_sample)
+    }
+
     pub fn inspect(path: &Path) -> io::Result<MachineInfo> {
         Self::read(path)?.check().map(|admission| admission.info)
     }
@@ -329,6 +385,12 @@ impl MachinePlan {
                 && !self.wasi_command
         {
             return Err(invalid("version 4 selects a WASI command profile"));
+        }
+        let sample = self.packaged_sample();
+        if sample.is_some() && (self.wasi_stdin || self.wasi_module.is_some()) {
+            return Err(invalid(
+                "a packaged WASI sample uses its release module and input",
+            ));
         }
         self.limits.validate()?;
         let publisher_key_sha256 = self
@@ -389,11 +451,11 @@ impl MachinePlan {
             return Err(invalid("unrecognized native hex WASI argument capability"));
         }
         let boot = MeasuredBoot::from_release(&sums, &build)?;
-        if (self.wasi_stdin || self.wasi_module.is_some())
+        if (self.wasi_stdin || self.wasi_module.is_some() || sample.is_some())
             && sums.get("portable-worker.elf").copied() != Some(&build.portable_worker_sha256)
         {
             return Err(invalid(
-                "external WASI modules and per-goal stdin require a measured standalone portable worker",
+                "WASI execution requires a measured standalone portable worker",
             ));
         }
         let (wasi, wasi_module) = if let Some(module) = &self.wasi_module {
@@ -411,6 +473,16 @@ impl MachinePlan {
                     input: None,
                 }),
                 Some(code),
+            )
+        } else if let Some(sample) = sample {
+            (
+                Some(MeasuredWasiCommand::read_sample(
+                    &self.bundle,
+                    &build,
+                    &sums,
+                    sample,
+                )?),
+                None,
             )
         } else {
             (
@@ -604,6 +676,7 @@ struct NativeGoal {
     spec_sha256: String,
     score: Option<i32>,
     wasi_status: Option<u32>,
+    packaged_sample: Option<WasiSample>,
     stdout_hex: Option<String>,
     egress_policy: Option<String>,
     module_sha256: Option<String>,
@@ -685,8 +758,10 @@ impl Machine {
                 .as_deref()
                 .filter(|pin| digest_valid(pin))
                 .ok_or_else(failure)?
-        } else {
+        } else if record.derived_initrd_sha256.is_none() {
             &self.boot.initrd_sha256
+        } else {
+            return Err(failure());
         };
         if record.schema != 1
             || record.architecture != "amd64"
@@ -727,7 +802,8 @@ impl Machine {
                     .as_ref()
                     .map(|data| (data.sha256.as_str(), data.bytes))
             };
-            let approved = if self.plan.wasi_module.is_some() {
+            let sample = self.plan.packaged_sample();
+            let approved = if self.plan.wasi_module.is_some() || sample.is_some() {
                 release
                     .portable_worker
                     .as_ref()
@@ -737,6 +813,7 @@ impl Machine {
             };
             if !approved
                 || goal.definition != WASI_COMMAND
+                || goal.packaged_sample != sample
                 || goal.egress_policy.as_deref() != Some("offline")
                 || goal.module_sha256.as_deref() != Some(&command.sha256)
                 || goal.worker_sha256.as_deref() != Some(&command.worker_sha256)

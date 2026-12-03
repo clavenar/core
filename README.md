@@ -353,6 +353,11 @@ the machine receipt also records the WASI status. A completed command can
 return a nonzero WASI status. Add `--native-publisher-key PATH` to pin the
 native bundle's signer.
 
+Use `--wasi-sample linear_score` to select the measured quantized model
+from the native boot archive. For the floating-point model, use
+`--wasi-sample float_score --wasi-fuel 2047`. Hosted checks the module and
+input digests and verifies the guest booted the bundle's own initrd.
+
 Add `--wasi-stdin` alongside `--packaged-wasi-command` to use a per-goal
 input grant of up to the native bundle's declared limit, currently 512 bytes.
 Use `clavenard goal DIRECTORY grant-input
