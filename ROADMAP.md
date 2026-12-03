@@ -494,9 +494,32 @@ The paired check exercised all four native upgrade directions from
 0.10.256 and verified the Hosted schema 15 to 16 upgrade and rollback.
 Core 0.10.261 raises the live Wasm working set to 8 KiB. Its command
 buffered all 4,096 input bytes at once and returned both boundary bytes.
+Core 0.10.263 accepts the same command packaged as an 8 KiB module.
 The paired check recovered that result on all eight native VM profiles.
 [Native WASI launch limits](docs/native-syscall-abi.md#console-and-timer-calls) ·
 [Hosted release rollback](README.md#switch-or-roll-back-an-installed-hosted-release)
+
+## Core 0.10.269 paired qualification
+
+Revision `f69852d2` ships ABI 0.0.228. On AMD64 Debian 13, RV64 TCG,
+AMD64 TCG and AMD64 KVM each passed 153 policy and 222 network cases.
+The Core 0.10.275 verifier qualified the signed packages and matched 34
+compressed archives and all 57 native job receipts offline.
+
+The qualification checked ABI continuity from Core 0.10.263, including
+all four native upgrade directions. It ran the original binaries from
+13 retained SDK pairs. The 0.0.215 file reader recorded its expected
+exact-version refusal. The retained WASI samples ran on Native, Hosted
+Wasm and Hosted KVM.
+
+All eight Virtual profiles recovered the queued WASI reply and the
+approved read-only journal under delegated Linux limits. The Hosted
+installation migrated ledger schemas 14 and 15 directly to 16, verified
+rollback from each approved backup and reactivated each upgraded ledger.
+The Core 0.10.277 verifier also measured matching QEMU CPU configurations
+on all eight profiles using the same signed release packages.
+[Paired verification](README.md#verify-one-deployment-revision) ·
+[VM recovery](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot)
 
 ## Reference deployment profiles
 
@@ -510,6 +533,8 @@ Hosted Wasm and KVM, and eight VM snapshots. Its artifacts retain the
 runner's Linux version, measured firmware, release archives and VM
 recovery receipts. The deployment verifier checks the same revision and
 case rosters in the RV64 TCG, AMD64 TCG and AMD64 KVM job receipts.
+Core 0.10.265 passed all three Ubuntu native rosters. Its paired job stopped
+at the AMD64 optical UEFI WASI check. [Ubuntu CI run](https://github.com/clavenar/core/actions/runs/47177912164)
 When a native job is retried, it reuses completed receipts from the same
 revision and profile after validating the ABI and case rosters.
 It also runs the reviewed native organizer against an isolated TLS peer
