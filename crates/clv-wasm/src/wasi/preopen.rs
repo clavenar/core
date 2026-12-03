@@ -6,17 +6,20 @@ use super::{
     write_filestat,
 };
 
-pub(super) const DIRECTORY_FD: i32 = 3;
-const FIRST_INPUT_FD: i32 = 4;
-const MAX_OPEN_INPUTS: usize = 4;
-pub(super) const FILETYPE_DIRECTORY: u8 = 3;
+const DIRECTORY_FD: i32 = 3;
+const FIRST_OPEN_FD: i32 = 4;
+const MAX_OPEN_DESCRIPTORS: usize = 4;
+const FILETYPE_DIRECTORY: u8 = 3;
 const PATH_OPEN: u64 = 1 << 13;
 const FD_READDIR: u64 = 1 << 14;
 const PATH_FILESTAT_GET: u64 = 1 << 18;
+const DIRECTORY_RIGHTS: u64 = PATH_OPEN | FD_READDIR | PATH_FILESTAT_GET | FD_FILESTAT_GET;
 const ISDIR: i32 = 31;
 const MFILE: i32 = 33;
 const NAMETOOLONG: i32 = 37;
 const NOENT: i32 = 44;
+const NOTDIR: i32 = 54;
+const OPEN_DIRECTORY: i64 = 1 << 1;
 const SYMLINK_FOLLOW: i64 = 1;
 const MAX_PATH_BYTES: usize = 64;
 const DIRECTORY_NAME: &[u8] = b".";
@@ -27,40 +30,78 @@ const END_COOKIE: u64 = 1;
 /// One immutable file over the goal's existing sealed input bytes.
 pub(crate) struct Preopen<'a> {
     bytes: &'a [u8],
-    pub(super) descriptor: Descriptor,
-    inputs: [Option<SealedInput<'a>>; MAX_OPEN_INPUTS],
+    descriptor: Descriptor,
+    opened: [Option<Opened<'a>>; MAX_OPEN_DESCRIPTORS],
+}
+
+enum Opened<'a> {
+    File(SealedInput<'a>),
+    Directory(Descriptor),
+}
+
+impl Opened<'_> {
+    fn descriptor(&self) -> (u8, &Descriptor) {
+        match self {
+            Self::File(input) => (FILETYPE_REGULAR_FILE, &input.descriptor),
+            Self::Directory(descriptor) => (FILETYPE_DIRECTORY, descriptor),
+        }
+    }
 }
 
 impl<'a> Preopen<'a> {
     pub(crate) fn new(bytes: &'a [u8]) -> Self {
-        let mut descriptor =
-            Descriptor::new(PATH_OPEN | FD_READDIR | PATH_FILESTAT_GET | FD_FILESTAT_GET);
-        descriptor.inheriting = STDIN_RIGHTS;
+        let mut descriptor = Descriptor::new(DIRECTORY_RIGHTS);
+        descriptor.inheriting = STDIN_RIGHTS | DIRECTORY_RIGHTS;
         Self {
             bytes,
             descriptor,
-            inputs: [const { None }; MAX_OPEN_INPUTS],
+            opened: [const { None }; MAX_OPEN_DESCRIPTORS],
         }
+    }
+
+    fn index(fd: i32) -> Option<usize> {
+        fd.checked_sub(FIRST_OPEN_FD)?.try_into().ok()
     }
 
     pub(super) fn input(&self, fd: i32) -> Option<&SealedInput<'a>> {
-        self.inputs
-            .get(fd.checked_sub(FIRST_INPUT_FD)? as usize)?
-            .as_ref()
+        match self.opened.get(Self::index(fd)?)?.as_ref()? {
+            Opened::File(input) => Some(input),
+            Opened::Directory(_) => None,
+        }
     }
 
     pub(super) fn input_mut(&mut self, fd: i32) -> Option<&mut SealedInput<'a>> {
-        self.inputs
-            .get_mut(fd.checked_sub(FIRST_INPUT_FD)? as usize)?
-            .as_mut()
+        match self.opened.get_mut(Self::index(fd)?)?.as_mut()? {
+            Opened::File(input) => Some(input),
+            Opened::Directory(_) => None,
+        }
+    }
+
+    pub(super) fn descriptor(&self, fd: i32) -> Option<(u8, &Descriptor)> {
+        if fd == DIRECTORY_FD {
+            return Some((FILETYPE_DIRECTORY, &self.descriptor));
+        }
+        Some(self.opened.get(Self::index(fd)?)?.as_ref()?.descriptor())
+    }
+
+    pub(super) fn descriptor_mut(&mut self, fd: i32) -> Option<&mut Descriptor> {
+        if fd == DIRECTORY_FD {
+            return Some(&mut self.descriptor);
+        }
+        Some(match self.opened.get_mut(Self::index(fd)?)?.as_mut()? {
+            Opened::File(input) => &mut input.descriptor,
+            Opened::Directory(descriptor) => descriptor,
+        })
+    }
+
+    fn directory(&self, fd: i32) -> Option<&Descriptor> {
+        let (file_type, descriptor) = self.descriptor(fd)?;
+        (file_type == FILETYPE_DIRECTORY).then_some(descriptor)
     }
 
     fn status(&self, fd: i32, rights: u64) -> i32 {
-        if fd == DIRECTORY_FD {
-            self.descriptor.status(rights)
-        } else {
-            BADF
-        }
+        self.directory(fd)
+            .map_or(BADF, |descriptor| descriptor.status(rights))
     }
 
     pub(super) fn prestat(
@@ -70,7 +111,10 @@ impl<'a> Preopen<'a> {
         memory: &mut Memory,
         fuel: &mut Fuel,
     ) -> Result<i32, Error> {
-        let status = self.status(fd, 0);
+        if fd != DIRECTORY_FD {
+            return Ok(BADF);
+        }
+        let status = self.descriptor.status(0);
         if status != SUCCESS {
             return Ok(status);
         }
@@ -87,7 +131,10 @@ impl<'a> Preopen<'a> {
         memory: &mut Memory,
         fuel: &mut Fuel,
     ) -> Result<i32, Error> {
-        let status = self.status(fd, 0);
+        if fd != DIRECTORY_FD {
+            return Ok(BADF);
+        }
+        let status = self.descriptor.status(0);
         if status != SUCCESS {
             return Ok(status);
         }
@@ -117,42 +164,55 @@ impl<'a> Preopen<'a> {
         memory: &mut Memory,
         fuel: &mut Fuel,
     ) -> Result<i32, Error> {
-        let status = self.status(fd as i32, PATH_OPEN);
+        let Some(parent) = self.directory(fd as i32) else {
+            return Ok(BADF);
+        };
+        let status = parent.status(PATH_OPEN);
         if status != SUCCESS {
             return Ok(status);
         }
         let rights = implied_rights(rights as u64);
-        if flags != 0
+        let inheriting = implied_rights(inheriting as u64);
+        if flags & !OPEN_DIRECTORY != 0
             || fd_flags & !i64::from(FDFLAG_NONBLOCK) != 0
             || lookup & !SYMLINK_FOLLOW != 0
-            || rights & !self.descriptor.inheriting != 0
-            || inheriting != 0
+            || (rights | inheriting) & !parent.inheriting != 0
         {
             return Ok(NOTCAPABLE);
         }
-        match lookup_path(path as u32, length as u32, memory, fuel)? {
-            PathLookup::Input => {}
-            PathLookup::Directory => return Ok(ISDIR),
+        let is_directory = match lookup_path(path as u32, length as u32, memory, fuel)? {
+            PathLookup::Input if flags != 0 => return Ok(NOTDIR),
+            PathLookup::Input => false,
+            PathLookup::Directory if flags == 0 => return Ok(ISDIR),
+            PathLookup::Directory => true,
             PathLookup::Rejected(error) => return Ok(error),
-        }
-        let Some((index, slot)) = self
-            .inputs
-            .iter_mut()
-            .enumerate()
-            .find(|(_, input)| input.as_ref().is_none_or(|input| input.descriptor.closed))
-        else {
+        };
+        let Some((index, slot)) = self.opened.iter_mut().enumerate().find(|(_, slot)| {
+            slot.as_ref()
+                .is_none_or(|entry| entry.descriptor().1.closed)
+        }) else {
             return Ok(MFILE);
         };
-        let fd = FIRST_INPUT_FD + index as i32;
+        let fd = FIRST_OPEN_FD + index as i32;
         let status = write_descriptor_result(result as i32, &fd.to_le_bytes(), memory, fuel)?;
         if status == SUCCESS {
-            let mut descriptor = Descriptor::new(rights);
+            let applicable_rights = if is_directory {
+                DIRECTORY_RIGHTS
+            } else {
+                STDIN_RIGHTS
+            };
+            let mut descriptor = Descriptor::new(rights & applicable_rights);
             descriptor.flags = fd_flags as u16;
-            *slot = Some(SealedInput {
-                fd,
-                bytes: self.bytes,
-                position: 0,
-                descriptor,
+            *slot = Some(if is_directory {
+                descriptor.inheriting = inheriting;
+                Opened::Directory(descriptor)
+            } else {
+                Opened::File(SealedInput {
+                    fd,
+                    bytes: self.bytes,
+                    position: 0,
+                    descriptor,
+                })
             });
         }
         Ok(status)
@@ -195,15 +255,24 @@ impl<'a> Preopen<'a> {
 
     pub(super) fn filestat(
         &self,
+        fd: i32,
         result: i32,
         memory: &mut Memory,
         fuel: &mut Fuel,
     ) -> Result<i32, Error> {
-        let status = self.descriptor.status(FD_FILESTAT_GET);
+        let Some((file_type, descriptor)) = self.descriptor(fd) else {
+            return Ok(BADF);
+        };
+        let status = descriptor.status(FD_FILESTAT_GET);
         if status != SUCCESS {
             return Ok(status);
         }
-        write_filestat(FILETYPE_DIRECTORY, 0, result, memory, fuel)
+        let size = if file_type == FILETYPE_DIRECTORY {
+            0
+        } else {
+            self.bytes.len()
+        };
+        write_filestat(file_type, size, result, memory, fuel)
     }
 
     pub(super) fn path_filestat(
@@ -323,10 +392,10 @@ mod tests {
             directory.open(&args, &mut memory, &mut short_fuel),
             Err(Error::FuelExhausted)
         );
-        assert!(directory.input(FIRST_INPUT_FD).is_none());
+        assert!(directory.input(FIRST_OPEN_FD).is_none());
         args[2] = 64;
         args[3] = 7;
-        for expected in FIRST_INPUT_FD..FIRST_INPUT_FD + MAX_OPEN_INPUTS as i32 {
+        for expected in FIRST_OPEN_FD..FIRST_OPEN_FD + MAX_OPEN_DESCRIPTORS as i32 {
             assert_eq!(directory.open(&args, &mut memory, &mut fuel), Ok(SUCCESS));
             let mut fd = [0; 4];
             memory.read(16, 0, &mut fd).unwrap();
@@ -338,18 +407,15 @@ mod tests {
         assert_eq!(directory.open(&args, &mut memory, &mut fuel), Ok(ISDIR));
         args[2] = 0;
         args[3] = 5;
-        directory.input_mut(FIRST_INPUT_FD).unwrap().position = 2;
-        assert_eq!(directory.input(FIRST_INPUT_FD + 1).unwrap().position, 0);
+        directory.input_mut(FIRST_OPEN_FD).unwrap().position = 2;
+        assert_eq!(directory.input(FIRST_OPEN_FD + 1).unwrap().position, 0);
         assert_eq!(
-            close(FIRST_INPUT_FD, None, None, Some(&mut directory)),
+            close(FIRST_OPEN_FD, None, None, Some(&mut directory)),
             SUCCESS
         );
-        assert_eq!(
-            close(FIRST_INPUT_FD, None, None, Some(&mut directory)),
-            BADF
-        );
+        assert_eq!(close(FIRST_OPEN_FD, None, None, Some(&mut directory)), BADF);
         assert_eq!(directory.open(&args, &mut memory, &mut fuel), Ok(SUCCESS));
-        assert_eq!(directory.input(FIRST_INPUT_FD).unwrap().position, 0);
+        assert_eq!(directory.input(FIRST_OPEN_FD).unwrap().position, 0);
         assert!(directory.input(i32::MIN).is_none());
 
         assert_eq!(directory.descriptor.attenuate(PATH_OPEN, 0), SUCCESS);
@@ -416,5 +482,58 @@ mod tests {
             directory.path_filestat(stat, &mut memory, &mut fuel),
             Ok(NOTCAPABLE)
         );
+    }
+
+    #[test]
+    fn directory_alias_keeps_only_the_requested_rights() {
+        let mut memory = Memory::new(Some(MemoryLimits {
+            initial: 1,
+            maximum: 1,
+        }));
+        memory.write(0, 0, b".input").unwrap();
+        let mut directory = Preopen::new(b"safe");
+        let mut fuel = Fuel::new(256).unwrap();
+        let all_rights = (DIRECTORY_RIGHTS | STDIN_RIGHTS) as i64;
+        let [root, alias] = [i64::from(DIRECTORY_FD), i64::from(FIRST_OPEN_FD)];
+        let mut open = [root, 0, 1, 5, OPEN_DIRECTORY, all_rights, all_rights, 0, 16];
+        assert_eq!(directory.open(&open, &mut memory, &mut fuel), Ok(NOTDIR));
+        open[2..4].copy_from_slice(&[0, 1]);
+        open[6] = FD_READ as i64;
+        assert_eq!(directory.open(&open, &mut memory, &mut fuel), Ok(SUCCESS));
+        let (kind, rights) = directory.descriptor(FIRST_OPEN_FD).unwrap();
+        assert_eq!(kind, FILETYPE_DIRECTORY);
+        assert_eq!(
+            (rights.rights, rights.inheriting),
+            (DIRECTORY_RIGHTS, FD_READ)
+        );
+        assert_eq!(
+            directory.prestat(FIRST_OPEN_FD, 16, &mut memory, &mut fuel),
+            Ok(BADF)
+        );
+        assert_eq!(
+            directory.filestat(FIRST_OPEN_FD, 96, &mut memory, &mut fuel),
+            Ok(SUCCESS)
+        );
+        assert_eq!(
+            directory.read_directory([FIRST_OPEN_FD, 32, 29, 64], 0, &mut memory, &mut fuel),
+            Ok(SUCCESS)
+        );
+        let file = [alias, 0, 1, 5, 0, FD_READ as i64, FD_READ as i64, 0, 20];
+        assert_eq!(directory.open(&file, &mut memory, &mut fuel), Ok(SUCCESS));
+        let (kind, rights) = directory.descriptor(FIRST_OPEN_FD + 1).unwrap();
+        assert_eq!(kind, FILETYPE_REGULAR_FILE);
+        assert_eq!((rights.rights, rights.inheriting), (FD_READ, 0));
+        let mut denied = file;
+        denied[5] = FD_WRITE as i64;
+        assert_eq!(
+            directory.open(&denied, &mut memory, &mut fuel),
+            Ok(NOTCAPABLE)
+        );
+        assert_eq!(
+            close(DIRECTORY_FD, None, None, Some(&mut directory)),
+            SUCCESS
+        );
+        assert_eq!(directory.open(&open, &mut memory, &mut fuel), Ok(BADF));
+        assert_eq!(directory.open(&file, &mut memory, &mut fuel), Ok(SUCCESS));
     }
 }

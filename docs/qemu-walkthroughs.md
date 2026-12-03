@@ -1390,11 +1390,14 @@ command mode. Shell and host environment variables remain outside the
 WASI process. A command that uses WASI directory operations and receives sealed
 stdin can discover one preopened directory named `.` on descriptor 3.
 Open the relative name `input` or `./input` for read-only access to the same bytes.
-The directory allows four simultaneous opens, each with its own position
-and rights. Closing a descriptor frees its slot for another open.
+Open `.` with the WASI directory flag to obtain a separate read-only
+directory descriptor. Opened files and directory descriptors share four
+slots, and closing a descriptor frees its slot. File positions remain
+independent. Each directory handle can pass on only its inherited rights.
 Use `fd_readdir` to enumerate its entry and `path_filestat_get` to query
 the directory or sealed file. `fd_filestat_get` represents captured stdout
 as an anonymous output descriptor with a zero file size.
+[WASI libc open flags and descriptor rights](https://github.com/WebAssembly/wasi-libc/blob/main/libc-bottom-half/cloudlibc/src/libc/fcntl/openat.c)
 Commands without a bound input receive an empty preopen table.
 `fd_prestat_get` and `fd_prestat_dir_name` return `BADF` without copying
 anything into linear memory.

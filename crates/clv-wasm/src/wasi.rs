@@ -1,7 +1,6 @@
 mod poll;
 mod preopen;
 
-use preopen::DIRECTORY_FD;
 pub(crate) use preopen::Preopen;
 
 use crate::memory::Memory;
@@ -268,23 +267,26 @@ impl Import {
                 .map_or(BADF, |descriptor| {
                     descriptor.advise(operands[1] as u64, operands[2] as u64, arguments[3])
                 }),
-            Self::FileStat if fd == DIRECTORY_FD => match preopen.as_ref() {
-                Some(directory) => directory.filestat(arguments[1], memory, fuel)?,
-                None => BADF,
-            },
-            Self::FileStat if fd == STDOUT_FD => match stdout.as_ref() {
-                Some(output) => output.filestat(arguments[1], memory, fuel)?,
-                None => BADF,
-            },
-            Self::Tell | Self::Seek | Self::FileStat => {
+            Self::FileStat => {
+                let result = arguments[1];
+                match fd {
+                    STDIN_FD => stdin
+                        .as_ref()
+                        .map_or(Ok(BADF), |input| input.filestat(result, memory, fuel)),
+                    STDOUT_FD => stdout
+                        .as_ref()
+                        .map_or(Ok(BADF), |output| output.filestat(result, memory, fuel)),
+                    _ => preopen.as_ref().map_or(Ok(BADF), |directory| {
+                        directory.filestat(fd, result, memory, fuel)
+                    }),
+                }?
+            }
+            Self::Tell | Self::Seek => {
                 match input_descriptor(fd, stdin.as_mut(), preopen.as_mut()) {
-                    Some(input) => match self {
-                        Self::Tell => input.tell(arguments[1], memory, fuel)?,
-                        Self::Seek => {
-                            input.seek(operands[1], arguments[2], arguments[3], memory, fuel)?
-                        }
-                        _ => input.filestat(arguments[1], memory, fuel)?,
-                    },
+                    Some(input) if self == Self::Tell => input.tell(arguments[1], memory, fuel)?,
+                    Some(input) => {
+                        input.seek(operands[1], arguments[2], arguments[3], memory, fuel)?
+                    }
                     _ => BADF,
                 }
             }
@@ -512,10 +514,7 @@ fn descriptor_mut<'a>(
     match fd {
         STDIN_FD => stdin.map(|input| &mut input.descriptor),
         STDOUT_FD => stdout.map(|output| &mut output.descriptor),
-        DIRECTORY_FD => preopen.map(|directory| &mut directory.descriptor),
-        _ => preopen
-            .and_then(|directory| directory.input_mut(fd))
-            .map(|input| &mut input.descriptor),
+        _ => preopen?.descriptor_mut(fd),
     }
 }
 
@@ -563,12 +562,7 @@ fn fdstat(
     let descriptor = match fd {
         STDIN_FD => stdin.map(|input| (FILETYPE_REGULAR_FILE, &input.descriptor)),
         STDOUT_FD => stdout.map(|output| (FILETYPE_UNKNOWN, &output.descriptor)),
-        DIRECTORY_FD => {
-            preopen.map(|directory| (preopen::FILETYPE_DIRECTORY, &directory.descriptor))
-        }
-        _ => preopen
-            .and_then(|directory| directory.input(fd))
-            .map(|input| (FILETYPE_REGULAR_FILE, &input.descriptor)),
+        _ => preopen.and_then(|directory| directory.descriptor(fd)),
     };
     let Some((file_type, descriptor)) = descriptor.filter(|(_, descriptor)| !descriptor.closed)
     else {

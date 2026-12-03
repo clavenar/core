@@ -834,12 +834,14 @@ def verify_native_upgrade(report, options, native_abi):
                 evidence = "retained_sdk_file_grant"
                 expected.update(sdk_abi_version=previous["abi_version"], sdk_abi_source_sha256=previous["abi_source_sha256"])
             retained = observed.get(evidence, {})
-            if probe and "wasm_interpreter_limits" in retained:
-                limits = retained["wasm_interpreter_limits"]
-                candidate_limits = native_abi.get(target, {}).get("wasm_interpreter_limits")
-                if limits is None or candidate_limits not in (None, limits):
-                    raise ValueError("the retained SDK probe measured different Wasm interpreter limits")
-                expected["wasm_interpreter_limits"] = limits
+            if probe:
+                for field, (_, _, description) in WASM_LIMIT_QUERIES.items():
+                    if field in retained:
+                        limits = retained[field]
+                        candidate_limits = native_abi.get(target, {}).get(field)
+                        if limits is None or candidate_limits not in (None, limits):
+                            raise ValueError(f"the retained SDK probe measured different {description}")
+                        expected[field] = limits
             if reader:
                 refused = (previous["abi_version"] != report["core_abi_version"]
                            and retained.get("read_grant", {}).get("abi_version_refused") is True)
