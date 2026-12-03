@@ -6129,6 +6129,40 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal close", b"goal closed")
                 self.expect_checkpoint_status(b"checkpoint=cancelled journal_writes=unavailable")
 
+    def test_checkpoint_flush_timeout_keeps_guest_running(self):
+        with self.local_checkpoint_journal() as journal:
+            self.prepare_paused_checkpoint(journal)
+            with self.boot_shell(journal):
+                self.expect_line("goal cancel --checkpoint", b"agent checkpoint cancelled")
+
+            control = journal.with_suffix(".sock")
+            qemu = ("-qmp", f"unix:{control},server=on,wait=off")
+            with self.boot_shell(f"blkdebug::{journal}", qemu_args=qemu), qmp_session(control) as qmp:
+                hold = 'qemu-io journal "break flush_to_disk checkpoint-flush"'
+                self.assertEqual(qmp("human-monitor-command", **{"command-line": hold}).strip(), "")
+                self.open_local_checkpoint_goal()
+                launched = self.shell.command(LOCAL_CHECKPOINT_COMMAND)
+                self.agent_child_handle(launched)
+                waited = self.expect_line("wait --show-protected hello", b"hello exited 0x0000000000000002")
+                self.assertRegex(launched + waited, rb"agent checkpoint storage outcome unknown generation=0x0+3 checksum=")
+                self.expect_line("recv --show-protected hello", b"no message")
+                self.expect_line("cat /hello.txt", HELLO_TEXT)
+                stats = self.journal_stats(qmp)
+                self.assertEqual((stats["wr_operations"], stats["flush_operations"]), (1, 0), stats)
+                self.expect_line("goal close", b"goal closed")
+                self.expect_checkpoint_status(b"checkpoint=cancelled journal_writes=unavailable", generation=2)
+
+                resume = 'qemu-io journal "resume checkpoint-flush"'
+                self.assertEqual(qmp("human-monitor-command", **{"command-line": resume}).strip(), "")
+                deadline = monotonic() + 2
+                while self.journal_stats(qmp)["flush_operations"] == 0:
+                    self.assertLess(monotonic(), deadline, "The released checkpoint flush did not complete")
+                    sleep(0.01)
+                self.expect_checkpoint_status(b"checkpoint=cancelled journal_writes=unavailable", generation=2)
+
+            with self.boot_shell(journal, read_only=True):
+                self.expect_checkpoint_status(b"checkpoint=paused egress=guest-only journal_writes=unavailable", generation=3)
+
     def test_checkpoint_resume_storage_wait_live_local(self):
         with self.local_checkpoint_journal() as journal:
             trace = journal.with_suffix(".log")

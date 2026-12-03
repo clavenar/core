@@ -457,11 +457,13 @@ impl JournalDisk {
     }
 
     fn retire(&mut self, retirement: Retirement) {
-        // A timed-out request may still own the DMA buffers. Stop using the
-        // journal for this boot and keep the buffers reserved even if reset fails.
+        // Keep the DMA buffers reserved for this boot. A transport reset can
+        // wait on the same stalled backend while a request is still in flight.
         self.retirement = Some(retirement);
         self.block.device.set_interrupt(false);
-        self.block.device.request_reset();
+        if !self.block.queue.is_pending() {
+            self.block.device.request_reset();
+        }
     }
 }
 
