@@ -25,7 +25,7 @@ pub const DEFAULT_EXECUTION_STEPS: usize = 1_024;
 pub const MAX_EXECUTION_STEPS: usize = 8_191;
 pub const MAX_INSTRUCTIONS: usize = 768;
 pub const MAX_MEMORY_PAGES: u32 = 32;
-pub const MAX_LIVE_MEMORY_BYTES: usize = 4_096;
+pub const MAX_LIVE_MEMORY_BYTES: usize = 8_192;
 // WASI path_open has nine parameters. The caller-facing run ABI stays at four.
 const MAX_FUNCTION_PARAMETERS: usize = 9;
 const MAX_FUNCTION_RESULTS: usize = 2;

@@ -107,8 +107,8 @@ running kernel lacks the marker.
 Call 0 with `a0 = 0x434c564d` returns the same marker in `a0`, the decoded
 instruction limit in `a1`, the logical linear memory limit in 64 KiB pages
 in `a2` and the live memory capacity in bytes in `a3`. The packaged
-worker currently returns `768`, `32` and `4096`. Its sparse backing has
-128 live 32-byte chunks. The silent query is available through
+worker currently returns `768`, `32` and `8192`. Its sparse backing has
+256 live 32-byte chunks. The silent query is available through
 `clv::wasm::running_interpreter_limits()`.
 
 Call 0 with `a0 = 0x434c5654` returns the same marker in `a0`.

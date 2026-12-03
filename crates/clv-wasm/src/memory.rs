@@ -123,26 +123,38 @@ impl Memory {
     ) -> Result<(), Error> {
         let destination = self.address(destination, 0, count)?;
         let source = self.address(source, 0, count)?;
+        if source == destination {
+            return Ok(());
+        }
         let backwards = (source..source + count).contains(&destination);
-        for index in 0..count {
-            let index = if backwards { count - 1 - index } else { index };
-            self.write_byte(destination + index, self.byte(source + index))?;
+        let mut buffer = [0; CHUNK_BYTES];
+        let mut remaining = count;
+        while remaining != 0 {
+            let copied = count - remaining;
+            let position = if backwards { remaining - 1 } else { copied };
+            let in_chunk = (destination + position) % CHUNK_BYTES;
+            let available = if backwards {
+                in_chunk + 1
+            } else {
+                CHUNK_BYTES - in_chunk
+            };
+            let length = remaining.min(available);
+            let offset = if backwards {
+                remaining - length
+            } else {
+                copied
+            };
+            let bytes = &mut buffer[..length];
+            self.read((source + offset) as u32, 0, bytes)?;
+            self.write_chunk(destination + offset, bytes)?;
+            remaining -= length;
         }
         Ok(())
-    }
-
-    fn byte(&self, address: usize) -> u8 {
-        self.chunk_at(address)
-            .map_or(0, |chunk| chunk.bytes[address % CHUNK_BYTES])
     }
 
     fn chunk_at(&self, address: usize) -> Option<&Chunk> {
         let index = (address / CHUNK_BYTES) as u32;
         self.chunks.iter().find(|chunk| chunk.index == index)
-    }
-
-    fn write_byte(&mut self, address: usize, byte: u8) -> Result<(), Error> {
-        self.write_chunk(address, core::slice::from_ref(&byte))
     }
 
     fn write_chunk(&mut self, address: usize, bytes: &[u8]) -> Result<(), Error> {
@@ -192,6 +204,27 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_copy_spans_sparse_chunks_in_both_directions() {
+        let mut initial = [0; 96];
+        initial[..CHUNK_BYTES].fill(42);
+        initial[2 * CHUNK_BYTES..].fill(77);
+        for (source, destination) in [(3, 20), (20, 3), (3, 3)] {
+            let mut memory = Memory::new(Some(MemoryLimits {
+                initial: 1,
+                maximum: 1,
+            }));
+            memory.write(0, 0, &initial).unwrap();
+            memory.copy(destination, source, 72).unwrap();
+
+            let mut expected = initial;
+            expected.copy_within(source as usize..source as usize + 72, destination as usize);
+            let mut observed = [0; 96];
+            memory.read(0, 0, &mut observed).unwrap();
+            assert_eq!(observed, expected);
+        }
+    }
+
+    #[test]
     fn the_last_logical_chunk_is_available() {
         let mut memory = Memory::new(Some(MemoryLimits {
             initial: MAX_MEMORY_PAGES,
@@ -211,15 +244,19 @@ mod tests {
             initial: 1,
             maximum: 1,
         }));
-        memory.fill(0, 0x37, CHUNK_BYTES * MAX_CHUNKS).unwrap();
-        assert_eq!(memory.byte(CHUNK_BYTES * MAX_CHUNKS - 1), 0x37);
-        assert_eq!(memory.byte(4096), 0);
-        memory.write(4096, 0, &[0]).unwrap();
-        assert_eq!(memory.write(4096, 0, &[1]), Err(Error::Trap));
+        let boundary = MAX_LIVE_MEMORY_BYTES as u32;
+        let mut edge = [0; 2];
+        memory.fill(0, 0x37, MAX_LIVE_MEMORY_BYTES).unwrap();
+        memory.read(boundary - 1, 0, &mut edge).unwrap();
+        assert_eq!(edge, [0x37, 0]);
+        memory.write(boundary, 0, &[0]).unwrap();
+        assert_eq!(memory.write(boundary, 0, &[1]), Err(Error::Trap));
 
         memory.fill(0, 0, CHUNK_BYTES).unwrap();
-        memory.write(4096, 0, &[42]).unwrap();
-        assert_eq!(memory.byte(0), 0);
-        assert_eq!(memory.byte(4096), 42);
+        memory.write(boundary, 0, &[42]).unwrap();
+        memory.read(0, 0, &mut edge).unwrap();
+        assert_eq!(edge, [0, 0]);
+        memory.read(boundary - 1, 0, &mut edge).unwrap();
+        assert_eq!(edge, [0x37, 42]);
     }
 }

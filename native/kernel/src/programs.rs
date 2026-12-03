@@ -29,9 +29,9 @@ pub(crate) const NETD_TASK_INDEX: usize = GOAL_MONITOR_TASK_INDEX + 1;
 const EXTERNAL_TASK_INDEX: usize = NETD_TASK_INDEX + 1;
 pub(crate) const TASK_COUNT: usize = EXTERNAL_TASK_INDEX + EXTERNAL_IMAGE_COUNT;
 const SHELL_STACK_PAGES: usize = 2;
-// The built-in and external workers keep the module, sparse memory and
-// command buffers on their guarded stacks.
-const WASM_WORKER_STACK_PAGES: usize = 40;
+// The built-in and external workers keep their modules, 8 KiB sparse backing
+// and sealed input buffers on their guarded stacks.
+const WASM_WORKER_STACK_PAGES: usize = 48;
 // TLS certificate verification uses the most stack when both probes are built.
 const NETD_STACK_PAGES: usize = if cfg!(feature = "tls-probe") {
     24

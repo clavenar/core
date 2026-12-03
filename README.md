@@ -1324,7 +1324,7 @@ python3 -B xtask/native_release.py --arch rv64 --bundle-dir target/release-bundl
 ```
 
 Use `--arch amd64` to package the same module for AMD64. The module can be
-up to 4 KiB. Each evaluation can use up to 4 KiB of live linear memory,
+up to 4 KiB. Each evaluation can use up to 8 KiB of live linear memory,
 allocated in 32-byte chunks across the 2 MiB logical address space.
 The packager retains the pinned bytes as
 `approved-command.wasm` and installs them under `/initrd` in the boot archive.
