@@ -1020,7 +1020,7 @@ file under a directory grant. The launch selects one of two entry points.
 
 The loader validates every function body before execution. A module can
 have up to six signatures, eight named exports and ten functions total.
-Up to nine of those functions can be WASI Preview 1 imports. The launch
+Up to nine of those functions can be imports. The launch
 controls which streams the module can use.
 An optional Wasm start function with no parameters or results initializes
 the instance before either entry point runs. Its instructions share the
@@ -1057,6 +1057,13 @@ between two `i32` values using a third operand as the condition.
 Signed and unsigned division and remainder follow Wasm integer rules.
 Division by zero and signed division overflow return `Wasm execution
 trapped` with a zero-byte reply.
+The experimental `clavenar_math.dot_i16` import accepts two linear
+memory addresses and a count as `i32` values. It reads up to 64 pairs of
+signed little-endian 16-bit integers and returns their dot product as a
+wrapping `i32`. AMD64 uses SSE2 and RV64 uses scalar multiplication.
+Both backends charge five additional units of fuel per pair.
+[SSE2 paired multiplication and addition](https://doc.rust-lang.org/core/arch/x86_64/fn._mm_madd_epi16.html)
+
 The interpreter decodes up to 64 instructions and holds up to twelve
 operands. A function can declare up to eight `i32` locals, initialized to zero on
 each run, and access them with `local.get`, `local.set` and `local.tee`.

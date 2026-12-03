@@ -6,6 +6,7 @@
 
 #![no_std]
 
+mod math;
 mod memory;
 mod wasi;
 
@@ -178,6 +179,7 @@ enum FunctionKind {
     #[default]
     Defined,
     Wasi(wasi::Import),
+    DotI16,
 }
 
 enum FunctionOutcome {
@@ -380,13 +382,24 @@ impl Module {
         if let Some(mut imports) = module.optional_section(2)? {
             imported = imports.count(MAX_IMPORTS)?;
             for index in 0..imported {
-                if imports.vector()? != b"wasi_snapshot_preview1" {
-                    return Err(Error::UnsupportedModule);
-                }
-                let import =
-                    wasi::Import::named(imports.vector()?).ok_or(Error::UnsupportedModule)?;
-                import.check_bindings(entry_kind, bindings, &mut required_streams)?;
-                let kind = FunctionKind::Wasi(import);
+                let module_name = imports.vector()?;
+                let name = imports.vector()?;
+                let (kind, expected): (_, (&[OperandType], Option<OperandType>)) =
+                    match (module_name, name) {
+                        (b"wasi_snapshot_preview1", name) => {
+                            let import =
+                                wasi::Import::named(name).ok_or(Error::UnsupportedModule)?;
+                            import.check_bindings(entry_kind, bindings, &mut required_streams)?;
+                            requires_memory |= import.requires_memory();
+                            preopens_input |= import.opens_input_directory();
+                            (FunctionKind::Wasi(import), import.signature())
+                        }
+                        (b"clavenar_math", b"dot_i16") => {
+                            requires_memory = true;
+                            (FunctionKind::DotI16, (&[I32; 3], Some(I32)))
+                        }
+                        _ => return Err(Error::UnsupportedModule),
+                    };
                 if functions_by_index[..index]
                     .iter()
                     .any(|function| function.kind == kind)
@@ -400,11 +413,9 @@ impl Module {
                 let signature = *signatures[..type_count]
                     .get(signature_index)
                     .ok_or(Error::InvalidModule)?;
-                if (signature.parameters(), signature.result) != import.signature() {
+                if (signature.parameters(), signature.result) != expected {
                     return Err(Error::InvalidModule);
                 }
-                requires_memory |= import.requires_memory();
-                preopens_input |= import.opens_input_directory();
                 functions_by_index[index] = Function {
                     signature,
                     kind,
@@ -967,6 +978,12 @@ impl Module {
                             self.run_function(callee, arguments, execution, frames)
                         }
                         FunctionKind::Wasi(import) => import.call(arguments, execution),
+                        FunctionKind::DotI16 => math::dot_i16(
+                            arguments.try_into().expect("validated dot_i16 signature"),
+                            &execution.memory,
+                            execution.fuel,
+                        )
+                        .map(|result| FunctionOutcome::Returned(i64::from(result))),
                     }?;
                     let FunctionOutcome::Returned(value) = outcome else {
                         return Ok(outcome);
