@@ -20,7 +20,10 @@ const STDOUT_FD: i32 = 1;
 const FDSTAT_BYTES: usize = 24;
 const FILESTAT_BYTES: usize = 64;
 const FILETYPE_UNKNOWN: u8 = 0;
+const FILETYPE_DIRECTORY: u8 = 3;
 const FILETYPE_REGULAR_FILE: u8 = 4;
+const DIRECTORY_INODE: u64 = 1;
+const INPUT_INODE: u64 = 2;
 const FD_DATASYNC: u64 = 1 << 0;
 const FD_READ: u64 = 1 << 1;
 const FD_SEEK: u64 = 1 << 2;
@@ -600,9 +603,16 @@ fn write_filestat(
     memory: &mut Memory,
     fuel: &mut Fuel,
 ) -> Result<i32, Error> {
-    // Virtual files expose their type and size without host filesystem metadata.
+    // The sealed input and its directory have one stable identity per evaluation.
+    let inode = match file_type {
+        FILETYPE_DIRECTORY => DIRECTORY_INODE,
+        FILETYPE_REGULAR_FILE => INPUT_INODE,
+        _ => 0,
+    };
     let mut stat = [0; FILESTAT_BYTES];
+    stat[8..16].copy_from_slice(&inode.to_le_bytes());
     stat[16] = file_type;
+    stat[24..32].copy_from_slice(&u64::from(inode != 0).to_le_bytes());
     stat[32..40].copy_from_slice(&(size as u64).to_le_bytes());
     write_descriptor_result(result, &stat, memory, fuel)
 }

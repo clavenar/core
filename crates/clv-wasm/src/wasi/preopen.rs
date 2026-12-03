@@ -1,15 +1,14 @@
 use crate::{Error, Fuel, Memory};
 
 use super::{
-    BADF, Descriptor, FAULT, FD_FILESTAT_GET, FDFLAG_NONBLOCK, FILETYPE_REGULAR_FILE, INVAL,
-    NOTCAPABLE, STDIN_RIGHTS, SUCCESS, SealedInput, implied_rights, write_descriptor_result,
-    write_filestat,
+    BADF, Descriptor, FAULT, FD_FILESTAT_GET, FDFLAG_NONBLOCK, FILETYPE_DIRECTORY,
+    FILETYPE_REGULAR_FILE, INPUT_INODE, INVAL, NOTCAPABLE, STDIN_RIGHTS, SUCCESS, SealedInput,
+    implied_rights, write_descriptor_result, write_filestat,
 };
 
 const DIRECTORY_FD: i32 = 3;
 const FIRST_OPEN_FD: i32 = 4;
 const MAX_OPEN_DESCRIPTORS: usize = 4;
-const FILETYPE_DIRECTORY: u8 = 3;
 const PATH_OPEN: u64 = 1 << 13;
 const FD_READDIR: u64 = 1 << 14;
 const PATH_FILESTAT_GET: u64 = 1 << 18;
@@ -239,6 +238,7 @@ impl<'a> Preopen<'a> {
         let count = match cookie {
             0 => {
                 entry[..8].copy_from_slice(&END_COOKIE.to_le_bytes());
+                entry[8..16].copy_from_slice(&INPUT_INODE.to_le_bytes());
                 entry[16..20].copy_from_slice(&(INPUT_NAME.len() as u32).to_le_bytes());
                 entry[20] = FILETYPE_REGULAR_FILE;
                 entry[DIRENT_BYTES..].copy_from_slice(INPUT_NAME);
@@ -432,7 +432,7 @@ mod tests {
             maximum: 1,
         }));
         let mut directory = Preopen::new(b"safe");
-        let mut fuel = Fuel::new(256).unwrap();
+        let mut fuel = Fuel::new(384).unwrap();
         let read = [DIRECTORY_FD, 0, 29, 32];
         assert_eq!(
             directory.read_directory(read, 0, &mut memory, &mut fuel),
@@ -441,6 +441,7 @@ mod tests {
         let mut entry = [0; 29];
         memory.read(0, 0, &mut entry).unwrap();
         assert_eq!(entry[0], 1);
+        assert_eq!(entry[8..16], INPUT_INODE.to_le_bytes());
         assert_eq!(
             (entry[16], entry[20], &entry[24..]),
             (5, FILETYPE_REGULAR_FILE, INPUT_NAME)
@@ -464,6 +465,13 @@ mod tests {
         let mut record = [0; 64];
         memory.read(64, 0, &mut record).unwrap();
         assert_eq!((record[16], record[32]), (FILETYPE_REGULAR_FILE, 4));
+        assert_eq!(record[8..16], entry[8..16]);
+        assert_eq!(record[24..32], 1u64.to_le_bytes());
+        let input = SealedInput::new(b"safe").unwrap();
+        assert_eq!(input.filestat(128, &mut memory, &mut fuel), Ok(SUCCESS));
+        let mut input_record = [0; 64];
+        memory.read(128, 0, &mut input_record).unwrap();
+        assert_eq!(input_record, record);
         memory.write(40, 0, b"./input./").unwrap();
         assert_eq!(
             directory.path_filestat([DIRECTORY_FD, 0, 40, 7, 64], &mut memory, &mut fuel),
@@ -477,6 +485,8 @@ mod tests {
         );
         memory.read(64, 0, &mut record).unwrap();
         assert_eq!((record[16], record[32]), (FILETYPE_DIRECTORY, 0));
+        assert_ne!(record[8..16], [0; 8]);
+        assert_ne!(record[8..16], input_record[8..16]);
         assert_eq!(directory.descriptor.attenuate(FD_READDIR, 0), SUCCESS);
         assert_eq!(
             directory.path_filestat(stat, &mut memory, &mut fuel),
