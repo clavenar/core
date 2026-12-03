@@ -400,7 +400,7 @@ enum Instruction {
     Branch {
         target: u8,
         base: u8,
-        result: bool,
+        count: u8,
         conditional: bool,
     },
     LocalGet(u8),
@@ -638,15 +638,18 @@ impl Module {
             let count =
                 parameters.len() + parse_locals(&mut body, &mut locals[parameters.len()..])?;
             let start = decoded.length as u8;
-            let mut labels = [Label::new(0, None); MAX_NESTING + 1];
-            labels[0] = Label::new(0, signature.result);
+            let mut labels = [Label::new(0, &[]); MAX_NESTING + 1];
+            labels[0] = Label::new(0, signature.result.as_slice());
             parse_sequence(
                 &mut body,
                 &mut decoded,
                 &locals[..count],
                 &mut labels,
                 0,
-                signature.result,
+                Signature {
+                    result: signature.result,
+                    ..Signature::default()
+                },
                 declared_data,
             )?
             .expect_end()?;
@@ -984,7 +987,7 @@ impl Module {
                 Instruction::Branch {
                     target,
                     base,
-                    result,
+                    count,
                     conditional,
                 } => {
                     if conditional {
@@ -993,12 +996,10 @@ impl Module {
                             continue;
                         }
                     }
-                    let old_depth = depth;
-                    depth = usize::from(base);
-                    if result {
-                        operands[depth] = operands[old_depth - 1];
-                        depth += 1;
-                    }
+                    let base = usize::from(base);
+                    let count = usize::from(count);
+                    operands.copy_within(depth - count..depth, base);
+                    depth = base + count;
                     pc = usize::from(target);
                 }
                 Instruction::LocalGet(index) => {
@@ -1337,6 +1338,20 @@ impl Operands {
         Ok(())
     }
 
+    fn pop_types(&mut self, types: &[OperandType]) -> Result<(), Error> {
+        for &kind in types.iter().rev() {
+            self.pop(kind)?;
+        }
+        Ok(())
+    }
+
+    fn push_types(&mut self, types: &[OperandType]) -> Result<(), Error> {
+        for &kind in types {
+            self.push(kind)?;
+        }
+        Ok(())
+    }
+
     fn mark_unreachable(&mut self) {
         self.unreachable = true;
         self.depth = self.base;
@@ -1355,7 +1370,8 @@ impl Operands {
 #[derive(Clone, Copy)]
 struct Label {
     base: u8,
-    result: Option<OperandType>,
+    carried: [OperandType; MAX_FUNCTION_PARAMETERS],
+    count: u8,
     first_branch: u8,
     continue_at: Option<u8>,
 }
@@ -1363,13 +1379,20 @@ struct Label {
 impl Label {
     const NO_BRANCH: u8 = u8::MAX;
 
-    fn new(base: usize, result: Option<OperandType>) -> Self {
+    fn new(base: usize, types: &[OperandType]) -> Self {
+        let mut carried = [Unknown; MAX_FUNCTION_PARAMETERS];
+        carried[..types.len()].copy_from_slice(types);
         Self {
             base: base as u8,
-            result,
+            carried,
+            count: types.len() as u8,
             first_branch: Self::NO_BRANCH,
             continue_at: None,
         }
+    }
+
+    fn types(&self) -> &[OperandType] {
+        &self.carried[..usize::from(self.count)]
     }
 
     fn branch(&mut self, module: &mut Module, conditional: bool) -> Result<(), Error> {
@@ -1377,7 +1400,7 @@ impl Label {
         let branch = module.push_instruction(Instruction::Branch {
             target: self.continue_at.unwrap_or(self.first_branch),
             base: self.base,
-            result: self.result.is_some(),
+            count: self.count,
             conditional,
         })?;
         if self.continue_at.is_none() {
@@ -1404,10 +1427,11 @@ fn parse_sequence(
     locals: &[OperandType],
     labels: &mut [Label; MAX_NESTING + 1],
     nesting: usize,
-    result: Option<OperandType>,
+    signature: Signature,
     data_count: Option<usize>,
 ) -> Result<Terminator, Error> {
     let mut stack = Operands::new(usize::from(labels[nesting].base));
+    stack.push_types(signature.parameters())?;
     loop {
         let opcode = body.byte()?;
         match opcode {
@@ -1417,7 +1441,7 @@ fn parse_sequence(
                 continue;
             }
             0x0b | 0x05 => {
-                stack.finish(result)?;
+                stack.finish(signature.result)?;
                 return Ok(if opcode == 0x0b {
                     Terminator::End
                 } else {
@@ -1436,13 +1460,10 @@ fn parse_sequence(
                 if conditional {
                     stack.pop(I32)?;
                 }
-                if let Some(carried) = label.result {
-                    stack.pop(carried)?;
-                    if conditional {
-                        stack.push(carried)?;
-                    }
-                }
-                if !conditional {
+                stack.pop_types(label.types())?;
+                if conditional {
+                    stack.push_types(label.types())?;
+                } else {
                     stack.mark_unreachable();
                 }
                 label.branch(module, conditional)?;
@@ -1462,14 +1483,14 @@ fn parse_sequence(
                     let relative = body.leb32(false)? as usize;
                     let index = nesting.checked_sub(relative).ok_or(Error::InvalidModule)?;
                     let label = &mut labels[index];
-                    if carried.is_some_and(|result| result != label.result) {
+                    if carried.is_some_and(|first: Label| first.types() != label.types()) {
                         return Err(Error::InvalidModule);
                     }
-                    carried = Some(label.result);
+                    carried = Some(*label);
                     label.branch(module, false)?;
                 }
-                if let Some(result) = carried.flatten() {
-                    stack.pop(result)?;
+                if let Some(label) = carried {
+                    stack.pop_types(label.types())?;
                 }
                 stack.mark_unreachable();
                 continue;
@@ -1479,57 +1500,44 @@ fn parse_sequence(
                     return Err(Error::LimitExceeded);
                 }
                 let signature = body.block_signature(&module.signatures[..module.type_count])?;
-                if signature.arity != 0 {
-                    return Err(Error::UnsupportedModule);
+                let parameters = signature.parameters();
+                let results = signature.result.as_slice();
+                if opcode == 0x04 {
+                    stack.pop(I32)?;
                 }
-                let result_type = signature.result;
+                stack.pop_types(parameters)?;
                 let inner = nesting + 1;
-                if opcode != 0x04 {
-                    // This profile has no block parameters. A loop branch goes
-                    // to the entry and therefore has no carried operands.
-                    let carried = if opcode == 0x02 { result_type } else { None };
-                    labels[inner] = Label::new(stack.depth, carried);
-                    if opcode == 0x03 {
-                        labels[inner].continue_at = Some(module.length as u8);
-                    }
-                    parse_sequence(body, module, locals, labels, inner, result_type, data_count)?
-                        .expect_end()?;
-                    if let Some(result) = result_type {
-                        stack.push(result)?;
-                    }
-                    labels[inner].resolve(module);
-                    continue;
+                // A loop branch re-enters with its parameters. Other labels carry their result.
+                let carried = if opcode == 0x03 { parameters } else { results };
+                labels[inner] = Label::new(stack.depth, carried);
+                if opcode == 0x03 {
+                    labels[inner].continue_at = Some(module.length as u8);
                 }
-                stack.pop(I32)?;
-                let condition = module.push_instruction(Instruction::If(0))?;
-                labels[inner] = Label::new(stack.depth, result_type);
-                let terminator =
-                    parse_sequence(body, module, locals, labels, inner, result_type, data_count)?;
-                match terminator {
-                    Terminator::End if result_type.is_none() => {
-                        module.instructions[condition] = Instruction::If(module.length as u8);
-                    }
-                    Terminator::Else => {
-                        let jump = module.push_instruction(Instruction::Jump(0))?;
-                        module.instructions[condition] = Instruction::If(module.length as u8);
-                        parse_sequence(
-                            body,
-                            module,
-                            locals,
-                            labels,
-                            inner,
-                            result_type,
-                            data_count,
-                        )?
+                if opcode != 0x04 {
+                    parse_sequence(body, module, locals, labels, inner, signature, data_count)?
                         .expect_end()?;
-                        module.instructions[jump] = Instruction::Jump(module.length as u8);
+                } else {
+                    let condition = module.push_instruction(Instruction::If(0))?;
+                    let terminator =
+                        parse_sequence(body, module, locals, labels, inner, signature, data_count)?;
+                    match terminator {
+                        Terminator::End if parameters == results => {
+                            module.instructions[condition] = Instruction::If(module.length as u8);
+                        }
+                        Terminator::Else => {
+                            let jump = module.push_instruction(Instruction::Jump(0))?;
+                            module.instructions[condition] = Instruction::If(module.length as u8);
+                            parse_sequence(
+                                body, module, locals, labels, inner, signature, data_count,
+                            )?
+                            .expect_end()?;
+                            module.instructions[jump] = Instruction::Jump(module.length as u8);
+                        }
+                        Terminator::End => return Err(Error::InvalidModule),
                     }
-                    Terminator::End => return Err(Error::InvalidModule),
                 }
                 labels[inner].resolve(module);
-                if let Some(result) = result_type {
-                    stack.push(result)?;
-                }
+                stack.push_types(results)?;
                 continue;
             }
             0x1b | 0x1c => {
@@ -1777,9 +1785,7 @@ fn parse_sequence(
             }
             _ => return Err(Error::UnsupportedModule),
         };
-        for &input in inputs.iter().rev() {
-            stack.pop(input)?;
-        }
+        stack.pop_types(inputs)?;
         if let Some(result) = result {
             stack.push(result)?;
         }
@@ -2323,6 +2329,41 @@ mod tests {
         missing_type[2] = 0x82;
         let invalid = with_functions(&types, &[0], 0, &[&missing_type]);
         assert_eq!(eval_i32(&invalid), Err(Error::InvalidModule));
+    }
+
+    #[test]
+    fn typed_loops_carry_multiple_operands_and_restore_their_base() {
+        let types = [2, 0x60, 0, 1, 0x7f, 0x60, 2, 0x7f, 0x7e, 1, 0x7f];
+        let entry = [
+            2, 1, 0x7f, 1, 0x7e, // counter and accumulator locals
+            0x41, 5, 0x41, 3, 0x42, 40, 0x03, 1, // outer value and loop parameters
+            0x21, 1, 0x21, 0, 0x41, 63, // save the parameters and leave a scratch operand
+            0x20, 0, 0x41, 1, 0x6b, 0x22, 0, // decrement the counter
+            0x20, 1, 0x42, 1, 0x7c, // increment the accumulator
+            0x20, 0, 0x0d, 0, // repeat while the counter is nonzero
+            0xa7, 0x21, 0, 0x1a, 0x1a, 0x20, 0, 0x0b, 0x6a, 0x0b,
+        ];
+        let module = with_functions(&types, &[0], 0, &[&entry]);
+        assert_eq!(eval_i32(&module), Ok(48));
+        let mut wrong_parameter = types;
+        wrong_parameter[8] = 0x7f;
+        let invalid = with_functions(&wrong_parameter, &[0], 0, &[&entry]);
+        assert_eq!(eval_i32(&invalid), Err(Error::InvalidModule));
+    }
+
+    #[test]
+    fn a_typed_conditional_can_pass_through_an_unchanged_parameter() {
+        let types = [2, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f];
+        let mut entry = [0, 0x41, 42, 0x41, 0, 0x04, 1, 0x41, 1, 0x6a, 0x0b, 0x0b];
+        assert_eq!(
+            eval_i32(&with_functions(&types, &[0], 0, &[&entry])),
+            Ok(42)
+        );
+        entry[4] = 1;
+        assert_eq!(
+            eval_i32(&with_functions(&types, &[0], 0, &[&entry])),
+            Ok(43)
+        );
     }
 
     #[test]

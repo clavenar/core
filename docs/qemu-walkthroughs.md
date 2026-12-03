@@ -1192,11 +1192,11 @@ A function can declare up to eight locals and access them with `local.get`,
 `local.set` and `local.tee`. Integer locals start at zero and `funcref`
 locals start as null.
 [WebAssembly table instructions](https://webassembly.github.io/spec/core/exec/instructions.html#table-instructions)
-An `if` with an `i32` result needs an `else` branch that returns the same
-type. An empty-result `if` can update locals and permits an omitted `else`.
-The interpreter checks both branches. A `block` can return an `i32` or
-leave the operand stack unchanged. A block, loop or conditional can use
-a declared function type with zero parameters and zero or one result.
+A block, loop or conditional can take typed parameters from a declared
+function type and return zero or one result. Branches to a loop carry
+its parameters back to the entry point. The interpreter checks both
+branches of a conditional. An `if` can omit `else` when its parameters
+also satisfy its result type.
 Control constructs can nest four levels deep.
 [WebAssembly block type encoding](https://webassembly.github.io/spec/core/binary/instructions.html#binary-blocktype)
 `br` and `br_if` can exit an enclosing block, conditional or function.
