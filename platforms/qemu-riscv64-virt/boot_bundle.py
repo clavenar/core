@@ -391,6 +391,12 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
           or any(field in metadata for field in ("linear_score_module_sha256", "linear_score_input",
                                                   "linear_score_input_sha256"))):
         raise ValueError("the packaged linear score requires a measured module and input")
+    if "native_sdk_linear_score_rebuild_verified" in metadata:
+        sdk = release.get("native_sdk")
+        if (metadata["native_sdk_linear_score_rebuild_verified"] is not True
+                or not sdk or not sdk["rebuild_verified"] or linear_score is None):
+            raise ValueError("the WASI model rebuild receipt requires a measured SDK and model")
+        sdk["linear_score_rebuild_verified"] = True
     command = portable_module(directory, metadata, sums, APPROVED_WASI_COMMAND, module_limit,
                               field="approved_wasi_command")
     if (APPROVED_WASI_INPUT in sums or "approved_wasi_input" in metadata

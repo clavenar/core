@@ -96,6 +96,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             if require_reproducible and not sdk["rebuild_verified"]:
                 raise ValueError(f"{expected} lacks an independently verified native SDK")
             identity["native_sdk_sha256"] = sdk["sha256"]
+            if sdk.get("linear_score_rebuild_verified"):
+                identity["native_sdk_linear_score_rebuild_verified"] = True
         if "native_network" in release:
             identity["network"] = release["native_network"]
         if "native_organizer" in release:
@@ -110,6 +112,9 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     native_sdks = {item.get("native_sdk_sha256") for item in identities.values()}
     if len(native_sdks) != 1:
         raise ValueError("the paired native releases must carry the same SDK archive")
+    sdk_model_checks = {"native_sdk_linear_score_rebuild_verified" in item for item in identities.values()}
+    if len(sdk_model_checks) != 1:
+        raise ValueError("the paired native releases must record the same SDK model rebuild checks")
     launcher_manifest = build.get("launcher_manifest_sha256")
     publication_backup = build.get("publication_backup")
     report = {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],
@@ -125,6 +130,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         report["hosted_publisher_key_sha256"] = hosted_receipt["publisher_key_sha256"]
     if linear_score is not None:
         report["linear_score"] = {"module_sha256": linear_score, "input_sha256": linear_input}
+        if True in sdk_model_checks:
+            report["linear_score"]["sdk_rebuild_verified"] = True
     sdk, = native_sdks
     if sdk is not None:
         report["native_sdk_sha256"] = sdk
@@ -149,6 +156,8 @@ def previous_native_identity(report, inputs):
                                 "extended_tree": bool(bundle.metadata.get("extended_tree_template"))}
         if "native_abi_probe" in identity:
             paired[architecture]["native_abi_probe_sha256"] = identity["native_abi_probe"]["sha256"]
+        if "native_read_grant" in identity:
+            paired[architecture]["native_read_grant_sha256"] = identity["native_read_grant"]["sha256"]
     if paired.keys() != report["native"].keys() or len(identities) != 1:
         raise ValueError("the previous native bundles must come from one paired release")
     (revision, version, abi, abi_source), = identities
@@ -378,6 +387,10 @@ def verify_native_upgrade(report, options):
                         "abi_version": report["core_abi_version"], "abi_source_sha256": report["abi_source_sha256"],
                         "probe_sha256": old_boot["native_abi_probe_sha256"], "kernel_sha256": current["kernel_sha256"],
                         "manifest_sha256": current["manifest_sha256"], "sdk_manifest_sha256": old_boot["manifest_sha256"]}
+            if "native_read_grant_sha256" in old_boot:
+                required.add("retained-sdk-file-grant")
+                expected["read_grant"] = {"sha256": old_boot["native_read_grant_sha256"],
+                                          "read_bytes": 18, "reply_bytes": 18}
             if observed.get("retained_sdk_abi_probe") != expected:
                 raise ValueError("the retained SDK ABI probe differs from the approved upgrade")
         if report["native"][target].get("goal_create_layouts") == 1:

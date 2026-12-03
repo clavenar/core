@@ -1053,6 +1053,8 @@ cd native-sdk
 
 The reproducibility check rebuilds the packaged ABI probe and
 `read-grant.elf` from the standalone SDK without a registry connection.
+It also compiles `userspace/portable/linear_score.rs` with the SDK's
+toolchain and compares the resulting Wasm bytes with the packaged model.
 The deployment verifier boots both measured executables. The read-grant
 check confirms that an ungranted run exits, then reads an approved file
 and charges 18 bytes to each of the read and reply budgets.

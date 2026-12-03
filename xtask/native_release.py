@@ -269,11 +269,14 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                 rebuilt_cargo = Path(rebuild_dir) / "cargo"
                 rebuilt_sdk = Path(rebuild_dir) / NATIVE_SDK_ARCHIVE
                 rebuilt_examples = build_sdk(ROOT, rebuilt_sdk, example_target=TARGETS[arch], examples=sdk_examples)
+                if rebuilt_examples.pop("linear_score") != modules["linear_score"].read_bytes():
+                    raise SystemExit("The native SDK did not reproduce the packaged WASI model.")
                 if rebuilt_examples != sdk_examples:
                     raise SystemExit("The native SDK did not reproduce the packaged executables.")
                 if rebuilt_sdk.read_bytes() != sdk_bytes:
                     raise SystemExit("The native SDK differs from an independent release build.")
                 metadata["native_sdk_rebuild_verified"] = True
+                metadata["native_sdk_linear_score_rebuild_verified"] = True
                 rebuilt_workers = bundled_workers(rebuilt_cargo, arch, network is not None)
                 if workers != rebuilt_workers:
                     raise SystemExit("The packaged workers differ from an independent release build.")

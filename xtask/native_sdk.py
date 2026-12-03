@@ -6,7 +6,7 @@ from subprocess import check_output, run
 from tarfile import TarInfo, USTAR_FORMAT, open as open_tar
 from tempfile import TemporaryDirectory
 
-from qemu_artifacts import build_cargo_example
+from qemu_artifacts import build_cargo_example, build_wasm_module
 
 
 WORKSPACE = """\
@@ -52,8 +52,11 @@ def build_sdk(root, destination, *, example_target=None, examples=()):
                 entry.size = len(contents)
                 archive.addfile(entry, BytesIO(contents))
         if example_target is not None:
-            return {
+            rebuilt = {
                 name: build_cargo_example(sdk / "build", name, target=example_target,
                                           root=sdk, offline=True).read_bytes()
                 for name in examples
             }
+            model = build_wasm_module(sdk, "linear_score", sdk / "userspace/portable/linear_score.rs", root=sdk)
+            rebuilt["linear_score"] = model.read_bytes()
+            return rebuilt
