@@ -693,6 +693,10 @@ byte counts and SHA-256 digests. Add `--require-archive-digests` during
 offline review to require exact downloads for all supplied bundles. The
 signed qualification records the operating system, kernel and machine
 architecture of the verifier host.
+Use `--snapshot-systemd-resources` during paired qualification to run VM
+save and restore with the delegated Linux limits. Pass the same option
+during offline review to require the limits and resource measurements
+in the signed receipts for every snapshot profile.
 For a Native boot or a Hosted verify or install, pass
 `--require-archive-digest` with `--qualification` and `--qualification-publisher-key`.
 The command measures the compressed download before extracting it and

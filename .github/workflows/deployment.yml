@@ -262,7 +262,7 @@ jobs:
             --uefi-code-sha256 "$(pin "$code")" --uefi-vars-sha256 "$(pin "$vars")"
             --rv64-opensbi-sha256 "$(pin "$opensbi")" --rv64-uboot-sha256 "$(pin "$uboot")"
             --native-snapshot-archive "$output/native-snapshots.tar.gz"
-            --snapshot-wasi-replies --pin-snapshot-qemu-libraries
+            --snapshot-wasi-replies --pin-snapshot-qemu-libraries --snapshot-systemd-resources
           )
           receipts=()
           for profile in rv64-tcg amd64-tcg amd64-kvm; do
