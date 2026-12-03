@@ -39,7 +39,7 @@ const MAX_CALL_FRAMES: usize = 4;
 const MAX_TABLE_ELEMENTS: usize = 16;
 const MAX_ELEMENT_SEGMENTS: usize = 4;
 const MAX_GLOBALS: usize = 4;
-const MAX_MEMORY_PAGES: u32 = 4;
+const MAX_MEMORY_PAGES: u32 = 32;
 const MAX_DATA_SEGMENTS: usize = 4;
 const MAX_EXPORTS: usize = 8;
 
@@ -3561,9 +3561,9 @@ mod tests {
         assert_eq!(eval_i32(&bytes), Ok(-1));
         bytes[23] = 1;
         assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
-        bytes[24] = 4;
+        bytes[24] = MAX_MEMORY_PAGES as u8;
         assert_eq!(eval_i32(&bytes), Ok(3));
-        bytes[24] = 5;
+        bytes[24] = (MAX_MEMORY_PAGES + 1) as u8;
         assert_eq!(eval_i32(&bytes), Err(Error::LimitExceeded));
         assert_eq!(
             eval_i32(&module(&[0x3f, 0, 0x0b])),

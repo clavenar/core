@@ -3,13 +3,14 @@ use crate::{Error, MAX_MEMORY_PAGES, MemoryLimits};
 const PAGE_BYTES: u32 = 65_536;
 const CHUNK_BYTES: usize = 32;
 const MAX_CHUNKS: usize = 64;
-const UNUSED: u16 = u16::MAX;
+const UNUSED: u32 = u32::MAX;
+// The logical memory can include chunk 65535.
 const _: () =
     assert!(MAX_MEMORY_PAGES as usize * PAGE_BYTES as usize / CHUNK_BYTES <= UNUSED as usize);
 
 #[derive(Clone, Copy)]
 struct Chunk {
-    index: u16,
+    index: u32,
     bytes: [u8; CHUNK_BYTES],
 }
 
@@ -135,7 +136,7 @@ impl Memory {
     }
 
     fn chunk_at(&self, address: usize) -> Option<&Chunk> {
-        let index = (address / CHUNK_BYTES) as u16;
+        let index = (address / CHUNK_BYTES) as u32;
         self.chunks.iter().find(|chunk| chunk.index == index)
     }
 
@@ -144,7 +145,7 @@ impl Memory {
     }
 
     fn write_chunk(&mut self, address: usize, bytes: &[u8]) -> Result<(), Error> {
-        let index = (address / CHUNK_BYTES) as u16;
+        let index = (address / CHUNK_BYTES) as u32;
         let offset = address % CHUNK_BYTES;
         let all_zero = bytes.iter().all(|&byte| byte == 0);
         let slot = if let Some(slot) = self.chunks.iter().position(|chunk| chunk.index == index) {
@@ -187,6 +188,20 @@ mod tests {
         assert_eq!(&output[..3], &[1, 2, 3]);
         assert_eq!(&output[3..35], &[0; 32]);
         assert_eq!(&output[35..], &[4, 5, 6]);
+    }
+
+    #[test]
+    fn the_last_logical_chunk_is_available() {
+        let mut memory = Memory::new(Some(MemoryLimits {
+            initial: MAX_MEMORY_PAGES,
+            maximum: MAX_MEMORY_PAGES,
+        }));
+        let last = MAX_MEMORY_PAGES * PAGE_BYTES - 4;
+        memory.write(last, 0, &[1, 2, 3, 4]).unwrap();
+        let mut output = [0; 4];
+        memory.read(last, 0, &mut output).unwrap();
+        assert_eq!(output, [1, 2, 3, 4]);
+        assert_eq!(memory.write(last + 1, 0, &output), Err(Error::Trap));
     }
 
     #[test]
