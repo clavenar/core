@@ -19,6 +19,8 @@ pub const MAX_STDIN_BYTES: usize = 1_024;
 pub const PROBE_WASM_LIMITS: usize = 0x434c_5657;
 /// Request and result marker for the native Wasm interpreter limits query.
 pub const PROBE_WASM_INTERPRETER_LIMITS: usize = 0x434c_564d;
+/// Request and result marker for the native Wasm module structure limits query.
+pub const PROBE_WASM_MODULE_LIMITS: usize = 0x434c_5654;
 const CAPTURE_STDOUT: u16 = 1 << 15;
 const PIN_MODULE: u16 = 1 << 14;
 const BIND_STDIN: u16 = 1 << 13;
@@ -29,6 +31,60 @@ pub const GOAL_AUDIT_WASM: usize = 6;
 pub const WASM_AUDIT_WITH_STDIN: usize = 1;
 /// Classifies a SHA-256 verified read as stdin for this launch's WASI audit.
 pub const READ_VERIFY_WASI_STDIN: usize = 1 << 2;
+
+/// Module structure and execution stack limits of the packaged Wasm worker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WasmModuleLimits {
+    pub imports: u8,
+    pub functions: u8,
+    pub types: u8,
+    pub locals: u8,
+    pub operands: u8,
+    pub control_blocks: u8,
+    pub call_frames: u8,
+}
+
+impl WasmModuleLimits {
+    pub const CURRENT: Self = Self {
+        imports: 12,
+        functions: 16,
+        types: 12,
+        locals: 24,
+        operands: 12,
+        control_blocks: 16,
+        call_frames: 4,
+    };
+
+    pub const fn registers(self) -> [usize; 4] {
+        [
+            PROBE_WASM_MODULE_LIMITS,
+            u32::from_le_bytes([self.imports, self.functions, self.types, self.locals]) as usize,
+            u32::from_le_bytes([self.operands, self.control_blocks, self.call_frames, 0]) as usize,
+            0,
+        ]
+    }
+
+    pub fn from_registers([marker, module, execution, reserved]: [usize; 4]) -> Option<Self> {
+        if marker != PROBE_WASM_MODULE_LIMITS || reserved != 0 {
+            return None;
+        }
+        let [imports, functions, types, locals] = u32::try_from(module).ok()?.to_le_bytes();
+        let [operands, control_blocks, call_frames, pad] =
+            u32::try_from(execution).ok()?.to_le_bytes();
+        if pad != 0 || functions == 0 || types == 0 || imports > functions || call_frames == 0 {
+            return None;
+        }
+        Some(Self {
+            imports,
+            functions,
+            types,
+            locals,
+            operands,
+            control_blocks,
+            call_frames,
+        })
+    }
+}
 
 /// Module, input and fuel limits of the native release's packaged Wasm worker.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

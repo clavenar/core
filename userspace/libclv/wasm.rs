@@ -3,9 +3,9 @@ use clv_abi::agent::SHA256_BYTES;
 use clv_abi::wasm::{
     Arguments, CommandArguments, DEFAULT_FUEL, Entry, MAX_ARGUMENTS, MAX_COMMAND_ARGUMENT_BYTES,
     MAX_COMMAND_ARGUMENTS, MAX_FUEL, MAX_STDIN_BYTES, MAX_STDOUT_BYTES, Metered,
-    PROBE_WASM_INTERPRETER_LIMITS, PROBE_WASM_LIMITS, RESULT_BYTES,
+    PROBE_WASM_INTERPRETER_LIMITS, PROBE_WASM_LIMITS, PROBE_WASM_MODULE_LIMITS, RESULT_BYTES,
 };
-pub use clv_abi::wasm::{WasmInterpreterLimits, WasmLimits};
+pub use clv_abi::wasm::{WasmInterpreterLimits, WasmLimits, WasmModuleLimits};
 use clv_abi::{FileReadError, MESSAGE_MAX_BYTES, ReplyKind, RequestKind, SYS_PROBE};
 
 const _: () = assert!(MAX_ARGUMENTS <= clv_wasm::MAX_PARAMETERS);
@@ -21,6 +21,16 @@ const _: () =
     assert!(WasmInterpreterLimits::CURRENT.memory_pages == clv_wasm::MAX_MEMORY_PAGES as usize);
 const _: () =
     assert!(WasmInterpreterLimits::CURRENT.live_memory_bytes == clv_wasm::MAX_LIVE_MEMORY_BYTES);
+const _: () = {
+    let limits = WasmModuleLimits::CURRENT;
+    assert!(limits.imports as usize == clv_wasm::MAX_IMPORTS);
+    assert!(limits.functions as usize == clv_wasm::MAX_FUNCTIONS);
+    assert!(limits.types as usize == clv_wasm::MAX_TYPES);
+    assert!(limits.locals as usize == clv_wasm::MAX_LOCALS);
+    assert!(limits.operands as usize == clv_wasm::MAX_OPERANDS);
+    assert!(limits.control_blocks as usize == clv_wasm::MAX_NESTING);
+    assert!(limits.call_frames as usize == clv_wasm::MAX_CALL_FRAMES);
+};
 
 /// Queries the limits of the running native release's packaged Wasm worker.
 pub fn running_limits() -> Option<WasmLimits> {
@@ -33,6 +43,13 @@ pub fn running_interpreter_limits() -> Option<WasmInterpreterLimits> {
     let (marker, instructions, pages, live_bytes) =
         crate::ecall(SYS_PROBE, PROBE_WASM_INTERPRETER_LIMITS, 0, 0, 0, 0);
     WasmInterpreterLimits::from_registers([marker, instructions, pages, live_bytes])
+}
+
+/// Queries the module structure and execution stack limits of the packaged Wasm worker.
+pub fn running_module_limits() -> Option<WasmModuleLimits> {
+    let (marker, module, execution, reserved) =
+        crate::ecall(SYS_PROBE, PROBE_WASM_MODULE_LIMITS, 0, 0, 0, 0);
+    WasmModuleLimits::from_registers([marker, module, execution, reserved])
 }
 
 #[derive(Clone, Copy)]

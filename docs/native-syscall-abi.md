@@ -111,6 +111,15 @@ worker currently returns `768`, `32` and `4096`. Its sparse backing has
 128 live 32-byte chunks. The silent query is available through
 `clv::wasm::running_interpreter_limits()`.
 
+Call 0 with `a0 = 0x434c5654` returns the same marker in `a0`.
+The four low bytes of `a1` carry the import, function, type and local
+limits from least to most significant. The three low bytes of `a2` carry
+the operand, nested control block and call frame limits. Remaining bits
+and `a3` are zero. The SDK exposes the silent query as
+`clv::wasm::running_module_limits()`. ABI 0.0.223 returns 12 imports,
+16 functions, 12 types, 24 declared locals, 12 operands, 16 nested control
+blocks and four call frames.
+
 Call 0 with `a0 = 0x434c5647` returns the same marker in `a0`, a bitmap
 of goal creation request layouts in `a1`, a bitmap of accepted egress policies
 in `a2` and the largest request size in bytes in `a3`. Layout version

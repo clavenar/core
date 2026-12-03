@@ -343,6 +343,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if type(capability) is not int or capability != 1 or "native_abi_probe" not in release:
             raise ValueError("invalid native Wasm interpreter probe capability")
         release["native_abi_probe"]["measures_wasm_interpreter"] = True
+    if "native_wasm_module_limits_probe" in metadata:
+        capability = metadata["native_wasm_module_limits_probe"]
+        if type(capability) is not int or capability != 1 or "native_abi_probe" not in release:
+            raise ValueError("invalid native Wasm module limits probe capability")
+        release["native_abi_probe"]["measures_wasm_module_limits"] = True
     if NATIVE_SDK_ARCHIVE in sums or {"native_sdk_sha256", "native_sdk_rebuild_verified"} & metadata.keys():
         sdk = sums.get(NATIVE_SDK_ARCHIVE)
         rebuilt = metadata.get("native_sdk_rebuild_verified", False)

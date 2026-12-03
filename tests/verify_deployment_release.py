@@ -1139,6 +1139,9 @@ def verify_native_abi(report, options):
         raise ValueError("the native ABI probes measured different Wasm interpreter limits")
     if "hosted_wasm_interpreter_limits" in report and limits != report["hosted_wasm_interpreter_limits"]:
         raise ValueError("the native ABI probes differ from the Hosted Wasm interpreter limits")
+    module_limits = evidence["rv64"].get("wasm_module_limits")
+    if any(entry.get("wasm_module_limits") != module_limits for entry in evidence.values()):
+        raise ValueError("the native ABI probes measured different Wasm module limits")
     return evidence
 
 

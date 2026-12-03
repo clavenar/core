@@ -568,6 +568,16 @@ def verify_sdk_programs(bundle, accel, sdk, programs, *, allow_abi_refusal=False
                             raise ValueError(f"the {bundle.arch} ABI probe reports an invalid Wasm memory limit")
                         evidence["wasm_interpreter_limits"] = {"instructions": instructions, "memory_pages": pages,
                                                                "live_memory_bytes": live_bytes}
+                    if program.get("measures_wasm_module_limits"):
+                        matches = [line for line in lines if re.fullmatch(rb"wasm module limits(?: [0-9]+){7}", line)]
+                        if len(matches) != 1:
+                            raise ValueError(f"the {bundle.arch} ABI probe lacks one Wasm module limits measurement")
+                        names = ("imports", "functions", "types", "locals", "operands", "control_blocks", "call_frames")
+                        limits = dict(zip(names, map(int, matches[0].split()[3:])))
+                        if (not all(limit <= 255 for limit in limits.values()) or limits["imports"] > limits["functions"]
+                                or not all(limits[name] > 0 for name in ("functions", "types", "call_frames"))):
+                            raise ValueError(f"the {bundle.arch} ABI probe reports invalid Wasm module limits")
+                        evidence["wasm_module_limits"] = limits
     return {"architecture": bundle.arch, "accelerator": accel, "abi_version": bundle.identity["abi_version"],
             "abi_source_sha256": bundle.identity["abi_source_sha256"], **evidence,
             "kernel_sha256": kernel.digest, "manifest_sha256": bundle.identity["manifest_sha256"],

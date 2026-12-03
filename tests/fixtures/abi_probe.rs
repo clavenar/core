@@ -2,7 +2,10 @@
 #![no_main]
 
 use clv::goal::{EgressPolicy, running_create_support};
-use clv::wasm::{WasmInterpreterLimits, WasmLimits, running_interpreter_limits, running_limits};
+use clv::wasm::{
+    WasmInterpreterLimits, WasmLimits, WasmModuleLimits, running_interpreter_limits,
+    running_limits, running_module_limits,
+};
 use clv_abi::{ABI_COMPATIBILITY_BASELINE, AbiVersion};
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
@@ -42,6 +45,12 @@ pub extern "C" fn _start() -> ! {
     if interpreter != WasmInterpreterLimits::CURRENT {
         clv::exit(8);
     }
+    let Some(module) = running_module_limits() else {
+        clv::exit(10);
+    };
+    if module != WasmModuleLimits::CURRENT {
+        clv::exit(10);
+    }
     if !clv_abi::compatible_abi_versions().all(clv::supports_abi_version)
         || clv::supports_abi_version(AbiVersion {
             patch: ABI_COMPATIBILITY_BASELINE.patch - 1,
@@ -80,6 +89,23 @@ pub extern "C" fn _start() -> ! {
     .is_err()
     {
         clv::exit(9);
+    }
+    clv::print(&line.bytes[..line.length]);
+    line.length = 0;
+    if writeln!(
+        line,
+        "wasm module limits {} {} {} {} {} {} {}",
+        module.imports,
+        module.functions,
+        module.types,
+        module.locals,
+        module.operands,
+        module.control_blocks,
+        module.call_frames,
+    )
+    .is_err()
+    {
+        clv::exit(11);
     }
     clv::print(&line.bytes[..line.length]);
     clv::exit(0)

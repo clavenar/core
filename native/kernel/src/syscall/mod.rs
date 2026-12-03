@@ -31,8 +31,8 @@ use clv_abi::goal::{
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::wasm::{
-    PROBE_WASM_INTERPRETER_LIMITS, PROBE_WASM_LIMITS, READ_VERIFY_WASI_STDIN,
-    WasmInterpreterLimits, WasmLimits,
+    PROBE_WASM_INTERPRETER_LIMITS, PROBE_WASM_LIMITS, PROBE_WASM_MODULE_LIMITS,
+    READ_VERIFY_WASI_STDIN, WasmInterpreterLimits, WasmLimits,
 };
 use clv_abi::{
     ABI_VERSION, AbiVersion, ChildEvent, FileReadError, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT,
@@ -132,6 +132,12 @@ pub(crate) fn dispatch(
             let [marker, instructions, pages, live_bytes] =
                 WasmInterpreterLimits::CURRENT.registers();
             frame.results()[1..].copy_from_slice(&[instructions, pages, live_bytes]);
+            marker
+        }
+        SYS_PROBE if a0 == PROBE_WASM_MODULE_LIMITS => {
+            let [marker, module, execution, reserved] =
+                clv_abi::wasm::WasmModuleLimits::CURRENT.registers();
+            frame.results()[1..].copy_from_slice(&[module, execution, reserved]);
             marker
         }
         SYS_PROBE => {
