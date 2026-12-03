@@ -54,8 +54,8 @@ goal budgets and RamFS. Device-backed calls require an attached platform
 driver. The PC uses COM1, one-shot APIC or PIT timers, and VirtIO PCI. With
 SMEP and SMAP exposed by the CPU, kernel instruction fetches stay in supervisor
 pages and user buffers are accessible during validated syscall copies.
-A separately linked AMD64 ELF can call `clv::running_abi_version()` to
-compare the running kernel's ABI version with `clv_abi::ABI_VERSION`.
+A separately linked AMD64 ELF can call `clv::supports_abi_version()` to
+check whether the kernel supports the interfaces it needs.
 
 ## RV64 floating-point state
 
@@ -73,7 +73,7 @@ Call 0 with `a0 = 0x434c5641` returns the same marker in `a0` and the
 running kernel's `clv-abi` major, minor and patch in `a1`, `a2` and `a3`.
 This query produces no console output. `clv::running_abi_version()` checks
 the marker and returns the version when the kernel supports the query.
-Programs can compare the result with their build's `clv_abi::ABI_VERSION`.
+Include the returned version when reporting kernel and SDK diagnostics.
 
 Call 0 with `a0 = 0x434c5643` takes the requested ABI major, minor and patch in
 `a1`, `a2` and `a3`. It returns the same marker in `a0`, a support flag
@@ -83,8 +83,10 @@ supports its current ABI and the earlier versions listed in
 manifests record that list, and the packaged native probe queries each
 listed version. The SDK's
 `clv::supports_abi_version()` also recognizes an exact match on kernels
-that report their ABI version. The packaged file-grant example requests
-0.0.215, the ABI used by its syscalls.
+that report their ABI version. The packaged file-grant example requests the
+0.0.215 baseline. The portable Wasm example and AMD64 greeting program
+request their build's ABI version. A newer kernel can run those same
+binaries when it advertises that ABI.
 
 Call 0 with `a0 = 0x434c5650` returns the same marker in `a0`, a CPU feature
 mask in `a1` and zero in `a2` and `a3`. Bit 0 reports that the RV64 kernel

@@ -11,7 +11,7 @@ const MODULE: &[u8] = b"\0asm\x01\0\0\0\x01\x06\x01\x60\x01\x7f\x01\x7f\x03\x02\
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.entry")]
 extern "C" fn _start(_task: usize, handle: usize, grant: usize) -> ! {
-    if clv::running_abi_version() != Some(ABI_VERSION) {
+    if !clv::supports_abi_version(ABI_VERSION) {
         clv::exit(3);
     }
     let mut request = [0; LAUNCH_REQUEST_MAX_BYTES];

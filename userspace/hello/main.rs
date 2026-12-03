@@ -26,7 +26,7 @@ global_asm!(
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.entry")]
 extern "C" fn _start(_task: usize, handle: usize, grant_kind: usize, extra: usize) -> ! {
-    if clv::running_abi_version() != Some(clv_abi::ABI_VERSION) {
+    if !clv::supports_abi_version(clv_abi::ABI_VERSION) {
         clv::exit(1);
     }
     while !clv::timer_fired() {
