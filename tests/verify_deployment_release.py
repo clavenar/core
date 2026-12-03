@@ -94,6 +94,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     offline = build.get("offline_goal_policy")
     abi = build.get("core_abi_version")
     abi_source = build.get("core_abi_source_sha256")
+    compatible = build.get("compatible_abi_versions")
     case_set = build.get("native_policy_cases_sha256")
     network_cases = build.get("native_network_cases_sha256")
     identities = {}
@@ -124,6 +125,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             raise ValueError(f"{expected} shared ABI differs from the Hosted release")
         if abi_source is not None and release.get("abi_source_sha256") != abi_source:
             raise ValueError(f"{expected} ABI sources differ from the Hosted release")
+        if release.get("compatible_abi_versions") != compatible:
+            raise ValueError(f"{expected} ABI compatibility differs from the Hosted release")
         if case_set is not None and release.get("native_policy_cases_sha256") != case_set:
             raise ValueError(f"{expected} policy case roster differs from the Hosted release")
         if release.get("native_network_cases_sha256") != network_cases:
@@ -177,6 +180,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             "publication_backup": publication_backup, "native": identities}
     if "publisher_key_sha256" in hosted_receipt:
         report["hosted_publisher_key_sha256"] = hosted_receipt["publisher_key_sha256"]
+    if compatible is not None:
+        report["compatible_abi_versions"] = compatible
     if build.get("native_wasi_sample") == 1:
         report["hosted_native_wasi_sample"] = 1
     for name, model in score_models.items():
@@ -203,8 +208,9 @@ def previous_native_identity(report, inputs, *, publisher_key=None):
         if bundle.arch != architecture:
             raise ValueError("the previous native bundle has a different architecture")
         identity = bundle.identity
+        compatible = identity.get("compatible_abi_versions")
         identities.add((identity["revision"], identity["version"], identity.get("abi_version"),
-                        identity.get("abi_source_sha256")))
+                        identity.get("abi_source_sha256"), None if compatible is None else tuple(compatible)))
         paired[architecture] = {"manifest_sha256": identity["manifest_sha256"],
                                 "kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256,
                                 "offline_goal_policy": identity.get("offline_goal_policy"),
@@ -217,11 +223,14 @@ def previous_native_identity(report, inputs, *, publisher_key=None):
             paired[architecture]["publisher_key_sha256"] = identity["publisher_key_sha256"]
     if paired.keys() != report["native"].keys() or len(identities) != 1:
         raise ValueError("the previous native bundles must come from one paired release")
-    (revision, version, abi, abi_source), = identities
+    (revision, version, abi, abi_source, compatible), = identities
     if revision == report["revision"]:
         raise ValueError("the previous native bundles must differ from the candidate revision")
-    return {"revision": revision, "core_version": version, "abi_version": abi,
-            "abi_source_sha256": abi_source, "native": paired}
+    previous = {"revision": revision, "core_version": version, "abi_version": abi,
+                "abi_source_sha256": abi_source, "native": paired}
+    if compatible is not None:
+        previous["compatible_abi_versions"] = list(compatible)
+    return previous
 
 
 def verify_policy_receipts(report, options):
@@ -459,6 +468,8 @@ def verify_native_upgrade(report, options):
                 required.add("retained-sdk-abi")
                 evidence = "retained_sdk_abi_probe"
                 expected["probe_sha256"] = old_boot["native_abi_probe_sha256"]
+                if "compatible_abi_versions" in previous:
+                    expected["compatible_abi_versions"] = previous["compatible_abi_versions"]
             else:
                 evidence = "retained_sdk_file_grant"
                 expected.update(sdk_abi_version=previous["abi_version"], sdk_abi_source_sha256=previous["abi_source_sha256"])
@@ -787,6 +798,7 @@ def verify_native_abi(report, options):
                 or measured.get("read_grant", {}).get("sha256") != approved.get("native_read_grant_sha256")
                 or measured["abi_version"] != report["core_abi_version"]
                 or measured["abi_source_sha256"] != report["abi_source_sha256"]
+                or measured.get("compatible_abi_versions") != report.get("compatible_abi_versions")
                 or measured["kernel_sha256"] != approved["kernel_sha256"]
                 or measured["sdk_manifest_sha256"] != approved["manifest_sha256"]):
             raise ValueError(f"the {arch} ABI probe evidence differs from the paired release")
@@ -1096,6 +1108,7 @@ def main():
                 previous = report["previous_native"]
                 if (host["git_revision"] != previous["revision"] or host["core_kernel_version"] != previous["core_version"]
                         or host.get("core_abi_version") != previous["abi_version"]
+                        or host.get("compatible_abi_versions") != previous.get("compatible_abi_versions")
                         or host.get("core_abi_source_sha256") != previous["abi_source_sha256"]):
                     raise ValueError("the previous Hosted and native bundles do not form the same release")
         if options.native_network_receipt:

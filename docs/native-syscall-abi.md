@@ -78,7 +78,10 @@ Programs can compare the result with their build's `clv_abi::ABI_VERSION`.
 Call 0 with `a0 = 0x434c5643` takes the requested ABI major, minor and patch in
 `a1`, `a2` and `a3`. It returns the same marker in `a0`, a support flag
 of zero or one in `a1` and zeros in `a2` and `a3`. The current kernel
-supports ABI 0.0.216 and the 0.0.215 baseline. The SDK's
+supports its current ABI and the earlier versions listed in
+`crates/clv-abi/compatible-versions.txt`. Native and Hosted release
+manifests record that list, and the packaged native probe queries each
+listed version. The SDK's
 `clv::supports_abi_version()` also recognizes an exact match on kernels
 that report their ABI version. The packaged file-grant example requests
 0.0.215, the ABI used by its syscalls.

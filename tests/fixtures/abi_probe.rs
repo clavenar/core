@@ -18,7 +18,7 @@ pub extern "C" fn _start() -> ! {
     if running_limits() != Some(WasmLimits::CURRENT) {
         clv::exit(6);
     }
-    if !clv::supports_abi_version(ABI_COMPATIBILITY_BASELINE)
+    if !clv_abi::compatible_abi_versions().all(clv::supports_abi_version)
         || clv::supports_abi_version(AbiVersion {
             patch: ABI_COMPATIBILITY_BASELINE.patch - 1,
             ..ABI_COMPATIBILITY_BASELINE
@@ -43,6 +43,7 @@ pub extern "C" fn _start() -> ! {
     {
         clv::exit(4);
     }
+    clv::print(clv_abi::COMPATIBLE_ABI_VERSIONS.as_bytes());
     clv::exit(0)
 }
 

@@ -481,6 +481,24 @@ pub const ABI_COMPATIBILITY_BASELINE: AbiVersion = AbiVersion {
     minor: 0,
     patch: 215,
 };
+pub const COMPATIBLE_ABI_VERSIONS: &str = include_str!("../compatible-versions.txt");
+
+/// Earlier ABI versions supported by a kernel built with this crate.
+pub fn compatible_abi_versions() -> impl Iterator<Item = AbiVersion> {
+    COMPATIBLE_ABI_VERSIONS.lines().map(|version| {
+        let (major, rest) = version
+            .split_once('.')
+            .expect("ABI version must have three parts");
+        let (minor, patch) = rest
+            .split_once('.')
+            .expect("ABI version must have three parts");
+        AbiVersion {
+            major: version_number(major),
+            minor: version_number(minor),
+            patch: version_number(patch),
+        }
+    })
+}
 /// Request and result marker for the native CPU feature query.
 pub const PROBE_CPU_FEATURES: usize = 0x434c_5650;
 

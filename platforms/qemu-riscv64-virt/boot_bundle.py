@@ -164,6 +164,21 @@ def portable_fuel_limit(metadata):
     return limit
 
 
+def validate_compatible_abi_versions(versions, current):
+    def components(version):
+        if not isinstance(version, str) or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) is None:
+            raise ValueError("invalid version in the ABI compatibility list")
+        return tuple(map(int, version.split(".")))
+
+    if not isinstance(versions, list):
+        raise ValueError("expected a list of compatible ABI versions")
+    current_version = components(current)
+    numbers = [components(version) for version in versions]
+    if numbers != sorted(set(numbers)) or any(version >= current_version for version in numbers):
+        raise ValueError("compatible ABI versions must be distinct earlier versions in ascending order")
+    return versions
+
+
 def portable_module(directory, metadata, sums, identifier, limit, *, field=None):
     field = field or f"{identifier}_module"
     if field not in metadata:
@@ -285,6 +300,10 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if not isinstance(abi, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", abi):
             raise ValueError("invalid native release ABI version")
         release["abi_version"] = abi
+    if "compatible_abi_versions" in metadata:
+        release["compatible_abi_versions"] = validate_compatible_abi_versions(
+            metadata["compatible_abi_versions"], release.get("abi_version")
+        )
     for field in ("abi_source_sha256", "native_policy_cases_sha256", "native_network_cases_sha256"):
         if field in metadata:
             pin = metadata[field]

@@ -27,7 +27,7 @@ from boot_bundle import (
     NATIVE_READ_GRANT_ELF, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES, PORTABLE_SCORE_INPUTS,
     PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, PORTABLE_WORKER_ELF,
     RELEASE_SIGNATURE, RELEASE_SIGNATURE_NAMESPACE, boot_bundle, load_publisher_key,
-    read_approved_command, read_approved_stdin,
+    read_approved_command, read_approved_stdin, validate_compatible_abi_versions,
 )
 from ssh_signatures import sign as sign_ssh
 from native_sdk import build_score_module, build_sdk
@@ -78,6 +78,11 @@ def source_revision(staging=None):
 def package_version(manifest):
     with (ROOT / manifest).open("rb") as source:
         return tomllib.load(source)["package"]["version"]
+
+
+def compatible_abi_versions(current):
+    versions = (ROOT / "crates/clv-abi/compatible-versions.txt").read_text(encoding="ascii").splitlines()
+    return validate_compatible_abi_versions(versions, current)
 
 
 def portable_module(directory, name):
@@ -145,9 +150,11 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
     directory.mkdir(parents=True, exist_ok=True)
     with (ROOT / "rust-toolchain.toml").open("rb") as source:
         toolchain = tomllib.load(source)["toolchain"]["channel"]
+    abi = package_version("crates/clv-abi/Cargo.toml")
     metadata = {
-        "abi_version": package_version("crates/clv-abi/Cargo.toml"),
+        "abi_version": abi,
         "abi_source_sha256": native_abi_sha256(),
+        "compatible_abi_versions": compatible_abi_versions(abi),
         "native_policy_cases_sha256": policy_cases_sha256(native_policy_cases()),
         "native_network_cases_sha256": native_network_cases_sha256(),
         "git_revision": revision,

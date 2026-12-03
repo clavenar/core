@@ -5,6 +5,7 @@ from contextlib import closing
 from hashlib import sha256
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from subprocess import run
@@ -545,11 +546,17 @@ def verify_sdk_programs(bundle, accel, sdk, programs, *, allow_abi_refusal=False
                     observed = verify_external_file_grant(guest, allow_abi_refusal=allow_abi_refusal)
                     evidence["read_grant"] = {"sha256": executable.digest, **observed}
                 else:
-                    guest.command("run external")
+                    started = guest.command("run external")
                     status = guest.command("wait external")
                     if b"external exited 0x0000000000000000" not in status.splitlines():
                         raise ValueError(f"the {bundle.arch} packaged ABI probe failed: {status!r}")
                     evidence["probe_sha256"] = executable.digest
+                    if "compatible_abi_versions" in sdk.identity:
+                        versions = [line.decode("ascii") for line in (started + status).splitlines()
+                                    if re.fullmatch(rb"[0-9]+\.[0-9]+\.[0-9]+", line)]
+                        if versions != sdk.identity["compatible_abi_versions"]:
+                            raise ValueError(f"the {bundle.arch} packaged ABI support differs from the release")
+                        evidence["compatible_abi_versions"] = versions
     return {"architecture": bundle.arch, "accelerator": accel, "abi_version": bundle.identity["abi_version"],
             "abi_source_sha256": bundle.identity["abi_source_sha256"], **evidence,
             "kernel_sha256": kernel.digest, "manifest_sha256": bundle.identity["manifest_sha256"],

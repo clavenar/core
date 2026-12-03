@@ -20,11 +20,14 @@ import tarfile
 from tempfile import TemporaryDirectory
 import tomllib
 
-from native_release import ROOT, package_version, portable_module, release_signer, source_revision, write_score_input
+from native_release import (
+    ROOT, compatible_abi_versions, package_version, portable_module, release_signer, source_revision, write_score_input,
+)
 from boot_bundle import (
     APPROVED_WASI_COMMAND, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
     PORTABLE_STDIN_BYTES, RELEASE_SIGNATURE, boot_bundle,
     load_publisher_key, portable_fuel_limit, portable_module_limit, portable_stdin_limit, read_approved_command, read_limited,
+    validate_compatible_abi_versions,
 )
 from machine_goal import WASI_COMMAND_GOAL, wasi_command_steps
 from machine_record import sync_directory
@@ -140,6 +143,8 @@ def verify_bundle(directory, expected=None, *, publisher_key=None):
         abi = metadata["core_abi_version"]
         if not isinstance(abi, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", abi):
             raise ValueError("invalid Hosted Core ABI version")
+    if "compatible_abi_versions" in metadata:
+        validate_compatible_abi_versions(metadata["compatible_abi_versions"], metadata.get("core_abi_version"))
     for field in ("core_abi_source_sha256", "native_policy_cases_sha256", "native_network_cases_sha256"):
         if field in metadata:
             pin = metadata[field]
@@ -303,9 +308,11 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
     if not version.startswith(f"clavenard {hosted_version} (protocol "):
         raise ValueError("the Hosted binary version differs from its manifest")
     schema = int(check_output([binaries["clavenard"], "--ledger-schema"], text=True).strip())
+    abi = package_version("crates/clv-abi/Cargo.toml")
     metadata = {"schema": 1, "target": TARGET, "hosted_version": hosted_version,
-                "core_abi_version": package_version("crates/clv-abi/Cargo.toml"),
+                "core_abi_version": abi,
                 "core_abi_source_sha256": native_abi_sha256(),
+                "compatible_abi_versions": compatible_abi_versions(abi),
                 "native_policy_cases_sha256": policy_cases_sha256(native_policy_cases()),
                 "native_network_cases_sha256": native_network_cases_sha256(),
                 "core_kernel_version": kernel_version, "git_revision": revision,
