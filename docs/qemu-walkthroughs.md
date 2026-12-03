@@ -1354,7 +1354,7 @@ The shell uses 1,024 fuel units by default. Add `--fuel VALUE` to
 The launch audit records the approved allowance.
 
 SDK callers can also bind descriptor 0 through `parse_with_wasi` and
-`run_i32_with_wasi`. An explicit input slice supplies up to 512 bytes.
+`run_i32_with_wasi`. An explicit input slice supplies up to 1,024 bytes.
 `fd_read` checks up to four iovecs before writing to linear memory,
 charges fuel for each byte delivered, and returns zero bytes at EOF.
 `fd_pread` applies the same checks to an explicit unsigned 64-bit offset

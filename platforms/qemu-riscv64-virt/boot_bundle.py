@@ -21,7 +21,7 @@ RELEASE_SIGNATURE = "SHA256SUMS.sig"
 RELEASE_SIGNATURE_NAMESPACE = "native-release-v1@clavenar.com"
 RELEASE_SIGNER = "clavenar-native-release"
 PORTABLE_MODULE_BYTES = 4096
-PORTABLE_STDIN_BYTES = 512
+PORTABLE_STDIN_BYTES = 1024
 PORTABLE_DEFAULT_FUEL = 1024
 PORTABLE_MAX_FUEL = 2047
 LINEAR_SCORE_INPUT = "linear_score.bin"
@@ -174,7 +174,7 @@ def portable_module_limit(metadata):
 
 def portable_stdin_limit(metadata):
     limit = metadata.get("portable_stdin_max_bytes", 64)
-    if type(limit) is not int or limit not in (64, 256, PORTABLE_STDIN_BYTES):
+    if type(limit) is not int or limit not in (64, 256, 512, PORTABLE_STDIN_BYTES):
         raise ValueError("unrecognized portable stdin size limit")
     return limit
 

@@ -321,7 +321,7 @@ python3 -B xtask/hosted_release.py --wasm-profile "$prefix/current" \
 
 For a signed Hosted package, supply the approved public key with
 `--publisher-key PATH`. Start the daemon with the generated profile.
-With `--wasi-stdin`, grant up to 512 bytes of input before starting the
+With `--wasi-stdin`, grant up to 1,024 bytes of input before starting the
 goal. The worker passes that input to `_start` on descriptor 0 and
 captures up to 60 bytes from descriptor 1.
 The profile defaults to 1,024 fuel units. Use `--wasi-fuel` to approve an
@@ -373,7 +373,7 @@ from the native boot archive. For the floating-point model, use
 input digests and verifies the guest booted the bundle's own initrd.
 
 Add `--wasi-stdin` alongside `--packaged-wasi-command` to use a per-goal
-input grant of up to the native bundle's declared limit, currently 512 bytes.
+input grant of up to the native bundle's declared limit, currently 1,024 bytes.
 Use `clavenard goal DIRECTORY grant-input
 ID FILE` before starting the goal. The daemon binds the sealed bytes to
 that lease and checks their digest and byte count against the guest's receipt.
@@ -1232,7 +1232,7 @@ With `--verify-reproducible`, the two archive builds use the same measured
 module input.
 
 Add `--wasi-stdin-file "$input_file" --stdin-sha256 "$approved_input_sha256"`
-to bundle up to 512 bytes as `approved-input.bin`. The file is included in
+to bundle up to 1,024 bytes as `approved-input.bin`. The file is included in
 the bundle and its boot archive. Both the commands in `BOOT.txt` and the
 managed launcher bind those bytes as read-only stdin and charge them to
 the goal's read budget. The manifest records the stdin limit. Bundles

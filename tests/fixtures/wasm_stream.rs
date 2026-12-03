@@ -34,7 +34,7 @@ pub extern "C" fn run() -> i32 {
         if status != 0 {
             return status;
         }
-        // The sealed input offset fits in one byte under the 64-byte limit.
+        // The fixture reads at most four bytes, so the offset fits in one byte.
         if (&raw const POSITION).cast::<u8>().read() != USED as u8 {
             return 28;
         }
