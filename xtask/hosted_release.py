@@ -510,8 +510,10 @@ def check_ledger(state, maximum) -> Iterator[Path | None]:
         with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as database:
             application, = database.execute("PRAGMA application_id").fetchone()
             version, = database.execute("PRAGMA user_version").fetchone()
-        if application != int.from_bytes(b"CLV1", "big") or not 1 <= version <= maximum:
-            raise ValueError(f"the selected Hosted release cannot open ledger schema {version}")
+            if application != int.from_bytes(b"CLV1", "big") or not 1 <= version <= maximum:
+                raise ValueError(f"the selected Hosted release cannot open ledger schema {version}")
+            if database.execute("PRAGMA integrity_check(1)").fetchone() != ("ok",):
+                raise ValueError("the stopped Hosted goal ledger failed its integrity check")
         yield ledger
 
 

@@ -105,6 +105,19 @@ def verify_state_guard(bundle, pin):
         assert ledger.read_bytes() == foreign and not (prefix / "current").exists()
         ledger.write_bytes(original)
 
+        with closing(sqlite3.connect(ledger)) as database:
+            page_size, = database.execute("PRAGMA page_size").fetchone()
+            goal_page, = database.execute("SELECT rootpage FROM sqlite_master WHERE name = 'goals'").fetchone()
+        damaged = bytearray(original)
+        # Damage a table page while preserving the database header and declared schema.
+        damaged[(goal_page - 1) * page_size] = 0
+        ledger.write_bytes(damaged)
+        for preview in ((), ("--dry-run",)):
+            refused = installation_command(*selection, *preview)
+            assert refused.returncode != 0 and b"failed its integrity check" in refused.stderr, refused.stderr
+            assert ledger.read_bytes() == damaged and not (prefix / "current").exists()
+        ledger.write_bytes(original)
+
         with (prefix / "install.lock").open("rb") as installing:
             flock(installing, LOCK_EX)
             refused = installation_command(*selection)

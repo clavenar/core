@@ -260,7 +260,8 @@ The selection records the current and previous manifest digests in one
 atomic update. To roll back, stop the service and select the previous
 package by its exact digest. `--state` holds the offline state lock
 and checks the ledger schema against the selected package's
-`build.ledger_schema` declaration.
+`build.ledger_schema` declaration. It also checks the SQLite ledger's
+structural integrity while it holds the lock. [SQLite integrity check](https://www.sqlite.org/pragma.html#pragma_integrity_check)
 The optional backup arguments verify the approved backup with the selected
 daemon and compare its ledger digest with the stopped state before the
 selection changes. The receipt includes the verified backup manifest digest.
