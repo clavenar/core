@@ -23,7 +23,10 @@ sys.path.insert(0, str(PLATFORM))
 from boot_bundle import PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, boot_bundle, command_boot_archive, portable_fuel_limit
 from host_json import decode_json
 from machine_artifact import approved_tree_seed, install_verified
-from machine_goal import INPUT_METRICS, WASI_COMMAND_GOAL, public_rank_result, public_wasi_result, wasi_command_options
+from machine_goal import (
+    INPUT_METRICS, WASI_COMMAND_GOAL, packaged_wasi_command, public_rank_result, public_wasi_result,
+    wasi_command_options,
+)
 from machine_record import read_status, sync_directory
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, sign as sign_ssh, valid_public_key, verify as verify_ssh
 
@@ -175,6 +178,8 @@ def wasi_source(command, *, version):
         raise ValueError("omit expected_result_sha256 to compare signed version 9 replies")
     if not agreement and not valid_digest(command.get("expected_result_sha256")):
         raise ValueError("this WASI plan version requires an expected reply digest")
+    if "packaged_sample" in command and (version != 6 or "input" not in command):
+        raise ValueError("a named WASI sample requires a version 6 plan with a measured input")
     if "input" in command:
         source = command["input"]
         if (not isinstance(source, dict) or set(source) != {"sha256", "bytes"} or not valid_digest(source["sha256"])
@@ -295,9 +300,12 @@ def approve(trials, bundles, source=None):
                             or sha256(archive).hexdigest() != trial.boot["derived_initrd_sha256"]):
                         raise ValueError(f"the derived {native.arch} WASI archive differs from the plan")
             else:
-                workload = ("approved_wasi_command" if command is not None
-                            else WORD_COUNTER if trial.counts is None else "local_rank")
-                model = native.identity.get(workload)
+                if command is not None:
+                    model = packaged_wasi_command(native.identity, command.get("packaged_sample"))
+                    workload = command.get("packaged_sample", "approved_wasi_command")
+                else:
+                    workload = WORD_COUNTER if trial.counts is None else "local_rank"
+                    model = native.identity.get(workload)
                 if model is None:
                     raise ValueError(f"{native.arch} release lacks the measured {workload} module")
                 if command is not None and not matches_wasi_input(command, model):
@@ -433,12 +441,15 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
             module_bytes = goal["module_bytes"]
             approved = type(module_bytes) is int and 0 < module_bytes <= PORTABLE_MODULE_BYTES
         else:
-            model = release["approved_wasi_command"]
+            model = packaged_wasi_command(release, command.get("packaged_sample"))
+            if model is None:
+                raise ValueError(f"WASI trial {trial.name} lacks the measured command")
             worker, module_bytes = model["worker_sha256"], model["bytes"]
             approved = (model["sha256"] == module and goal["module_bytes"] == module_bytes
                         and matches_wasi_input(command, model))
         stdin = command.get("input", {})
         if (not approved or goal["spec_sha256"] != source["spec_sha256"] or goal.get("fuel_limit") != fuel
+                or goal.get("packaged_sample") != command.get("packaged_sample")
                 or expected is not None and goal["result_sha256"] != expected
                 or goal.get("expected_result_sha256") != expected or goal["worker_sha256"] != worker
                 or goal.get("input_sha256") != stdin.get("sha256")
@@ -447,6 +458,8 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
             raise ValueError(f"WASI trial {trial.name} differs from the approved command or reply")
         workload = {"goal_spec_sha256": source["spec_sha256"], "wasi_status": goal["wasi_status"],
                     "reply_bytes": len(output)}
+        if "packaged_sample" in command:
+            workload["packaged_sample"] = command["packaged_sample"]
     else:
         output = b""
         selected = source["input"]
@@ -873,6 +886,7 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
         if command is not None:
             status, size = receipt["wasi_status"], receipt["reply_bytes"]
             workload_matches = (receipt["goal_spec_sha256"] == source["spec_sha256"]
+                                and receipt.get("packaged_sample") == command.get("packaged_sample")
                                 and type(status) is int and 0 <= status < 2**32
                                 and type(size) is int and 4 <= size <= command.get("reply_bytes", 64))
             digest = command.get("expected_result_sha256", receipt["result_sha256"])

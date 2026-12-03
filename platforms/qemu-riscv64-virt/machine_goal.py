@@ -622,8 +622,13 @@ def public_wasi_result(record):
 
 
 def wasi_command_options(spec, *, hex_arguments=False, fuel_limit=PORTABLE_MAX_FUEL):
-    if set(spec) - {"arguments", "fuel", "reply_bytes", "expected_result_sha256"} != {"schema", "definition"}:
+    optional_fields = {"arguments", "fuel", "reply_bytes", "expected_result_sha256", "packaged_sample"}
+    if set(spec) - optional_fields != {"schema", "definition"}:
         raise ValueError("unexpected fields for a WASI command goal")
+    if "packaged_sample" in spec:
+        sample = spec["packaged_sample"]
+        if not isinstance(sample, str) or sample not in PORTABLE_SCORE_INPUTS:
+            raise ValueError("unknown packaged WASI sample")
     fuel = spec.get("fuel", PORTABLE_DEFAULT_FUEL)
     if type(fuel) is not int or not 1 <= fuel <= fuel_limit:
         raise ValueError(f"wasi-command fuel must be an integer between 1 and {fuel_limit}")
@@ -658,24 +663,25 @@ def wasi_command_options(spec, *, hex_arguments=False, fuel_limit=PORTABLE_MAX_F
     return fuel, reply_limit, options
 
 
+def packaged_wasi_command(release, sample):
+    if sample is None:
+        return release.get("approved_wasi_command")
+    model = release.get(sample)
+    worker = release.get("portable_worker")
+    if model is None or worker is None:
+        raise ValueError("the bundle lacks the measured WASI sample or its worker")
+    return model | {"worker_sha256": worker["sha256"]}
+
+
 def wasi_command_steps(spec, release):
     release = release or {}
-    command = release.get("approved_wasi_command")
-    sample = spec.get("packaged_sample")
-    if "packaged_sample" in spec:
-        if not isinstance(sample, str) or sample not in PORTABLE_SCORE_INPUTS:
-            raise ValueError("unknown packaged WASI sample")
-        model = release.get(sample)
-        portable_worker = release.get("portable_worker")
-        if model is None or portable_worker is None:
-            raise ValueError("the bundle lacks the measured WASI sample or its worker")
-        command = model | {"worker_sha256": portable_worker["sha256"]}
-        spec = {key: value for key, value in spec.items() if key != "packaged_sample"}
-    if command is None or release.get("offline_goal_policy") != 1:
-        raise ValueError("wasi-command requires an offline release with an approved command")
     fuel, reply_limit, options = wasi_command_options(
         spec, hex_arguments=release.get("wasi_hex_arguments") == 1, fuel_limit=portable_fuel_limit(release)
     )
+    sample = spec.get("packaged_sample")
+    command = packaged_wasi_command(release, sample)
+    if command is None or release.get("offline_goal_policy") != 1:
+        raise ValueError("wasi-command requires an offline release with an approved command")
     arity = len(options)
     pin, length, worker = command["sha256"], command["bytes"], command["worker_sha256"]
     measurement = {"module_sha256": pin, "module_bytes": length, "expected_worker_sha256": worker,

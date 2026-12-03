@@ -396,6 +396,12 @@ WASI status followed by stdout. You can also supply `arguments`, `fuel`
 and `reply_bytes`. If the bundles include sealed stdin, put its `sha256`
 and `bytes` in `command.input`.
 
+To run a sample already in both boot archives, set
+`command.packaged_sample` to `linear_score` or `float_score` and pin
+that sample's module and input. For `float_score` use `"fuel":2047`
+and the digest of `pack("<If", 0, 22.0)` as the expected reply.
+The trial receipt names the sample and records the stock initrd digest.
+
 Execute, export and merge using the same signed shard commands. The bundles
 carry the module and stdin, so omit `--tree-from-machine`. The merged
 report binds each trial to the command specification and records its
