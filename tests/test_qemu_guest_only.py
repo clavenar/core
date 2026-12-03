@@ -1237,6 +1237,18 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_shell(qemu_args=args):
                 self.expect_line("cat /initrd/input.bin", b"firmware input")
 
+            # With 128 MiB of RAM, QEMU places the archive 64 MiB above the entry.
+            address, length = 0x84200000, archive.stat().st_size
+            exact = with_firmware_reservation(original, address, length)
+            for firmware, admitted in (
+                (exact, True),
+                (with_firmware_reservation(exact, address, length), False),
+                (with_firmware_reservation(exact, address + 1, length), False),
+            ):
+                dtb.write_bytes(firmware)
+                with self.boot_shell(qemu_args=args):
+                    self.expect_line("cat /initrd/input.bin", b"firmware input" if admitted else b"cannot open path")
+
             capped = bytearray(original)
             bank = original.index(pack(">QQ", 0x80000000, 128 << 20), structure, strings)
             pack_into(">Q", capped, bank + 8, 32 << 20)

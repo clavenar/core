@@ -81,17 +81,9 @@ pub(crate) unsafe fn unix_time_offset(blob: *const u8) -> Option<i64> {
 pub(crate) unsafe fn boot_payload<'a>(blob: *const u8, capacity: usize) -> Option<&'a [u8]> {
     // SAFETY: The caller supplies the complete firmware DTB.
     let tree = unsafe { firmware_tree(blob) }?;
-    let address = |name| -> Option<usize> {
-        let value = tree.property(b"chosen", name)?;
-        let address = if value.len() == 4 {
-            u64::from(u32::from_be_bytes(value.try_into().ok()?))
-        } else {
-            u64::from_be_bytes(value.try_into().ok()?)
-        };
-        usize::try_from(address).ok()
-    };
-    let start = address(b"linux,initrd-start")?;
-    let end = address(b"linux,initrd-end")?;
+    let payload = tree.initramfs()?;
+    let start = usize::try_from(payload.start).ok()?;
+    let end = usize::try_from(payload.end).ok()?;
     let length = end.checked_sub(start)?;
     unsafe extern "C" {
         static __kernel_end: u8;
@@ -99,7 +91,6 @@ pub(crate) unsafe fn boot_payload<'a>(blob: *const u8, capacity: usize) -> Optio
     if start < (&raw const __kernel_end).addr()
         || end > blob.addr()
         || !(1..=capacity).contains(&length)
-        || !tree.contains_ram(start as u64, end as u64)
     {
         return None;
     }

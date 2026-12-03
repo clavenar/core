@@ -761,10 +761,11 @@ on firmware identifying itself as QEMU `virt` and stops on other
 platforms.
 [RISC-V CPU binding](https://raw.githubusercontent.com/torvalds/linux/master/Documentation/devicetree/bindings/riscv/cpus.yaml)
 
-The kernel also checks the chosen initramfs against the device tree's
-RAM banks, reservation map and static `/reserved-memory` regions. It
-requires the entire payload to fit inside one enabled RAM bank, above
-the kernel and below the device tree.
+The kernel checks the chosen initramfs against the device tree's RAM
+banks, reservation map and static `/reserved-memory` regions. It requires
+the entire payload inside one enabled RAM bank, above the kernel and
+below the device tree. U-Boot can reserve the exact chosen archive in
+the reservation map. Other overlapping reservations block the mount.
 [Devicetree memory description](https://devicetree-specification.readthedocs.io/en/stable/devicenodes.html#memory-node) · [Reservation map](https://devicetree-specification.readthedocs.io/en/stable/flattened-format.html#memory-reservation-block)
 
 The boot hart also checks the supervisor frame pool against those ranges.
@@ -805,28 +806,26 @@ the Cargo command with `--profile dev`. Pass
 ### Boot the RV64 Image through U-Boot
 
 The RV64 release includes a flat `.Image` file covered by `SHA256SUMS`.
-Set `image` to that file and `uboot` to a U-Boot ELF built for
-`qemu-riscv64_smode`. Stage both the Clavenar image and a device tree in
-QEMU RAM.
+Set `image` to that file, `archive` to the bundle's `portable.cpio`,
+and `uboot` to a U-Boot ELF built for `qemu-riscv64_smode`. Stage the
+image, archive and device tree in QEMU RAM.
 
 ```sh
 work=$(mktemp -d)
 qemu-system-riscv64 -machine virt,dumpdtb="$work/virt.dtb" -m 128M -smp 1 -display none
+printf 'booti 82200000 84000000:%x 86000000\n' "$(wc -c < "$archive")"
 qemu-system-riscv64 -machine virt -m 128M -smp 1 -bios default -kernel "$uboot" \
   -nographic -nic none \
   -device "loader,file=$image,addr=0x82200000,force-raw=on" \
+  -device "loader,file=$archive,addr=0x84000000,force-raw=on" \
   -device "loader,file=$work/virt.dtb,addr=0x86000000,force-raw=on"
 ```
 
-Interrupt autoboot at the U-Boot console and enter these commands.
-
-```text
-setenv fdt_high ffffffffffffffff
-booti 82200000 - 86000000
-```
+Interrupt autoboot at the U-Boot console and paste the `booti` command
+printed by the host.
 
 U-Boot relocates the image to the supervisor load address. At `clsh>`,
-run `cat /hello.txt` to verify the RamFS shell.
+run `ls /initrd` to see the loaded portable modules.
 [RISC-V Image header](https://docs.kernel.org/arch/riscv/boot-image-header.html) · [U-Boot booti](https://docs.u-boot.org/en/stable/usage/cmd/booti.html)
 
 ### Boot the emulated SiFive HiFive Unleashed

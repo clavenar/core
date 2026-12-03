@@ -1,5 +1,7 @@
 //! Read boot properties and physical memory ranges from a flattened devicetree.
 
+use core::ops::Range;
+
 pub const HEADER_BYTES: usize = 40;
 const MAGIC: u32 = 0xd00d_feed;
 const BEGIN_NODE: u32 = 1;
@@ -476,12 +478,31 @@ impl<'a> DeviceTree<'a> {
 
     /// Check that one advertised memory bank contains the entire requested range.
     pub fn contains_ram(&self, start: u64, end: u64) -> bool {
+        self.admits_ram(start, end, false)
+    }
+
+    /// Resolve the chosen archive, including a reservation for its exact extent.
+    pub fn initramfs(&self) -> Option<Range<u64>> {
+        let address = |name| -> Option<u64> {
+            let value = self.property(b"chosen", name)?;
+            if value.len() == 4 {
+                Some(u64::from(u32::from_be_bytes(value.try_into().ok()?)))
+            } else {
+                Some(u64::from_be_bytes(value.try_into().ok()?))
+            }
+        };
+        let start = address(b"linux,initrd-start")?;
+        let end = address(b"linux,initrd-end")?;
+        self.admits_ram(start, end, true).then_some(start..end)
+    }
+
+    fn admits_ram(&self, start: u64, end: u64, allow_exact_reservation: bool) -> bool {
         let Some(cells) = self.root_reg_cells() else {
             return false;
         };
         start < end
             && self.memory_contains(start, end, cells) == Some(true)
-            && self.reservation_overlaps(start, end) == Some(false)
+            && self.reservation_overlaps(start, end, allow_exact_reservation) == Some(false)
             && self.reserved_memory_overlaps(start, end, cells) == Some(false)
     }
 
@@ -598,9 +619,10 @@ impl<'a> DeviceTree<'a> {
         Some(overlaps)
     }
 
-    fn reservation_overlaps(&self, start: u64, end: u64) -> Option<bool> {
+    fn reservation_overlaps(&self, start: u64, end: u64, allow_exact: bool) -> Option<bool> {
         let mut entries = self.reservations;
         let mut overlaps = false;
+        let mut exact_reservation_seen = false;
         loop {
             let base = take_cells(&mut entries, 2)?;
             let size = take_cells(&mut entries, 2)?;
@@ -608,7 +630,14 @@ impl<'a> DeviceTree<'a> {
                 return Some(overlaps);
             }
             let limit = base.checked_add(size)?;
-            overlaps |= size != 0 && base < end && start < limit;
+            if size != 0 && base < end && start < limit {
+                if allow_exact && base == start && limit == end && !exact_reservation_seen {
+                    // U-Boot identifies the same bytes in both /chosen and the reservation map.
+                    exact_reservation_seen = true;
+                } else {
+                    overlaps = true;
+                }
+            }
         }
     }
 }
