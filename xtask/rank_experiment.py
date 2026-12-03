@@ -406,7 +406,12 @@ def measure(trial, bundle, module, directory, resources, boot, source, firmware)
     result = run(command, capture_output=True, timeout=16, check=False)
     elapsed = monotonic_ns() - started
     if result.returncode:
-        raise ValueError(f"rank trial {trial.name} ended with status {result.returncode}")
+        summary = f"rank trial {trial.name} ended with status {result.returncode}"
+        lines = result.stderr[-4096:].decode(errors="replace").splitlines()
+        for line in reversed(lines):
+            if line.startswith(("host bridge: ", "host_bridge.py: error: ")) and line.isprintable():
+                raise ValueError(f"{summary}\n{line[:240]}")
+        raise ValueError(summary)
     return confirm_record(trial, record, module, resources, elapsed, boot, source, result.stdout)
 
 
