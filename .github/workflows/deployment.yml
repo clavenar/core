@@ -11,7 +11,81 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  native:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: rv64
+            accel: tcg
+            emulator: qemu-system-riscv
+          - arch: amd64
+            accel: tcg
+            emulator: qemu-system-x86
+          - arch: amd64
+            accel: kvm
+            emulator: qemu-system-x86
+    env:
+      CLV_TEST_ARCH: ${{ matrix.arch }}
+      CLV_AMD64_ACCEL: ${{ matrix.accel }}
+      CLV_MCP_FIXTURE_PORT: "8765"
+      CARGO_BUILD_JOBS: "2"
+      TMPDIR: /var/tmp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install native test dependencies
+        env:
+          EMULATOR: ${{ matrix.emulator }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends acl opensbi "$EMULATOR"
+          if [[ "$CLV_AMD64_ACCEL" == kvm ]]; then
+            sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+          fi
+          rustup show
+      - name: Verify the native policy and network rosters
+        run: |
+          output="$RUNNER_TEMP/native-coverage"
+          mkdir -p "$output"
+          python3 -m pip --disable-pip-version-check install --target "$RUNNER_TEMP/mcp-deps" 'mcp==1.26.0'
+          PYTHONPATH="$RUNNER_TEMP/mcp-deps" python3 -B platforms/qemu-riscv64-virt/mcp_fixture.py \
+            > "$output/mcp-fixture.log" 2>&1 &
+          fixture=$!
+          trap 'kill "$fixture" 2>/dev/null || true' EXIT
+          python3 -B - <<'PY'
+          import os
+          import socket
+          import time
+
+          endpoint = ("127.0.0.1", int(os.environ["CLV_MCP_FIXTURE_PORT"]))
+          for _ in range(50):
+              try:
+                  with socket.create_connection(endpoint, timeout=0.1):
+                      break
+              except OSError:
+                  time.sleep(0.1)
+          else:
+              raise SystemExit("The loopback MCP fixture did not start")
+          PY
+          CLV_NATIVE_POLICY_REPORT="$output/policy.json" \
+            python3 -B tests/test_qemu_guest_only.py --native-policy
+          while read -r mode; do
+            python3 -B tests/verify_native_network.py "$mode" --receipt "$output/network-$mode.json"
+          done < <(awk 'NF {print $1}' tests/native_network_cases.txt | sort -u)
+      - name: Retain the native test receipts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-coverage-${{ matrix.arch }}-${{ matrix.accel }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-coverage/*.json
+          retention-days: 7
+          if-no-files-found: error
+
   recovery:
+    needs: native
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     env:
@@ -21,6 +95,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Fetch receipts for this workflow revision
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-coverage-*
+          path: ${{ runner.temp }}/native-evidence
       - name: Install firmware and deployment dependencies
         run: |
           sudo apt-get update
@@ -55,6 +134,20 @@ jobs:
           vars=/usr/share/OVMF/OVMF_VARS_4M.fd
           opensbi=/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin
           uboot=/usr/lib/u-boot/qemu-riscv64_smode/uboot.elf
+          receipts=()
+          for profile in rv64-tcg amd64-tcg amd64-kvm; do
+            mapfile -t attempts < <(find "$RUNNER_TEMP/native-evidence" -mindepth 1 -maxdepth 1 \
+              -type d -name "native-coverage-$profile-attempt-*" | sort -V)
+            if ((${#attempts[@]} == 0)); then
+              printf 'Missing native receipts for %s\n' "$profile" >&2
+              exit 1
+            fi
+            directory=${attempts[-1]}
+            receipts+=(--policy-receipt "$directory/policy.json" "$(pin "$directory/policy.json")")
+            for receipt in "$directory"/network-*.json; do
+              receipts+=(--native-network-receipt "$receipt" "$(pin "$receipt")")
+            done
+          done
           systemd-run --user --pipe --wait --collect --working-directory="$GITHUB_WORKSPACE" \
             -p Delegate=yes -p DelegateSubgroup=manager --setenv=PATH="$PATH" --setenv=TMPDIR="$TMPDIR" \
             python3 -Bu tests/verify_deployment_release.py --revision "$GITHUB_SHA" --require-reproducible \
@@ -62,6 +155,7 @@ jobs:
             --amd64-bundle "$amd.tar.gz" --amd64-sha256 "$(pin "$amd/SHA256SUMS")" \
             --hosted-bundle "$hosted.tar.gz" --manifest-sha256 "$(pin "$hosted/SHA256SUMS")" \
             --native-publisher-key "$output/publisher.pub" --hosted-publisher-key "$output/publisher.pub" \
+            --require-policy-kvm --require-network-kvm "${receipts[@]}" \
             --bubblewrap /usr/bin/bwrap --native-recovery --kvm --hosted-kvm --managed-uefi \
             --rv64-qemu-sha256 "$(pin "$(command -v qemu-system-riscv64)")" \
             --amd64-qemu-sha256 "$(pin "$(command -v qemu-system-x86_64)")" \

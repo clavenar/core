@@ -471,7 +471,9 @@ The manually dispatched Paired deployment checks workflow builds one
 revision on an Ubuntu 26.04 runner and exercises Native recovery,
 Hosted Wasm and KVM, and eight VM snapshots. Its artifacts retain the
 runner's Linux version, measured firmware, release archives and VM
-recovery receipts. [Paired deployment checks](.github/workflows/deployment.yml)
+recovery receipts. The deployment verifier checks the same revision and
+case rosters in the RV64 TCG, AMD64 TCG and AMD64 KVM job receipts.
+[Paired deployment checks](.github/workflows/deployment.yml)
 
 | Deployment | Reference path | Operations covered |
 | --- | --- | --- |
