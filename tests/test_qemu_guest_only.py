@@ -225,7 +225,7 @@ def ollama_plan_fixture(actions):
 class QemuShell:
     def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=None,
                  boot_args=(), qemu_args=(), pass_fds=(), env=None, arch=ARCH, accel=None,
-                 qemu_executable=None, opensbi=None):
+                 qemu_executable=None, opensbi=None, memory_mib=128):
         if accel is None:
             accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg"
         kernel = kernel or TARGET_DIR / TARGETS[arch] / "release" / "clavenar-kernel"
@@ -241,7 +241,7 @@ class QemuShell:
             if qemu_executable is not None:
                 platform[0] = qemu_executable
             args = [
-                *platform, "-smp", "1", "-m", "128M",
+                *platform, "-smp", "1", "-m", f"{memory_mib}M",
                 "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-nic", "none", *(boot_args or ("-kernel", kernel)),
                 *qemu_args,

@@ -733,8 +733,8 @@ Use `CLV_AMD64_ACCEL=kvm` on a Linux host with access to `/dev/kvm`.
 ## Verify an offline VM snapshot
 
 Run the full-machine checkpoint experiment from `core` with QEMU
-support for QMP file migration. It starts a single-vCPU offline guest with
-128 MiB of RAM and a serial console.
+support for QMP file migration. It starts a single-vCPU offline guest
+with a serial console and 128 MiB of RAM by default.
 
 ```sh
 python3 -B tests/verify_native_snapshot.py
@@ -793,6 +793,12 @@ CLV_TEST_ARCH=amd64 python3 -B tests/verify_native_snapshot.py \
 The archive retains the boot medium, firmware code and variable store from
 the stopped guest. Restore uses the saved medium and a private copy of
 that variable store. The approved initial store stays available for new boots.
+
+For RV64 U-Boot, use a release built with `--uboot-media` and pass
+`--uboot-firmware "$uboot_elf" --uboot-sha256 "$uboot_sha256"` when saving.
+The guest uses 256 MiB of RAM. The snapshot retains the measured U-Boot ELF
+and FAT boot volume, together with the OpenSBI binary when supplied.
+The verifier uses Mtools to check the boot volume before saving.
 
 To verify a retained directory separately, keep the original
 `manifest_sha256` value and use the same architecture and accelerator
