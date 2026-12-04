@@ -277,6 +277,9 @@ jobs:
           firmware="$RUNNER_TEMP/hifive-unleashed"
           git clone --quiet --depth 1 --branch v2024.01 https://github.com/u-boot/u-boot.git "$firmware"
           test "$(git -C "$firmware" rev-parse HEAD)" = '866ca972d6c3cabeaf6dbac431e8e08bb30b3c8e'
+          # Backport U-Boot a63456b9191f so pylibfdt builds with SWIG 4.3 and later.
+          sed -i 's/SWIG_Python_AppendOutput/SWIG_AppendOutput/g' \
+            "$firmware/scripts/dtc/pylibfdt/libfdt.i_shipped"
           export PATH="/usr/bin:/bin:$PATH"
           export SOURCE_DATE_EPOCH="$(git -C "$firmware" show -s --format=%ct HEAD)"
           export CROSS_COMPILE=riscv64-linux-gnu-
