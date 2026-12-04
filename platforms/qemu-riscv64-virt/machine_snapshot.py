@@ -56,6 +56,8 @@ MAX_QEMU_BYTES = 64 << 20
 MAX_QEMU_MAP_BYTES = 1 << 20
 MAX_QEMU_LIBRARIES = 128
 MAX_FIRECRACKER_STATE_BYTES = 1 << 20
+FIRECRACKER_MEMORY_BYTES = FIRECRACKER_MEMORY_MIB << 20
+FIRECRACKER_SNAPSHOT_VERSION = 7
 MAX_OVMF_BYTES = 8 << 20
 MAX_UBOOT_BYTES = 8 << 20
 MAX_SNAPSHOT_ARCHIVE_BYTES = (MAX_KERNEL_BYTES + MAX_SNAPSHOT_BYTES + NATIVE_RELEASE_MAX_FILE_BYTES
@@ -63,6 +65,7 @@ MAX_SNAPSHOT_ARCHIVE_BYTES = (MAX_KERNEL_BYTES + MAX_SNAPSHOT_BYTES + NATIVE_REL
                                                      NATIVE_RELEASE_MAX_FILE_BYTES + 2 * MAX_OVMF_BYTES)
                               + TREE_MAX_BYTES + MAX_MANIFEST_BYTES + (1 << 20))
 INITRD = "portable.cpio"
+FIRECRACKER_MEMORY = "vm.memory"
 OPENSBI = "opensbi.bin"
 TREE_JOURNAL = "ramfs-tree.img"
 UEFI_IMAGE = "uefi.iso"
@@ -504,6 +507,18 @@ def prepare_snapshot_goal(source, release, sample, journal, pending_wasi_reply):
     return child[1], inspection
 
 
+def restore_firecracker_goal(directory, executable, child, *, journal=None, console=False, wasi_sample=None,
+                             wasi_inspection=None, pending_wasi_reply=False, cancel_goal=False, cgroup_fd=None):
+    with closing(FirecrackerConsole(executable, directory, "restored", cgroup_fd=cgroup_fd)) as restored:
+        elapsed = restored.load("vm.state", FIRECRACKER_MEMORY)
+        recovery = verify_restored_goal(restored, child, journal=journal, console=console, wasi_sample=wasi_sample,
+                                        wasi_inspection=wasi_inspection, pending_wasi_reply=pending_wasi_reply,
+                                        cancel_goal=cancel_goal)
+    if journal is not None and digest_file(directory / TREE_JOURNAL) != journal["sha256"]:
+        raise ValueError("The Firecracker snapshot changed its read-only tree journal")
+    return recovery | {"restore_ns": elapsed}
+
+
 def verify_firecracker_snapshot(bundle, directory, executable, pin, *, sample=None, journal=None,
                                 pending_wasi_reply=False, cgroup_fd=None):
     if bundle.identity.get("firecracker_pvh") is not True:
@@ -514,35 +529,31 @@ def verify_firecracker_snapshot(bundle, directory, executable, pin, *, sample=No
     initrd = copy_boot_input(bundle.initrd, directory / INITRD, bundle.initrd_sha256, maximum=NATIVE_RELEASE_MAX_FILE_BYTES)
     disks = (("journal", TREE_JOURNAL, True),) if journal is not None else ()
     config = write_boot_configuration(directory, kernel.path, initrd.path, disks)
-    state, memory = directory / "vm.state", directory / "vm.memory"
+    state, memory = directory / "vm.state", directory / FIRECRACKER_MEMORY
     with closing(FirecrackerConsole(firecracker.path, directory, "source", config=config, cgroup_fd=cgroup_fd)) as source:
         child, inspection = prepare_snapshot_goal(source, bundle, sample, journal, pending_wasi_reply)
         saved = source.save(state.name, memory.name)
     state_bytes, memory_bytes = state.stat().st_size, memory.stat().st_size
-    if not 0 < state_bytes <= MAX_FIRECRACKER_STATE_BYTES or memory_bytes != FIRECRACKER_MEMORY_MIB << 20:
+    if not 0 < state_bytes <= MAX_FIRECRACKER_STATE_BYTES or memory_bytes != FIRECRACKER_MEMORY_BYTES:
         raise ValueError("The Firecracker state or memory does not match the snapshot profile")
     state.chmod(0o400)
     memory.chmod(0o400)
     state_pin, memory_pin = digest_file(state), digest_file(memory)
-    with closing(FirecrackerConsole(firecracker.path, directory, "restored", cgroup_fd=cgroup_fd)) as restored:
-        elapsed = restored.load(state.name, memory.name)
-        recovery = verify_restored_goal(restored, child, journal=journal, wasi_sample=sample,
-                                        wasi_inspection=inspection, pending_wasi_reply=pending_wasi_reply)
+    recovery = restore_firecracker_goal(directory, firecracker.path, child, journal=journal, wasi_sample=sample,
+                                        wasi_inspection=inspection, pending_wasi_reply=pending_wasi_reply, cgroup_fd=cgroup_fd)
     boot = {field: bundle.identity[field] for field in ("manifest_sha256", "revision", "version", "publisher_key_sha256")
             if field in bundle.identity}
     child_field = "wasi_reply_child" if pending_wasi_reply else "suspended_child"
-    report = {"arch": "amd64", "accel": "kvm", "vmm": "firecracker", "release": boot,
+    report = {"version": FIRECRACKER_SNAPSHOT_VERSION, "arch": "amd64", "accel": "kvm", "vmm": "firecracker", "release": boot,
               "firecracker_sha256": firecracker.digest, "kernel_sha256": kernel.digest, "initrd_sha256": initrd.digest,
               "snapshot_sha256": state_pin, "snapshot_bytes": state_bytes, "memory_sha256": memory_pin,
-              "memory_bytes": memory_bytes, "save_ns": saved, "restore_ns": elapsed,
+              "memory_bytes": memory_bytes, "save_ns": saved,
               child_field: child.decode("ascii"), "offline_goal_recovered": True, **recovery}
     if sample is not None:
         report["wasi_sample"] = sample
     if inspection is not None:
         report["wasi_import_inspection"] = inspection
     if journal is not None:
-        if digest_file(directory / TREE_JOURNAL) != journal["sha256"]:
-            raise ValueError("The Firecracker snapshot changed its read-only tree journal")
         report["tree_journal"] = journal
     return report
 
@@ -755,11 +766,13 @@ def snapshot_files(report):
     files = {"clavenar-kernel": report.get("kernel_sha256"), "vm.state": report.get("snapshot_sha256")}
     if report["version"] >= 2:
         files[INITRD] = report.get("initrd_sha256")
+    if report["version"] == FIRECRACKER_SNAPSHOT_VERSION:
+        files[FIRECRACKER_MEMORY] = report.get("memory_sha256")
     if report["version"] in (3, 4) and "uefi" in report:
         firmware = report["uefi"]
         files.update({UEFI_IMAGE: firmware["image_sha256"], OVMF_CODE: firmware["code_sha256"],
                       OVMF_VARS: firmware["variables_sha256"]})
-    if report["version"] in (4, 5, 6) and "tree_journal" in report:
+    if report["version"] in (4, 5, 6, FIRECRACKER_SNAPSHOT_VERSION) and "tree_journal" in report:
         files[TREE_JOURNAL] = report["tree_journal"]["sha256"]
     if report["version"] == 5:
         firmware = report["uboot"]
@@ -854,13 +867,14 @@ def checked_copy(source, target, digest, limit, *, exact=False):
 
 def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, withdrawals=None,
             verify_only=False, console=False, require_wasi_reply=False, cancel_goal=False, cgroup_fd=None,
-            expected_wasi=None):
+            expected_wasi=None, firecracker_executable=None, firecracker_sha256=None):
     with open_regular(bundle / "snapshot.json") as source:
         payload = source.read(MAX_MANIFEST_BYTES + 1)
     if len(payload) > MAX_MANIFEST_BYTES or sha256(payload).hexdigest() != pin:
         raise ValueError("The snapshot manifest does not match the approved digest")
     report = json.loads(payload)
-    if not isinstance(report, dict) or type(report.get("version")) is not int or report["version"] not in (1, 2, 3, 4, 5, 6):
+    if (not isinstance(report, dict) or type(report.get("version")) is not int
+            or not 1 <= report["version"] <= FIRECRACKER_SNAPSHOT_VERSION):
         raise ValueError("Unsupported snapshot manifest version")
     if expected_wasi is not None and any(report.get(field) != value for field, value in expected_wasi.items()):
         raise ValueError("The archived WASI sample differs from its signed snapshot receipt")
@@ -872,6 +886,21 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
         raise ValueError("The snapshot has an unsupported architecture or accelerator")
     if report.get("arch") != arch or report.get("accel") != accel:
         raise ValueError("The snapshot architecture or accelerator differs from this invocation")
+    firecracker = report["version"] == FIRECRACKER_SNAPSHOT_VERSION
+    firecracker_pin = None
+    if firecracker:
+        firecracker_pin = report.get("firecracker_sha256")
+        if ((arch, accel) != ("amd64", "kvm") or report.get("vmm") != "firecracker"
+                or not isinstance(firecracker_pin, str) or re.fullmatch(r"[0-9a-f]{64}", firecracker_pin) is None
+                or type(report.get("memory_bytes")) is not int or report["memory_bytes"] != FIRECRACKER_MEMORY_BYTES
+                or {"runtime", "qemu_executable", "uefi", "uboot", "opensbi_sha256"} & report.keys()):
+            raise ValueError("The snapshot lacks its approved Firecracker configuration")
+        if firecracker_sha256 not in (None, firecracker_pin):
+            raise ValueError("The requested Firecracker digest differs from the snapshot")
+        if not verify_only and firecracker_executable is None:
+            raise ValueError("Firecracker restore requires the approved Firecracker executable and digest")
+    elif firecracker_executable is not None:
+        raise ValueError("The snapshot requires the approved QEMU runtime")
     qboot_pin = report.get("qboot_sha256")
     if report["version"] == 6:
         if (arch != "amd64" or report.get("board") != "microvm"
@@ -894,23 +923,25 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
         raise ValueError("Cancellation requires a snapshot with a suspended child")
     child = report.get("wasi_reply_child" if pending_wasi_reply else "suspended_child")
     size = report.get("snapshot_bytes")
+    runtime = {} if firecracker else report.get("runtime")
+    maximum = MAX_FIRECRACKER_STATE_BYTES if firecracker else MAX_SNAPSHOT_BYTES
     if (report.get("offline_goal_recovered") is not True
-            or not isinstance(report.get("runtime"), dict)
+            or not isinstance(runtime, dict)
             or not isinstance(child, str) or re.fullmatch(r"0x[0-9a-f]{16}", child) is None
-            or type(size) is not int or not 0 < size <= MAX_SNAPSHOT_BYTES):
+            or type(size) is not int or not 0 < size <= maximum):
         raise ValueError("The manifest does not describe a verified offline snapshot")
     if pending_wasi_reply and ("suspended_child" in report or "wasi_sample" not in report):
         raise ValueError("The manifest has inconsistent WASI reply state")
-    qemu_pin = approved_qemu_digest(report["runtime"])
+    qemu_pin = None if firecracker else approved_qemu_digest(runtime)
     if qboot_pin is not None:
         expected = machine(arch, accel, board="microvm", qboot=QBOOT_ROM)[1:]
-        arguments = report["runtime"].get("machine_arguments")
+        arguments = runtime.get("machine_arguments")
         if not isinstance(arguments, list) or arguments[:len(expected)] != expected:
             raise ValueError("The snapshot runtime differs from its approved microvm arguments")
     libraries = None
-    if "qemu_libraries" in report["runtime"]:
-        libraries = approved_qemu_libraries(report["runtime"]["qemu_libraries"])
-    cpu = approved_qemu_cpu(report["runtime"]["qemu_cpu"], arch) if "qemu_cpu" in report["runtime"] else None
+    if "qemu_libraries" in runtime:
+        libraries = approved_qemu_libraries(runtime["qemu_libraries"])
+    cpu = approved_qemu_cpu(runtime["qemu_cpu"], arch) if "qemu_cpu" in runtime else None
     emulator = report.get("qemu_executable")
     if "qemu_executable" in report and emulator != machine(arch, accel)[0]:
         raise ValueError("The snapshot has an unexpected QEMU executable name")
@@ -932,7 +963,7 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
         if "usb_controller" in uefi and (uefi["medium"] != "usb" or uefi["usb_controller"] != UEFI_USB_CONTROLLER):
             raise ValueError("The snapshot has an unsupported UEFI USB controller")
     journal = None
-    if report["version"] == 4 or (report["version"] in (5, 6) and "tree_journal" in report):
+    if report["version"] == 4 or (report["version"] in (5, 6, FIRECRACKER_SNAPSHOT_VERSION) and "tree_journal" in report):
         journal = report.get("tree_journal")
         digest = journal.get("sha256") if isinstance(journal, dict) else None
         if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
@@ -1007,6 +1038,27 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     result = {"arch": arch, "accel": accel, "manifest_sha256": pin, **boot}
     if resources is not None:
         result["saved_resource_receipt"] = resources
+    if firecracker:
+        memory = directory / FIRECRACKER_MEMORY
+        checked_copy(bundle / memory.name, memory, report.get("memory_sha256"), FIRECRACKER_MEMORY_BYTES, exact=True)
+        memory.chmod(0o400)
+        (directory / "vm.state").chmod(0o400)
+        result.update(vmm="firecracker", kernel_sha256=report["kernel_sha256"],
+                      snapshot_sha256=report["snapshot_sha256"], snapshot_bytes=size,
+                      memory_sha256=report["memory_sha256"], memory_bytes=FIRECRACKER_MEMORY_BYTES)
+        binary = directory / "firecracker"
+        if firecracker_executable is not None:
+            staged = copy_boot_input(firecracker_executable, binary, firecracker_pin,
+                                     executable=True, maximum=MAX_FIRECRACKER_BYTES)
+            result["firecracker_sha256"] = staged.digest
+        if verify_only:
+            return result | {"snapshot_verified": True, "required_firecracker_sha256": firecracker_pin}
+        recovery = restore_firecracker_goal(directory, binary, child.encode("ascii"), journal=journal,
+                                            console=console, wasi_sample=sample, wasi_inspection=inspection,
+                                            pending_wasi_reply=pending_wasi_reply, cancel_goal=cancel_goal,
+                                            cgroup_fd=cgroup_fd)
+        outcome = "offline_console_opened" if console else "offline_goal_recovered"
+        return result | recovery | {outcome: True}
     if libraries is not None:
         result["qemu_libraries"] = libraries
     if cpu is not None:
@@ -1015,7 +1067,7 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
         return result | {"snapshot_verified": True, "snapshot_sha256": report["snapshot_sha256"],
                          "snapshot_bytes": size, "kernel_sha256": report["kernel_sha256"],
                          "required_qemu_sha256": qemu_pin}
-    recovery = verify_restore(directory, report["runtime"], child.encode("ascii"), arch=arch, accel=accel,
+    recovery = verify_restore(directory, runtime, child.encode("ascii"), arch=arch, accel=accel,
                               opensbi=opensbi, qboot=qboot, uefi=uefi, uboot=uboot, journal=journal, console=console,
                               wasi_sample=sample, wasi_inspection=inspection,
                               pending_wasi_reply=pending_wasi_reply, cancel_goal=cancel_goal,
@@ -1026,22 +1078,21 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
 
 def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL, withdrawals=None,
                   verify_only=False, console=False, require_wasi_reply=False, cancel_goal=False, cgroup_fd=None,
-                  expected_wasi=None):
+                  expected_wasi=None, firecracker_executable=None, firecracker_sha256=None):
+    options = dict(arch=arch, accel=accel, withdrawals=withdrawals, verify_only=verify_only, console=console,
+                   require_wasi_reply=require_wasi_reply, cancel_goal=cancel_goal, cgroup_fd=cgroup_fd,
+                   expected_wasi=expected_wasi, firecracker_executable=firecracker_executable,
+                   firecracker_sha256=firecracker_sha256)
     if source.is_dir():
         if archive_pin is not None:
             raise ValueError("--archive-sha256 requires a compressed snapshot")
-        return restore(source, pin, directory, arch=arch, accel=accel, withdrawals=withdrawals,
-                       verify_only=verify_only, console=console, require_wasi_reply=require_wasi_reply,
-                       cancel_goal=cancel_goal, cgroup_fd=cgroup_fd, expected_wasi=expected_wasi)
+        return restore(source, pin, directory, **options)
     packed = copy_boot_input(source, directory / "snapshot.tar.gz", archive_pin, maximum=MAX_SNAPSHOT_ARCHIVE_BYTES)
     expanded = directory / "archive"
     expanded.mkdir()
     bundle = unpack_release_archive(packed.path, expanded, maximum_file_bytes=MAX_SNAPSHOT_BYTES, flat=True,
                                     maximum_archive_bytes=MAX_SNAPSHOT_ARCHIVE_BYTES)
-    restored = restore(bundle, pin, directory, arch=arch, accel=accel, archived=True,
-                       withdrawals=withdrawals, verify_only=verify_only, console=console,
-                       require_wasi_reply=require_wasi_reply, cancel_goal=cancel_goal, cgroup_fd=cgroup_fd,
-                       expected_wasi=expected_wasi)
+    restored = restore(bundle, pin, directory, archived=True, **options)
     return restored | {"archive_sha256": packed.digest, "archive_bytes": packed.path.stat().st_size}
 
 
@@ -1231,7 +1282,7 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     parser.add_argument("--arch", choices=("rv64", "amd64"), help="Native architecture for the snapshot")
     parser.add_argument("--accel", choices=("tcg", "kvm"), help="VM accelerator for the snapshot")
     parser.add_argument("--board", choices=("microvm",), help="Save an AMD64 microVM with its measured qboot ROM")
-    parser.add_argument("--firecracker-executable", type=Path, help="Verify a same-host snapshot with this Firecracker binary")
+    parser.add_argument("--firecracker-executable", type=Path, help="Firecracker binary for a live save or restore")
     parser.add_argument("--firecracker-sha256", type=digest_argument, help="Approved SHA-256 digest of the Firecracker binary")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--kernel", type=Path, help="Prebuilt native kernel for the selected architecture")
@@ -1292,10 +1343,10 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     if firecracker != (args.firecracker_sha256 is not None):
         parser.error("--firecracker-executable and --firecracker-sha256 are used together")
     if firecracker:
-        if sys.platform != "linux" or (arch, accel) != ("amd64", "kvm") or args.bundle is None:
-            parser.error("Firecracker snapshot verification requires Linux KVM and an approved AMD64 release")
-        if any((args.restore, args.output, args.output_archive)):
-            parser.error("Firecracker snapshot verification runs a save and restore in one invocation")
+        if sys.platform != "linux" or (arch, accel) != ("amd64", "kvm") or (args.bundle is None and args.restore is None):
+            parser.error("Firecracker snapshots require Linux KVM and an approved AMD64 release or snapshot")
+        if args.qualification is not None:
+            parser.error("Firecracker restore requires the snapshot manifest digest")
         if any((args.board, args.qemu_sha256, args.pin_qemu_cpu, args.pin_qemu_libraries, args.retain_qemu,
                 args.opensbi_firmware, args.qboot_firmware, args.uboot_firmware, args.uefi_boot)):
             parser.error("Firecracker snapshot verification uses direct boot with its own executable pin")
@@ -1400,7 +1451,9 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
                 report = restore_input(args.restore, args.manifest_sha256, directory, args.archive_sha256,
                                        arch=arch, accel=accel, withdrawals=withdrawals,
                                        verify_only=args.verify_only, console=args.console, require_wasi_reply=require_wasi_reply,
-                                       cancel_goal=args.cancel_goal, cgroup_fd=cgroup_fd)
+                                       cancel_goal=args.cancel_goal, cgroup_fd=cgroup_fd,
+                                       firecracker_executable=args.firecracker_executable,
+                                       firecracker_sha256=args.firecracker_sha256)
             elif args.bundle is None:
                 report = verify(args.kernel or build_default_kernel(arch), directory, arch=arch, accel=accel,
                                 qemu_sha256=args.qemu_sha256, opensbi=opensbi, retain_qemu=args.retain_qemu,

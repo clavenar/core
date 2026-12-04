@@ -166,6 +166,19 @@ python3 -B platforms/qemu-riscv64-virt/host_bridge.py snapshot \
   --wasi-sample simd_score --retain-wasi-reply
 ```
 
+Add `--output-archive "$snapshot_archive"` to retain the measured state,
+memory, and boot files. Save the reported manifest and archive digests
+for review and restore on the same host. Use `--verify-only` for offline
+review of the saved files.
+
+```sh
+python3 -B platforms/qemu-riscv64-virt/host_bridge.py snapshot \
+  --restore "$snapshot_archive" --manifest-sha256 "$snapshot_manifest_sha256" \
+  --archive-sha256 "$snapshot_archive_sha256" \
+  --firecracker-executable "$firecracker" --firecracker-sha256 "$firecracker_sha256" \
+  --wasi-result | od -An -td4
+```
+
 ### Boot the AMD64 UEFI image
 
 On Debian 13, install `grub-efi-amd64-bin`, `grub-common`, `mtools`,
