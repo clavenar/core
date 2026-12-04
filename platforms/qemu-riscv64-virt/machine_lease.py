@@ -19,7 +19,7 @@ from machine_artifact import EMPTY_TREE, inspect_scratch, retain_tree, review_de
 from machine_goal import NATIVE_CHECKPOINT_GOAL, NATIVE_INSPECT_GOAL
 from machine_record import cancellation_requested, control_endpoint, runtime_directory, retain_read_only
 from machine_resources import Limits, counters, cpu_exhausted, drain, worker_group
-from unleashed_sd import SD_BYTES, SD_PRIVATE_COPY
+from unleashed_sd import SD_BYTES, SD_PRIVATE_COPY, confirm_tree_write
 
 
 def lease_clock():
@@ -114,7 +114,7 @@ def record_readiness(events, record):
 def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None, journal=None,
               cgroup_parent=None, limits=Limits(), base=None, review_ms=None, checkpoint=None,
               retain_checkpoint=False, keep_tree=False, tree_read_only=False, tree_review_ms=None, initrd=None,
-              sd_scratch=None):
+              sd_boot=None):
     deadline = lease_clock() + milliseconds / 1000
     stopped = None
 
@@ -142,10 +142,14 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 if record:
                     record.update(record.data["state"], derived_initrd_sha256=digest)
                 command = [*command, "--initrd", archive, "--initrd-sha256", digest]
-            if sd_scratch is not None:
-                source, digest = sd_scratch
-                goal.sd_scratch = snapshot(source, Path(directory) / SD_PRIVATE_COPY, digest, maximum=SD_BYTES)
-                goal.sd_scratch.path.chmod(0o600)
+            sd_copy = sd_media = None
+            if sd_boot is not None:
+                source, sd_media = sd_boot
+                sd_copy = snapshot(source, Path(directory) / SD_PRIVATE_COPY, sd_media["sha256"], maximum=SD_BYTES)
+                sd_copy.path.chmod(0o600)
+                if goal and sd_media.get("scratch"):
+                    goal.sd_scratch = sd_copy
+            sd_tree = scratch and sd_media is not None and "writable_tree" in sd_media
             if checkpoint is not None:
                 checkpoint_disk = Path(directory) / "checkpoint.img"
                 if record:
@@ -157,11 +161,12 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 command = [*command, "--checkpoint-disk", checkpoint_disk]
             if scratch:
                 disk = Path(directory) / "scratch-tree.img"
-                disk.write_bytes(base.image if base else EMPTY_TREE)
+                if not sd_tree:
+                    disk.write_bytes(base.image if base else EMPTY_TREE)
+                    command = [*command, "--durable-disk", disk]
                 if base and record:
                     record.update(record.data["state"], scratch_base={"sha256": base.digest,
                                                                       "generation": base.generation})
-                command = [*command, "--durable-disk", disk]
             descriptors = (worker_events.fileno(),) if record else ()
             if record:
                 env["CLV_MACHINE_EVENT_FD"] = str(worker_events.fileno())
@@ -313,14 +318,26 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                     storage = {"state": "unconfirmed", "attempt": goal.publication_attempt}
                 if result == "finished":
                     try:
+                        if sd_tree:
+                            contents = confirm_tree_write(sd_copy.path, sd_copy.digest, base.image,
+                                                          scratch=sd_media.get("scratch", False))
+                            disk.write_bytes(contents)
                         base_revision = goal.receipt.get("base_revision") if goal else None
                         storage, artifact = inspect_scratch(disk, record.directory, artifact_path,
                                                             goal.output_sha256 if goal else None, base,
                                                             goal.receipt.get("batch_sha256") if goal else None,
                                                             expected_files=goal.expected_tree_files if goal else None,
                                                             expected_revision=None if base_revision is None else base_revision + 1)
-                    except ValueError:
+                        if sd_tree:
+                            storage["medium"] = "unleashed-sd"
+                    except (OSError, ValueError) as error:
+                        if not sd_tree and isinstance(error, OSError):
+                            raise
                         storage = {"state": "unconfirmed"}
+                        if sd_tree:
+                            code, result = 1, "failed"
+                            if goal:
+                                goal.receipt["failure"] = "sd-tree-media-mismatch"
                     if artifact_path and artifact is None:
                         code, result = 1, "failed"
                 if tree_read_only and result == "finished" and storage["state"] != "unchanged":

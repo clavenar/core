@@ -61,7 +61,7 @@ from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot, verify_sd
 from uefi_media import verify_payloads
 from unleashed_sd import (
     SD_BYTES, SD_PRIVATE_COPY, SD_SPL, SPL_MAX_BYTES,
-    boot_firmware as unleashed_sd_firmware, verify_image as verify_unleashed_sd,
+    boot_firmware as unleashed_sd_firmware, read_writable_tree, verify_image as verify_unleashed_sd,
 )
 from replay_backend import ReplayJournal, journal_files, load_goal_replay
 
@@ -607,7 +607,7 @@ def validate_launch_options(args, parser):
     if args.board is not None:
         if args.arch != "rv64" or args.accel != "tcg" or not args.standalone:
             parser.error("--board sifive_u requires RV64 TCG and --standalone")
-        if any((args.native_tap, args.durable_disk, args.checkpoint_disk, args.scratch_tree,
+        if any((args.native_tap, args.durable_disk, args.checkpoint_disk, args.scratch_tree and not args.unleashed_sd,
                 args.scratch_checkpoint, args.checkpoint_from_machine)):
             parser.error("--board sifive_u runs without VirtIO disk or network devices")
     checkpoint_disk = args.checkpoint_disk
@@ -1118,8 +1118,6 @@ def run_command(parser, lease_options, args, boot_sources):
         except (OSError, ValueError) as error:
             parser.error(str(error))
         args.scratch_tree = True
-    if args.add_to_tree and (tree_source is None or not args.retain_tree or args.tree_file):
-        parser.error("--add-to-tree requires an approved tree and --retain-tree")
     if args.tree_file:
         if tree_source is None:
             parser.error("--tree-file requires an approved tree")
@@ -1136,6 +1134,22 @@ def run_command(parser, lease_options, args, boot_sources):
         except (OSError, ValueError) as error:
             parser.error(str(error))
         args.scratch_tree = True
+    sd_media = release["unleashed_sd"] if sd_firmware is not None else None
+    sd_base = None
+    if sd_media is not None and "writable_tree" in sd_media:
+        try:
+            tree = sd_media["writable_tree"]
+            sd_base = tree_base(read_writable_tree(args.bundle / sd_media["file"], tree), tree["sha256"])
+            if base is not None and base.digest != sd_base.digest:
+                raise ValueError("the requested tree base differs from the signed SD journal")
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        if args.add_to_tree and tree_source is None and sd_base.generation:
+            tree_source = tree | {"format": sd_base.format.name, "source": "unleashed-sd",
+                                  "release_manifest_sha256": release["manifest_sha256"]}
+            base = sd_base
+    if args.add_to_tree and (tree_source is None or not args.retain_tree or args.tree_file):
+        parser.error("--add-to-tree requires an approved tree and --retain-tree")
     if bool(args.checkpoint_from_machine) != bool(args.checkpoint_sha256):
         parser.error("checkpoint transfer requires --checkpoint-from-machine and --checkpoint-sha256")
     explicit_mode = args.mode
@@ -1225,6 +1239,14 @@ def run_command(parser, lease_options, args, boot_sources):
     tree_read_only = tree_source is not None and not (file_update or args.add_to_tree)
     if tree_read_only and goal and goal.output_path:
         parser.error("approved tree handoff is read-only")
+    if args.scratch_tree and sd_media is not None:
+        if sd_base is None:
+            parser.error("an SD scratch tree requires a packaged writable tree journal")
+        if tree_read_only:
+            parser.error("read-only SD tree inspection requires a packaged read-only journal")
+        if sd_base.generation and tree_source is None and goal and goal.output_path:
+            parser.error("publication on a seeded SD journal requires --add-to-tree")
+        base = sd_base
     if definition == MEASURE_INPUT_GOAL and (f"/work/{COUNTER_GUEST_FILE}".encode("ascii") in base.files
                                              or f"/work/{COUNTER_GUEST_FILE}".encode("ascii") in base.directories):
         parser.error("the approved tree contains the file counter's ephemeral path")
@@ -1242,7 +1264,7 @@ def run_command(parser, lease_options, args, boot_sources):
     if args.tree_review_ms is not None and not args.retain_tree:
         parser.error("--tree-review-ms requires an operation that retains a tree for review")
     if args.extended_tree:
-        if not args.scratch_tree or base is not None:
+        if not args.scratch_tree or (base is not None and (sd_base is None or base.generation)):
             parser.error("--extended-tree requires a blank scratch tree")
         base = tree_base(EMPTY_EXTENDED_TREE)
     if base and base.format == EXTENDED_TREE and release is not None and not release.get("extended_tree_template"):
@@ -1387,10 +1409,9 @@ def run_command(parser, lease_options, args, boot_sources):
                 worker_args.extend(["--journal", str(journal)])
         elif record and args.mode == "replay" and args.journal is None:
             worker_args.extend(["--journal", str(record.directory / "broker.sqlite3")])
-        sd_scratch = None
-        if goal is not None and sd_firmware is not None and release["unleashed_sd"].get("scratch", False):
-            sd_media = release["unleashed_sd"]
-            sd_scratch = args.bundle / sd_media["file"], sd_media["sha256"]
+        sd_boot = None
+        if sd_media is not None and (args.scratch_tree or goal is not None and sd_media.get("scratch", False)):
+            sd_boot = args.bundle / sd_media["file"], sd_media
         try:
             if checkpoint_source and definition not in READ_ONLY_RECOVERY_GOALS:
                 try:
@@ -1402,7 +1423,7 @@ def run_command(parser, lease_options, args, boot_sources):
                              scratch=args.scratch_tree, artifact_path=args.artifact_path, review_ms=args.review_ms,
                              goal=goal, journal=journal, retain_checkpoint=args.retain_checkpoint, initrd=command_initrd,
                              checkpoint=checkpoint, keep_tree=args.retain_tree, tree_read_only=tree_read_only,
-                             tree_review_ms=args.tree_review_ms, sd_scratch=sd_scratch,
+                             tree_review_ms=args.tree_review_ms, sd_boot=sd_boot,
                              cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,
                                                                          args.cpu_percent or 100, args.cpu_ms), base=base)
             if code == 0 and (args.rank_result or args.wasi_result):
@@ -1483,8 +1504,8 @@ def run_command(parser, lease_options, args, boot_sources):
                 }
                 boot_files = uboot_arguments(image.path, code.path, board=args.board)
             if sd_firmware is not None:
-                sd_media = release["unleashed_sd"]
-                scratch = Path(os.environ["TMPDIR"]) / SD_PRIVATE_COPY if restricted and sd_media.get("scratch") else None
+                prepared = restricted and (sd_media.get("scratch") or "writable_tree" in sd_media)
+                scratch = Path(os.environ["TMPDIR"]) / SD_PRIVATE_COPY if prepared else None
                 private_copy = scratch is not None and scratch.is_file()
                 if private_copy:
                     sd_image = scratch

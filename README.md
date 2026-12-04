@@ -1547,6 +1547,25 @@ pass `--unleashed-tree "$tree" --unleashed-tree-sha256 "$tree_pin"`.
 To keep a publication across boots, use the writable-copy QEMU command
 above and boot the same copy again.
 
+To retain a managed publication from an empty writable SD bundle, run
+`publish-note` with `--retain-tree`.
+
+```sh
+sd_machine=$(mktemp -d)/job
+python3 -B platforms/qemu-riscv64-virt/host_bridge.py --unleashed-sd --standalone \
+  --bundle "$sd_bundle" --bundle-sha256 "$sd_bundle_pin" \
+  --bundle-publisher-key "$release_key.pub" \
+  --qemu-executable "$sd_qemu" --qemu-sha256 "$sd_qemu_pin" \
+  --lease-ms 75000 --machine-dir "$sd_machine" --run-goal publish-note --retain-tree
+python3 -B platforms/qemu-riscv64-virt/host_bridge.py --machine-status "$sd_machine"
+```
+
+Add `--add-to-tree` to publish a successor of the signed starting tree.
+The host verifies the committed journal and the rest of the private SD
+image, then records `storage.medium` as `unleashed-sd`. The retained tree
+and file go through the standard owner review.
+[Review and export a native publication](docs/qemu-walkthroughs.md#run-a-disposable-goal-from-a-release)
+
 Add `--unleashed-gem-loopback` to the SD bundle build to enable the local
 Ethernet DMA check after firmware boot. The signed bundle records the
 setting, and the verifier uses Mtools to check the Extlinux argument. The

@@ -40,6 +40,7 @@ SCRATCH_START = 28 * 1024 * 1024 // SECTOR_BYTES
 SCRATCH_INITIAL = b"CLVDEMO1".ljust(2 * SECTOR_BYTES, b"\0")
 SCRATCH_INITIAL_SHA256 = sha256(SCRATCH_INITIAL).hexdigest()
 SCRATCH_MARKER = b"CLVSAVE1".ljust(SECTOR_BYTES, b"\0")
+SCRATCH_MARKER_OFFSET = (SCRATCH_START + 1) * SECTOR_BYTES
 TREE_PARTITION = (TREE_START, TREE_START + TREE_BYTES // SECTOR_BYTES - 1,
                   "b99b1a2e-a07e-5d1c-b6f1-b445481d084f", "clavenar-tree", 0)
 WRITABLE_TREE_PARTITION = (TREE_START, TREE_START + TREE_BYTES // SECTOR_BYTES - 1,
@@ -199,17 +200,54 @@ def verify_image(path, metadata):
                 raise ValueError("the HiFive Unleashed SD scratch partition differs from its initial contents")
 
 
-def confirm_scratch_write(path, initial_sha256):
+def read_writable_tree(path, receipt):
+    with path.open("rb") as image:
+        image.seek(TREE_START * SECTOR_BYTES)
+        tree = image.read(TREE_BYTES)
+    if tree_journal_receipt(tree, writable=True) != receipt:
+        raise ValueError("the initial writable SD tree differs from the signed journal")
+    return tree
+
+
+def read_private_image(path):
     with path.open("rb") as image:
         raw = image.read(SD_BYTES + 1)
-    offset = (SCRATCH_START + 1) * SECTOR_BYTES
+    if len(raw) != SD_BYTES:
+        raise ValueError("the private SD image differs from its fixed disk size")
+    return memoryview(raw)
+
+
+def confirm_scratch_write(path, initial_sha256):
+    contents = read_private_image(path)
+    offset = SCRATCH_MARKER_OFFSET
     end = offset + SECTOR_BYTES
-    if len(raw) != SD_BYTES or raw[offset:end] != SCRATCH_MARKER:
+    if contents[offset:end] != SCRATCH_MARKER:
         raise ValueError("the private SD image lacks the verified scratch marker")
-    contents = memoryview(raw)
     initial = sha256(contents[:offset])
     initial.update(bytes(SECTOR_BYTES))
     initial.update(contents[end:])
     if initial.hexdigest() != initial_sha256:
         raise ValueError("the private SD image changed outside the scratch marker sector")
     return sha256(contents).hexdigest()
+
+
+def confirm_tree_write(path, initial_sha256, initial_tree, *, scratch=False):
+    contents = read_private_image(path)
+    start = TREE_START * SECTOR_BYTES
+    end = start + TREE_BYTES
+    initial = sha256(contents[:start])
+    initial.update(initial_tree)
+    if scratch:
+        marker = SCRATCH_MARKER_OFFSET
+        marker_end = marker + SECTOR_BYTES
+        if contents[marker:marker_end] != SCRATCH_MARKER:
+            raise ValueError("the scratch marker differs after SD tree publication")
+        initial.update(contents[end:marker])
+        initial.update(bytes(SECTOR_BYTES))
+        end_of_change = marker_end
+    else:
+        end_of_change = end
+    initial.update(contents[end_of_change:])
+    if initial.hexdigest() != initial_sha256:
+        raise ValueError("the private SD image changed outside the approved journal and scratch sectors")
+    return bytes(contents[start:end])
