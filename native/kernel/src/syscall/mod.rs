@@ -32,9 +32,9 @@ use clv_abi::goal::{
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::wasm::{
-    PROBE_WASI_COMMAND_IMPORT, PROBE_WASM_INTERPRETER_LIMITS, PROBE_WASM_LIMITS,
-    PROBE_WASM_MODULE_LIMITS, READ_VERIFY_WASI_STDIN, WASI_COMMAND_IMPORT_NAME_BYTES,
-    WasmInterpreterLimits, WasmLimits,
+    MAX_WASI_IMPORT_JSON_BYTES, PROBE_WASI_COMMAND_IMPORT, PROBE_WASI_IMPORTS_DIGEST,
+    PROBE_WASM_INTERPRETER_LIMITS, PROBE_WASM_LIMITS, PROBE_WASM_MODULE_LIMITS,
+    READ_VERIFY_WASI_STDIN, WASI_COMMAND_IMPORT_NAME_BYTES, WasmInterpreterLimits, WasmLimits,
 };
 use clv_abi::{
     ABI_VERSION, AbiVersion, ChildEvent, FileReadError, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT,
@@ -152,6 +152,18 @@ pub(crate) fn dispatch(
                 *result = u64::from_le_bytes(*word) as usize;
             }
             PROBE_WASI_COMMAND_IMPORT
+        }
+        SYS_PROBE if a0 == PROBE_WASI_IMPORTS_DIGEST => {
+            let mut list = [0; MAX_WASI_IMPORT_JSON_BYTES];
+            let mut expected = [0; SHA256_BYTES];
+            let matches = list.get_mut(..a2).is_some_and(|bytes| {
+                !bytes.is_empty()
+                    && memory.copy_from_user(a1, bytes)
+                    && memory.copy_from_user(a3, &mut expected)
+                    && Sha256::digest(bytes)[..] == expected
+            });
+            frame.results()[1..].copy_from_slice(&[usize::from(matches), 0, 0]);
+            PROBE_WASI_IMPORTS_DIGEST
         }
         SYS_PROBE => {
             if scheduler.current_guest_only_launch().is_none() {

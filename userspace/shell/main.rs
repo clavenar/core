@@ -15,7 +15,8 @@ use command::Command;
 use core::panic::PanicInfo;
 use help::Entry;
 
-const LINE_LIMIT: usize = 512;
+// Full-length module and stdin paths, three SHA-256 pins and hex WASI arguments.
+const LINE_LIMIT: usize = 768;
 
 // SAFETY: The kernel enters this unique symbol with an aligned user stack.
 #[unsafe(no_mangle)]

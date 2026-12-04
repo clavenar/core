@@ -129,6 +129,19 @@ or on kernels that lack the query. These names describe the imports the
 command parser recognizes. Each call remains subject to the worker's bounded
 WASI profile and granted capabilities.
 
+ABI 0.0.232 adds a SHA-256 comparison to call 0 at `a0 = 0x434c5644`.
+Pass the import JSON address and byte count in `a1` and `a2`, and the
+address of the 32-byte approval in `a3`. The kernel returns the marker in
+`a0` and a match bit in `a1`. The other result words are zero. The
+comparison accepts at most 543 bytes and an unreadable or empty buffer
+returns a clear match bit.
+
+The metered command request uses the extended header for an import
+approval at any valid fuel limit. Option bit 0 puts the 32-byte digest
+after the optional module and stdin fields and before the command
+arguments. The worker compares the SHA-256 of the sorted JSON import
+array, including its trailing newline, before invoking the WASI command.
+
 Call 0 with `a0 = 0x434c5647` returns the same marker in `a0`, a bitmap
 of goal creation request layouts in `a1`, a bitmap of accepted egress policies
 in `a2` and the largest request size in bytes in `a3`. Layout version

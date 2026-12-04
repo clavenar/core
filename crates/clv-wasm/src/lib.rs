@@ -514,7 +514,9 @@ impl Module {
                 output.write_char(',')?;
             }
             // These names come from the ASCII identifier table in wasi.rs.
-            write!(output, "\"{name}\"")?;
+            output.write_char('"')?;
+            output.write_str(name)?;
+            output.write_char('"')?;
         }
         output.write_str("]\n")
     }

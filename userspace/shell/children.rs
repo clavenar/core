@@ -2,7 +2,8 @@ use clv::{ChildCancelReason, ChildReply, ChildStatus, ReceiveError, agent, pipe,
 use clv_abi::audit::EgressOperation;
 use clv_abi::bridge::BridgeFailure;
 use clv_abi::goal::{
-    DenialAction, DenialWatchMetrics, DenialWatchPhase, GoalMonitorKind, GoalMonitorOptions, MAX_DENIAL_THRESHOLD,
+    DenialAction, DenialWatchMetrics, DenialWatchPhase, GoalMonitorKind, GoalMonitorOptions,
+    MAX_DENIAL_THRESHOLD,
 };
 use clv_abi::net::HttpsRequest;
 use clv_abi::{
@@ -580,7 +581,9 @@ impl Children {
     ) -> Option<agent::AgentLaunch> {
         let mut module = [0; MESSAGE_MAX_BYTES];
         let mut command_arguments = [0; clv_abi::wasm::MAX_COMMAND_ARGUMENT_BYTES];
-        let Some((options, program, request)) = agent_run_args(arguments, &mut module, &mut command_arguments) else {
+        let Some((options, program, request)) =
+            agent_run_args(arguments, &mut module, &mut command_arguments)
+        else {
             Entry::AgentRun.usage();
             return None;
         };
@@ -1012,6 +1015,7 @@ fn wasm_request<'a>(
     let mut expected_sha256 = None;
     let mut stdin_path = None;
     let mut stdin_sha256 = None;
+    let mut imports_sha256 = None;
     let mut command = false;
     let mut argv: [&[u8]; clv_abi::wasm::MAX_COMMAND_ARGUMENTS] =
         [b""; clv_abi::wasm::MAX_COMMAND_ARGUMENTS];
@@ -1047,6 +1051,11 @@ fn wasm_request<'a>(
                 stdin_sha256 = Some(super::goal::parse_digest(digest)?);
                 options = remaining;
             }
+            b"--wasi-imports-sha256" if imports_sha256.is_none() => {
+                let (digest, remaining) = split_word(rest);
+                imports_sha256 = Some(super::goal::parse_digest(digest)?);
+                options = remaining;
+            }
             b"--wasi-command" if !command => {
                 command = true;
                 options = rest;
@@ -1060,7 +1069,11 @@ fn wasm_request<'a>(
             b"--wasi-arg-hex" => {
                 let (literal, remaining) = split_literal(rest)?;
                 let (argument, unused) = storage.split_at_mut_checked(literal.len() / 2)?;
-                *argv.get_mut(argc)? = if literal.is_empty() { b"" } else { decode_hex(literal, argument)? };
+                *argv.get_mut(argc)? = if literal.is_empty() {
+                    b""
+                } else {
+                    decode_hex(literal, argument)?
+                };
                 storage = unused;
                 argc += 1;
                 options = remaining;
@@ -1072,7 +1085,7 @@ fn wasm_request<'a>(
     if stdin_sha256.is_some() && stdin_path.is_none() {
         return None;
     }
-    if argc != 0 && !command {
+    if (argc != 0 || imports_sha256.is_some()) && !command {
         return None;
     }
     let arguments = wasm_arguments(options)?;
@@ -1096,6 +1109,7 @@ fn wasm_request<'a>(
             expected_sha256,
             stdin_path,
             stdin_sha256,
+            imports_sha256,
         };
         Some(if file {
             agent::RunRequest::WasmFileMetered(input, request)

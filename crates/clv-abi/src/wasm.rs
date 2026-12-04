@@ -11,7 +11,7 @@ pub const DEFAULT_FUEL: u16 = 1_024;
 pub const MAX_FUEL: u16 = 8_191;
 pub const MIN_METERED_BYTES: usize = 2 + 1 + 1;
 pub const MAX_METERED_BYTES: usize =
-    6 + 2 * SHA256_BYTES + 1 + PATH_MAX_BYTES + 1 + MAX_COMMAND_ARGUMENT_BYTES + MESSAGE_MAX_BYTES;
+    6 + 3 * SHA256_BYTES + 1 + PATH_MAX_BYTES + 1 + MAX_COMMAND_ARGUMENT_BYTES + MESSAGE_MAX_BYTES;
 pub const RESULT_BYTES: usize = size_of::<i32>();
 pub const MAX_STDOUT_BYTES: usize = MESSAGE_MAX_BYTES - RESULT_BYTES;
 pub const MAX_STDIN_BYTES: usize = 4_096;
@@ -23,8 +23,12 @@ pub const PROBE_WASM_INTERPRETER_LIMITS: usize = 0x434c_564d;
 pub const PROBE_WASM_MODULE_LIMITS: usize = 0x434c_5654;
 /// Request and result marker for a name in the packaged WASI command inventory.
 pub const PROBE_WASI_COMMAND_IMPORT: usize = 0x434c_5649;
+/// Compares a bounded canonical WASI import list with an approved SHA-256.
+pub const PROBE_WASI_IMPORTS_DIGEST: usize = 0x434c_5644;
 pub const MAX_WASI_COMMAND_IMPORTS: usize = 64;
 pub const WASI_COMMAND_IMPORT_NAME_BYTES: usize = 24;
+pub const MAX_WASI_IMPORT_JSON_BYTES: usize =
+    3 + WasmModuleLimits::CURRENT.imports as usize * (WASI_COMMAND_IMPORT_NAME_BYTES + 3);
 const CAPTURE_STDOUT: u16 = 1 << 15;
 const PIN_MODULE: u16 = 1 << 14;
 const BIND_STDIN: u16 = 1 << 13;
@@ -34,6 +38,8 @@ const METERED_FLAGS: u16 = CAPTURE_STDOUT | PIN_MODULE | BIND_STDIN | PIN_STDIN 
 const PACKED_FUEL_MASK: u16 = !METERED_FLAGS;
 // The original encoding rejects a stdin pin without a stdin path.
 const EXTENDED_METERED_HEADER: u16 = PIN_STDIN;
+// This bit is a fuel bit in the packed header and is only a flag in the extended header.
+const PIN_IMPORTS: u16 = 1;
 const AUDIT_COMMAND: u8 = 0x80;
 pub const GOAL_AUDIT_WASM: usize = 6;
 pub const WASM_AUDIT_WITH_STDIN: usize = 1;
@@ -638,14 +644,18 @@ pub struct Metered<'a> {
     pub expected_sha256: Option<[u8; SHA256_BYTES]>,
     pub stdin_path: Option<&'a [u8]>,
     pub stdin_sha256: Option<[u8; SHA256_BYTES]>,
+    pub imports_sha256: Option<[u8; SHA256_BYTES]>,
 }
 
 impl<'a> Metered<'a> {
     pub fn encode<'out>(&self, input: &[u8], output: &'out mut [u8]) -> Option<&'out [u8]> {
-        if self.fuel > MAX_FUEL || self.stdin_sha256.is_some() && self.stdin_path.is_none() {
+        if self.fuel > MAX_FUEL
+            || self.stdin_sha256.is_some() && self.stdin_path.is_none()
+            || self.imports_sha256.is_some() && !matches!(self.entry, Entry::Command(_))
+        {
             return None;
         }
-        let extended = self.fuel > PACKED_FUEL_MASK;
+        let extended = self.fuel > PACKED_FUEL_MASK || self.imports_sha256.is_some();
         let header_bytes = if extended { 6 } else { 2 };
         let (prefix, body) = output.split_at_mut_checked(header_bytes)?;
         let (body, mut extra, pin) = if let Some(expected) = &self.expected_sha256 {
@@ -675,6 +685,14 @@ impl<'a> Metered<'a> {
         } else {
             (body, 0)
         };
+        let (body, imports_pin) = if let Some(expected) = &self.imports_sha256 {
+            let (digest, rest) = body.split_at_mut_checked(SHA256_BYTES)?;
+            digest.copy_from_slice(expected);
+            extra += digest.len();
+            (rest, PIN_IMPORTS)
+        } else {
+            (body, 0)
+        };
         let (length, entry) = match self.entry {
             Entry::Function(arguments) => (arguments.encode_body(input, body)?.len(), 0),
             Entry::Command(arguments) => (arguments.encode(input, body)?.len(), COMMAND_ENTRY),
@@ -684,7 +702,7 @@ impl<'a> Metered<'a> {
         } else {
             0
         };
-        let flags = capture | pin | stdin | input_pin | entry;
+        let flags = capture | pin | stdin | input_pin | imports_pin | entry;
         if extended {
             prefix[..2].copy_from_slice(&EXTENDED_METERED_HEADER.to_le_bytes());
             prefix[2..4].copy_from_slice(&flags.to_le_bytes());
@@ -703,7 +721,11 @@ impl<'a> Metered<'a> {
             let (fuel, body) = body.split_first_chunk::<2>()?;
             let options = u16::from_le_bytes(*options);
             let fuel = u16::from_le_bytes(*fuel);
-            if options & !METERED_FLAGS != 0 || !(PACKED_FUEL_MASK + 1..=MAX_FUEL).contains(&fuel) {
+            if options & !(METERED_FLAGS | PIN_IMPORTS) != 0
+                || fuel > MAX_FUEL
+                || options & PIN_IMPORTS == 0 && fuel <= PACKED_FUEL_MASK
+                || options & PIN_IMPORTS != 0 && options & COMMAND_ENTRY == 0
+            {
                 return None;
             }
             (options, fuel, body)
@@ -734,6 +756,12 @@ impl<'a> Metered<'a> {
         } else {
             (None, body)
         };
+        let (imports_sha256, body) = if options & PIN_IMPORTS != 0 {
+            let (digest, rest) = body.split_first_chunk::<SHA256_BYTES>()?;
+            (Some(*digest), rest)
+        } else {
+            (None, body)
+        };
         let capture_stdout = options & CAPTURE_STDOUT != 0;
         let (entry, input) = if options & COMMAND_ENTRY == 0 {
             let (arguments, input) = Arguments::decode_body(body)?;
@@ -750,6 +778,7 @@ impl<'a> Metered<'a> {
                 expected_sha256: digest,
                 stdin_path,
                 stdin_sha256,
+                imports_sha256,
             },
             input,
         ))
@@ -850,6 +879,7 @@ mod tests {
                 expected_sha256: (!values.is_empty()).then_some([7; SHA256_BYTES]),
                 stdin_path: (!values.is_empty()).then_some(b"stdin.txt"),
                 stdin_sha256: (!values.is_empty()).then_some([13; SHA256_BYTES]),
+                imports_sha256: None,
             };
             let bytes = request.encode(b"module", &mut buffer).unwrap();
             let (decoded, input) = Metered::decode(bytes).unwrap();
@@ -858,6 +888,7 @@ mod tests {
             assert_eq!(decoded.expected_sha256, request.expected_sha256);
             assert_eq!(decoded.stdin_path, request.stdin_path);
             assert_eq!(decoded.stdin_sha256, request.stdin_sha256);
+            assert_eq!(decoded.imports_sha256, None);
             match decoded.entry {
                 Entry::Command(arguments) => {
                     assert!(values.is_empty() && arguments.values().is_empty())
@@ -894,17 +925,23 @@ mod tests {
             expected_sha256: Some([7; SHA256_BYTES]),
             stdin_path: Some(&[b's'; PATH_MAX_BYTES]),
             stdin_sha256: Some([9; SHA256_BYTES]),
+            imports_sha256: Some([11; SHA256_BYTES]),
         };
         let mut buffer = [0; MAX_METERED_BYTES];
         let path = [b'a'; MESSAGE_MAX_BYTES];
-        let bytes = request.encode(&path, &mut buffer).unwrap();
-        assert_eq!(bytes.len(), MAX_METERED_BYTES);
-        let (decoded, input) = Metered::decode(bytes).unwrap();
-        let Entry::Command(arguments) = decoded.entry else {
-            panic!("expected command mode");
-        };
-        assert_eq!(arguments.values(), &values);
-        assert_eq!(input, &path);
+        for fuel in [DEFAULT_FUEL, MAX_FUEL] {
+            let request = Metered { fuel, ..request };
+            let bytes = request.encode(&path, &mut buffer).unwrap();
+            assert_eq!(bytes.len(), MAX_METERED_BYTES);
+            let (decoded, input) = Metered::decode(bytes).unwrap();
+            assert_eq!(decoded.fuel, fuel);
+            assert_eq!(decoded.imports_sha256, request.imports_sha256);
+            let Entry::Command(arguments) = decoded.entry else {
+                panic!("expected command mode");
+            };
+            assert_eq!(arguments.values(), &values);
+            assert_eq!(input, &path);
+        }
         let [lo, hi] = COMMAND_ENTRY.to_le_bytes();
         for invalid in [
             &[lo, hi, 5, b'x'][..],
