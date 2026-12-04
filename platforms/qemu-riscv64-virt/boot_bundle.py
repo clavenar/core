@@ -16,6 +16,7 @@ from machine_checkpoint import EMPTY_CHECKPOINT
 from qemu_artifacts import newc_archive
 from qemu_native import TARGETS
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, verify as verify_ssh
+from unleashed_sd import FIT_MAX_BYTES, SD_FORMAT, SD_IMAGE, SD_SPL, SPL_MAX_BYTES, verify_image as verify_unleashed_sd
 
 RELEASE_SIGNATURE = "SHA256SUMS.sig"
 RELEASE_SIGNATURE_NAMESPACE = "native-release-v1@clavenar.com"
@@ -385,6 +386,21 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         release["wasi_hex_arguments"] = value
     if uboot_media is not None:
         release["uboot_media"] = uboot_media
+    if "unleashed_sd" in metadata or SD_IMAGE in sums or SD_SPL in sums:
+        sd = metadata.get("unleashed_sd")
+        rebuilt = metadata.get("unleashed_sd_rebuild_verified", False)
+        fields = {"file", "format", "sha256", "spl_sha256", "spl_bytes", "fit_sha256", "fit_bytes", "boot_volume_sha256"}
+        if (uboot_media is None or not isinstance(sd, dict) or sd.keys() != fields
+                or sd["file"] != SD_IMAGE or sd["format"] != SD_FORMAT or sd["sha256"] != sums.get(SD_IMAGE)
+                or SD_IMAGE not in sums or SD_SPL not in sums or sd["spl_sha256"] != sums[SD_SPL]
+                or sd["boot_volume_sha256"] != uboot_media["sha256"] or type(rebuilt) is not bool
+                or type(sd["spl_bytes"]) is not int or not 0 < sd["spl_bytes"] <= SPL_MAX_BYTES
+                or type(sd["fit_bytes"]) is not int or not 0 < sd["fit_bytes"] <= FIT_MAX_BYTES
+                or not isinstance(sd["fit_sha256"], str) or re.fullmatch(r"[a-f0-9]{64}", sd["fit_sha256"]) is None):
+            raise ValueError("the HiFive Unleashed SD image differs from its release metadata")
+        if verify_files or publisher_key is not None:
+            verify_unleashed_sd(directory / SD_IMAGE, sd)
+        release["unleashed_sd"] = sd | {"rebuild_verified": rebuilt}
     if publisher_key is not None:
         release["publisher_key_sha256"] = sha256(publisher_key.encode("ascii")).hexdigest()
     media = boot_media_metadata(arch, metadata, sums)

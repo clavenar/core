@@ -1434,6 +1434,32 @@ python3 -B "$bridge" --board sifive_u --standalone \
 python3 -B "$bridge" --machine-status "$sd_machine"
 ```
 
+#### Assemble a HiFive Unleashed SD image
+
+Supply the approved SPL and OpenSBI/U-Boot FIT built with
+`sifive_unleashed_defconfig`. The RV64 release builder assembles the
+firmware and Extlinux volume into a reproducible 32 MiB disk image
+with primary and backup GPTs. The signed bundle includes the disk
+image and a separate SPL for QEMU.
+[HiFive Unleashed firmware build](https://www.qemu.org/docs/master/system/riscv/sifive_u.html#running-u-boot) ·
+[GPT disk layout](https://uefi.org/specs/UEFI/2.11/05_GUID_Partition_Table_Format.html)
+
+```sh
+python3 -B xtask/native_release.py --arch rv64 --bundle-dir "$output" \
+  --archive --verify-reproducible --signing-key "$release_key" \
+  --unleashed-spl "$spl" --unleashed-spl-sha256 "$spl_pin" \
+  --unleashed-fit "$fit" --unleashed-fit-sha256 "$fit_pin"
+```
+
+From the resulting bundle directory, boot the SD image on QEMU 10.2.2
+and check for the Clavenar boot banner and `clsh>`.
+
+```sh
+qemu-system-riscv64 -machine sifive_u,msel=11 -smp 5 -m 8G \
+  -nographic -nic none -bios sifive-unleashed-spl.bin \
+  -drive if=sd,format=raw,snapshot=on,file=clavenar-sifive-unleashed-sd.img
+```
+
 ### Launch an RV64 user program from the boot archive
 
 To launch a separately compiled program on the same kernel, pass its raw

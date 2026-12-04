@@ -63,6 +63,7 @@ NATIVE_BRIDGE_FILES = tuple(f"platforms/qemu-riscv64-virt/{name}.py" for name in
     "machine_resources", "machine_checkpoint_backup", "machine_snapshot", "machine_tree_backup", "native_tap",
     "qemu_artifacts", "qemu_monitor", "qemu_native", "qemu_shell",
     "release_qualification", "release_withdrawals", "replay_backend", "ssh_signatures", "uboot_media", "uefi_media",
+    "unleashed_sd",
 ))
 PORTABLE_ASSETS = {
     **{model: f"{model}_module_sha256" for model in PORTABLE_SCORE_INPUTS},
