@@ -1541,6 +1541,12 @@ extended journal format. Use `goal status --durable` to check the current
 generation and write state. The scheduler checks card progress on timer
 wakeups while the shell waits for the commit.
 
+Add `--unleashed-writable-tree` to the SD bundle build to start with an
+empty extended journal. To start from an approved publication, also
+pass `--unleashed-tree "$tree" --unleashed-tree-sha256 "$tree_pin"`.
+To keep a publication across boots, use the writable-copy QEMU command
+above and boot the same copy again.
+
 Add `--unleashed-gem-loopback` to the SD bundle build to enable the local
 Ethernet DMA check after firmware boot. The signed bundle records the
 setting, and the verifier uses Mtools to check the Extlinux argument. The

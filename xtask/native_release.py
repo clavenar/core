@@ -150,7 +150,7 @@ def bundled_workers(directory, arch, organizer):
 def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_media=False, uboot_media=False,
            signer=None, approved_command=None, approved_input=None, approved_imports=None, archive=False,
            unleashed_firmware=None, unleashed_input=None, unleashed_gem_loopback=False, unleashed_tree=None,
-           unleashed_scratch=False):
+           unleashed_scratch=False, unleashed_writable_tree=False):
     version = package_version("native/kernel/Cargo.toml")
     suffix = "-tls" if network is not None else ""
     label = "riscv64" if arch == "rv64" else arch
@@ -351,10 +351,10 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                 spl, fit = unleashed_firmware
                 (output / SD_SPL).write_bytes(spl)
                 volume = media.read_bytes()
-                sd_options = {"tree": unleashed_tree, "scratch": unleashed_scratch}
+                sd_options = {"tree": unleashed_tree, "scratch": unleashed_scratch, "writable_tree": unleashed_writable_tree}
                 receipt = build_unleashed_sd(output / SD_IMAGE, spl, fit, volume, **sd_options)
                 metadata["unleashed_sd"] = receipt | {"tcg_thread": UNLEASHED_SD_TCG_THREAD}
-                if unleashed_tree is not None:
+                if unleashed_tree is not None and not unleashed_writable_tree:
                     metadata["unleashed_tree_audit"] = 2
                 if unleashed_gem_loopback:
                     metadata["unleashed_gem_loopback"] = True
@@ -536,6 +536,8 @@ def main():
     parser.add_argument("--unleashed-input-sha256", type=digest_argument, help="pin the HiFive Unleashed boot input")
     parser.add_argument("--unleashed-tree", type=Path, help="restore this extended RamFS journal on Unleashed SD boot")
     parser.add_argument("--unleashed-tree-sha256", type=digest_argument, help="pin the Unleashed SD journal image")
+    parser.add_argument("--unleashed-writable-tree", action="store_true",
+                        help="include a writable extended journal on the HiFive Unleashed SD image")
     parser.add_argument("--unleashed-gem-loopback", action="store_true",
                         help="enable the HiFive Unleashed local Ethernet DMA check on SD boot")
     parser.add_argument("--unleashed-sd-scratch", action="store_true",
@@ -559,7 +561,8 @@ def main():
         if (args.publisher_key is None or args.bundle_dir is not None or args.signing_key is not None
                 or args.target_dir is not None or args.network_profile is not None
                 or args.uefi_media or args.uboot_media or args.verify_reproducible or args.archive
-                or args.unleashed_gem_loopback or args.unleashed_sd_scratch or any(sd_inputs + sd_input + sd_tree)
+                or args.unleashed_gem_loopback or args.unleashed_sd_scratch or args.unleashed_writable_tree
+                or any(sd_inputs + sd_input + sd_tree)
                 or any(item is not None for item in (args.wasi_command, args.module_sha256, args.wasi_imports_sha256,
                                                     args.wasi_stdin_file, args.stdin_sha256))):
             parser.error("--verify-bundle requires --publisher-key and takes no build options")
@@ -603,13 +606,15 @@ def main():
         parser.error("--unleashed-gem-loopback requires packaged HiFive Unleashed SD firmware")
     if args.unleashed_sd_scratch and unleashed_firmware is None:
         parser.error("--unleashed-sd-scratch requires packaged HiFive Unleashed SD firmware")
+    if args.unleashed_writable_tree and unleashed_firmware is None:
+        parser.error("--unleashed-writable-tree requires packaged HiFive Unleashed SD firmware")
     unleashed_tree = None
     if any(sd_tree):
         if unleashed_firmware is None or not all(sd_tree):
             parser.error("HiFive Unleashed tree recovery requires a pinned journal and packaged SD firmware")
         try:
             unleashed_tree = read_limited(args.unleashed_tree, TREE_BYTES)
-            if tree_journal_receipt(unleashed_tree)["sha256"] != args.unleashed_tree_sha256:
+            if tree_journal_receipt(unleashed_tree, writable=args.unleashed_writable_tree)["sha256"] != args.unleashed_tree_sha256:
                 raise ValueError("the HiFive Unleashed tree journal differs from its approval")
         except (OSError, ValueError) as error:
             parser.exit(1, f"{error}\n")
@@ -663,7 +668,7 @@ def main():
                            approved_imports=args.wasi_imports_sha256,
                            archive=args.archive, unleashed_firmware=unleashed_firmware, unleashed_input=unleashed_input,
                            unleashed_gem_loopback=args.unleashed_gem_loopback, unleashed_tree=unleashed_tree,
-                           unleashed_scratch=args.unleashed_sd_scratch)
+                           unleashed_scratch=args.unleashed_sd_scratch, unleashed_writable_tree=args.unleashed_writable_tree)
     print(image)
     if args.archive:
         print(image.with_name(image.name + ".tar.gz"))
