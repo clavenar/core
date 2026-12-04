@@ -413,6 +413,10 @@ Use `command.expected_imports_sha256` to approve the exact sorted JSON
 import list with its trailing newline. Executors check that their release
 supports import approval before boot. The coordinator compares the
 confirmed guest digest with the signed plan when it reviews the shards.
+Set `command.require_import_inspection` to `true` to require a separate
+inspection for every trial. Each executor needs a release that advertises
+the import digest probe. Signed shards retain the inspected digest and
+the coordinator checks it against the plan before merging the results.
 
 To run a sample already in both boot archives, set
 `command.packaged_sample` to `linear_score` or `float_score` and pin

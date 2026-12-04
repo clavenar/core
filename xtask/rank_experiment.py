@@ -199,8 +199,11 @@ def wasi_source(command, *, version):
             raise ValueError("a chained WASI plan requires input and three upstream evidence pins")
     elif "upstream" in command:
         raise ValueError("upstream evidence requires a version 8 or 9 plan")
+    if "require_import_inspection" in command and (
+            command["require_import_inspection"] is not True or not valid_digest(command.get("expected_imports_sha256"))):
+        raise ValueError("required WASI import inspection requires a signed import digest")
     spec = {"schema": 1, "definition": WASI_COMMAND_GOAL,
-            **{key: value for key, value in command.items() if key not in ("input", "upstream")}}
+            **{key: value for key, value in command.items() if key not in ("input", "upstream", "require_import_inspection")}}
     wasi_command_options(spec, hex_arguments=True)
     encoded = report_bytes(spec)
     return {"command": command, "spec": encoded, "spec_sha256": sha256(encoded).hexdigest(),
@@ -339,6 +342,9 @@ def approve(trials, bundles, source=None):
                 requested = command.get("expected_imports_sha256")
                 if resolve_wasi_import_approval(native.identity, pin, requested) != requested:
                     raise ValueError("the signed plan must include the release's WASI import approval")
+                if (command.get("require_import_inspection") is True
+                        and native.identity.get("native_abi_probe", {}).get("measures_wasi_import_digest") is not True):
+                    raise ValueError(f"the {native.arch} release lacks the required WASI import inspection")
             checked[native.arch] = native.identity | {"kernel_sha256": native.kernel_sha256,
                                                      "initrd_sha256": native.initrd_sha256}
             modules.add(pin)
@@ -492,6 +498,13 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
             raise ValueError(f"WASI trial {trial.name} differs from the approved command or reply")
         workload = {"goal_spec_sha256": source["spec_sha256"], "wasi_status": goal["wasi_status"],
                     "reply_bytes": len(output)}
+        if command.get("require_import_inspection") is True or "inspected_imports_sha256" in goal:
+            inspected = goal.get("inspected_imports_sha256")
+            if (not valid_digest(inspected) or inspected != command.get("expected_imports_sha256")
+                    or release.get("native_abi_probe", {}).get("measures_wasi_import_digest") is not True
+                    or goal.get("inspection_reply_sha256") != sha256(bytes.fromhex(inspected)).hexdigest()):
+                raise ValueError(f"WASI trial {trial.name} differs from its required import inspection")
+            workload["inspected_imports_sha256"] = inspected
         if "packaged_sample" in command:
             workload["packaged_sample"] = command["packaged_sample"]
     else:
@@ -944,6 +957,10 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
             raise ValueError("the UEFI trial is missing its EFI loader measurement")
         if command is not None:
             status, size = receipt["wasi_status"], receipt["reply_bytes"]
+            if command.get("require_import_inspection") is True or "inspected_imports_sha256" in receipt:
+                inspected = receipt.get("inspected_imports_sha256")
+                if not valid_digest(inspected) or inspected != command.get("expected_imports_sha256"):
+                    raise ValueError("rank report differs from the signed WASI import inspection")
             workload_matches = (receipt["goal_spec_sha256"] == source["spec_sha256"]
                                 and receipt.get("packaged_sample") == command.get("packaged_sample")
                                 and type(status) is int and 0 <= status < 2**32
