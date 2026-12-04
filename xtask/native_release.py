@@ -36,6 +36,7 @@ from native_sdk import build_score_module, build_sdk
 from release_archive import publish_bundle
 from rv64_image import build_rv64_image, build_uboot_media
 from qemu_native import TARGETS, UNLEASHED_SD_HARTS, UNLEASHED_SD_MEMORY_MIB, machine, sd_arguments, virtio
+from uboot_media import SD_INPUT_MAX_BYTES
 from unleashed_sd import FDT_MAGIC, FIT_MAX_BYTES, SD_IMAGE, SD_SPL, SPL_MAX_BYTES, build_image as build_unleashed_sd
 from qemu_artifacts import (
     build_cargo_example, build_wasm_fixture, build_wasm_module, native_abi_sha256,
@@ -143,7 +144,7 @@ def bundled_workers(directory, arch, organizer):
 
 def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_media=False, uboot_media=False,
            signer=None, approved_command=None, approved_input=None, approved_imports=None, archive=False,
-           unleashed_firmware=None):
+           unleashed_firmware=None, unleashed_input=None):
     version = package_version("native/kernel/Cargo.toml")
     suffix = "-tls" if network is not None else ""
     label = "riscv64" if arch == "rv64" else arch
@@ -327,7 +328,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         if uboot_media:
             boot_image = elf.with_suffix(".Image")
             source_date = int(check_output(["git", "show", "-s", "--format=%ct", revision], cwd=ROOT))
-            media_options = {"source_date": source_date, "revision": revision}
+            media_options = {"source_date": source_date, "revision": revision, "sd_input": unleashed_input}
             media = build_uboot_media(output, boot_image, initrd, **media_options)
             with media.open("rb") as source:
                 digest = file_digest(source, "sha256").hexdigest()
@@ -345,6 +346,9 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                 volume = media.read_bytes()
                 receipt = build_unleashed_sd(output / SD_IMAGE, spl, fit, volume)
                 metadata["unleashed_sd"] = receipt
+                if unleashed_input is not None:
+                    metadata["unleashed_input"] = {"bytes": len(unleashed_input),
+                                                    "sha256": sha256(unleashed_input).hexdigest()}
                 if rebuild_verified:
                     with TemporaryDirectory(prefix="clavenar-sd-rebuild-", dir=staging) as rebuild:
                         if build_unleashed_sd(Path(rebuild) / SD_IMAGE, spl, fit, volume) != receipt:
@@ -516,6 +520,8 @@ def main():
     parser.add_argument("--unleashed-spl-sha256", type=digest_argument, help="pin the HiFive Unleashed SPL")
     parser.add_argument("--unleashed-fit", type=Path, help="include this OpenSBI and U-Boot FIT in the SD image")
     parser.add_argument("--unleashed-fit-sha256", type=digest_argument, help="pin the HiFive Unleashed firmware FIT")
+    parser.add_argument("--unleashed-input", type=Path, help="place a file in the HiFive Unleashed boot volume")
+    parser.add_argument("--unleashed-input-sha256", type=digest_argument, help="pin the HiFive Unleashed boot input")
     parser.add_argument("--wasi-command", type=Path, help="include a user-supplied WASI command module")
     parser.add_argument("--module-sha256", help="required SHA-256 of the WASI command module")
     parser.add_argument("--wasi-imports-sha256", type=digest_argument,
@@ -529,10 +535,11 @@ def main():
     parser.add_argument("--verify-bundle", type=Path, help="verify a bundle directory or archive against its publisher key")
     args = parser.parse_args()
     sd_inputs = (args.unleashed_spl, args.unleashed_spl_sha256, args.unleashed_fit, args.unleashed_fit_sha256)
+    sd_input = (args.unleashed_input, args.unleashed_input_sha256)
     if args.verify_bundle is not None:
         if (args.publisher_key is None or args.bundle_dir is not None or args.signing_key is not None
                 or args.target_dir is not None or args.network_profile is not None
-                or args.uefi_media or args.uboot_media or args.verify_reproducible or args.archive or any(sd_inputs)
+                or args.uefi_media or args.uboot_media or args.verify_reproducible or args.archive or any(sd_inputs + sd_input)
                 or any(item is not None for item in (args.wasi_command, args.module_sha256, args.wasi_imports_sha256,
                                                     args.wasi_stdin_file, args.stdin_sha256))):
             parser.error("--verify-bundle requires --publisher-key and takes no build options")
@@ -569,6 +576,16 @@ def main():
                 raise ValueError("the HiFive Unleashed SD image requires a nonempty SPL and U-Boot FIT")
             unleashed_firmware = spl, fit
             args.uboot_media = True
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"{error}\n")
+    unleashed_input = None
+    if any(sd_input):
+        if unleashed_firmware is None or not all(sd_input):
+            parser.error("HiFive Unleashed boot input requires a pinned file and packaged SD firmware")
+        try:
+            unleashed_input = read_limited(args.unleashed_input, SD_INPUT_MAX_BYTES)
+            if sha256(unleashed_input).hexdigest() != args.unleashed_input_sha256:
+                raise ValueError("the HiFive Unleashed input differs from its approval")
         except (OSError, ValueError) as error:
             parser.exit(1, f"{error}\n")
     if args.uboot_media and (args.arch != "rv64" or args.bundle_dir is None):
@@ -610,7 +627,7 @@ def main():
                            uboot_media=args.uboot_media, signer=signer,
                            approved_command=approved_command, approved_input=approved_input,
                            approved_imports=args.wasi_imports_sha256,
-                           archive=args.archive, unleashed_firmware=unleashed_firmware)
+                           archive=args.archive, unleashed_firmware=unleashed_firmware, unleashed_input=unleashed_input)
     print(image)
     if args.archive:
         print(image.with_name(image.name + ".tar.gz"))

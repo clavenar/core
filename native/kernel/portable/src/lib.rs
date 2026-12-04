@@ -2,6 +2,7 @@
 
 pub mod cpio;
 pub mod elf;
+pub mod fat16;
 pub mod fdt;
 pub mod frame;
 pub mod gpt;

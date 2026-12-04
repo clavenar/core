@@ -16,6 +16,7 @@ from machine_checkpoint import EMPTY_CHECKPOINT
 from qemu_artifacts import newc_archive
 from qemu_native import TARGETS
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, verify as verify_ssh
+from uboot_media import SD_INPUT_MAX_BYTES, verify_sd_input
 from unleashed_sd import FIT_MAX_BYTES, SD_FORMAT, SD_IMAGE, SD_SPL, SPL_MAX_BYTES, verify_image as verify_unleashed_sd
 
 RELEASE_SIGNATURE = "SHA256SUMS.sig"
@@ -401,6 +402,16 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if verify_files or publisher_key is not None:
             verify_unleashed_sd(directory / SD_IMAGE, sd)
         release["unleashed_sd"] = sd | {"rebuild_verified": rebuilt}
+    if "unleashed_input" in metadata:
+        boot_input = metadata["unleashed_input"]
+        if ("unleashed_sd" not in release or not isinstance(boot_input, dict)
+                or boot_input.keys() != {"bytes", "sha256"} or type(boot_input["bytes"]) is not int
+                or not 0 <= boot_input["bytes"] <= SD_INPUT_MAX_BYTES
+                or not isinstance(boot_input["sha256"], str) or re.fullmatch(r"[a-f0-9]{64}", boot_input["sha256"]) is None):
+            raise ValueError("invalid HiFive Unleashed boot input measurement")
+        if verify_files or publisher_key is not None:
+            verify_sd_input(directory / RV64_BOOT_VOLUME, boot_input)
+        release["unleashed_input"] = boot_input
     if publisher_key is not None:
         release["publisher_key_sha256"] = sha256(publisher_key.encode("ascii")).hexdigest()
     media = boot_media_metadata(arch, metadata, sums)

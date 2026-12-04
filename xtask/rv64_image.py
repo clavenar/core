@@ -8,7 +8,7 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 
 from boot_bundle import RV64_BOOT_VOLUME
-from uboot_media import EXTLINUX
+from uboot_media import EXTLINUX, SD_INPUT_FILE
 
 
 ELF_HEADER = Struct("<16sHHIQQQIHHHHHH")
@@ -59,15 +59,20 @@ def build_rv64_image(elf):
     return image
 
 
-def build_uboot_media(directory, kernel, initrd, *, source_date, revision):
+def build_uboot_media(directory, kernel, initrd, *, source_date, revision, sd_input=None):
     volume = directory / RV64_BOOT_VOLUME
     environment = os.environ | {"SOURCE_DATE_EPOCH": str(source_date), "TZ": "UTC"}
     with TemporaryDirectory(prefix="uboot-volume-", dir=directory.parent) as scratch:
         work = Path(scratch)
         config = work / "extlinux.conf"
         config.write_bytes(EXTLINUX)
-        for asset, name in ((kernel, "clavenar.Image"), (initrd, "portable.cpio")):
-            copyfile(asset, work / name)
+        assets = [work / "clavenar.Image", work / "portable.cpio"]
+        for asset, destination in zip((kernel, initrd), assets, strict=True):
+            copyfile(asset, destination)
+        if sd_input is not None:
+            boot_input = work / SD_INPUT_FILE
+            boot_input.write_bytes(sd_input)
+            assets.append(boot_input)
         for asset in work.iterdir():
             os.utime(asset, (source_date, source_date))
         commands = (
@@ -75,7 +80,7 @@ def build_uboot_media(directory, kernel, initrd, *, source_date, revision):
              "-v", "CLAVENAR", "-N", "0x" + revision[:8], "-C", "::"],
             ["mmd", "-i", volume, "::/extlinux"],
             ["mcopy", "-m", "-i", volume, config, "::/extlinux/extlinux.conf"],
-            ["mcopy", "-m", "-i", volume, work / "clavenar.Image", work / "portable.cpio", "::/"],
+            ["mcopy", "-m", "-i", volume, *assets, "::/"],
         )
         for command in commands:
             run(command, env=environment, check=True)

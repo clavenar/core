@@ -1469,6 +1469,13 @@ damaged. This path has been tested on the emulated board.
 [FU540 SPI registers](https://pdos.csail.mit.edu/6.1810/2024/readings/FU540-C000-v1.0.pdf#page=103) ·
 [SD physical layer specification](https://www.sdcard.org/cms/wp-content/themes/sdcard-org/dl.php?f=Part1_Physical_Layer_Simplified_Specification_Ver7.10.pdf#page=39)
 
+To provide a read-only input file of up to 4 KiB, add
+`--unleashed-input "$board_input" --unleashed-input-sha256 "$board_input_pin"`
+when building the SD bundle. The builder writes `CLVINPUT.TXT` into the
+FAT16 boot partition and records its digest and byte count in the signed
+release metadata. After boot, use `cat /initrd/board-input.txt` to read the file.
+[Microsoft FAT specification](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=15)
+
 With Mtools available, the managed launcher can boot an approved SD bundle
 under a lease. Its receipt includes the SD image, SPL and FIT digests.
 

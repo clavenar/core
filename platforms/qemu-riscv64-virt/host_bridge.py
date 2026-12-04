@@ -55,7 +55,7 @@ from release_qualification import (
     verify_native_qualification,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
-from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot
+from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot, verify_sd_input
 from uefi_media import verify_payloads
 from unleashed_sd import (
     SD_BYTES, SD_SPL, SPL_MAX_BYTES, boot_firmware as unleashed_sd_firmware, verify_image as verify_unleashed_sd,
@@ -1476,6 +1476,8 @@ def run_command(parser, lease_options, args, boot_sources):
                                   media["sha256"], maximum=VOLUME_BYTES)
                 verify_uboot(volume.path, media["kernel_image_sha256"], initrd.digest)
                 verify_unleashed_sd(image.path, sd_media)
+                if "unleashed_input" in release:
+                    verify_sd_input(volume.path, release["unleashed_input"])
                 firmware = sd_firmware
                 boot_files = sd_arguments(image.path)
         except (OSError, ValueError) as error:
