@@ -89,6 +89,7 @@ pub(crate) enum Import {
     Pread,
     Write,
     Close,
+    Renumber,
     Stat,
     SetFlags,
     SetRights,
@@ -126,6 +127,7 @@ impl Import {
             b"fd_pread" => Self::Pread,
             b"fd_write" => Self::Write,
             b"fd_close" => Self::Close,
+            b"fd_renumber" => Self::Renumber,
             b"fd_fdstat_get" => Self::Stat,
             b"fd_fdstat_set_flags" => Self::SetFlags,
             b"fd_fdstat_set_rights" => Self::SetRights,
@@ -215,6 +217,7 @@ impl Import {
                 Some(I32),
             ),
             Self::Stat
+            | Self::Renumber
             | Self::SetFlags
             | Self::FileStat
             | Self::Tell
@@ -233,6 +236,7 @@ impl Import {
         !matches!(
             self,
             Self::Close
+                | Self::Renumber
                 | Self::SetFlags
                 | Self::SetRights
                 | Self::Advise
@@ -299,6 +303,7 @@ impl Import {
             | Self::Yield
             | Self::Prestat
             | Self::PrestatName
+            | Self::Renumber
             | Self::ChangeDescriptor(_)
             | Self::Socket(_)
             | Self::PathOpen
@@ -354,6 +359,18 @@ impl Import {
                     .map_or(Ok(BADF), |output| output.write(memory, fuel, args))?
             }
             Self::Close => close(fd, stdin.as_mut(), stdout.as_mut(), preopen.as_mut()),
+            Self::Renumber => {
+                let target = arguments[1];
+                let open = descriptor_mut(fd, stdin.as_mut(), stdout.as_mut(), preopen.as_mut())
+                    .is_some_and(|descriptor| !descriptor.closed);
+                match (open, fd == target) {
+                    (false, _) => BADF,
+                    (true, true) => SUCCESS,
+                    (true, false) => preopen.as_mut().map_or(NOTCAPABLE, |directory| {
+                        directory.renumber_opened(fd, target)
+                    }),
+                }
+            }
             Self::SetFlags => descriptor_mut(fd, stdin.as_mut(), stdout.as_mut(), preopen.as_mut())
                 .map_or(BADF, |descriptor| descriptor.set_flags(arguments[1])),
             Self::SetRights => {

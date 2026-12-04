@@ -61,7 +61,8 @@ impl<'a> Preopen<'a> {
     }
 
     fn index(fd: i32) -> Option<usize> {
-        fd.checked_sub(FIRST_OPEN_FD)?.try_into().ok()
+        let index = usize::try_from(fd.checked_sub(FIRST_OPEN_FD)?).ok()?;
+        (index < MAX_OPEN_DESCRIPTORS).then_some(index)
     }
 
     pub(super) fn input(&self, fd: i32) -> Option<&SealedInput<'a>> {
@@ -93,6 +94,27 @@ impl<'a> Preopen<'a> {
             Opened::File(input) => &mut input.descriptor,
             Opened::Directory(descriptor) => descriptor,
         })
+    }
+
+    pub(super) fn renumber_opened(&mut self, from: i32, to: i32) -> i32 {
+        let [Some(source), Some(target)] = [from, to].map(Self::index) else {
+            return NOTCAPABLE;
+        };
+        if self.opened[target]
+            .as_ref()
+            .is_none_or(|entry| entry.descriptor().1.closed)
+        {
+            return BADF;
+        }
+        // The caller checked that the source is open. Move the descriptor and its state together.
+        let Some(mut entry) = self.opened[source].take() else {
+            return BADF;
+        };
+        if let Opened::File(input) = &mut entry {
+            input.fd = to;
+        }
+        self.opened[target] = Some(entry);
+        SUCCESS
     }
 
     fn directory(&self, fd: i32) -> Option<&Descriptor> {
@@ -377,6 +399,47 @@ mod tests {
         MemoryLimits,
         wasi::{FD_READ, FD_WRITE, close},
     };
+
+    #[test]
+    fn renumber_moves_a_file_position_without_leaving_an_alias() {
+        let mut memory = Memory::new(Some(MemoryLimits {
+            initial: 1,
+            maximum: 1,
+        }));
+        memory.write(0, 0, b"input").unwrap();
+        let mut directory = Preopen::new(b"safe");
+        let args = [
+            i64::from(DIRECTORY_FD),
+            0,
+            0,
+            5,
+            0,
+            FD_READ as i64,
+            0,
+            0,
+            16,
+        ];
+        let mut fuel = Fuel::new(64).unwrap();
+        let from = FIRST_OPEN_FD;
+        let to = from + 1;
+
+        assert_eq!(directory.open(&args, &mut memory, &mut fuel), Ok(SUCCESS));
+        directory.input_mut(from).unwrap().position = 2;
+        assert_eq!(directory.renumber_opened(from, to), BADF);
+        assert_eq!(directory.renumber_opened(from, DIRECTORY_FD), NOTCAPABLE);
+        assert_eq!(directory.input(from).unwrap().position, 2);
+
+        assert_eq!(directory.open(&args, &mut memory, &mut fuel), Ok(SUCCESS));
+        assert_eq!(directory.renumber_opened(from, to), SUCCESS);
+        assert!(directory.descriptor(from).is_none());
+        let moved = directory.input(to).unwrap();
+        assert_eq!(
+            (moved.fd, moved.position, moved.descriptor.rights),
+            (to, 2, FD_READ)
+        );
+        assert_eq!(directory.open(&args, &mut memory, &mut fuel), Ok(SUCCESS));
+        assert_eq!(directory.input(from).unwrap().position, 0);
+    }
 
     #[test]
     fn opens_only_the_sealed_file_with_an_independent_read_cursor() {

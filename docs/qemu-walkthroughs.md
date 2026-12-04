@@ -1498,8 +1498,10 @@ named `.` on descriptor 3 using `fd_prestat_get` and `fd_prestat_dir_name`.
 Open the relative name `input` or `./input` for read-only access to the same bytes.
 Open `.` with the WASI directory flag to obtain a separate read-only
 directory descriptor. Opened files and directory descriptors share four
-slots, and closing a descriptor frees its slot. File positions remain
-independent. Each directory handle can pass on only its inherited rights.
+slots, and closing a descriptor frees its slot. `fd_renumber` can move one
+open file or directory over another open slot. The move preserves the rights,
+flags and position. Stdin, stdout and the preopen keep their reserved numbers.
+Each directory handle can pass on only its inherited rights.
 Use `fd_readdir` to enumerate its entry and `path_filestat_get` to query
 the directory or sealed file. The directory and sealed input have distinct
 virtual inode numbers. The `input` directory entry, path lookup and open
