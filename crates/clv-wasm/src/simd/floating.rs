@@ -113,3 +113,72 @@ impl Operation {
         )
     }
 }
+
+#[derive(Clone, Copy)]
+pub(crate) enum Conversion {
+    Demote,
+    Promote,
+    ToInteger { signed: bool, double: bool },
+    FromInteger { signed: bool, double: bool },
+}
+
+impl Conversion {
+    pub(super) fn decode(opcode: u32) -> Option<Self> {
+        let signed = opcode & 1 == 0;
+        Some(match opcode {
+            0x5e => Self::Demote,
+            0x5f => Self::Promote,
+            0xf8 | 0xf9 => Self::ToInteger {
+                signed,
+                double: false,
+            },
+            0xfa | 0xfb => Self::FromInteger {
+                signed,
+                double: false,
+            },
+            0xfc | 0xfd => Self::ToInteger {
+                signed,
+                double: true,
+            },
+            0xfe | 0xff => Self::FromInteger {
+                signed,
+                double: true,
+            },
+            _ => return None,
+        })
+    }
+
+    pub(super) fn execute(
+        self,
+        operands: &mut [i128],
+        depth: usize,
+        execution: &mut Execution<'_>,
+    ) -> Result<(), Error> {
+        let (input_width, output_width) = match self {
+            Self::Demote | Self::ToInteger { double: true, .. } => (8, 4),
+            Self::Promote | Self::FromInteger { double: true, .. } => (4, 8),
+            _ => (4, 4),
+        };
+        let lanes = VECTOR_BYTES as u8 / input_width.max(output_width);
+        execution.fuel.charge(usize::from(lanes))?;
+        let top = &mut operands[depth - 1];
+        let bits = u32::from(output_width) * 8;
+        let mask = (1_i128 << bits) - 1;
+        let input_signed = !matches!(self, Self::FromInteger { signed: false, .. });
+        let mut result = 0;
+        for lane in 0..lanes {
+            let input = lane_value(*top, input_width, lane, input_signed) as i64;
+            let value = match self {
+                Self::Demote => float::demote(input),
+                Self::Promote => float::promote(input),
+                Self::ToInteger { signed, double } => {
+                    float::to_integer(input, 32, signed, true, double)?
+                }
+                Self::FromInteger { signed, double } => float::from_integer(input, signed, double),
+            };
+            result |= (i128::from(value) & mask) << (u32::from(lane) * bits);
+        }
+        *top = result;
+        Ok(())
+    }
+}

@@ -121,6 +121,7 @@ pub(super) enum Instruction {
     Arithmetic(integer::Arithmetic),
     Conversion(integer::Conversion),
     Floating(floating::Lanes),
+    FloatConversion(floating::Conversion),
 }
 
 impl Instruction {
@@ -269,10 +270,12 @@ impl Instruction {
                     (Self::Arithmetic(arithmetic), inputs, Some(V128))
                 } else if let Some((conversion, inputs)) = integer::Conversion::decode(opcode) {
                     (Self::Conversion(conversion), inputs, Some(V128))
-                } else {
-                    let (floating, inputs) =
-                        floating::Lanes::decode(opcode).ok_or(Error::UnsupportedModule)?;
+                } else if let Some((floating, inputs)) = floating::Lanes::decode(opcode) {
                     (Self::Floating(floating), inputs, Some(V128))
+                } else {
+                    let conversion =
+                        floating::Conversion::decode(opcode).ok_or(Error::UnsupportedModule)?;
+                    (Self::FloatConversion(conversion), &[V128], Some(V128))
                 }
             }
         })
@@ -451,6 +454,7 @@ impl Instruction {
             Self::Arithmetic(arithmetic) => arithmetic.execute(operands, depth, execution)?,
             Self::Conversion(conversion) => conversion.execute(operands, depth, execution)?,
             Self::Floating(lanes) => lanes.execute(operands, depth, execution)?,
+            Self::FloatConversion(conversion) => conversion.execute(operands, *depth, execution)?,
         }
         Ok(())
     }

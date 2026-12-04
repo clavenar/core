@@ -3987,6 +3987,28 @@ mod tests {
     }
 
     #[test]
+    fn simd_wide_truncation_saturates_and_clears_unused_lanes() {
+        let mut instructions = std::vec![0xfd, 0x0c];
+        instructions.extend(
+            [f64::INFINITY, f64::NEG_INFINITY]
+                .map(f64::to_le_bytes)
+                .as_flattened(),
+        );
+        instructions.extend([0xfd, 0xfd, 1, 0xfd, 0x1b, 0, 0x0b]);
+        assert_eq!(eval_i32(&module(&instructions)), Ok(-1)); // u32::MAX
+        instructions[19] = 0xfc; // signed truncation
+        assert_eq!(eval_i32(&module(&instructions)), Ok(i32::MAX));
+        instructions[23] = 1;
+        assert_eq!(eval_i32(&module(&instructions)), Ok(i32::MIN));
+        instructions[23] = 3;
+        let parsed = Module::parse(&module(&instructions)).unwrap();
+        assert!(!parsed.requires_float_arithmetic());
+        let mut fuel = Fuel::new(5).unwrap();
+        assert_eq!(parsed.run_i32_metered(&[], &mut fuel), Ok(0));
+        assert_eq!(fuel.remaining(), 0);
+    }
+
+    #[test]
     fn memory_bounds_check_addresses_and_accesses_across_chunks() {
         let bytes = with_memory(&[0x41, 31, 0x41, 0x7f, 0x36, 0, 0, 0x41, 30, 0x28, 0, 1, 0x0b]);
         assert_eq!(eval_i32(&bytes), Ok(-1));
