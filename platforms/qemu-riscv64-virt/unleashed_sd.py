@@ -97,6 +97,11 @@ def boot_firmware(release):
     return firmware
 
 
+def derived_tree_firmware(firmware, image_sha256, tree_sha256):
+    return firmware | {"base_image_sha256": firmware["image_sha256"], "image_sha256": image_sha256,
+                       "tree_sha256": tree_sha256}
+
+
 def partition_tables(pins, *, include_tree=False, include_scratch=False, writable_tree=False):
     domain = "https://clavenar.io/sifive-unleashed-sd/"
     disk = uuid5(NAMESPACE_URL, domain + "/".join(pins))
@@ -207,6 +212,17 @@ def read_writable_tree(path, receipt):
     if tree_journal_receipt(tree, writable=True) != receipt:
         raise ValueError("the initial writable SD tree differs from the signed journal")
     return tree
+
+
+def replace_writable_tree(path, tree):
+    if len(tree) != TREE_BYTES:
+        raise ValueError("a writable SD tree requires an extended journal")
+    with path.open("r+b") as image:
+        image.seek(TREE_START * SECTOR_BYTES)
+        image.write(tree)
+        image.flush()
+        image.seek(0)
+        return file_digest(image, "sha256").hexdigest()
 
 
 def read_private_image(path):

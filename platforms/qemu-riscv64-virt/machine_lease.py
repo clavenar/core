@@ -12,14 +12,14 @@ from signal import SIGHUP, SIGINT, SIGKILL, SIGTERM, signal
 from subprocess import PIPE, Popen, TimeoutExpired
 import time
 
-from boot_images import snapshot
+from boot_images import BootFile, snapshot
 from machine_account import accounting
 from machine_checkpoint import checkpoint_image, confirm_native_checkpoint, confirm_terminal, retain_pause
 from machine_artifact import EMPTY_TREE, inspect_scratch, retain_tree, review_deadline
 from machine_goal import NATIVE_CHECKPOINT_GOAL, NATIVE_INSPECT_GOAL
 from machine_record import cancellation_requested, control_endpoint, runtime_directory, retain_read_only
 from machine_resources import Limits, counters, cpu_exhausted, drain, worker_group
-from unleashed_sd import SD_BYTES, SD_PRIVATE_COPY, confirm_tree_write
+from unleashed_sd import SD_BYTES, SD_PRIVATE_COPY, confirm_tree_write, derived_tree_firmware, replace_writable_tree
 
 
 def lease_clock():
@@ -135,6 +135,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
               runtime_directory(record) as directory, worker_group(cgroup_parent, record, limits) as domain):
             cgroup_fd = domain.procs_fd if domain else None
             env = {**os.environ, "TMPDIR": directory, "CLV_LEASED_WORKER": "1"}
+            env.pop("CLV_LEASED_SD_TREE_SHA256", None)
             if initrd is not None:
                 archive = Path(directory) / "command.cpio"
                 digest = sha256(initrd).hexdigest()
@@ -147,6 +148,12 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 source, sd_media = sd_boot
                 sd_copy = snapshot(source, Path(directory) / SD_PRIVATE_COPY, sd_media["sha256"], maximum=SD_BYTES)
                 sd_copy.path.chmod(0o600)
+                if scratch and "writable_tree" in sd_media and base.digest != sd_media["writable_tree"]["sha256"]:
+                    sd_copy = BootFile(sd_copy.path, replace_writable_tree(sd_copy.path, base.image))
+                    env["CLV_LEASED_SD_TREE_SHA256"] = base.digest
+                    if record:
+                        firmware = derived_tree_firmware(record.data["firmware_request"], sd_copy.digest, base.digest)
+                        record.update(record.data["state"], firmware_request=firmware)
                 if goal and sd_media.get("scratch"):
                     goal.sd_scratch = sd_copy
             sd_tree = scratch and sd_media is not None and "writable_tree" in sd_media

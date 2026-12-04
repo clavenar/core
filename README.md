@@ -1566,6 +1566,12 @@ image, then records `storage.medium` as `unleashed-sd`. The retained tree
 and file go through the standard owner review.
 [Review and export a native publication](docs/qemu-walkthroughs.md#run-a-disposable-goal-from-a-release)
 
+After approving a retained extended tree, pass `--tree-from-machine`
+and its `--tree-sha256` to seed a new managed SD publication from the
+same bundle. Use `--add-to-tree` with a publication name that is vacant
+in the approved tree. The machine record identifies the signed base SD
+image, the derived boot image and the exact journal seed under `firmware`.
+
 Add `--unleashed-gem-loopback` to the SD bundle build to enable the local
 Ethernet DMA check after firmware boot. The signed bundle records the
 setting, and the verifier uses Mtools to check the Extlinux argument. The
