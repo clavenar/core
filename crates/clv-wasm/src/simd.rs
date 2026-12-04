@@ -118,6 +118,7 @@ pub(super) enum Instruction {
     AddI32,
     DotI16,
     Arithmetic(integer::Arithmetic),
+    Conversion(integer::Conversion),
 }
 
 impl Instruction {
@@ -262,9 +263,13 @@ impl Instruction {
             0xae => (Self::AddI32, &[V128, V128], Some(V128)),
             0xba => (Self::DotI16, &[V128, V128], Some(V128)),
             _ => {
-                let (arithmetic, inputs) =
-                    integer::Arithmetic::decode(opcode).ok_or(Error::UnsupportedModule)?;
-                (Self::Arithmetic(arithmetic), inputs, Some(V128))
+                if let Some((arithmetic, inputs)) = integer::Arithmetic::decode(opcode) {
+                    (Self::Arithmetic(arithmetic), inputs, Some(V128))
+                } else {
+                    let (conversion, inputs) =
+                        integer::Conversion::decode(opcode).ok_or(Error::UnsupportedModule)?;
+                    (Self::Conversion(conversion), inputs, Some(V128))
+                }
             }
         })
     }
@@ -436,6 +441,7 @@ impl Instruction {
                 operands[left] = dot_i16(operands[left], operands[*depth]);
             }
             Self::Arithmetic(arithmetic) => arithmetic.execute(operands, depth, execution)?,
+            Self::Conversion(conversion) => conversion.execute(operands, depth, execution)?,
         }
         Ok(())
     }

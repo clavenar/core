@@ -3924,6 +3924,31 @@ mod tests {
     }
 
     #[test]
+    fn simd_narrowing_clamps_signed_inputs_and_keeps_both_vectors() {
+        let mut instructions = std::vec![0xfd, 0x0c];
+        instructions.extend(
+            [-300_i16, -1, 200, 300, 0, 0, 0, 0]
+                .map(i16::to_le_bytes)
+                .as_flattened(),
+        );
+        instructions.extend([0xfd, 0x0c]);
+        instructions.extend(
+            [15_i16, -100, 256, 127, 0, 0, 0, 0]
+                .map(i16::to_le_bytes)
+                .as_flattened(),
+        );
+        instructions.extend([0xfd, 0x65, 0xfd, 0x1b, 0, 0x0b]);
+        assert_eq!(eval_i32(&module(&instructions)), Ok(0x7f7f_ff80));
+        instructions[37] = 0x66;
+        assert_eq!(eval_i32(&module(&instructions)), Ok(0xffc8_0000_u32 as i32));
+        instructions[40] = 2;
+        let parsed = Module::parse(&module(&instructions)).unwrap();
+        let mut fuel = Fuel::new(20).unwrap();
+        assert_eq!(parsed.run_i32_metered(&[], &mut fuel), Ok(0x7fff_000f));
+        assert_eq!(fuel.remaining(), 0);
+    }
+
+    #[test]
     fn memory_bounds_check_addresses_and_accesses_across_chunks() {
         let bytes = with_memory(&[0x41, 31, 0x41, 0x7f, 0x36, 0, 0, 0x41, 30, 0x28, 0, 1, 0x0b]);
         assert_eq!(eval_i32(&bytes), Ok(-1));
