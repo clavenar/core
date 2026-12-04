@@ -891,9 +891,11 @@ child. In console mode, collect that reply with `recv external`.
 To snapshot a command packaged with `xtask/native_release.py --wasi-command`,
 use `--wasi-command-result-sha256 SHA256` in place of `--wasi-sample`.
 Supply the digest of the expected four-byte little-endian exit status
-followed by stdout. The offline goal uses the packaged module and any
-packaged sealed stdin. Its typed reply can include a nonzero exit status.
-Both suspended and queued recovery check the approved result.
+followed by stdout. The offline goal uses the packaged module and its
+sealed stdin or its preopened file archive. For a bundle built with
+`--wasi-files`, the snapshot records `input_format: newc` and both
+suspended and queued recovery check the archive measurements in the
+child's audit. The typed reply can include a nonzero exit status.
 Add `--wasi-imports-sha256 SHA256` when saving either workload to approve
 its exact sorted JSON import list with the trailing newline. The verifier
 checks the import audit before saving a queued reply and again when it

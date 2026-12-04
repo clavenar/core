@@ -484,8 +484,8 @@ def snapshot_command_samples(report, options):
         samples[arch] = verify_snapshot_sample(
             packaged_snapshot_sample(release, None, result_pin=pin, arguments=arguments, imports_pin=imports_pin, **limits)
         )
-    if any(samples["rv64"][key] != samples["amd64"][key]
-           for key in ("module_sha256", "module_bytes", "input_sha256", "input_bytes")):
+    if any(samples["rv64"].get(key) != samples["amd64"].get(key)
+           for key in ("module_sha256", "module_bytes", "input_sha256", "input_bytes", "input_format")):
         raise ValueError("the native bundles differ in their approved WASI command or input")
     return samples
 

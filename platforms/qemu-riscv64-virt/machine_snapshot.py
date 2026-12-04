@@ -87,14 +87,16 @@ def packaged_snapshot_sample(release, name, *, result_pin=None, arguments=(), fu
     command = packaged_wasi_command(release.identity, name)
     if command is None:
         raise ValueError("The bundle lacks an approved WASI command")
-    stdin = command.get("input", {})
+    inputs = command.get("input", {})
     fuel_limit = portable_fuel_limit(release.metadata)
     if fuel is not None and (type(fuel) is not int or not 1 <= fuel <= fuel_limit):
         raise ValueError("The WASI snapshot fuel exceeds the approved release allowance")
     sample = {"name": name or APPROVED_WASI_COMMAND, "module_sha256": command["sha256"], "module_bytes": command["bytes"],
-              "input_sha256": stdin.get("sha256"), "input_bytes": stdin.get("bytes", 0),
+              "input_sha256": inputs.get("sha256"), "input_bytes": inputs.get("bytes", 0),
               "worker_sha256": command["worker_sha256"], "fuel": fuel_limit if fuel is None else fuel,
               "result_sha256": sha256(WASI_SNAPSHOT_RESULTS[name]).hexdigest() if name is not None else result_pin}
+    if inputs.get("format") == "newc":
+        sample["input_format"] = "newc"
     if arguments:
         sample["arguments"] = list(arguments)
     if reply_bytes is not None:
@@ -112,7 +114,7 @@ def snapshot_argument_options(arguments, *, hex_arguments=True):
 
 
 def verify_snapshot_sample(sample):
-    if not isinstance(sample, dict) or set(sample) - {"arguments", "reply_limit", "imports_sha256"} != {
+    if not isinstance(sample, dict) or set(sample) - {"arguments", "reply_limit", "imports_sha256", "input_format"} != {
         "name", "module_sha256", "module_bytes", "input_sha256", "input_bytes", "worker_sha256", "fuel", "result_sha256"
     }:
         raise ValueError("The snapshot has invalid WASI sample measurements")
@@ -122,16 +124,19 @@ def verify_snapshot_sample(sample):
     pins = [sample[key] for key in ("module_sha256", "worker_sha256", "result_sha256")]
     if "imports_sha256" in sample:
         pins.append(sample["imports_sha256"])
-    stdin_pin, stdin_bytes = sample["input_sha256"], sample["input_bytes"]
-    if stdin_pin is not None:
-        pins.append(stdin_pin)
+    input_pin, input_bytes = sample["input_sha256"], sample["input_bytes"]
+    if input_pin is not None:
+        pins.append(input_pin)
     if (any(not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None for pin in pins)
             or any(type(sample[key]) is not int or not 0 < sample[key] <= limit for key, limit in (
                 ("module_bytes", PORTABLE_MODULE_BYTES), ("fuel", PORTABLE_MAX_FUEL)))
-            or type(stdin_bytes) is not int or not 0 <= stdin_bytes <= PORTABLE_STDIN_BYTES
-            or (stdin_pin is None and stdin_bytes != 0)):
+            or type(input_bytes) is not int or not 0 <= input_bytes <= PORTABLE_STDIN_BYTES
+            or (input_pin is None and input_bytes != 0)):
         raise ValueError("The snapshot differs from the approved WASI sample measurements")
-    if name in WASI_SNAPSHOT_RESULTS and (stdin_pin is None or stdin_bytes == 0
+    if "input_format" in sample and (sample["input_format"] != "newc" or name != APPROVED_WASI_COMMAND
+                                     or input_pin is None or input_bytes == 0):
+        raise ValueError("The snapshot has an invalid WASI file archive measurement")
+    if name in WASI_SNAPSHOT_RESULTS and (input_pin is None or input_bytes == 0
                                          or sample["result_sha256"] != sha256(WASI_SNAPSHOT_RESULTS[name]).hexdigest()):
         raise ValueError("The snapshot differs from the approved WASI sample measurements")
     if "arguments" in sample:
@@ -203,14 +208,15 @@ def start_offline_goal(guest, sample, arguments):
         raise RuntimeError(f"The offline WASI goal did not start: {result!r}")
     expect_line(guest, "goal grant-file --directory /initrd", b"file granted")
     name = sample["name"]
-    stdin = ""
+    inputs = ""
     if sample["input_sha256"] is not None:
         path = PORTABLE_SCORE_INPUTS.get(name, APPROVED_WASI_INPUT)
-        stdin = f" --wasi-stdin {path} --stdin-sha256 {sample['input_sha256']}"
+        kind = "files" if sample.get("input_format") == "newc" else "stdin"
+        inputs = f" --wasi-{kind} {path} --stdin-sha256 {sample['input_sha256']}"
     imports = f" --wasi-imports-sha256 {sample['imports_sha256']}" if "imports_sha256" in sample else ""
     return guest.command(f"agent run --suspended external --wasm-file {name}.wasm "
                          f"--module-sha256 {sample['module_sha256']} --fuel {sample['fuel']} "
-                         f"--wasi-command --wasi-stdout{stdin}{imports}{arguments}")
+                         f"--wasi-command --wasi-stdout{inputs}{imports}{arguments}")
 
 
 def wait_wasi_reply(guest):
@@ -238,9 +244,11 @@ def verify_wasi_reply(guest, child, sample, *, collect):
         ("reply", "wasi-exit"), ("queued", "yes"), ("collected", "yes" if collect else "no"), ("completion", "exited"),
         ("entry", "command"), ("stdout", "enabled"),
     )]
+    input_kind = None
     if sample["input_sha256"] is not None:
-        fields.extend((f"expected_stdin_sha256={sample['input_sha256']}".encode("ascii"),
-                       f"verified_stdin_bytes={sample['input_bytes']}".encode("ascii")))
+        input_kind = "files" if sample.get("input_format") == "newc" else "stdin"
+        fields.extend((f"expected_{input_kind}_sha256={sample['input_sha256']}".encode("ascii"),
+                       f"verified_{input_kind}_bytes={sample['input_bytes']}".encode("ascii")))
     if "imports_sha256" in sample:
         fields.extend((f"expected_imports_sha256={sample['imports_sha256']}".encode("ascii"), b"imports=matched"))
     rows = [line for line in audit.splitlines() if b" child=" + child + b" " in line]
@@ -248,7 +256,8 @@ def verify_wasi_reply(guest, child, sample, *, collect):
         raise RuntimeError(f"The WASI reply lacks the saved child's audit: {audit!r}")
     row = rows[0].split()
     size = re.search(rb"\breply_bytes=([0-9]{1,2})\b", rows[0])
-    if (any(field not in row for field in fields) or (b"stdin=bound" in row) != (sample["input_sha256"] is not None)
+    if (any(field not in row for field in fields) or (b"stdin=bound" in row) != (input_kind == "stdin")
+            or (b"files=bound" in row) != (input_kind == "files")
             or size is None or not 4 <= int(size[1]) <= snapshot_reply_limit(sample)
             or (data is not None and int(size[1]) != len(data))):
         raise RuntimeError(f"The WASI reply differs from its approval: {audit!r}")
