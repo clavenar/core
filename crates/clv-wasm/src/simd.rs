@@ -143,6 +143,27 @@ fn i32_lanes(value: i128) -> [i32; 4] {
 fn dot_i16(left: i128, right: i128) -> i128 {
     let left = left.to_le_bytes();
     let right = right.to_le_bytes();
+    #[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")))]
+    {
+        let mut result = [0; VECTOR_BYTES];
+        // SAFETY: Each input and the output hold one complete 16-byte vector.
+        // AMD64 supplies SSE2, and the native task switch preserves XMM state.
+        unsafe {
+            clavenar_wasm_i16x8_dot(left.as_ptr(), right.as_ptr(), result.as_mut_ptr());
+        }
+        i128::from_le_bytes(result)
+    }
+    #[cfg(not(all(target_arch = "x86_64", any(target_os = "linux", target_os = "none"))))]
+    {
+        scalar_dot_i16(&left, &right)
+    }
+}
+
+#[cfg(any(
+    test,
+    not(all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")))
+))]
+fn scalar_dot_i16(left: &[u8; VECTOR_BYTES], right: &[u8; VECTOR_BYTES]) -> i128 {
     let left = left.as_chunks::<2>().0;
     let right = right.as_chunks::<2>().0;
     from_i32_lanes(core::array::from_fn(|lane| {
@@ -153,4 +174,46 @@ fn dot_i16(left: i128, right: i128) -> i128 {
             * i32::from(i16::from_le_bytes(right[pair + 1]));
         first.wrapping_add(second)
     }))
+}
+
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")))]
+unsafe extern "sysv64" {
+    fn clavenar_wasm_i16x8_dot(left: *const u8, right: *const u8, result: *mut u8);
+}
+
+// An integer-only call boundary also works with the freestanding soft-float ABI.
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")))]
+core::arch::global_asm!(
+    r#"
+    .pushsection .text.clavenar_wasm_i16x8_dot, "ax", @progbits
+    .global clavenar_wasm_i16x8_dot
+    .hidden clavenar_wasm_i16x8_dot
+    .type clavenar_wasm_i16x8_dot, @function
+clavenar_wasm_i16x8_dot:
+    movdqu xmm0, [rdi]
+    movdqu xmm1, [rsi]
+    pmaddwd xmm0, xmm1
+    movdqu [rdx], xmm0
+    ret
+    .size clavenar_wasm_i16x8_dot, . - clavenar_wasm_i16x8_dot
+    .popsection
+"#,
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_dot_backend_matches_signed_scalar_lanes() {
+        for seed in 0..64 {
+            let mut left = core::array::from_fn(|byte| (seed * 11 + byte * 17) as u8);
+            let mut right = core::array::from_fn(|byte| (seed * 19 + byte * 59) as u8);
+            left[..4].copy_from_slice(&[0, 0x80, 0, 0x80]);
+            right[..4].copy_from_slice(&[0, 0x80, 0, 0x80]);
+            let actual = dot_i16(i128::from_le_bytes(left), i128::from_le_bytes(right));
+            assert_eq!(actual, scalar_dot_i16(&left, &right));
+            assert_eq!(i32_lanes(actual)[0], i32::MIN);
+        }
+    }
 }

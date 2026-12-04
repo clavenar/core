@@ -1512,6 +1512,8 @@ The integer SIMD subset supports internal `v128` values, `v128.const`,
 `i32x4.add` and `i32x4.dot_i16x8_s` for quantized inference.
 Vector memory operations charge one fuel unit per byte and the dot
 product charges eight lane operations, in addition to the instruction charge.
+The four signed dot-product lanes use SSE2 on AMD64 and scalar
+arithmetic on RV64, with the same wrapping results and fuel.
 [WebAssembly SIMD encodings](https://github.com/WebAssembly/simd/blob/main/proposals/simd/BinarySIMD.md)
 Globals are initialized fresh for every evaluation.
 Modules can initialize linear memory from passive data with `memory.init`
