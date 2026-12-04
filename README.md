@@ -1529,6 +1529,9 @@ for quantized inference. Integer
 and floating-point splats and lane access preserve the scalar bits.
 `i8x16.shuffle` and `i8x16.swizzle` rearrange vector bytes and charge
 one fuel unit per selected lane.
+Vector bitwise operations and bit selection work on all 128 bits.
+Integer lane comparisons, sign-bit masks and all-lanes tests charge one
+fuel unit per lane.
 Vector memory operations charge one fuel unit per byte and the dot
 product charges eight lane operations, in addition to the instruction charge.
 The four signed dot-product lanes use SSE2 on AMD64 and RVV on enabled

@@ -3880,6 +3880,25 @@ mod tests {
     }
 
     #[test]
+    fn simd_comparison_masks_keep_signedness_lane_order_and_fuel() {
+        let mut instructions = std::vec![0xfd, 0x0c];
+        instructions.extend(
+            [-1_i32, 0, 1, i32::MIN]
+                .map(i32::to_le_bytes)
+                .as_flattened(),
+        );
+        instructions.extend([0xfd, 0x0c]);
+        instructions.extend([0_i32, 0, 0, 1].map(i32::to_le_bytes).as_flattened());
+        instructions.extend([0xfd, 0x39, 0xfd, 0xa4, 1, 0x0b]); // i32x4.lt_s and bitmask
+        let parsed = Module::parse(&module(&instructions)).unwrap();
+        let mut fuel = Fuel::new(12).unwrap();
+        assert_eq!(parsed.run_i32_metered(&[], &mut fuel), Ok(0b1001));
+        assert_eq!(fuel.remaining(), 0);
+        instructions[37] = 0x3a; // i32x4.lt_u
+        assert_eq!(eval_i32(&module(&instructions)), Ok(0));
+    }
+
+    #[test]
     fn memory_bounds_check_addresses_and_accesses_across_chunks() {
         let bytes = with_memory(&[0x41, 31, 0x41, 0x7f, 0x36, 0, 0, 0x41, 30, 0x28, 0, 1, 0x0b]);
         assert_eq!(eval_i32(&bytes), Ok(-1));

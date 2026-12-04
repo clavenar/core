@@ -52,6 +52,29 @@ impl Load {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum Comparison {
+    Equal,
+    NotEqual,
+    Less,
+    Greater,
+    LessEqual,
+    GreaterEqual,
+}
+
+impl Comparison {
+    fn test(self, left: i128, right: i128) -> bool {
+        match self {
+            Self::Equal => left == right,
+            Self::NotEqual => left != right,
+            Self::Less => left < right,
+            Self::Greater => left > right,
+            Self::LessEqual => left <= right,
+            Self::GreaterEqual => left >= right,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Instruction {
     Load {
         offset: u32,
@@ -76,6 +99,19 @@ pub(super) enum Instruction {
     Replace {
         width: u8,
         lane: u8,
+    },
+    Not,
+    Bitwise(u32),
+    BitSelect,
+    AnyTrue,
+    LaneTest {
+        width: u8,
+        bitmask: bool,
+    },
+    Compare {
+        width: u8,
+        operation: Comparison,
+        signed: bool,
     },
     AddI32,
     DotI16,
@@ -167,6 +203,37 @@ impl Instruction {
                 let lane = lane_index(body, width)?;
                 (Self::Replace { width, lane }, inputs, Some(V128))
             }
+            0x23..=0x40 | 0xd6..=0xdb => {
+                let (width, index) = if opcode < 0xd6 {
+                    let code = opcode - 0x23;
+                    (1 << (code / 10), code % 10)
+                } else {
+                    // i64x2 comparisons have only signed ordered forms.
+                    (8, [0, 1, 2, 4, 6, 8][(opcode - 0xd6) as usize])
+                };
+                let operation = match index {
+                    0 => Comparison::Equal,
+                    1 => Comparison::NotEqual,
+                    2 | 3 => Comparison::Less,
+                    4 | 5 => Comparison::Greater,
+                    6 | 7 => Comparison::LessEqual,
+                    _ => Comparison::GreaterEqual,
+                };
+                let signed = index % 2 == 0;
+                (
+                    Self::Compare {
+                        width,
+                        operation,
+                        signed,
+                    },
+                    &[V128, V128],
+                    Some(V128),
+                )
+            }
+            0x4d => (Self::Not, &[V128], Some(V128)),
+            0x4e..=0x51 => (Self::Bitwise(opcode), &[V128, V128], Some(V128)),
+            0x52 => (Self::BitSelect, &[V128, V128, V128], Some(V128)),
+            0x53 => (Self::AnyTrue, &[V128], Some(I32)),
             0x54..=0x5b => {
                 let width = 1 << ((opcode - 0x54) % 4);
                 let offset = memory_offset(body, module, width)?;
@@ -183,6 +250,11 @@ impl Instruction {
                     &[I32, V128],
                     result,
                 )
+            }
+            0x63 | 0x64 | 0x83 | 0x84 | 0xa3 | 0xa4 | 0xc3 | 0xc4 => {
+                let width = 1 << ((opcode - 0x63) / 0x20);
+                let bitmask = opcode & 1 == 0;
+                (Self::LaneTest { width, bitmask }, &[V128], Some(I32))
             }
             0xae => (Self::AddI32, &[V128, V128], Some(V128)),
             0xba => (Self::DotI16, &[V128, V128], Some(V128)),
@@ -268,14 +340,7 @@ impl Instruction {
                 signed,
             } => {
                 let top = &mut operands[*depth - 1];
-                let bits = u32::from(width) * 8;
-                let shift = i128::BITS - bits;
-                let value = (*top >> (u32::from(lane) * bits)) << shift;
-                *top = if signed {
-                    value >> shift
-                } else {
-                    ((value as u128) >> shift) as i128
-                };
+                *top = lane_value(*top, width, lane, signed);
             }
             Self::Replace { width, lane } => {
                 *depth -= 1;
@@ -286,6 +351,61 @@ impl Instruction {
                 value[start..start + width]
                     .copy_from_slice(&operands[*depth].to_le_bytes()[..width]);
                 operands[left] = i128::from_le_bytes(value);
+            }
+            Self::Not => operands[*depth - 1] = !operands[*depth - 1],
+            Self::Bitwise(opcode) => {
+                *depth -= 1;
+                let right = operands[*depth];
+                let left = &mut operands[*depth - 1];
+                *left = match opcode {
+                    0x4e => *left & right,
+                    0x4f => *left & !right,
+                    0x50 => *left | right,
+                    _ => *left ^ right,
+                };
+            }
+            Self::BitSelect => {
+                *depth -= 2;
+                let mask = operands[*depth + 1];
+                let left = *depth - 1;
+                operands[left] = (operands[left] & mask) | (operands[*depth] & !mask);
+            }
+            Self::AnyTrue => operands[*depth - 1] = i128::from(operands[*depth - 1] != 0),
+            Self::LaneTest { width, bitmask } => {
+                let top = &mut operands[*depth - 1];
+                let lanes = VECTOR_BYTES as u8 / width;
+                execution.fuel.charge(usize::from(lanes))?;
+                *top = if bitmask {
+                    let mut mask = 0;
+                    for lane in 0..lanes {
+                        let negative = lane_value(*top, width, lane, true) < 0;
+                        mask |= i128::from(negative) << lane;
+                    }
+                    mask
+                } else {
+                    i128::from((0..lanes).all(|lane| lane_value(*top, width, lane, false) != 0))
+                };
+            }
+            Self::Compare {
+                width,
+                operation,
+                signed,
+            } => {
+                *depth -= 1;
+                let left = *depth - 1;
+                let lanes = VECTOR_BYTES as u8 / width;
+                execution.fuel.charge(usize::from(lanes))?;
+                let bits = u32::from(width) * 8;
+                let mask = (1_i128 << bits) - 1;
+                let mut value = 0;
+                for lane in 0..lanes {
+                    let first = lane_value(operands[left], width, lane, signed);
+                    let second = lane_value(operands[*depth], width, lane, signed);
+                    if operation.test(first, second) {
+                        value |= mask << (u32::from(lane) * bits);
+                    }
+                }
+                operands[left] = value;
             }
             Self::AddI32 => {
                 *depth -= 1;
@@ -310,6 +430,17 @@ impl Instruction {
             }
         }
         Ok(())
+    }
+}
+
+fn lane_value(vector: i128, width: u8, lane: u8, signed: bool) -> i128 {
+    let bits = u32::from(width) * 8;
+    let shift = i128::BITS - bits;
+    let value = (vector >> (u32::from(lane) * bits)) << shift;
+    if signed {
+        value >> shift
+    } else {
+        ((value as u128) >> shift) as i128
     }
 }
 
