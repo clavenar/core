@@ -43,6 +43,7 @@ const PIN_IMPORTS: u16 = 1;
 const AUDIT_COMMAND: u8 = 0x80;
 pub const GOAL_AUDIT_WASM: usize = 6;
 pub const WASM_AUDIT_WITH_STDIN: usize = 1;
+pub const WASM_AUDIT_WITH_IMPORTS: usize = 2;
 /// Classifies a SHA-256 verified read as stdin for this launch's WASI audit.
 pub const READ_VERIFY_WASI_STDIN: usize = 1 << 2;
 
@@ -226,8 +227,10 @@ impl WasmInterpreterLimits {
 }
 
 pub const LAUNCH_AUDIT_WORDS: usize = 12;
+pub const LAUNCH_AUDIT_WITH_STDIN_WORDS: usize = LAUNCH_AUDIT_WORDS + 5;
 pub type EncodedLaunchAudit = [[u8; 8]; LAUNCH_AUDIT_WORDS];
-pub type EncodedLaunchAuditWithStdin = [[u8; 8]; LAUNCH_AUDIT_WORDS + 5];
+pub type EncodedLaunchAuditWithStdin = [[u8; 8]; LAUNCH_AUDIT_WITH_STDIN_WORDS];
+pub type EncodedLaunchAuditWithImports = [[u8; 8]; LAUNCH_AUDIT_WITH_STDIN_WORDS + 5];
 const MODULE_DIGEST: core::ops::Range<usize> = 3..7;
 const VERIFIED_BYTES: usize = 7;
 const RESULT_DIGEST: core::ops::Range<usize> = 8..12;
@@ -487,6 +490,53 @@ impl LaunchAuditWithStdin {
             _ => return None,
         };
         Some(Self { launch, stdin })
+    }
+}
+
+pub struct LaunchAuditWithImports {
+    pub execution: LaunchAuditWithStdin,
+    pub imports: Option<ImportAudit>,
+}
+
+pub struct ImportAudit {
+    pub expected_sha256: [u8; SHA256_BYTES],
+    pub matched: Option<bool>,
+}
+
+impl LaunchAuditWithImports {
+    pub fn encode(self) -> EncodedLaunchAuditWithImports {
+        let mut row = EncodedLaunchAuditWithImports::default();
+        let (execution, imports) = row.split_at_mut(LAUNCH_AUDIT_WITH_STDIN_WORDS);
+        execution.copy_from_slice(&self.execution.encode());
+        if let Some(approval) = self.imports {
+            imports[0][0] = match approval.matched {
+                None => 1,
+                Some(false) => 2,
+                Some(true) => 3,
+            };
+            imports[1..]
+                .as_flattened_mut()
+                .copy_from_slice(&approval.expected_sha256);
+        }
+        row
+    }
+
+    pub fn decode(row: &EncodedLaunchAuditWithImports) -> Option<Self> {
+        let (execution, imports) = row.split_first_chunk::<LAUNCH_AUDIT_WITH_STDIN_WORDS>()?;
+        let execution = LaunchAuditWithStdin::decode(execution)?;
+        let imports = match u64::from_le_bytes(imports[0]) {
+            0 if imports[1..].iter().all(|word| *word == [0; 8]) => None,
+            flags @ 1..=3 if execution.launch.command => Some(ImportAudit {
+                expected_sha256: imports[1..].as_flattened().try_into().ok()?,
+                matched: match flags {
+                    2 => Some(false),
+                    3 => Some(true),
+                    _ => None,
+                },
+            }),
+            _ => return None,
+        };
+        Some(Self { execution, imports })
     }
 }
 

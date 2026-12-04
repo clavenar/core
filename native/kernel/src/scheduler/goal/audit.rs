@@ -15,9 +15,10 @@ use clv_abi::net::{
     EncodedHttpsAuditWithCollection, EncodedHttpsDenial, HttpsDenial, HttpsRequest,
 };
 use clv_abi::wasm::{
-    Arguments, DEFAULT_FUEL, EncodedLaunchAudit, EncodedLaunchAuditWithStdin, Entry,
-    EvaluationReply, LAUNCH_AUDIT_WORDS, LaunchAudit, LaunchAuditWithStdin, Metered, ModuleSource,
-    StdinAudit, WASM_AUDIT_WITH_STDIN,
+    Arguments, DEFAULT_FUEL, EncodedLaunchAudit, EncodedLaunchAuditWithImports, Entry,
+    EvaluationReply, ImportAudit, LAUNCH_AUDIT_WITH_STDIN_WORDS, LAUNCH_AUDIT_WORDS, LaunchAudit,
+    LaunchAuditWithImports, LaunchAuditWithStdin, Metered, ModuleSource, StdinAudit,
+    WASM_AUDIT_WITH_IMPORTS, WASM_AUDIT_WITH_STDIN,
 };
 use clv_abi::{CompletionKind, LaunchParent, ReplyKind, RequestKind};
 use sha2::{Digest, Sha256};
@@ -47,7 +48,7 @@ pub(super) struct GoalAudit {
     deletions: AuditHistory<EncodedDeletionRecord>,
     pub(super) file_stage_denials: AuditHistory<EncodedDenialEvent>,
     pub(super) publication: PublicationHistory,
-    wasm: AuditHistory<EncodedLaunchAuditWithStdin>,
+    wasm: AuditHistory<EncodedLaunchAuditWithImports>,
 }
 
 impl GoalAudit {
@@ -86,6 +87,7 @@ impl GoalAudit {
         };
         let mut stdin = None;
         let mut stdin_sha256 = None;
+        let mut imports = None;
         let bytes = request.bytes(false);
         let input = match kind {
             RequestKind::WasmWithArgs | RequestKind::WasmFileWithArgs => {
@@ -105,6 +107,12 @@ impl GoalAudit {
                 row.fuel = metered.fuel;
                 row.capture_stdout = metered.capture_stdout;
                 row.module_sha256 = metered.expected_sha256;
+                if !protected {
+                    imports = metered.imports_sha256.map(|expected_sha256| ImportAudit {
+                        expected_sha256,
+                        matched: None,
+                    });
+                }
                 stdin_sha256 = metered.stdin_sha256;
                 stdin = metered.stdin_path.map(|_| StdinAudit {
                     expected_sha256: if protected {
@@ -128,15 +136,20 @@ impl GoalAudit {
         } else if source == ModuleSource::Inline {
             row.module_sha256 = Some(Sha256::digest(input).into());
         }
-        self.wasm
-            .record(LaunchAuditWithStdin { launch: row, stdin }.encode());
+        self.wasm.record(
+            LaunchAuditWithImports {
+                execution: LaunchAuditWithStdin { launch: row, stdin },
+                imports,
+            }
+            .encode(),
+        );
         Some(WasmReadPins {
             module: expected,
             stdin: stdin_sha256,
         })
     }
 
-    fn wasm_row_mut(&mut self, child: usize) -> Option<&mut EncodedLaunchAuditWithStdin> {
+    fn wasm_row_mut(&mut self, child: usize) -> Option<&mut EncodedLaunchAuditWithImports> {
         let handle = (child as u64).to_le_bytes();
         self.wasm.entries[..self.wasm.len]
             .iter_mut()
@@ -504,7 +517,10 @@ impl Scheduler {
         if stdin {
             if member.wasm_pins.stdin.as_ref() == Some(digest)
                 && bytes <= clv_abi::wasm::MAX_STDIN_BYTES
-                && let Some(row) = goal.audit.wasm_row_mut(child)
+                && let Some(row) = goal
+                    .audit
+                    .wasm_row_mut(child)
+                    .and_then(|row| row.first_chunk_mut())
             {
                 let mut launch = LaunchAuditWithStdin::decode(row).expect("stored Wasm stdin row");
                 if let Some(binding) = &mut launch.stdin {
@@ -519,6 +535,35 @@ impl Scheduler {
             let mut launch = LaunchAudit::decode(row).expect("stored Wasm launch row");
             launch.verified_module_bytes = Some(bytes);
             *row = launch.encode();
+        }
+    }
+
+    pub(crate) fn record_wasi_import_comparison(
+        &mut self,
+        digest: &[u8; SHA256_BYTES],
+        matched: bool,
+    ) {
+        let Some(child) = self.tasks[self.current]
+            .launch
+            .as_ref()
+            .map(|launch| launch.handle)
+        else {
+            return;
+        };
+        let Some(goal) = &mut self.goal else {
+            return;
+        };
+        if goal.live_member(child).is_some()
+            && let Some(row) = goal.audit.wasm_row_mut(child)
+        {
+            let mut launch = LaunchAuditWithImports::decode(row).expect("stored Wasm import audit");
+            if let Some(approval) = &mut launch.imports
+                && &approval.expected_sha256 == digest
+                && approval.matched.is_none()
+            {
+                approval.matched = Some(matched);
+                *row = launch.encode();
+            }
         }
     }
 
@@ -545,22 +590,29 @@ impl Scheduler {
                     .map(|closed| (&closed.audit.wasm, closed.guest_only))
             })?;
         if protected {
-            let redact = |row: &EncodedLaunchAuditWithStdin| {
-                let mut launch = LaunchAuditWithStdin::decode(row).expect("stored Wasm audit row");
-                launch.launch.reply = launch.launch.reply.map(EvaluationReply::redacted);
+            let redact = |row: &EncodedLaunchAuditWithImports| {
+                let mut launch =
+                    LaunchAuditWithImports::decode(row).expect("stored Wasm audit row");
+                let reply = &mut launch.execution.launch.reply;
+                *reply = reply.map(EvaluationReply::redacted);
+                launch.imports = None;
                 launch.encode()
             };
             return match selector {
                 0 => history.read_projected(copy, |row| {
                     Some(*redact(row).first_chunk::<LAUNCH_AUDIT_WORDS>()?)
                 }),
-                WASM_AUDIT_WITH_STDIN => history.read_projected(copy, |row| Some(redact(row))),
+                WASM_AUDIT_WITH_STDIN => history.read_projected(copy, |row| {
+                    Some(*redact(row).first_chunk::<LAUNCH_AUDIT_WITH_STDIN_WORDS>()?)
+                }),
+                WASM_AUDIT_WITH_IMPORTS => history.read_projected(copy, |row| Some(redact(row))),
                 _ => None,
             };
         }
         match selector {
             0 => history.read_prefix::<LAUNCH_AUDIT_WORDS>(copy),
-            WASM_AUDIT_WITH_STDIN => history.read(copy),
+            WASM_AUDIT_WITH_STDIN => history.read_prefix::<LAUNCH_AUDIT_WITH_STDIN_WORDS>(copy),
+            WASM_AUDIT_WITH_IMPORTS => history.read(copy),
             _ => None,
         }
     }

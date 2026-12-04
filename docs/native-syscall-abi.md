@@ -2426,8 +2426,16 @@ bit 0 for a bound stdin file and bit 1 for an expected stdin SHA-256.
 Bits 8–63 contain the verified stdin byte count plus one, or zero before
 delivery. This distinguishes a verified empty file from an unread one.
 Words 13–16 carry that hash or all zeros when bit 1 is clear. Guest-only
-rows clear the digest flag and words. The shell's `goal audit --wasm`
-uses the extended rows for open and closed goals.
+rows clear the digest flag and words.
+
+ABI 0.0.233 adds selector `a4=2` for the same row followed by five more
+words. Word 17 is zero without a visible import approval, 1 while the
+comparison is pending, 2 after a mismatch and 3 after a match. Words
+18–21 carry the expected SHA-256 when word 17 is nonzero. The kernel
+records the first comparison made by that launch against its admitted
+digest. Guest-only rows zero all five words. The shell's
+`goal audit --wasm` displays the approval and result for both open and
+closed goals.
 
 ### Reflex action audit
 

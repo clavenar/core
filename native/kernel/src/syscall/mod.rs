@@ -157,10 +157,15 @@ pub(crate) fn dispatch(
             let mut list = [0; MAX_WASI_IMPORT_JSON_BYTES];
             let mut expected = [0; SHA256_BYTES];
             let matches = list.get_mut(..a2).is_some_and(|bytes| {
-                !bytes.is_empty()
-                    && memory.copy_from_user(a1, bytes)
-                    && memory.copy_from_user(a3, &mut expected)
-                    && Sha256::digest(bytes)[..] == expected
+                if bytes.is_empty()
+                    || !memory.copy_from_user(a1, bytes)
+                    || !memory.copy_from_user(a3, &mut expected)
+                {
+                    return false;
+                }
+                let matched = Sha256::digest(bytes)[..] == expected;
+                scheduler.record_wasi_import_comparison(&expected, matched);
+                matched
             });
             frame.results()[1..].copy_from_slice(&[usize::from(matches), 0, 0]);
             PROBE_WASI_IMPORTS_DIGEST

@@ -246,20 +246,21 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
         }
         View::Wasm => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
-            let (rows, overwritten) = goal::wasm_audit_with_stdin(handle, &mut records)?;
+            let (rows, overwritten) = goal::wasm_audit_with_imports(handle, &mut records)?;
             print_snapshot(
                 handle,
                 overwritten,
-                rows.iter().map(clv_abi::wasm::LaunchAuditWithStdin::decode),
+                rows.iter()
+                    .map(clv_abi::wasm::LaunchAuditWithImports::decode),
                 print_wasm_launch,
             )
         }
     }
 }
 
-fn print_wasm_launch(record: clv_abi::wasm::LaunchAuditWithStdin) {
+fn print_wasm_launch(record: clv_abi::wasm::LaunchAuditWithImports) {
     use clv_abi::wasm::ModuleSource;
-    let row = record.launch;
+    let row = record.execution.launch;
     let (source, hash_label): (&[u8], &[u8]) = match row.source {
         ModuleSource::Inline => (b"inline", b" module_sha256="),
         ModuleSource::File => (b"file", b" expected_sha256="),
@@ -289,16 +290,16 @@ fn print_wasm_launch(record: clv_abi::wasm::LaunchAuditWithStdin) {
         line.write(b" reply=");
         if let Some(kind) = reply.kind {
             let label: &[u8] = match kind {
-            ReplyKind::WasmValue => b"value",
-            ReplyKind::WasmOutput => b"stdout",
-            ReplyKind::WasmRejected => b"rejected",
-            ReplyKind::WasmTrapped => b"trapped",
-            ReplyKind::WasmFuelExhausted => b"fuel-exhausted",
-            ReplyKind::WasmDigestMismatch => b"digest-mismatch",
-            ReplyKind::WasmInputFailed => b"stdin-failed",
-            ReplyKind::WasiExited => b"wasi-exit",
-            ReplyKind::ReadFailed => b"read-failed",
-            _ => b"unknown",
+                ReplyKind::WasmValue => b"value",
+                ReplyKind::WasmOutput => b"stdout",
+                ReplyKind::WasmRejected => b"rejected",
+                ReplyKind::WasmTrapped => b"trapped",
+                ReplyKind::WasmFuelExhausted => b"fuel-exhausted",
+                ReplyKind::WasmDigestMismatch => b"digest-mismatch",
+                ReplyKind::WasmInputFailed => b"stdin-failed",
+                ReplyKind::WasiExited => b"wasi-exit",
+                ReplyKind::ReadFailed => b"read-failed",
+                _ => b"unknown",
             };
             line.write(label);
             line.write(b" reply_bytes=");
@@ -337,7 +338,7 @@ fn print_wasm_launch(record: clv_abi::wasm::LaunchAuditWithStdin) {
     if row.command {
         line.write(b" entry=command");
     }
-    if let Some(stdin) = record.stdin {
+    if let Some(stdin) = record.execution.stdin {
         line.write(b" stdin=bound");
         if let Some(digest) = stdin.expected_sha256 {
             line.write(b" expected_stdin_sha256=");
@@ -347,6 +348,15 @@ fn print_wasm_launch(record: clv_abi::wasm::LaunchAuditWithStdin) {
             line.write(b" verified_stdin_bytes=");
             line.write(decimal(usize::from(bytes), &mut [0; DIGITS]));
         }
+    }
+    if let Some(approval) = record.imports {
+        line.write(b" expected_imports_sha256=");
+        line.write(&hex_digest(&approval.expected_sha256));
+        line.write(match approval.matched {
+            None => b" imports=unchecked",
+            Some(false) => b" imports=mismatch",
+            Some(true) => b" imports=matched",
+        });
     }
     line.finish(&[]);
 }
