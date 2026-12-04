@@ -1212,8 +1212,11 @@ def verify_model_outcome_retry(runtime, arguments, fixture, request_id, *, daemo
         assert (result["state"], result["charged_tokens"]) == ("completed", charged), result
         assert result["result"] == {"action": "search", "prompt_tokens": 8, "generation_tokens": 4}, result
     assert len(fixture.chat_calls) == 1, "a model call was replayed after its receipt was committed"
-    return {"state_before_commit": held["state"], "state_after_restart": result["state"],
-            "charged_tokens": charged, "http_calls": len(fixture.chat_calls), "action": result["result"]["action"]}
+    receipt = {"state_before_commit": held["state"], "state_after_restart": result["state"],
+               "charged_tokens": charged, "http_calls": len(fixture.chat_calls), "action": result["result"]["action"]}
+    if restart_before_commit:
+        receipt["state_at_restart"] = recovered["operation"]["state"]
+    return receipt
 
 
 class BrokerTest(unittest.TestCase):
@@ -1327,6 +1330,81 @@ class BrokerTest(unittest.TestCase):
         self.assertEqual(self.fixture.chat_calls, [])
 
 
+def mcp_arguments(runtime, port, broker=ROOT / "hosted/broker_effect.py"):
+    agents = runtime / "agents.json"
+    agents.write_text(json.dumps({"version": 1, "agents": [{
+        "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64,
+        "provider": {"kind": "mock", "action": "search", "prompt_tokens": 8, "generation_tokens": 4},
+        "mcp": {"tool": "text.search@1", "protocol": "2025-11-25", "port": port, "calls": 1},
+    }]}))
+    return "--state", runtime / "state", "--agents", agents, "--broker", broker
+
+
+def begin_mcp(runtime, plan, request_id):
+    definition, = require(runtime, "definitions", "definitions")["agents"]
+    goal = create(runtime, definition=definition["pin"])
+    require(runtime, "model-reserve", "model-operation", id=goal, request_id=plan, tokens=12)
+    require(runtime, "model-dispatch", "model-operation", id=goal, request_id=plan)
+    require(runtime, "tool-reserve", "tool-operation", id=goal, request_id=request_id, plan_id=plan)
+    dispatched = require(runtime, "tool-dispatch", "tool-operation", id=goal, request_id=request_id)
+    assert dispatched["operation"]["state"] == "dispatched", dispatched
+    return goal
+
+
+def wait_for_tool_outcome(runtime, goal, request_id):
+    deadline = monotonic() + 4
+    while True:
+        result = require(runtime, "tool-status", "tool-operation", id=goal, request_id=request_id)
+        if result["operation"]["state"] != "dispatched":
+            return result
+        assert monotonic() < deadline, "the MCP outcome did not settle"
+        sleep(0.02)
+
+
+def verify_mcp_outcome_retry(runtime, *, daemon, broker=ROOT / "hosted/broker_effect.py"):
+    called, release = Event(), Event()
+
+    def hold_tool_reply():
+        called.set()
+        release.wait(timeout=4)
+
+    state = runtime / "state" / "goals.sqlite3"
+    request_id = "2" * 32
+    with mcp_search_fixture(before_tool_reply=hold_tool_reply) as (port, calls):
+        arguments = mcp_arguments(runtime, port, broker)
+        with serve(runtime, *arguments, daemon=daemon) as process:
+            goal = begin_mcp(runtime, "1" * 32, request_id)
+            assert called.wait(timeout=4), "the MCP fixture did not receive the call"
+            with sqlite3.connect(state) as database:
+                database.execute("""
+                    CREATE TRIGGER hold_tool_outcome BEFORE UPDATE ON tool_operations
+                    WHEN NEW.state = 'completed'
+                    BEGIN SELECT RAISE(ABORT, 'fixture holds tool outcome'); END
+                """)
+            release.set()
+            assert select([process.stderr], [], [], 4)[0], "the MCP call did not reach its outcome commit"
+            assert b"fixture holds tool outcome" in process.stderr.readline()
+            held = require(runtime, "tool-status", "tool-operation", id=goal, request_id=request_id)["operation"]
+            assert held["state"] == "dispatched" and "result" not in held, held
+            process.kill()
+            process.wait(timeout=3)
+        with serve(runtime, *arguments, daemon=daemon):
+            recovered = require(runtime, "tool-status", "tool-operation", id=goal, request_id=request_id)["operation"]
+            assert recovered == held, recovered
+            with sqlite3.connect(state) as database:
+                database.execute("DROP TRIGGER hold_tool_outcome")
+            settled = wait_for_tool_outcome(runtime, goal, request_id)
+            assert require(runtime, "tool-dispatch", "tool-operation", id=goal, request_id=request_id) == settled
+            receipt = settled["operation"]
+            assert (receipt["state"], receipt["charged_calls"]) == ("completed", 1), receipt
+            text = receipt["result"]["text"].encode("ascii")
+            assert receipt["result"]["used_calls"] == 1 and text == HOST_SEARCH_TEXT, receipt
+        assert calls == [(f"{goal}/{request_id}", {"name": "text.search", "arguments": {"pattern": "Hello"}})], calls
+    return {"state_before_commit": held["state"], "state_at_restart": recovered["state"],
+            "state_after_restart": receipt["state"], "charged_calls": receipt["charged_calls"],
+            "tool_calls": len(calls), "result_sha256": sha256(text).hexdigest()}
+
+
 class McpTest(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory(prefix="clv-mcp-"))
@@ -1335,33 +1413,13 @@ class McpTest(unittest.TestCase):
         self.request_id = "2" * 32
 
     def arguments(self, port):
-        agents = self.runtime / "agents.json"
-        agents.write_text(json.dumps({"version": 1, "agents": [{
-            "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64,
-            "provider": {"kind": "mock", "action": "search", "prompt_tokens": 8, "generation_tokens": 4},
-            "mcp": {"tool": "text.search@1", "protocol": "2025-11-25", "port": port, "calls": 1},
-        }]}))
-        return "--state", self.runtime / "state", "--agents", agents, "--broker", ROOT / "hosted/broker_effect.py"
+        return mcp_arguments(self.runtime, port)
 
     def begin(self):
-        definition, = require(self.runtime, "definitions", "definitions")["agents"]
-        goal = create(self.runtime, definition=definition["pin"])
-        require(self.runtime, "model-reserve", "model-operation", id=goal,
-                request_id=self.plan, tokens=12)
-        require(self.runtime, "model-dispatch", "model-operation", id=goal, request_id=self.plan)
-        require(self.runtime, "tool-reserve", "tool-operation", id=goal, request_id=self.request_id, plan_id=self.plan)
-        dispatched = require(self.runtime, "tool-dispatch", "tool-operation", id=goal, request_id=self.request_id)
-        self.assertEqual(dispatched["operation"]["state"], "dispatched")
-        return goal
+        return begin_mcp(self.runtime, self.plan, self.request_id)
 
     def settle(self, goal):
-        deadline = monotonic() + 4
-        while True:
-            result = require(self.runtime, "tool-status", "tool-operation", id=goal, request_id=self.request_id)
-            if result["operation"]["state"] != "dispatched":
-                return result
-            self.assertLess(monotonic(), deadline)
-            sleep(0.02)
+        return wait_for_tool_outcome(self.runtime, goal, self.request_id)
 
     def test_hosted_reopen_refuses_offline_goals_with_stored_provider_effects(self):
         with mcp_search_fixture() as (port, calls):
@@ -1448,40 +1506,7 @@ class McpTest(unittest.TestCase):
             self.assertEqual(calls, [(f"{goal}/{self.request_id}", {"name": "text.search", "arguments": {"pattern": "Hello"}})])
 
     def test_measured_mcp_outcome_survives_restart_before_ledger_settlement(self):
-        called, release = Event(), Event()
-
-        def hold_tool_reply():
-            called.set()
-            release.wait(timeout=4)
-
-        state = self.runtime / "state" / "goals.sqlite3"
-        with mcp_search_fixture(before_tool_reply=hold_tool_reply) as (port, calls):
-            arguments = self.arguments(port)
-            with serve(self.runtime, *arguments) as daemon:
-                goal = self.begin()
-                self.assertTrue(called.wait(timeout=4))
-                with sqlite3.connect(state) as database:
-                    database.execute("""
-                        CREATE TRIGGER hold_tool_outcome BEFORE UPDATE ON tool_operations
-                        WHEN NEW.state = 'completed'
-                        BEGIN SELECT RAISE(ABORT, 'fixture holds tool outcome'); END
-                    """)
-                release.set()
-                self.assertTrue(select([daemon.stderr], [], [], 4)[0])
-                self.assertIn(b"fixture holds tool outcome", daemon.stderr.readline())
-                daemon.kill()
-                daemon.wait(timeout=3)
-            with serve(self.runtime, *arguments):
-                held = require(self.runtime, "tool-status", "tool-operation", id=goal,
-                               request_id=self.request_id)["operation"]
-                self.assertEqual(held["state"], "dispatched")
-                self.assertNotIn("result", held)
-                with sqlite3.connect(state) as database:
-                    database.execute("DROP TRIGGER hold_tool_outcome")
-                receipt = self.settle(goal)["operation"]
-                self.assertEqual((receipt["state"], receipt["charged_calls"]), ("completed", 1))
-                self.assertEqual(receipt["result"], {"used_calls": 1, "text": HOST_SEARCH_TEXT.decode("ascii")})
-            self.assertEqual(len(calls), 1)
+        verify_mcp_outcome_retry(self.runtime, daemon=DAEMON)
 
     def test_goal_close_preserves_the_unfinished_mcp_call(self):
         called, release = Event(), Event()

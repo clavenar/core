@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from test_clavenard import (
     ROOT, OllamaFixture, create, ollama_arguments, require, serve,
-    verify_model_outcome_retry, verify_worker_outcome_retry,
+    verify_mcp_outcome_retry, verify_model_outcome_retry, verify_worker_outcome_retry,
 )
 
 sys.path.insert(0, str(ROOT / "xtask"))
@@ -25,8 +25,11 @@ from release_qualification import HOSTED_RETRY_EXPECTED_REPLY
 
 def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
     publisher = load_publisher_key(publisher_key) if publisher_key is not None else None
+    installed = verify_bundle(bundle, manifest, publisher_key=publisher)
+    restart_before_commit = installed["build"].get("outcome_retry") == 2
     daemon = bundle / "bin/clavenard"
     worker = bundle / "bin/clavenar-wasm-worker"
+    broker = bundle / "hosted/broker_effect.py"
     module = bundle / "assets/network_score.wasm"
     source = (bundle / "assets" / PORTABLE_SCORE_INPUTS["network_score"]).read_bytes()
     profile = wasm_profile(bundle, manifest, launcher, command=module,
@@ -45,11 +48,18 @@ def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
         model_runtime.mkdir(mode=0o700)
         fixture = OllamaFixture()
         with fixture.serve() as port:
-            arguments = ollama_arguments(model_runtime, port, bundle / "hosted/broker_effect.py")
-            completed_model = verify_model_outcome_retry(model_runtime, arguments, fixture, "1" * 32, daemon=daemon)
-    return {"manifest_sha256": manifest, "daemon_sha256": sha256(daemon.read_bytes()).hexdigest(),
-            "worker_sha256": sha256(worker.read_bytes()).hexdigest(),
-            "worker": completed_worker, "model": completed_model}
+            arguments = ollama_arguments(model_runtime, port, broker)
+            completed_model = verify_model_outcome_retry(model_runtime, arguments, fixture, "1" * 32,
+                                                        daemon=daemon, restart_before_commit=restart_before_commit)
+        result = {"manifest_sha256": manifest, "daemon_sha256": sha256(daemon.read_bytes()).hexdigest(),
+                  "worker_sha256": sha256(worker.read_bytes()).hexdigest(),
+                  "worker": completed_worker, "model": completed_model}
+        if restart_before_commit:
+            tool_runtime = root / "mcp"
+            tool_runtime.mkdir(mode=0o700)
+            result["mcp"] = verify_mcp_outcome_retry(tool_runtime, daemon=daemon, broker=broker)
+            result["broker_sha256"] = sha256(broker.read_bytes()).hexdigest()
+        return result
 
 
 def install(bundle, prefix, pin, *, publisher_key=None):

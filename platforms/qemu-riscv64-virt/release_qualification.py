@@ -119,7 +119,8 @@ def confirm_hosted_outcome_retry(report):
     if field not in report and field not in acceptance and field not in checks:
         return
     approved = report.get(field)
-    if not isinstance(approved, dict) or set(approved) != {"daemon_sha256", "worker_sha256"}:
+    programs = {"daemon_sha256", "worker_sha256"}
+    if not isinstance(approved, dict) or set(approved) not in (programs, programs | {"broker_sha256"}):
         raise ValueError("the signed report lacks the approved Hosted outcome programs")
     for key in approved:
         measured_digest(report, "Hosted outcome program digest", field, key)
@@ -131,6 +132,11 @@ def confirm_hosted_outcome_retry(report):
         "model": {"state_before_commit": "dispatched", "state_after_restart": "completed",
                   "charged_tokens": 12, "http_calls": 1, "action": "search"},
     }
+    if "broker_sha256" in approved:
+        expected["model"]["state_at_restart"] = "dispatched"
+        expected["mcp"] = {"state_before_commit": "dispatched", "state_at_restart": "dispatched",
+                           "state_after_restart": "completed", "charged_calls": 1, "tool_calls": 1,
+                           "result_sha256": sha256(b"Hello from MCP").hexdigest()}
     if field not in checks or qualification_bytes(acceptance.get(field)) != qualification_bytes(expected):
         raise ValueError("the signed report lacks the approved Hosted outcome recovery evidence")
 

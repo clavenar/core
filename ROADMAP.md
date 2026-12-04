@@ -132,6 +132,10 @@ charge without calling the provider again. Results remain unavailable
 until the receipt commits. A dispatch without a durable result retains
 its reservation as an unknown outcome.
 
+Current paired releases check model and MCP settlement after stopping
+the daemon while those writes are held. The verifier checks the result
+and charge for each call and binds the evidence to the packaged broker.
+
 The Hosted MCP server uses the official Rust SDK for one owner-approved
 audit summary over stdio. It rechecks the goal and its audit digest
 through the local control socket on each read. [MCP audit resource](README.md#read-an-approved-hosted-audit-through-mcp)
