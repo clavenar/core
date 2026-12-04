@@ -610,6 +610,23 @@ upstream approval. Every trial must return the same status and stdout
 for the coordinator to produce a merged report. Approve that report
 before exporting its reply or using it as another trial's input.
 
+A version 10 plan splits a quantized classifier's feature file across
+signed trials. In `command`, approve the `newc` archive, give the model
+and feature paths as `arguments`, and require import inspection. Set
+`expected_batch_sha256` to the hash of one four-byte success status
+followed by every row's three little-endian class scores. Each trial
+includes a `window` with its zero-based `first` row, `count` from one
+through five and `result_sha256` for the status and scores of those rows.
+List windows in consecutive order starting at zero. A plan for twelve
+rows can use windows `(0, 5)`, `(5, 5)` and `(10, 2)`.
+
+Run the trials with the same signed-plan commands and supply the module
+and archive with `--wasi-command` and `--wasi-files`. The merged report's
+`wasi_batch_result` records the ordered result's digest, byte count and
+row count. Use `--verify-packages` and `--export-wasi-result` with the
+approved report to reconstruct and export the complete result from the
+retained shard packages.
+
 If an unfinished shard has an interrupted trial, repeat its execution
 command with the same plan, bundle pins and output directory. Add
 `--resume --retry-trial "$trial_name"`. The retry uses a fresh offline
