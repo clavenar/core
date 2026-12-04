@@ -46,7 +46,7 @@ from release_qualification import (
     archive_approval, compare_native_device_io,
     confirm_native_abi_receipt, confirm_native_device_profile, confirm_retained_sdk_result, confirm_retained_wasi_results,
     qualification_bytes, qualification_digest, read_signed_qualification, require_native_journal_filesystems,
-    require_native_journal_retirement, require_wasi_command_imports, verify_native_qualification,
+    require_native_journal_retirement, require_native_publication_retirement, require_wasi_command_imports, verify_native_qualification,
     verify_wasi_command_import_observation,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
@@ -194,6 +194,8 @@ def verify_additional_qualifications(primary, identity, archives, options, *,
                                      previous_qualification=None):
     seen = {qualification_digest(primary)}
     results = []
+    publication = (require_native_publication_retirement(primary["native_device_io"])
+                   if options.require_native_publication_retirement else None)
     for path, key in options.additional_qualification:
         path = path.resolve()
         publisher = load_publisher_key(key)
@@ -227,6 +229,10 @@ def verify_additional_qualifications(primary, identity, archives, options, *,
         if options.require_native_journal_retirement:
             require_native_journal_retirement(report["native_device_io"])
             result["verified_native_journal_retirement"] = True
+        if publication is not None:
+            if require_native_publication_retirement(report["native_device_io"]) != publication:
+                raise ValueError("the deployment qualifications disagree on the recovered publication receipt")
+            result["verified_native_publication_retirement"] = True
         if options.required_wasi_command_imports:
             result["verified_wasi_command_imports"] = require_wasi_command_imports(
                 report, options.required_wasi_command_imports
@@ -1378,7 +1384,8 @@ def measure_native_devices(report, options):
                 result = verify(directory, boot["manifest_sha256"], accelerator, qemu_pin=qemu_pins[arch],
                                 work_dir=options.native_journal_work_dir,
                                 approved_filesystems=options.required_journal_filesystems,
-                                require_retirement=options.require_native_journal_retirement)
+                                require_retirement=options.require_native_journal_retirement,
+                                require_publication_retirement=options.require_native_publication_retirement)
                 confirm_native_device_profile(report, result, arch, accelerator)
             except (AssertionError, ValueError) as error:
                 raise ValueError(f"native journal measurement failed on {arch}-{accelerator}: {error}") from error
@@ -2412,6 +2419,8 @@ def main():
                         help="require every native journal measurement to use an approved filesystem type")
     parser.add_argument("--require-native-journal-retirement", action="store_true",
                         help="require checkpoint flush timeout and late recovery evidence on each native profile")
+    parser.add_argument("--require-native-publication-retirement", action="store_true",
+                        help="require publication flush timeout and late recovery evidence on each native profile")
     options = parser.parse_args()
     if any(STORAGE_FILESYSTEM.fullmatch(value) is None for value in options.required_journal_filesystems):
         parser.error("--require-native-journal-filesystem expects a Linux filesystem type")
@@ -2552,6 +2561,8 @@ def main():
         parser.error("--require-native-journal-filesystem requires native journal measurement or signed review")
     if options.require_native_journal_retirement and not (options.measure_native_devices or reviewing):
         parser.error("--require-native-journal-retirement requires native journal measurement or signed review")
+    if options.require_native_publication_retirement and not (options.measure_native_devices or reviewing):
+        parser.error("--require-native-publication-retirement requires native journal measurement or signed review")
     if options.require_policy_kvm and not (options.policy_receipt or options.native_coverage_directory):
         parser.error("--require-policy-kvm requires --policy-receipt")
     if options.qualify_standalone:
@@ -2716,6 +2727,9 @@ def main():
             if options.require_native_journal_retirement:
                 require_native_journal_retirement(qualified["native_device_io"])
                 result["verified_native_journal_retirement"] = True
+            if options.require_native_publication_retirement:
+                require_native_publication_retirement(qualified["native_device_io"])
+                result["verified_native_publication_retirement"] = True
             if coverage:
                 result["verified_native_coverage"] = coverage
             if withdrawals is not None:
@@ -2801,6 +2815,8 @@ def main():
                     report["qualification"]["required_native_journal_filesystems"] = options.required_journal_filesystems
                 if options.require_native_journal_retirement:
                     report["qualification"]["required_native_journal_retirement"] = True
+                if options.require_native_publication_retirement:
+                    report["qualification"]["required_native_publication_retirement"] = True
         if packed_snapshots is not None:
             package_archive(snapshot_directory, packed_snapshots, {entry.name: entry for entry in snapshot_directory.iterdir()})
             packed_snapshots.chmod(0o600)

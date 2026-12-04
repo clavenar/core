@@ -852,6 +852,12 @@ the attempted receipt. It releases the held flush, then checks the exact
 receipt on a read-only reboot. Use the same option in offline review to
 require these measurements for every native profile in each report.
 
+Pass `--require-native-publication-retirement` with Core 0.10.331 or later
+to qualify a reviewed publication whose flush outlasts the guest deadline.
+The live guest keeps the last confirmed tree. A read-only reboot verifies the
+attempted receipt and its reviewed batch digest. Live qualification and
+offline review require matching recovered receipts across the native profiles.
+
 For offline verification against approved firmware, supply the relevant
 `--uefi-code-sha256`, `--uefi-vars-sha256`, `--rv64-uboot-sha256` or
 `--rv64-opensbi-sha256` digests. The saved report must contain matching

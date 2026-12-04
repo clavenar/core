@@ -323,6 +323,19 @@ def require_native_journal_retirement(samples):
             raise ValueError(f"the {profile} journal measurement lacks checkpoint flush timeout recovery")
 
 
+def require_native_publication_retirement(samples):
+    receipts = set()
+    for sample in samples:
+        if "publication_flush_timeout" not in sample:
+            profile = f"{sample['architecture']}-{sample['accelerator']}"
+            raise ValueError(f"the {profile} journal measurement lacks publication flush timeout recovery")
+        observation = sample["publication_flush_timeout"]
+        receipts.add((observation["reviewed_batch_sha256"], observation["recovered_publication"]["checksum"]))
+    if len(receipts) != 1:
+        raise ValueError("the QEMU profiles disagree on the recovered publication receipt")
+    return receipts.pop()
+
+
 def confirm_signed_native_device_io(report):
     samples = report.get("native_device_io")
     required = NATIVE_DEVICE_PROFILES
@@ -360,6 +373,10 @@ def confirm_signed_native_device_io(report):
         if qualification["required_native_journal_retirement"] is not True:
             raise ValueError("the signed qualification has an invalid native journal retirement requirement")
         require_native_journal_retirement(samples)
+    if "required_native_publication_retirement" in qualification:
+        if qualification["required_native_publication_retirement"] is not True:
+            raise ValueError("the signed qualification has an invalid native publication retirement requirement")
+        require_native_publication_retirement(samples)
 
 
 def compare_native_device_io(samples):
@@ -377,6 +394,8 @@ def compare_native_device_io(samples):
     expected = commit_work(samples[0])
     if any(commit_work(sample) != expected for sample in samples[1:]):
         raise ValueError("the QEMU profiles disagreed on journal write and flush counts")
+    if any("publication_flush_timeout" in sample for sample in samples):
+        require_native_publication_retirement(samples)
     return expected
 
 
