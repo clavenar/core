@@ -73,6 +73,8 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     confirm_signed_native_abi(report)
     if "hosted_wasi_command_imports" in report:
         verify_wasi_command_import_observation(report, verify_wasi_command_imports(report["hosted_wasi_command_imports"]))
+    if "required_wasi_command_imports" in qualification:
+        require_wasi_command_imports(report, verify_wasi_command_imports(qualification["required_wasi_command_imports"]))
     confirm_signed_retained_sdks(report)
     field = "retained_wasi"
     acceptance = report["acceptance"]
@@ -89,6 +91,19 @@ def verify_wasi_command_import_observation(report, expected):
     acceptance = report.get("acceptance")
     if not isinstance(acceptance, dict) or acceptance.get("hosted_wasi_command_imports") != expected:
         raise ValueError("the signed report lacks the approved Hosted WASI command imports")
+
+
+def require_wasi_command_imports(report, required):
+    native = report.get("native")
+    if not isinstance(native, dict) or any(
+        not isinstance(release, dict) or release.get("measures_wasi_command_imports") is not True
+        for release in (native.get("rv64"), native.get("amd64"))
+    ):
+        raise ValueError("requiring WASI command imports needs a measured ABI query on both native architectures")
+    published = verify_wasi_command_imports(report.get("hosted_wasi_command_imports"))
+    if missing := sorted(set(required) - set(published)):
+        raise ValueError(f"the approved release lacks required WASI command imports {', '.join(missing)}")
+    return [name for name in published if name in required]
 
 
 def confirm_native_abi_receipt(report, arch, accel, receipt):
@@ -126,7 +141,8 @@ def confirm_signed_native_abi(report):
     if not isinstance(core_version, str) or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", core_version) is None:
         raise ValueError("the signed report has an invalid Core version")
     legacy = (tuple(map(int, core_version.split("."))) < NATIVE_ABI_ALL_PROFILES_SINCE
-              and "required_abi_versions" not in qualification)
+              and "required_abi_versions" not in qualification
+              and "required_wasi_command_imports" not in qualification)
     required_profiles = NATIVE_ABI_PROFILES.keys()
     if (not isinstance(profiles, dict) or profiles.keys() != required_profiles
             and not (legacy and profiles.keys() == required_profiles - {"amd64_tcg"})):

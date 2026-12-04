@@ -26,7 +26,7 @@ from boot_bundle import (
     boot_bundle, load_publisher_key,
     portable_fuel_limit,
     native_bundle_directory, portable_launch_limits, read_approved_command, read_approved_stdin, read_limited,
-    validate_compatible_abi_versions, verify_wasm_launch_limits, verify_wasm_module_limits,
+    validate_compatible_abi_versions, verify_wasi_command_imports, verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES, package_archive
 from host_json import decode_json
@@ -46,7 +46,8 @@ from release_qualification import (
     archive_approval, compare_native_device_io,
     confirm_native_abi_receipt, confirm_native_device_profile, confirm_retained_sdk_result, confirm_retained_wasi_results,
     qualification_bytes, qualification_digest, read_signed_qualification, require_native_journal_filesystems,
-    require_native_journal_retirement, verify_native_qualification, verify_wasi_command_import_observation,
+    require_native_journal_retirement, require_wasi_command_imports, verify_native_qualification,
+    verify_wasi_command_import_observation,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 
@@ -225,6 +226,10 @@ def verify_additional_qualifications(primary, identity, archives, options, *,
         if options.require_native_journal_retirement:
             require_native_journal_retirement(report["native_device_io"])
             result["verified_native_journal_retirement"] = True
+        if options.required_wasi_command_imports:
+            result["verified_wasi_command_imports"] = require_wasi_command_imports(
+                report, options.required_wasi_command_imports
+            )
         if scoped_pins:
             result["verified_boot_pins"] = scoped_pins
         if path in coverage_directories:
@@ -2282,6 +2287,9 @@ def main():
     parser.add_argument("--cargo-lock-sha256", type=digest_argument, help="pin the workspace Cargo.lock from the approved source revision")
     parser.add_argument("--require-abi-version", type=abi_version_argument, action="append",
                         help="require a specified ABI version in the measured native compatibility list")
+    parser.add_argument("--require-wasi-command-import", action="append", metavar="NAME",
+                        dest="required_wasi_command_imports", default=[],
+                        help="require a named WASI import in the measured Native and Hosted command inventories")
     parser.add_argument("--policy-receipt", metavar=("FILE", "SHA256"), nargs=2, action="append",
                         help="bind qualified native policy evidence to this deployment")
     parser.add_argument("--require-policy-kvm", action="store_true", help="require an AMD64 KVM policy receipt")
@@ -2448,6 +2456,15 @@ def main():
         parser.error("--require-retained-sdk-coverage requires --qualify-paired or --verify-qualification")
     if options.require_abi_version and not (options.qualify_paired or reviewing):
         parser.error("--require-abi-version requires --qualify-paired or --verify-qualification")
+    if options.required_wasi_command_imports:
+        if not (options.qualify_paired or reviewing):
+            parser.error("--require-wasi-command-import requires --qualify-paired or --verify-qualification")
+        try:
+            options.required_wasi_command_imports = verify_wasi_command_imports(
+                sorted(set(options.required_wasi_command_imports))
+            )
+        except ValueError as error:
+            parser.error(str(error))
     if options.require_retained_wasi and (not (options.qualify_paired or reviewing) or not options.retained_native_sdk):
         parser.error("--require-retained-wasi requires retained native SDKs and paired qualification or signed review")
     if reviewing:
@@ -2612,6 +2629,8 @@ def main():
         if options.cargo_lock_sha256 is not None and report.get("cargo_lock_sha256") != options.cargo_lock_sha256:
             raise ValueError("the packaged workspace Cargo.lock differs from the approved source")
         required_abi = require_abi_versions(report, options.require_abi_version) if options.require_abi_version else []
+        required_imports = (require_wasi_command_imports(report, options.required_wasi_command_imports)
+                            if options.required_wasi_command_imports else [])
         if withdrawals is not None:
             withdrawals.check(report["hosted_manifest_sha256"])
             for native in report["native"].values():
@@ -2678,6 +2697,8 @@ def main():
                 result["verified_previous_qualification"] = previous_approval
             if required_abi:
                 result["verified_abi_versions"] = required_abi
+            if required_imports:
+                result["verified_wasi_command_imports"] = required_imports
             if options.required_journal_filesystems:
                 result["verified_native_journal_filesystems"] = require_native_journal_filesystems(
                     qualified["native_device_io"], options.required_journal_filesystems
@@ -2764,6 +2785,8 @@ def main():
                 report["qualification"]["checks"].sort()
                 if required_abi:
                     report["qualification"]["required_abi_versions"] = required_abi
+                if required_imports:
+                    report["qualification"]["required_wasi_command_imports"] = required_imports
                 if options.required_journal_filesystems:
                     report["qualification"]["required_native_journal_filesystems"] = options.required_journal_filesystems
                 if options.require_native_journal_retirement:

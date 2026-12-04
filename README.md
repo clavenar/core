@@ -777,6 +777,9 @@ receipts identify the approved kernel and SDK on each execution profile.
 Repeat `--require-abi-version VERSION` to require specific versions chosen
 for a release. Paired qualification and offline review both check those
 versions against the native compatibility evidence.
+Repeat `--require-wasi-command-import NAME` to require specific imports in
+the measured Native and Hosted WASI command inventories. Paired qualification
+and offline review check those names on all three native profiles and Hosted.
 Repeat `--retained-hosted-migration BUNDLE SHA256` to check packages with
 earlier ledger schemas alongside the preceding release. The signed report
 records each direct migration, the approved backup used for rollback and
