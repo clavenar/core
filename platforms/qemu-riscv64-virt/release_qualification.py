@@ -122,9 +122,11 @@ def confirm_hosted_outcome_retry(report):
         return
     approved = report.get(field)
     programs = {"daemon_sha256", "worker_sha256"}
-    if not isinstance(approved, dict) or set(approved) not in (programs, programs | {"broker_sha256"}):
+    provider_programs = programs | {"broker_sha256"}
+    if not isinstance(approved, dict) or set(approved) not in (
+            programs, provider_programs, provider_programs | {"worker_backup_schema"}):
         raise ValueError("the signed report lacks the approved Hosted outcome programs")
-    for key in approved:
+    for key in approved.keys() & provider_programs:
         measured_digest(report, "Hosted outcome program digest", field, key)
     expected = approved | {
         "manifest_sha256": report["hosted_manifest_sha256"],
@@ -139,6 +141,12 @@ def confirm_hosted_outcome_retry(report):
         expected["mcp"] = {"state_before_commit": "dispatched", "state_at_restart": "dispatched",
                            "state_after_restart": "completed", "charged_calls": 1, "tool_calls": 1,
                            "result_sha256": sha256(b"Hello from MCP").hexdigest()}
+    if "worker_backup_schema" in approved:
+        schema = approved["worker_backup_schema"]
+        if type(schema) is not int or not 18 <= schema <= 2**31 - 1:
+            raise ValueError("the signed report lacks the approved Hosted worker backup schema")
+        backup = measured_digest(acceptance, "Hosted pending worker backup digest", field, "worker", "backup_manifest_sha256")
+        expected["worker"].update(state_at_restart="running", backup_manifest_sha256=backup, backup_schema=schema)
     if field not in checks or qualification_bytes(acceptance.get(field)) != qualification_bytes(expected):
         raise ValueError("the signed report lacks the approved Hosted outcome recovery evidence")
 

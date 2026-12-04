@@ -142,6 +142,11 @@ state. The daemon can commit that outcome after restart using the saved
 bytes. A worker interrupted before that save retains the interrupted
 outcome. The ledger removes the saved result in the terminal transaction.
 
+Paired qualification now backs up the ledger while a finished worker's
+terminal write is held. It restores the approved backup, verifies that
+the result stays private until the write succeeds, and checks the exact
+Wasm reply. The signed proof carries the backup digest and ledger schema.
+
 The Hosted MCP server uses the official Rust SDK for one owner-approved
 audit summary over stdio. It rechecks the goal and its audit digest
 through the local control socket on each read. [MCP audit resource](README.md#read-an-approved-hosted-audit-through-mcp)

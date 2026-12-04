@@ -318,10 +318,12 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
         raise ValueError("invalid Hosted ledger schema capability")
     outcome_retry = metadata.get("outcome_retry")
     broker = "hosted/broker_effect.py"
-    if "outcome_retry" in metadata and (type(outcome_retry) is not int or outcome_retry not in (1, 2)):
+    if "outcome_retry" in metadata and (type(outcome_retry) is not int or outcome_retry not in (1, 2, 3)):
         raise ValueError("invalid Hosted outcome retry capability")
-    if outcome_retry == 2 and (metadata.get("ledger_schema", 0) < 17 or broker not in admitted):
+    if outcome_retry in (2, 3) and (metadata.get("ledger_schema", 0) < 17 or broker not in admitted):
         raise ValueError("Hosted provider recovery requires a durable ledger and a measured broker")
+    if outcome_retry == 3 and metadata.get("ledger_schema", 0) < 18:
+        raise ValueError("Hosted worker recovery needs a ledger that stores measured outcomes")
     if "backup_migration" in metadata and (type(metadata["backup_migration"]) is not int
                                             or metadata["backup_migration"] != 1 or "ledger_schema" not in metadata):
         raise ValueError("invalid Hosted backup migration capability")
@@ -333,8 +335,10 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
     if outcome_retry is not None:
         receipt["outcome_programs"] = {"daemon_sha256": admitted["bin/clavenard"],
                                        "worker_sha256": admitted["bin/clavenar-wasm-worker"]}
-        if outcome_retry == 2:
+        if outcome_retry in (2, 3):
             receipt["outcome_programs"]["broker_sha256"] = admitted[broker]
+        if outcome_retry == 3:
+            receipt["outcome_programs"]["worker_backup_schema"] = metadata["ledger_schema"]
     if "workspace_review" in metadata:
         receipt["workspace_programs"] = {"daemon_sha256": admitted["bin/clavenard"]}
     if "Cargo.lock" in admitted:
@@ -422,7 +426,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "core_kernel_version": kernel_version, "git_revision": revision,
                 "rust_toolchain": toolchain, "daemon_version": version,
                 "ledger_schema": schema,
-                "outcome_retry": 2,
+                "outcome_retry": 3,
                 "workspace_review": 1,
                 "backup_migration": 1,
                 "publication_backup": 3,

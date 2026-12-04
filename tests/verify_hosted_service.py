@@ -26,7 +26,9 @@ from release_qualification import HOSTED_RETRY_EXPECTED_REPLY, hosted_workspace_
 def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
     publisher = load_publisher_key(publisher_key) if publisher_key is not None else None
     installed = verify_bundle(bundle, manifest, publisher_key=publisher)
-    restart_before_commit = installed["build"].get("outcome_retry") == 2
+    version = installed["build"].get("outcome_retry")
+    restart_before_commit = version in (2, 3)
+    restore_pending_backup = version == 3
     daemon = bundle / "bin/clavenard"
     worker = bundle / "bin/clavenar-wasm-worker"
     broker = bundle / "hosted/broker_effect.py"
@@ -43,7 +45,8 @@ def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
         profile_path = root / "sandbox.json"
         profile_path.write_text(json.dumps(profile), encoding="ascii")
         completed_worker = verify_worker_outcome_retry(worker_runtime, profile_path, HOSTED_RETRY_EXPECTED_REPLY,
-                                                       daemon=daemon, stdin=source)
+                                                       daemon=daemon, stdin=source,
+                                                       restore_pending_backup=restore_pending_backup)
         model_runtime = root / "model"
         model_runtime.mkdir(mode=0o700)
         fixture = OllamaFixture()
@@ -59,6 +62,8 @@ def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
             tool_runtime.mkdir(mode=0o700)
             result["mcp"] = verify_mcp_outcome_retry(tool_runtime, daemon=daemon, broker=broker)
             result["broker_sha256"] = sha256(broker.read_bytes()).hexdigest()
+        if restore_pending_backup:
+            result["worker_backup_schema"] = installed["build"]["ledger_schema"]
         return result
 
 

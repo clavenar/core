@@ -119,12 +119,15 @@ def await_outcome(runtime, goal_id):
         sleep(0.02)
 
 
-def backup_and_restore(runtime, state, restored):
+def backup_and_restore(runtime, state, restored, *, daemon=None):
+    if daemon is None:
+        daemon = DAEMON
     snapshot = runtime / "backup"
-    saved = run([DAEMON, "backup", state, snapshot], capture_output=True, check=True, timeout=3)
+    saved = run([daemon, "backup", state, snapshot], capture_output=True, check=True, timeout=3)
     receipt = json.loads(saved.stdout)
-    run([DAEMON, "restore", snapshot, restored, "--sha256", receipt["manifest_sha256"]],
-        capture_output=True, check=True, timeout=3)
+    recovered = run([daemon, "restore", snapshot, restored, "--sha256", receipt["manifest_sha256"]],
+                    capture_output=True, check=True, timeout=3)
+    assert json.loads(recovered.stdout) == receipt, recovered.stdout
     return receipt
 
 
@@ -1580,7 +1583,7 @@ class McpTest(unittest.TestCase):
                 release.set()
 
 
-def verify_worker_outcome_retry(runtime, profile, expected, *, daemon, stdin=None, restart_before_commit=False):
+def verify_worker_outcome_retry(runtime, profile, expected, *, daemon, stdin=None, restore_pending_backup=False):
     state = runtime / "state"
     with serve(runtime, "--sandbox", profile, "--state", state, daemon=daemon) as process:
         goal = create(runtime, egress="offline")
@@ -1602,7 +1605,7 @@ def verify_worker_outcome_retry(runtime, profile, expected, *, daemon, stdin=Non
         require(runtime, "goal-result", "error", id=goal)
         close = require(runtime, "goal-close", "error", id=goal)
         assert close["code"] == "unavailable", close
-        if restart_before_commit:
+        if restore_pending_backup:
             with ledger_connection(state / "goals.sqlite3") as database:
                 staged = database.execute(
                     "SELECT summary, output, usage FROM pending_worker_outcomes WHERE goal_id=?", (goal,)
@@ -1626,9 +1629,15 @@ def verify_worker_outcome_retry(runtime, profile, expected, *, daemon, stdin=Non
             assert output == expected, output
         process.kill()
         process.wait(timeout=3)
+    if restore_pending_backup:
+        restored = runtime / "restored-worker"
+        original_digest = sha256((state / "goals.sqlite3").read_bytes()).digest()
+        backup = backup_and_restore(runtime, state, restored, daemon=daemon)
+        assert sha256((state / "goals.sqlite3").read_bytes()).digest() == original_digest
+        state = restored
     with serve(runtime, "--state", state, daemon=daemon):
         restarted = require(runtime, "goal-status", "goal", id=goal)["goal"]["state"]
-        if restart_before_commit:
+        if restore_pending_backup:
             assert restarted == "running", restarted
             require(runtime, "goal-result", "error", id=goal)
             pending = require(runtime, "goal-cancel", "error", id=goal)
@@ -1640,7 +1649,7 @@ def verify_worker_outcome_retry(runtime, profile, expected, *, daemon, stdin=Non
         result = require(runtime, "goal-result", "goal-result", id=goal)
         recovered = bytes.fromhex(result["stdout_hex"])
         assert recovered == expected, recovered
-        if restart_before_commit:
+        if restore_pending_backup:
             with ledger_connection(state / "goals.sqlite3") as database:
                 assert database.execute("SELECT count(*) FROM pending_worker_outcomes").fetchone()[0] == 0
                 assert database.execute("SELECT count(*) FROM worker_domains").fetchone()[0] == 0
@@ -1652,8 +1661,9 @@ def verify_worker_outcome_retry(runtime, profile, expected, *, daemon, stdin=Non
                 assert retained == grant["input"] | {"state": "dispatched"}, retained
     outcome = {"state_before_commit": before, "state_after_restart": after, "result_visible_before_commit": False,
                "bytes": len(recovered), "result_sha256": sha256(recovered).hexdigest()}
-    if restart_before_commit:
-        outcome["state_at_restart"] = restarted
+    if restore_pending_backup:
+        outcome.update(state_at_restart=restarted, backup_manifest_sha256=backup["manifest_sha256"],
+                       backup_schema=backup["backup"]["schema"])
     return outcome
 
 
@@ -2936,7 +2946,7 @@ class SandboxTest(unittest.TestCase):
         profile.write_text(json.dumps(settings))
         payload = b"sealed worker result"
         verify_worker_outcome_retry(self.runtime, profile, payload, daemon=DAEMON, stdin=payload,
-                                    restart_before_commit=True)
+                                    restore_pending_backup=True)
 
     def test_interrupted_worker_is_never_relaunched(self):
         state = self.runtime / "state"
