@@ -66,7 +66,8 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard tool ABSOLUTE_RUNTIME_DIR <dispatch|status|cancel> GOAL REQUEST
        clavenard publication ABSOLUTE_RUNTIME_DIR stage GOAL TARGET [--mcp-evidence REQUEST]
        clavenard publication ABSOLUTE_RUNTIME_DIR <approve|commit> GOAL REVIEW_SHA256
-       clavenard publication ABSOLUTE_RUNTIME_DIR <diff|status|discard> GOAL
+       clavenard publication ABSOLUTE_RUNTIME_DIR diff GOAL [--base-archive FILE]
+       clavenard publication ABSOLUTE_RUNTIME_DIR <status|discard> GOAL
        clavenard reflex ABSOLUTE_RUNTIME_DIR arm GOAL CATEGORY REASON THRESHOLD [--mode observe|preview|revoke-input]
        clavenard reflex ABSOLUTE_RUNTIME_DIR <collect|disarm> GOAL GENERATION
        clavenard reflex ABSOLUTE_RUNTIME_DIR <status|metrics> GOAL
@@ -388,11 +389,26 @@ fn publication_operation(args: impl Iterator<Item = OsString>) -> io::Result<Ope
                 Operation::PublicationCommit { id, review_sha256 }
             })
         }
+        [verb, goal, options @ ..] if verb == "diff" => {
+            let id = GoalId::try_from(goal.clone()).map_err(|_| invalid())?;
+            let base_archive_hex = match options {
+                [] => None,
+                [flag, path] if flag == "--base-archive" => {
+                    let absolute = std::env::current_dir()?.join(path);
+                    let bytes = sandbox::InputGrant::read_file(&absolute)?;
+                    Some(protocol::encode_hex(&bytes))
+                }
+                _ => return Err(invalid()),
+            };
+            Ok(Operation::PublicationDiff {
+                id,
+                base_archive_hex,
+            })
+        }
         [verb, goal] => {
             let id = GoalId::try_from(goal.clone()).map_err(|_| invalid())?;
             match verb.as_str() {
                 "discard" => Ok(Operation::PublicationDiscard { id }),
-                "diff" => Ok(Operation::PublicationDiff { id }),
                 "status" => Ok(Operation::PublicationStatus { id }),
                 _ => Err(invalid()),
             }

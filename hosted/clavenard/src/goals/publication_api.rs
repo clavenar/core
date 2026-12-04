@@ -3,7 +3,8 @@
 use super::{Goal, GoalId, GoalState, Goals};
 use crate::protocol::{ErrorCode, Reply};
 use crate::publication::{
-    Publication, PublicationRoot, PublicationSource, PublicationState, ReviewOrigin, valid_target,
+    Publication, PublicationRoot, PublicationSource, PublicationState, ReviewOrigin,
+    compare_archives, valid_target,
 };
 use crate::sandbox::{InputOrigin, InputState, MAX_INPUT_BYTES};
 use std::io;
@@ -402,7 +403,12 @@ impl Goals {
         }
     }
 
-    pub(super) fn publication_diff(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+    pub(super) fn publication_diff(
+        &self,
+        owner: libc::uid_t,
+        id: GoalId,
+        base_archive: Option<&str>,
+    ) -> Reply {
         let (goal, receipt) = match self.owned_publication(owner, &id) {
             Ok(entry) => entry,
             Err(reply) => return reply,
@@ -417,9 +423,35 @@ impl Goals {
                 "the captured output differs from the review",
             );
         };
+        let archive_diff = if let Some(encoded) = base_archive {
+            let Some(base) = crate::protocol::decode_hex(encoded, MAX_INPUT_BYTES) else {
+                return Reply::error(
+                    ErrorCode::InvalidRequest,
+                    "expected a bounded base archive in lowercase hexadecimal",
+                );
+            };
+            if !receipt.scope.matches_input(&base) {
+                return Reply::error(
+                    ErrorCode::Forbidden,
+                    "the base archive differs from the sealed input on the review",
+                );
+            }
+            match compare_archives(&base, output) {
+                Ok(changes) => Some(changes),
+                Err(_) => {
+                    return Reply::error(
+                        ErrorCode::InvalidRequest,
+                        "the base and captured result must contain valid newc archives",
+                    );
+                }
+            }
+        } else {
+            None
+        };
         Reply::PublicationDiff {
             receipt,
             created_hex: crate::protocol::encode_hex(output),
+            archive_diff,
         }
     }
 }

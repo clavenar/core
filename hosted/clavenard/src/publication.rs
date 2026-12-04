@@ -6,6 +6,7 @@ use crate::tool_ledger::ToolEvidence;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -105,10 +106,81 @@ pub struct ReviewOrigin {
 }
 
 impl ReviewScope {
+    pub fn matches_input(&self, input: &[u8]) -> bool {
+        self.input_sha256
+            .as_ref()
+            .is_some_and(|expected| *expected == format!("{:x}", Sha256::digest(input)))
+    }
+
     pub fn matches_output(&self, output: &[u8]) -> bool {
         usize::from(self.bytes) == output.len()
             && self.output_sha256 == format!("{:x}", Sha256::digest(output))
     }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ArchiveChange {
+    path_hex: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    kind: ArchiveChangeKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    before: Option<ArchiveFileDigest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after: Option<ArchiveFileDigest>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum ArchiveChangeKind {
+    Created,
+    Replaced,
+    Deleted,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct ArchiveFileDigest {
+    sha256: String,
+    bytes: usize,
+}
+
+impl ArchiveFileDigest {
+    fn measure(contents: &[u8]) -> Self {
+        Self {
+            sha256: format!("{:x}", Sha256::digest(contents)),
+            bytes: contents.len(),
+        }
+    }
+}
+
+pub fn compare_archives(base: &[u8], candidate: &[u8]) -> io::Result<Vec<ArchiveChange>> {
+    let mut paths = BTreeMap::<_, (Option<_>, Option<_>)>::new();
+    for file in crate::sandbox::archive_files(base)? {
+        paths.entry(file.name).or_default().0 = Some(file.bytes);
+    }
+    for file in crate::sandbox::archive_files(candidate)? {
+        paths.entry(file.name).or_default().1 = Some(file.bytes);
+    }
+    Ok(paths
+        .into_iter()
+        .filter_map(|(path, (before, after))| {
+            if before == after {
+                return None;
+            }
+            let kind = match (before, after) {
+                (None, _) => ArchiveChangeKind::Created,
+                (_, None) => ArchiveChangeKind::Deleted,
+                _ => ArchiveChangeKind::Replaced,
+            };
+            Some(ArchiveChange {
+                path_hex: crate::protocol::encode_hex(path),
+                path: std::str::from_utf8(path).ok().map(str::to_owned),
+                kind,
+                before: before.map(ArchiveFileDigest::measure),
+                after: after.map(ArchiveFileDigest::measure),
+            })
+        })
+        .collect())
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

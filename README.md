@@ -1326,6 +1326,26 @@ created without a digest also binds to the current default. Start, input
 grants, and checkpoint resume require the recorded profile after restart.
 The offline KVM Goal Machine uses its own service configuration.
 
+### Review the changes in a Hosted file archive
+
+An approved Linux worker can read an input snapshot and write a revised
+`newc` archive to captured stdout. After the goal succeeds, stage that
+output and supply the original snapshot to `publication diff`. Both
+archives use the input snapshot path rules, and the proposed archive
+must fit in the 4 KiB capture allowance.
+
+```sh
+"$daemon_bin" publication "$runtime" stage "$goal" reviewed.cpio
+"$daemon_bin" publication "$runtime" diff "$goal" --base-archive "$approved_archive"
+```
+
+The service checks both archives against the review's input and output
+digests. The `archive_diff` entries list created, replaced and deleted
+files in path order, with byte counts and SHA-256 digests for each
+applicable version. `path` shows UTF-8 filenames and `path_hex` preserves
+the exact path bytes. Use the `review_sha256` from the receipt to approve
+and commit the reviewed archive as one file.
+
 ### Verify the Hosted organizer
 
 Use the same AMD64 Linux prerequisites. Run Ollama on loopback with cloud

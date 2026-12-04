@@ -8,7 +8,7 @@ use crate::definitions::{DefinitionInfo, DefinitionPin};
 use crate::events::{EventLog, EventQuery};
 use crate::goals::{EgressPolicy, GoalId, GoalSummary};
 use crate::ledger::{ModelBudget, Reservation};
-use crate::publication::Publication;
+use crate::publication::{ArchiveChange, Publication};
 use crate::reflex::{Metrics, Rule, Watch};
 use crate::sandbox::{InputReceipt, NativeTreeSource};
 use crate::tool_ledger::{ToolBudget, ToolReceipt};
@@ -45,6 +45,8 @@ pub enum Operation {
     },
     PublicationDiff {
         id: GoalId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_archive_hex: Option<String>,
     },
     PublicationCommit {
         id: GoalId,
@@ -241,6 +243,8 @@ pub enum Reply {
     PublicationDiff {
         receipt: Publication,
         created_hex: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        archive_diff: Option<Vec<ArchiveChange>>,
     },
     Publication {
         receipt: Publication,

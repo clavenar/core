@@ -403,7 +403,10 @@ impl Goals {
                 target,
                 tool_request_id,
             } => self.stage_publication(owner, id, target, tool_request_id.as_deref()),
-            Operation::PublicationDiff { id } => self.publication_diff(owner, id),
+            Operation::PublicationDiff {
+                id,
+                base_archive_hex,
+            } => self.publication_diff(owner, id, base_archive_hex.as_deref()),
             Operation::PublicationApprove { id, review_sha256 } => {
                 self.approve_publication(owner, id, &review_sha256)
             }

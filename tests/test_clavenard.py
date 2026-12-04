@@ -29,9 +29,9 @@ def build_daemon():
     run(["cargo", "build", "--locked", "-p", "clavenard", "--target-dir", BUILD], cwd=ROOT, check=True)
 
 
-def build_worker(path):
+def build_worker(path, source=ROOT / "tests/fixtures/hosted_worker.rs"):
     run(["rustc", "--edition=2024", "-C", "target-feature=+crt-static", "-C", "strip=symbols", "-O",
-         ROOT / "tests/fixtures/hosted_worker.rs", "-o", path], cwd=ROOT, check=True)
+         source, "-o", path], cwd=ROOT, check=True)
     return sha256(path.read_bytes()).hexdigest()
 
 
@@ -2111,6 +2111,71 @@ class SandboxTest(unittest.TestCase):
             require(self.runtime, "goal-close", "goal", id=goal_id)
             status = require(self.runtime, "publication-status", "publication", id=goal_id)
             self.assertEqual(status["receipt"]["state"], "conflict" if collision else "published")
+
+    def test_publication_diff_compares_a_staged_archive_with_its_sealed_input(self):
+        base = newc_archive([(b"removed.txt", b"obsolete"), (b"nested/item.txt", b"old"), (b"same.txt", b"same")])
+        candidate = newc_archive([(b"\xff.dat", b"new file"), (b"same.txt", b"same"), (b"nested/item.txt", b"changed")])
+        base_path = self.runtime / "approved.cpio"
+        base_path.write_bytes(base)
+        fixture = self.runtime / "candidate.cpio"
+        fixture.write_bytes(candidate)
+        source = self.runtime / "archive_worker.rs"
+        source.write_text('''
+            use std::io::Write;
+
+            fn main() {
+                assert_eq!(std::fs::read("/input/nested/item.txt").unwrap(), b"old");
+                std::io::stdout().write_all(include_bytes!("candidate.cpio")).unwrap();
+            }
+        ''')
+        worker = self.runtime / "archive-worker"
+        worker_pin = build_worker(worker, source)
+        fixture.unlink()
+        profile = self.runtime / "archive.json"
+        profile.write_text(json.dumps({
+            "version": 1, "launcher": LAUNCHER, "input_format": "newc",
+            "worker": {"file": str(worker), "sha256": worker_pin},
+        }))
+        exports = self.runtime / "exports"
+        args = ("--sandbox", profile, "--state", self.runtime / "state", "--publish-dir", exports)
+        target = "reviewed.cpio"
+        with serve(self.runtime, *args):
+            goal = create(self.runtime, "Review an updated archive", egress="offline")
+            require(self.runtime, "goal-grant-input", "goal-input", id=goal, data_hex=base.hex())
+            require(self.runtime, "goal-start", "goal", id=goal)
+            self.assertEqual(await_outcome(self.runtime, goal)["state"], "succeeded")
+            staged = require(self.runtime, "publication-stage", "publication", id=goal, target=target)["receipt"]
+            self.assertEqual(staged["scope"]["input_sha256"], sha256(base).hexdigest())
+            self.assertEqual(staged["scope"]["output_sha256"], sha256(candidate).hexdigest())
+            raw = require(self.runtime, "publication-diff", "publication-diff", id=goal)
+            self.assertNotIn("archive_diff", raw)
+            self.assertEqual(raw["created_hex"], candidate.hex())
+            for value, code in (("GG", "invalid-request"), ((base + b"\x00").hex(), "forbidden")):
+                refused = require(self.runtime, "publication-diff", "error", id=goal, base_archive_hex=value)
+                self.assertEqual(refused["code"], code)
+            reviewed = run([DAEMON, "publication", self.runtime, "diff", goal, "--base-archive", base_path],
+                           capture_output=True, check=True, timeout=3)
+            preview = json.loads(reviewed.stdout)["result"]
+            self.assertEqual(preview["receipt"], staged)
+
+            def measure(data):
+                return {"bytes": len(data), "sha256": sha256(data).hexdigest()}
+
+            self.assertEqual(preview["archive_diff"], [
+                {"path": "nested/item.txt", "path_hex": b"nested/item.txt".hex(), "kind": "replaced",
+                 "before": measure(b"old"), "after": measure(b"changed")},
+                {"path": "removed.txt", "path_hex": b"removed.txt".hex(), "kind": "deleted",
+                 "before": measure(b"obsolete")},
+                {"path_hex": "ff2e646174", "kind": "created", "after": measure(b"new file")},
+            ])
+            self.assertFalse((exports / target).exists())
+        with serve(self.runtime, *args):
+            self.assertEqual(require(self.runtime, "publication-diff", "publication-diff", id=goal,
+                                     base_archive_hex=base.hex()), preview)
+            review = staged["review_sha256"]
+            require(self.runtime, "publication-approve", "publication", id=goal, review_sha256=review)
+            require(self.runtime, "publication-commit", "publication", id=goal, review_sha256=review)
+            self.assertEqual((exports / target).read_bytes(), candidate)
 
     def test_recover_publication_between_sqlite_and_filesystem_steps(self):
         exports = self.runtime / "exports"

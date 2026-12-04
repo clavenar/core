@@ -709,7 +709,7 @@ impl Sandbox {
     }
 }
 
-fn archive_files(bytes: &[u8]) -> io::Result<Vec<WasiInputFile<'_>>> {
+pub(crate) fn archive_files(bytes: &[u8]) -> io::Result<Vec<WasiInputFile<'_>>> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidData,

@@ -157,6 +157,11 @@ digest. It retains that binding for input admission, resource limits,
 execution and checkpoint recovery even if the default changes.
 [Hosted profile selection](README.md#select-an-approved-hosted-sandbox-profile)
 
+A Hosted publication review can compare a worker's staged `newc` archive
+with the exact sealed input. The reviewer sees the created, replaced and
+deleted files before approving publication of the captured archive.
+[Hosted archive review](README.md#review-the-changes-in-a-hosted-file-archive)
+
 Hosted can grant published bytes as sealed input to another goal. A
 checkpoint preserves the source approval, and reissuing the grant can
 use a pinned archive after the original file is removed. A second backup
