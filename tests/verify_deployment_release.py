@@ -901,10 +901,10 @@ def previous_native_identity(report, inputs, *, publisher_key=None, qualificatio
         if "native_abi_probe" in identity:
             probe = identity["native_abi_probe"]
             paired[architecture]["native_abi_probe_sha256"] = probe["sha256"]
-            if identity["abi_version"] == report["core_abi_version"]:
-                for field in ("measures_wasi_command_imports", "measures_wasi_import_digest"):
-                    if probe.get(field) is True:
-                        paired[architecture][field] = True
+            if identity["abi_version"] == report["core_abi_version"] and probe.get("measures_wasi_command_imports") is True:
+                paired[architecture]["measures_wasi_command_imports"] = True
+            if probe.get("measures_wasi_import_digest") is True:
+                paired[architecture]["measures_wasi_import_digest"] = True
         if "native_read_grant" in identity:
             paired[architecture]["native_read_grant_sha256"] = identity["native_read_grant"]["sha256"]
         if "publication_programs" in identity:
@@ -961,6 +961,12 @@ def verify_abi_continuity(candidate, previous):
     result = {"previous_abi_version": old, "candidate_abi_version": new, "preserved_abi_versions": previous_versions}
     if support := preserve_goal_create_support(candidate, previous):
         result["goal_create_support"] = support
+    probes = sorted(arch for arch, release in previous["native"].items()
+                    if release.get("measures_wasi_import_digest") is True)
+    if any(candidate["native"][arch].get("measures_wasi_import_digest") is not True for arch in probes):
+        raise ValueError("the candidate drops a previously measured WASI import digest query")
+    if probes:
+        result["preserved_wasi_import_digest_architectures"] = probes
     return result
 
 

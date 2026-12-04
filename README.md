@@ -774,6 +774,8 @@ measure the candidate's inventory when that probe supports the query.
 Releases that advertise the WASI import digest query also measure the
 SHA-256 of a fixed import list on each native profile. Offline review
 checks that measurement, including results from retained SDK probes.
+ABI continuity requires the candidate to keep this measured capability
+on every architecture that published it, including across ABI revisions.
 Supply `--previous-qualification REPORT` and
 `--previous-qualification-publisher-key PUBLIC_KEY` with the previous three
 archives to require the exact downloads from their earlier qualification.
