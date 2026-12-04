@@ -320,7 +320,8 @@ pub(super) fn call_search(
         response,
     )?;
     let result = result.result("3", version, method)?;
-    let result = mcp::decode_search_result(result, output).ok_or(Failure::InvalidResponse)?;
+    let bounded = &mut output[..https.endpoint.mcp_result_max_bytes];
+    let result = mcp::decode_search_result(result, bounded).ok_or(Failure::InvalidResponse)?;
     let length = match result {
         mcp::SearchResult::Text(length) => length,
         mcp::SearchResult::ToolError => return Err(Failure::McpToolFailed),

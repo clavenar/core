@@ -96,6 +96,10 @@ The QEMU peer check exercises both fixed-length and chunked responses in
 one boot.
 [Native network profiles](README.md#configure-a-native-network-profile)
 
+A profile can also set a byte ceiling on the decoded MCP search reply.
+The four-peer QEMU check exercises an exact-size UTF-8 reply and rejects
+a longer result on both supported MCP revisions.
+
 A settled native MCP result can be backed up, restored, and inspected
 after revoking its producer. RV64 and AMD64 verify successful replies
 and both typed failures. Inspection attaches a read-only journal to an

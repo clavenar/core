@@ -70,6 +70,7 @@ struct Peer {
     mcp_path: Option<String>,
     mcp_pattern: Option<String>,
     mcp_catalog_pages: Option<usize>,
+    mcp_result_max_bytes: Option<usize>,
     #[serde(default)]
     mcp_version: McpVersion,
     #[serde(default)]
@@ -225,6 +226,11 @@ impl Peer {
                 .is_none_or(|pages| (1..=MAX_MCP_CATALOG_PAGES).contains(&pages)),
             "network profile {field}.mcp_catalog_pages must be between 1 and {MAX_MCP_CATALOG_PAGES}"
         );
+        assert!(
+            self.mcp_result_max_bytes
+                .is_none_or(|limit| (1..=MESSAGE_MAX_BYTES).contains(&limit)),
+            "network profile {field}.mcp_result_max_bytes must be between 1 and {MESSAGE_MAX_BYTES}"
+        );
     }
 
     fn source(&self, field: &str, ca_env: &str) -> String {
@@ -242,6 +248,9 @@ impl Peer {
         let mcp_path = self.mcp_path.as_deref().unwrap_or("/mcp");
         let pattern = self.mcp_pattern.as_deref();
         let pages = self.mcp_catalog_pages.unwrap_or(MAX_MCP_CATALOG_PAGES);
+        let mcp_result = self
+            .mcp_result_max_bytes
+            .map_or_else(String::new, |limit| format!(", {limit}"));
         let fingerprints = match &self.leaf_sha256 {
             None => &[],
             Some(LeafFingerprints::Single(text)) => std::slice::from_ref(text),
@@ -270,7 +279,7 @@ impl Peer {
             "network profile {field}.leaf_sha256 fingerprints must differ"
         );
         format!(
-            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_response}), {mcp_path:?}, {pattern:?}, {pages}, {:?}, &{pins:?})",
+            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_response}), {mcp_path:?}, {pattern:?}, {pages}, {:?}, &{pins:?}{mcp_result})",
             self.hostname, self.port, self.mcp_version,
         )
     }

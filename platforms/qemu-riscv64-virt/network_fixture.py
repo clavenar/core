@@ -92,6 +92,7 @@ class HttpsFixture(NamedTuple):
     leaf_sha256: str | tuple[str, str] | None = None
     mcp_pattern: str = "Hello"
     mcp_catalog_pages: int | None = None
+    mcp_result_max_bytes: int | None = None
     https_path: str = "/probe"
     https_timeout_ms: int | None = None
     https_body: str = DEFAULT_HTTPS_BODY
@@ -113,7 +114,7 @@ authenticated_https = modern_https._replace(mcp_bearer_required=True)
 tertiary_https = routed_https._replace(
     peer_ip=inet_aton("198.51.100.9"), hostname="mcp3.lab.clavenar.test",
     port=9445, selection="tertiary", result_text="Hello from Red", mcp_path="/services/search",
-    https_body="x" * 63 + "\n",
+    https_body="x" * 63 + "\n", mcp_result_max_bytes=16,
 )
 quaternary_https = routed_https._replace(
     peer_ip=inet_aton("198.51.100.10"), hostname="mcp4.lab.clavenar.test",
@@ -121,6 +122,7 @@ quaternary_https = routed_https._replace(
     mcp_version="2026-07-28",
     mcp_pattern='Read "this" \\ file',
     mcp_catalog_pages=1,
+    mcp_result_max_bytes=16,
     https_path="/status/ready", https_response_max_bytes=16, https_body="Lab ready λ\n",
 )
 
@@ -1688,7 +1690,8 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
             }[case]
         reply = json.dumps(result).encode()
 
-    if (method == "tools/call" and case in ("complete", "annotated-pattern", "configured-pattern", "bearer")
+    if (method == "tools/call" and case in ("complete", "annotated-pattern", "configured-pattern", "bearer",
+                                             "at-result-limit", "over-result-limit")
             and profile.result_text is not None):
         result = json.loads(reply)
         result["result"]["content"][0]["text"] = profile.result_text
@@ -1751,6 +1754,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
 
     reply_limit = {"short-budget": 13, "max-result": 64,
                    "unicode-result": len(MCP_UNICODE_RESULT.encode())}.get(case)
+    if case in ("at-result-limit", "over-result-limit"):
+        reply_limit = len(profile.result_text.encode())
     if checkpoint and reply_limit is None:
         reply_limit = 1 if case == "tool-error" else len((profile.result_text or "Hello from MCP").encode())
     allowance = start_https_goal(
@@ -1882,7 +1887,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply, spent, exit_status = MCP_UNICODE_RESULT.encode(), allowance, 0
         elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse", "sse-notifications",
                      "session-restored-list", "session-restored-notification", "informational", "max-result",
-                     "annotated-pattern", "configured-pattern", "bearer"):
+                     "annotated-pattern", "configured-pattern", "bearer", "at-result-limit"):
             reply = {
                 "mcp-init": b"MCP initialized",
                 "mcp-list": b"text.search",
@@ -1897,7 +1902,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             f"https_peer={profile.selection or 'primary'} grants=none".encode(),
             f"https_timeout_ms={profile.https_timeout_ms or 5000}".encode(),
         )
-    result = {"complete": "complete", "tool-error": "tool failed",
+    result = {"complete": "complete", "at-result-limit": "complete", "tool-error": "tool failed",
+              "over-result-limit": "invalid response",
               "unsupported-encoding": "invalid response",
               "forbidden-call": "forbidden by peer",
               "cancelled": "cancelled reason=requested", "late-response": "cancelled reason=requested",
@@ -1925,6 +1931,18 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     elif select([host], [], [], 0.1)[0]:
         raise RuntimeError("Unexpected guest traffic after the MCP result")
     return budget
+
+
+def check_mcp_result_limit(host, guest, *, credentials, profile):
+    limit = profile.mcp_result_max_bytes
+    text = "λ" * (limit // 2) + "x" * (limit % 2)
+    log = bytearray()
+    check_mcp_peer(host, guest, log, credentials=credentials, case="over-result-limit",
+                   profile=profile._replace(result_text=text + "x"), operation="mcp-call", cached=True)
+    if text.encode() in log:
+        raise RuntimeError("The guest console displayed an over-limit MCP result")
+    check_mcp_peer(host, guest, bytearray(), credentials=credentials, case="at-result-limit",
+                   profile=profile._replace(result_text=text), operation="mcp-call", cached=True)
 
 
 def check_mcp_renewal(host, guest, log, *, credentials, operation):
@@ -2656,10 +2674,11 @@ def profile_endpoint(section, profile, ca):
     pin = "" if profile.leaf_sha256 is None else f"leaf_sha256 = {json.dumps(profile.leaf_sha256)}\n"
     pattern = "" if profile.mcp_pattern == "Hello" else f"mcp_pattern = {json.dumps(profile.mcp_pattern)}\n"
     pages = "" if profile.mcp_catalog_pages is None else f"mcp_catalog_pages = {profile.mcp_catalog_pages}\n"
+    result = "" if profile.mcp_result_max_bytes is None else f"mcp_result_max_bytes = {profile.mcp_result_max_bytes}\n"
     return (
         f'\n[{section}]\nhostname = "{profile.hostname}"\nipv4 = "{inet_ntoa(profile.peer_ip)}"\n'
         f'port = {profile.port}\nca_der = "{ca.name}"\n'
-        f'{https_path}{timeout}{response}{path}{version}{bearer}{pin}{pattern}{pages}'
+        f'{https_path}{timeout}{response}{path}{version}{bearer}{pin}{pattern}{pages}{result}'
     )
 
 
@@ -3500,6 +3519,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     case = "complete" if peer.mcp_pattern == "Hello" else "configured-pattern"
                     check_mcp_peer(host, guest, bytearray(), credentials=credentials,
                                    profile=peer, operation="mcp-call", case=case, cached=True)
+                    if peer.mcp_result_max_bytes is not None:
+                        check_mcp_result_limit(host, guest, credentials=credentials, profile=peer)
 
             boot(image, extra_args=args, verify=check_peers)
             verified(

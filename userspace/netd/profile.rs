@@ -30,6 +30,7 @@ pub(crate) struct HttpsEndpoint {
     pub mcp_pattern: &'static str,
     pub mcp_catalog_pages: usize,
     pub mcp_version: McpVersion,
+    pub mcp_result_max_bytes: usize,
 }
 
 #[cfg(feature = "tls-probe")]
@@ -43,9 +44,19 @@ macro_rules! get_response {
 }
 
 #[cfg(feature = "tls-probe")]
+macro_rules! mcp_result_bytes {
+    () => {
+        clv::net::MESSAGE_MAX_BYTES
+    };
+    ($limit:literal) => {
+        $limit
+    };
+}
+
+#[cfg(feature = "tls-probe")]
 macro_rules! https_endpoint {
     ($hostname:literal, $port:literal, $ca:expr, ($https_path:literal, $($https_response:tt)+),
-     $mcp_path:literal, $pattern:expr, $pages:expr, $mcp_version:ident, $pins:expr) => {
+     $mcp_path:literal, $pattern:expr, $pages:expr, $mcp_version:ident, $pins:expr $(, $result_bytes:literal)?) => {
         HttpsEndpoint {
             hostname: $hostname,
             port: $port,
@@ -60,6 +71,7 @@ macro_rules! https_endpoint {
             },
             mcp_catalog_pages: $pages,
             mcp_version: McpVersion::$mcp_version,
+            mcp_result_max_bytes: mcp_result_bytes!($($result_bytes)?),
         }
     };
 }

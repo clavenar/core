@@ -2436,6 +2436,11 @@ Use `mcp_catalog_pages` to set the peer's discovery limit from one to
 three pages. The default is three. A cursor on the last allowed page
 ends the operation with a catalog page limit result.
 
+Set `mcp_result_max_bytes` from 1 to 64 to limit the decoded UTF-8 text
+from an approved `text.search` call. Both MCP revisions use the same
+limit. Its default is 64 bytes. A larger result returns an invalid
+response status and the goal's reply allowance applies to accepted text.
+
 For an MCP peer that requires a bearer token, the boot shell can give the
 ready goal a one-use credential with `goal mcp-token <token>`. The shell
 keeps the input silent and `netd` sends the token in the HTTPS authorization
