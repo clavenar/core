@@ -767,6 +767,9 @@ Offline review checks the same inventory and compares it with the approved
 previous package when continuity is required.
 During a same-ABI upgrade, the previous release's exact SDK probe must
 measure the candidate's inventory when that probe supports the query.
+Releases that advertise the WASI import digest query also measure the
+SHA-256 of a fixed import list on each native profile. Offline review
+checks that measurement, including results from retained SDK probes.
 Supply `--previous-qualification REPORT` and
 `--previous-qualification-publisher-key PUBLIC_KEY` with the previous three
 archives to require the exact downloads from their earlier qualification.

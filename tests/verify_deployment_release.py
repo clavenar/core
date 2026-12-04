@@ -24,6 +24,7 @@ from machine_snapshot import (
 from boot_images import digest_argument, snapshot
 from boot_bundle import (
     APPROVED_WASI_COMMAND, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES, PORTABLE_DEFAULT_FUEL, PORTABLE_SCORE_INPUTS,
+    WASI_IMPORT_DIGEST_PROBE_SHA256,
     boot_bundle, load_publisher_key,
     portable_fuel_limit,
     native_bundle_directory, portable_launch_limits, read_approved_command, read_approved_stdin, read_limited,
@@ -774,8 +775,9 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         if "native_abi_probe" in release:
             probe = release["native_abi_probe"]
             identity["native_abi_probe_sha256"] = probe["sha256"]
-            if probe.get("measures_wasi_command_imports") is True:
-                identity["measures_wasi_command_imports"] = True
+            for field in ("measures_wasi_command_imports", "measures_wasi_import_digest"):
+                if probe.get(field) is True:
+                    identity[field] = True
         if "native_read_grant" in release:
             identity["native_read_grant_sha256"] = release["native_read_grant"]["sha256"]
         if "publication_programs" in release:
@@ -800,6 +802,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     import_probes = {"measures_wasi_command_imports" in item for item in identities.values()}
     if len(import_probes) != 1 or True in import_probes and "wasi_command_imports" not in build:
         raise ValueError("the paired releases must publish a common WASI command import measurement")
+    if len({"measures_wasi_import_digest" in item for item in identities.values()}) != 1:
+        raise ValueError("both native releases must publish their WASI import digest query together")
     if identities["rv64"].get("goal_create_support") != identities["amd64"].get("goal_create_support"):
         raise ValueError("the native releases declare different goal creation support")
     if len({"native_read_grant_sha256" in item for item in identities.values()}) != 1:
@@ -875,8 +879,10 @@ def previous_native_identity(report, inputs, *, publisher_key=None, qualificatio
         if "native_abi_probe" in identity:
             probe = identity["native_abi_probe"]
             paired[architecture]["native_abi_probe_sha256"] = probe["sha256"]
-            if identity["abi_version"] == report["core_abi_version"] and probe.get("measures_wasi_command_imports") is True:
-                paired[architecture]["measures_wasi_command_imports"] = True
+            if identity["abi_version"] == report["core_abi_version"]:
+                for field in ("measures_wasi_command_imports", "measures_wasi_import_digest"):
+                    if probe.get(field) is True:
+                        paired[architecture][field] = True
         if "native_read_grant" in identity:
             paired[architecture]["native_read_grant_sha256"] = identity["native_read_grant"]["sha256"]
         if "publication_programs" in identity:
@@ -1539,6 +1545,11 @@ def confirm_native_upgrade_receipt(report, observed, source, target, accelerator
                         or native_abi.get(target, {}).get("wasi_command_imports") != imports):
                     raise ValueError("the retained SDK probe measured different WASI command imports")
                 expected["wasi_command_imports"] = imports
+            if old_boot.get("measures_wasi_import_digest") is True:
+                field = "wasi_import_digest_probe_sha256"
+                if native_abi.get(target, {}).get(field) != WASI_IMPORT_DIGEST_PROBE_SHA256:
+                    raise ValueError("the candidate ABI probe lacks the retained WASI import digest query")
+                expected[field] = WASI_IMPORT_DIGEST_PROBE_SHA256
         if reader:
             refused = (previous["abi_version"] != report["core_abi_version"]
                        and retained.get("read_grant", {}).get("abi_version_refused") is True)

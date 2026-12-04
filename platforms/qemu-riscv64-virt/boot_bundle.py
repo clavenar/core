@@ -200,6 +200,9 @@ def verify_wasm_launch_limits(limits):
     return limits
 
 
+WASI_IMPORT_DIGEST_PROBE_SHA256 = sha256(b'["fd_read","fd_write","proc_exit","proc_exit"]\n').hexdigest()
+
+
 def verify_wasi_command_imports(imports, *, declarations=False):
     if (not isinstance(imports, list) or len(imports) > 64 or not declarations and not imports
             or any(not isinstance(name, str) or re.fullmatch(r"[a-z][a-z0-9_]{0,62}", name) is None
@@ -423,6 +426,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if type(capability) is not int or capability != 1 or "native_abi_probe" not in release:
             raise ValueError("invalid native WASI command import probe capability")
         release["native_abi_probe"]["measures_wasi_command_imports"] = True
+    if "native_wasi_import_digest_probe" in metadata:
+        capability = metadata["native_wasi_import_digest_probe"]
+        if type(capability) is not int or capability != 1 or "native_abi_probe" not in release:
+            raise ValueError("invalid native WASI import digest probe capability")
+        release["native_abi_probe"]["measures_wasi_import_digest"] = True
     if NATIVE_SDK_ARCHIVE in sums or {"native_sdk_sha256", "native_sdk_rebuild_verified"} & metadata.keys():
         sdk = sums.get(NATIVE_SDK_ARCHIVE)
         rebuilt = metadata.get("native_sdk_rebuild_verified", False)

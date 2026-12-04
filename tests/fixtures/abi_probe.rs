@@ -3,8 +3,8 @@
 
 use clv::goal::{EgressPolicy, running_create_support};
 use clv::wasm::{
-    WasmInterpreterLimits, WasmLimits, WasmModuleLimits, running_command_import,
-    running_interpreter_limits, running_limits, running_module_limits,
+    WasmInterpreterLimits, WasmLimits, WasmModuleLimits, hash_wasi_import_list,
+    running_command_import, running_interpreter_limits, running_limits, running_module_limits,
 };
 use clv_abi::{ABI_COMPATIBILITY_BASELINE, AbiVersion, wasm::MAX_WASI_COMMAND_IMPORTS};
 use core::fmt::{self, Write};
@@ -152,6 +152,18 @@ pub extern "C" fn _start() -> ! {
     {
         clv::exit(14);
     }
+    let Some(digest) =
+        hash_wasi_import_list(b"[\"fd_read\",\"fd_write\",\"proc_exit\",\"proc_exit\"]\n")
+    else {
+        clv::exit(15);
+    };
+    line.length = 0;
+    line.write_str("wasi import digest probe ").unwrap();
+    for byte in digest {
+        write!(line, "{byte:02x}").unwrap();
+    }
+    line.write_char('\n').unwrap();
+    clv::print(&line.bytes[..line.length]);
     clv::exit(0)
 }
 

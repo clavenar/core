@@ -139,6 +139,8 @@ returns a clear match bit.
 ABI 0.0.234 adds call 0 selector `0x434c5648` to hash the same bounded
 list. Here `a3` points to a writable 32-byte destination. The kernel
 returns the marker in `a0` and 1 in `a1` after copying the digest.
+`clv::wasm::hash_wasi_import_list()` returns `None` when the kernel
+cannot hash the supplied bytes or lacks the query.
 
 The metered command request uses the extended header for an import
 approval at any valid fuel limit. Option bit 0 puts the 32-byte digest

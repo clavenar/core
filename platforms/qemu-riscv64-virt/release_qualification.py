@@ -6,7 +6,7 @@ import re
 from struct import pack
 
 from boot_bundle import (
-    PORTABLE_SCORE_INPUTS, read_limited, validate_compatible_abi_versions,
+    PORTABLE_SCORE_INPUTS, WASI_IMPORT_DIGEST_PROBE_SHA256, read_limited, validate_compatible_abi_versions,
     verify_wasi_command_imports, verify_wasm_module_limits,
 )
 from boot_images import snapshot
@@ -195,6 +195,9 @@ def confirm_native_abi_receipt(report, arch, accel, receipt):
         imports = verify_wasi_command_imports(report.get("hosted_wasi_command_imports"))
         if receipt.get("wasi_command_imports") != imports:
             raise ValueError(f"the {arch} {accel} WASI command imports differ from the Hosted release")
+    if approved.get("measures_wasi_import_digest") is True:
+        if receipt.get("wasi_import_digest_probe_sha256") != WASI_IMPORT_DIGEST_PROBE_SHA256:
+            raise ValueError(f"the {arch} {accel} lacks the measured WASI import digest")
     if "native_read_grant_sha256" in approved:
         reader = receipt.get("read_grant")
         expected_reader = {"sha256": approved["native_read_grant_sha256"], "read_bytes": 18, "reply_bytes": 18}
@@ -641,6 +644,7 @@ def verify_native_qualification(bundle, report):
         pins["publisher_key_sha256"] = release["publisher_key_sha256"]
     if release.get("native_abi_probe", {}).get("measures_wasi_command_imports") is True:
         pins["measures_wasi_command_imports"] = True
+    pins["measures_wasi_import_digest"] = release.get("native_abi_probe", {}).get("measures_wasi_import_digest")
     native = report.get("native")
     candidate = native.get(bundle.arch) if isinstance(native, dict) else None
     if (any(report.get(field) != value for field, value in expected.items())

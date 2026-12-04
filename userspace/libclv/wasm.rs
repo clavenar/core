@@ -61,6 +61,17 @@ pub fn running_command_import(index: usize) -> Option<WasiCommandImport> {
     WasiCommandImport::from_registers([marker, first, second, third])
 }
 
+/// Hashes a serialized WASI import list with the running native kernel.
+pub fn hash_wasi_import_list(bytes: &[u8]) -> Option<[u8; SHA256_BYTES]> {
+    let mut digest = [0; SHA256_BYTES];
+    probe_import_digest(
+        bytes,
+        PROBE_WASI_IMPORTS_HASH,
+        digest.as_mut_ptr().expose_provenance(),
+    )
+    .then_some(digest)
+}
+
 #[derive(Clone, Copy)]
 struct Evaluation<'a> {
     fuel: usize,
@@ -254,11 +265,15 @@ fn import_digest_probe(module: &clv_wasm::Module, selector: usize, digest_addres
     if module.write_wasi_imports(&mut list).is_err() {
         return false;
     }
+    probe_import_digest(&list.bytes[..list.length], selector, digest_address)
+}
+
+fn probe_import_digest(bytes: &[u8], selector: usize, digest_address: usize) -> bool {
     let (marker, completed, _, _) = crate::ecall(
         SYS_PROBE,
         selector,
-        list.bytes.as_ptr().expose_provenance(),
-        list.length,
+        bytes.as_ptr().expose_provenance(),
+        bytes.len(),
         digest_address,
         0,
     );

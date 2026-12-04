@@ -15,7 +15,8 @@ from typing import NamedTuple
 from test_qemu_guest_only import QemuShell
 from verify_native_bundle import verify_external_file_grant, verify_external_review
 from boot_bundle import (
-    GOAL_CREATE_SUPPORT_FIELDS, NATIVE_READ_GRANT_ELF, PUBLICATION_PROGRAMS, WASM_LAUNCH_LIMIT_FIELDS, WASM_MODULE_LIMIT_FIELDS,
+    GOAL_CREATE_SUPPORT_FIELDS, NATIVE_READ_GRANT_ELF, PUBLICATION_PROGRAMS, WASI_IMPORT_DIGEST_PROBE_SHA256,
+    WASM_LAUNCH_LIMIT_FIELDS, WASM_MODULE_LIMIT_FIELDS,
     boot_bundle, command_boot_archive, load_publisher_key, verify_wasi_command_imports,
     verify_wasm_launch_limits, verify_wasm_module_limits,
 )
@@ -607,6 +608,12 @@ def verify_sdk_programs(bundle, accel, sdk, programs, *, allow_abi_refusal=False
                         evidence["wasi_command_imports"] = verify_wasi_command_imports(
                             [name.decode("ascii") for _, name in imports]
                         )
+                    if program.get("measures_wasi_import_digest") is True:
+                        digests = [match[1].decode("ascii") for line in lines if (match := re.search(
+                            rb"wasi import digest probe ([0-9a-f]{64})$", line))]
+                        if digests != [WASI_IMPORT_DIGEST_PROBE_SHA256]:
+                            raise ValueError(f"the {bundle.arch} ABI probe measured a different WASI import digest")
+                        evidence["wasi_import_digest_probe_sha256"] = digests[0]
                     if "goal_create_support" in program:
                         matches = [match.groups() for line in lines if (match := re.search(
                             rb"goal create support ([0-9]+) ([0-9]+) ([0-9]+)$", line))]
