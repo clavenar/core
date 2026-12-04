@@ -14,6 +14,7 @@ from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
 from machine_artifact import EMPTY_EXTENDED_TREE, SECTOR_BYTES, latest_tree, tree_receipt
 from machine_checkpoint import MIN_BYTES as LOCAL_CHECKPOINT_BYTES
+from qemu_artifacts import newc_archive
 from qemu_monitor import approved_qemu_cpu
 from qemu_native import RV64_VECTOR_WIDTHS
 from ssh_signatures import MAX_SIGNATURE_BYTES, verify as verify_ssh
@@ -100,6 +101,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     confirm_wasi_file_receipts(report)
     confirm_wasi_command_import_receipts(report)
     confirm_hosted_outcome_retry(report)
+    confirm_hosted_workspace_review(report)
     confirm_native_wasi_reuse(report)
     confirm_signed_native_device_io(report)
     confirm_rv64_vector_receipts(report)
@@ -139,6 +141,50 @@ def confirm_hosted_outcome_retry(report):
                            "result_sha256": sha256(b"Hello from MCP").hexdigest()}
     if field not in checks or qualification_bytes(acceptance.get(field)) != qualification_bytes(expected):
         raise ValueError("the signed report lacks the approved Hosted outcome recovery evidence")
+
+
+def hosted_workspace_sample():
+    files = [(b"left.txt", b"Approved "), (b"nested/right.txt", b"workspace\n")]
+    candidate = newc_archive(files)
+    source_files = [(b"left.txt", candidate), (b"nested/right.txt", b"")]
+    base = newc_archive(source_files)
+
+    def measure(data):
+        return {"bytes": len(data), "sha256": sha256(data).hexdigest()}
+
+    changes = [
+        {"path": name.decode("ascii"), "path_hex": name.hex(), "kind": "replaced",
+         "before": measure(before), "after": measure(after)}
+        for (_, before), (name, after) in zip(source_files, files, strict=True)
+    ]
+    return base, candidate, b"".join(contents for _, contents in files), changes
+
+
+def confirm_hosted_workspace_review(report):
+    field = "hosted_workspace_review"
+    acceptance = report["acceptance"]
+    checks = report["qualification"]["checks"]
+    if field not in report and field not in acceptance and field not in checks:
+        return
+    daemon = measured_digest(report, "Hosted workspace daemon digest", field, "daemon_sha256")
+    evidence = acceptance.get(field)
+    fields = ("worker_sha256", "producer_policy_sha256", "consumer_policy_sha256",
+              "producer_audit_sha256", "consumer_audit_sha256", "review_sha256")
+    measured = {name: measured_digest(evidence, f"Hosted workspace {name}", name) for name in fields}
+    base, candidate, result, changes = hosted_workspace_sample()
+    archive = sha256(candidate).hexdigest()
+    expected = measured | {
+        "manifest_sha256": report["hosted_manifest_sha256"], "daemon_sha256": daemon,
+        "base_sha256": sha256(base).hexdigest(), "archive_sha256": archive, "archive_diff": changes,
+        "consumer_input_sha256": archive, "consumer_result_sha256": sha256(result).hexdigest(),
+        "consumer_source_review_sha256": measured["review_sha256"],
+        "recovered_review": True,
+    }
+    if (set(report[field]) != {"daemon_sha256"} or field not in checks
+            or measured["producer_policy_sha256"] == measured["consumer_policy_sha256"]
+            or measured["producer_audit_sha256"] == measured["consumer_audit_sha256"]
+            or qualification_bytes(evidence) != qualification_bytes(expected)):
+        raise ValueError("the signed report lacks the approved Hosted workspace review and handoff")
 
 
 def verify_wasi_command_import_observation(report, expected):

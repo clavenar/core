@@ -13,14 +13,14 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from test_clavenard import (
-    ROOT, OllamaFixture, create, ollama_arguments, require, serve,
+    ROOT, OllamaFixture, await_outcome, build_worker, create, ollama_arguments, require, serve,
     verify_mcp_outcome_retry, verify_model_outcome_retry, verify_worker_outcome_retry,
 )
 
 sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import verify_bundle, wasm_profile
 from boot_bundle import PORTABLE_SCORE_INPUTS, load_publisher_key
-from release_qualification import HOSTED_RETRY_EXPECTED_REPLY
+from release_qualification import HOSTED_RETRY_EXPECTED_REPLY, hosted_workspace_sample
 
 
 def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
@@ -60,6 +60,78 @@ def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
             result["mcp"] = verify_mcp_outcome_retry(tool_runtime, daemon=daemon, broker=broker)
             result["broker_sha256"] = sha256(broker.read_bytes()).hexdigest()
         return result
+
+
+def verify_workspace_review(bundle, manifest, launcher, *, publisher_key=None):
+    base, candidate, consumer_result, changes = hosted_workspace_sample()
+    with TemporaryDirectory(prefix="clv-hosted-workspace-") as temporary:
+        root = Path(temporary)
+        installed = install(bundle, root / "prefix", manifest, publisher_key=publisher_key)
+        daemon = installed / "bin/clavenard"
+        worker = root / "archive-worker"
+        worker_pin = build_worker(worker)
+        profile = {"version": 1, "launcher": str(launcher), "input_format": "newc",
+                   "worker": {"file": str(worker), "sha256": worker_pin}, "arguments": ["input-archive"],
+                   "limits": {"tasks": 16, "memory_mib": 64, "cpu_percent": 50}}
+        producer_profile = root / "producer.json"
+        consumer_profile = root / "consumer.json"
+        producer_profile.write_text(json.dumps(profile | {"input_max_bytes": len(base)}))
+        consumer_profile.write_text(json.dumps(profile | {"input_max_bytes": len(candidate)}))
+        config = root / "service.json"
+        destination = root / "publish"
+        config.write_text(json.dumps({"version": 1, "sandbox": str(producer_profile),
+                                      "additional_sandboxes": [str(consumer_profile)],
+                                      "publish_dir": str(destination)}))
+        runtime = root / "run"
+        target = "reviewed.cpio"
+        args = ("--config", config, "--state", root / "state")
+        with serve(runtime, *args, daemon=daemon):
+            features = require(runtime, "features", "features")
+            producer_pin = features["sandbox"]["policy_sha256"]
+            consumer, = features["additional_sandboxes"]
+            consumer_pin = consumer["policy_sha256"]
+            assert producer_pin != consumer_pin
+            producer_goal = create(runtime, "Propose an approved file archive", egress="offline")
+            consumer_goal = create(runtime, "Read the reviewed files", egress="offline", sandbox_sha256=consumer_pin)
+            require(runtime, "goal-grant-input", "goal-input", id=producer_goal, data_hex=base.hex())
+            require(runtime, "goal-start", "goal", id=producer_goal)
+            produced = await_outcome(runtime, producer_goal)
+            assert (produced["state"], produced["sandbox_sha256"]) == ("succeeded", producer_pin), produced
+            staged = require(runtime, "publication-stage", "publication", id=producer_goal, target=target)["receipt"]
+            preview = require(runtime, "publication-diff", "publication-diff", id=producer_goal, base_archive_hex=base.hex())
+            assert preview == {"kind": "publication-diff", "created_hex": candidate.hex(),
+                               "receipt": staged, "archive_diff": changes}, preview
+            assert not (destination / target).exists()
+
+        with serve(runtime, *args, daemon=daemon):
+            recovered = require(runtime, "publication-diff", "publication-diff", id=producer_goal, base_archive_hex=base.hex())
+            assert recovered == preview, recovered
+            review = staged["review_sha256"]
+            require(runtime, "publication-approve", "publication", id=producer_goal, review_sha256=review)
+            committed = require(runtime, "publication-commit", "publication", id=producer_goal, review_sha256=review)["receipt"]
+            assert committed["state"] == "published" and (destination / target).read_bytes() == candidate
+            transferred = require(runtime, "goal-grant-publication-input", "goal-input", id=consumer_goal,
+                                  source_goal=producer_goal, review_sha256=review)["input"]
+            assert transferred["sha256"] == sha256(candidate).hexdigest(), transferred
+            assert transferred["publication"]["review_sha256"] == review, transferred
+            require(runtime, "goal-start", "goal", id=consumer_goal)
+            consumed = await_outcome(runtime, consumer_goal)
+            assert (consumed["state"], consumed["sandbox_sha256"]) == ("succeeded", consumer_pin), consumed
+            output = require(runtime, "goal-result", "goal-result", id=consumer_goal)["stdout_hex"]
+            assert bytes.fromhex(output) == consumer_result, output
+            for goal in (producer_goal, consumer_goal):
+                require(runtime, "goal-close", "goal", id=goal)
+            producer_audit = require(runtime, "goal-audit", "goal-audit", id=producer_goal)["packet"]
+            consumer_audit = require(runtime, "goal-audit", "goal-audit", id=consumer_goal)["packet"]
+            assert producer_audit["record"]["publication"] == committed, producer_audit
+            assert consumer_audit["record"]["input"] == transferred | {"state": "dispatched"}, consumer_audit
+        return {"manifest_sha256": manifest, "daemon_sha256": sha256(daemon.read_bytes()).hexdigest(),
+                "worker_sha256": worker_pin, "producer_policy_sha256": producer_pin, "consumer_policy_sha256": consumer_pin,
+                "base_sha256": staged["scope"]["input_sha256"], "archive_sha256": committed["scope"]["output_sha256"],
+                "review_sha256": review, "archive_diff": recovered["archive_diff"], "recovered_review": True,
+                "consumer_input_sha256": transferred["sha256"], "consumer_result_sha256": sha256(bytes.fromhex(output)).hexdigest(),
+                "consumer_source_review_sha256": transferred["publication"]["review_sha256"],
+                "producer_audit_sha256": producer_audit["sha256"], "consumer_audit_sha256": consumer_audit["sha256"]}
 
 
 def install(bundle, prefix, pin, *, publisher_key=None):

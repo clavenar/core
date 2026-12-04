@@ -162,6 +162,12 @@ with the exact sealed input. The reviewer sees the created, replaced and
 deleted files before approving publication of the captured archive.
 [Hosted archive review](README.md#review-the-changes-in-a-hosted-file-archive)
 
+Paired deployment qualification restores the installed service's staged
+archive review after restart, commits the approved output, and grants
+it to a goal running under a second approved profile. Offline review
+checks the diff, the two policy digests, the source review on the input
+grant, and the consumer's reply against the signed package evidence.
+
 Hosted can grant published bytes as sealed input to another goal. A
 checkpoint preserves the source approval, and reissuing the grant can
 use a pinned archive after the original file is removed. A second backup
