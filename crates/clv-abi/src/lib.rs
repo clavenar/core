@@ -275,6 +275,8 @@ pub enum ReplyKind {
     WasmDigestMismatch = 24,
     WasmInputFailed = 25,
     WasiExited = 26,
+    /// SHA-256 of the sorted JSON list of declared WASI imports.
+    WasiImportDigest = 27,
 }
 
 impl ReplyKind {
@@ -309,6 +311,7 @@ impl ReplyKind {
             value if value == Self::WasmDigestMismatch as usize => Some(Self::WasmDigestMismatch),
             value if value == Self::WasmInputFailed as usize => Some(Self::WasmInputFailed),
             value if value == Self::WasiExited as usize => Some(Self::WasiExited),
+            value if value == Self::WasiImportDigest as usize => Some(Self::WasiImportDigest),
             _ => None,
         }
     }

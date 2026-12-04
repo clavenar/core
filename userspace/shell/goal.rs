@@ -1636,7 +1636,7 @@ fn print_agent_status(agent_handle: Option<usize>) {
     }
 }
 
-fn hex_digest(hash: &[u8; SHA256_BYTES]) -> [u8; 2 * SHA256_BYTES] {
+pub(super) fn hex_digest(hash: &[u8; SHA256_BYTES]) -> [u8; 2 * SHA256_BYTES] {
     let mut text = [0; 2 * SHA256_BYTES];
     for (&byte, pair) in hash.iter().zip(text.chunks_exact_mut(2)) {
         pair[0] = HEX_DIGITS[usize::from(byte >> 4)];

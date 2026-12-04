@@ -1515,6 +1515,9 @@ filled in. Append `--wasi-arg` for a literal command argument or
 later to approve the exact sorted JSON import list, including its
 trailing newline. The managed launcher encodes
 UTF-8 arguments as hex on releases that advertise that capability.
+On ABI 0.0.234 or later, use `--wasi-inspect-imports` with
+`--wasi-command` to obtain the digest from the native worker.
+Allow 32 reply bytes and retrieve the digest with `recv` after the child exits.
 With `--verify-reproducible`, the two archive builds use the same measured
 module input.
 

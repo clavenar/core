@@ -205,6 +205,7 @@ entries! {
         "  --wasm-file <path> [--fuel N] [I32 ...]" => "Evaluate a module under the goal's directory grant",
         "  --wasi-stdout" => "Capture WASI stdout in a Wasm reply",
         "  --wasi-command" => "Run a WASI command's _start export",
+        "  --wasi-inspect-imports" => "Read a WASI command's import digest before execution",
         "  --wasi-imports-sha256 <hex>" => "Verify the command's declared WASI imports before execution",
         "  --wasi-arg <literal>" => "Append one of up to four WASI command arguments",
         "  --wasi-arg-hex <hex>" => "Append one WASI argument as exact bytes",

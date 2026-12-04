@@ -3,8 +3,8 @@ use clv_abi::agent::SHA256_BYTES;
 use clv_abi::wasm::{
     Arguments, CommandArguments, DEFAULT_FUEL, Entry, MAX_ARGUMENTS, MAX_COMMAND_ARGUMENT_BYTES,
     MAX_COMMAND_ARGUMENTS, MAX_FUEL, MAX_STDIN_BYTES, MAX_STDOUT_BYTES, MAX_WASI_IMPORT_JSON_BYTES,
-    Metered, PROBE_WASI_COMMAND_IMPORT, PROBE_WASI_IMPORTS_DIGEST, PROBE_WASM_INTERPRETER_LIMITS,
-    PROBE_WASM_LIMITS, PROBE_WASM_MODULE_LIMITS, RESULT_BYTES,
+    Metered, PROBE_WASI_COMMAND_IMPORT, PROBE_WASI_IMPORTS_DIGEST, PROBE_WASI_IMPORTS_HASH,
+    PROBE_WASM_INTERPRETER_LIMITS, PROBE_WASM_LIMITS, PROBE_WASM_MODULE_LIMITS, RESULT_BYTES,
 };
 pub use clv_abi::wasm::{WasiCommandImport, WasmInterpreterLimits, WasmLimits, WasmModuleLimits};
 use clv_abi::{FileReadError, MESSAGE_MAX_BYTES, ReplyKind, RequestKind, SYS_PROBE};
@@ -69,6 +69,7 @@ struct Evaluation<'a> {
     stdin_path: Option<&'a [u8]>,
     stdin_sha256: Option<[u8; SHA256_BYTES]>,
     imports_sha256: Option<[u8; SHA256_BYTES]>,
+    inspect_imports: bool,
     command_arguments: Option<CommandArguments<'a>>,
 }
 
@@ -79,6 +80,7 @@ const DEFAULT: Evaluation<'static> = Evaluation {
     stdin_path: None,
     stdin_sha256: None,
     imports_sha256: None,
+    inspect_imports: false,
     command_arguments: None,
 };
 
@@ -123,6 +125,7 @@ pub fn reply_to_request(
                 stdin_path: metered.stdin_path,
                 stdin_sha256: metered.stdin_sha256,
                 imports_sha256: metered.imports_sha256,
+                inspect_imports: metered.inspect_imports,
                 command_arguments,
             };
             if kind == RequestKind::WasmFileMetered {
@@ -150,16 +153,28 @@ fn reply_value(
             stdin: stdin.is_some(),
             stdout: evaluation.capture_stdout,
         };
-        let stdout = evaluation
-            .capture_stdout
-            .then_some(&mut reply[RESULT_BYTES..]);
         let parsed = if evaluation.command_arguments.is_some() {
             clv_wasm::Module::parse_wasi_command(module, bindings)
         } else {
             clv_wasm::Module::parse_with_wasi(module, bindings)
         }?;
+        if evaluation.inspect_imports {
+            return if import_digest_probe(
+                &parsed,
+                PROBE_WASI_IMPORTS_HASH,
+                reply.as_mut_ptr().expose_provenance(),
+            ) {
+                Ok((ReplyKind::WasiImportDigest, SHA256_BYTES, false))
+            } else {
+                Err(clv_wasm::Error::InvalidArgument)
+            };
+        }
         if let Some(expected) = &evaluation.imports_sha256
-            && !approved_imports(&parsed, expected)
+            && !import_digest_probe(
+                &parsed,
+                PROBE_WASI_IMPORTS_DIGEST,
+                expected.as_ptr().expose_provenance(),
+            )
         {
             return Err(clv_wasm::Error::InvalidArgument);
         }
@@ -171,15 +186,18 @@ fn reply_value(
         {
             return Err(clv_wasm::Error::UnsupportedModule);
         }
-        if let Some(arguments) = evaluation.command_arguments {
+        let (header, payload) = reply.split_at_mut(RESULT_BYTES);
+        let stdout = evaluation.capture_stdout.then_some(payload);
+        let (kind, status, written, failed) = if let Some(arguments) = evaluation.command_arguments
+        {
             let (status, written) =
                 parsed.run_wasi_command_with_args(arguments.values(), &mut fuel, stdin, stdout)?;
-            Ok((
+            (
                 ReplyKind::WasiExited,
                 status.to_le_bytes(),
                 written,
                 status != 0,
-            ))
+            )
         } else {
             let (value, written) = parsed.run_i32_with_wasi(arguments, &mut fuel, stdin, stdout)?;
             let kind = if evaluation.capture_stdout {
@@ -187,13 +205,14 @@ fn reply_value(
             } else {
                 ReplyKind::WasmValue
             };
-            Ok((kind, value.to_le_bytes(), written, false))
-        }
+            (kind, value.to_le_bytes(), written, false)
+        };
+        header.copy_from_slice(&status);
+        Ok((kind, RESULT_BYTES + written, failed))
     });
     match result {
-        Ok((kind, status, written, failed)) => {
-            reply[..RESULT_BYTES].copy_from_slice(&status);
-            let sent = send_reply(kind, &reply[..RESULT_BYTES + written]);
+        Ok((kind, length, failed)) => {
+            let sent = send_reply(kind, &reply[..length]);
             net::erase_secret(&mut reply);
             usize::from(!sent || failed)
         }
@@ -226,7 +245,7 @@ impl fmt::Write for ImportList<'_> {
     }
 }
 
-fn approved_imports(module: &clv_wasm::Module, expected: &[u8; SHA256_BYTES]) -> bool {
+fn import_digest_probe(module: &clv_wasm::Module, selector: usize, digest_address: usize) -> bool {
     let mut buffer = [0; MAX_WASI_IMPORT_JSON_BYTES];
     let mut list = ImportList {
         bytes: &mut buffer,
@@ -235,15 +254,15 @@ fn approved_imports(module: &clv_wasm::Module, expected: &[u8; SHA256_BYTES]) ->
     if module.write_wasi_imports(&mut list).is_err() {
         return false;
     }
-    let (marker, matched, _, _) = crate::ecall(
+    let (marker, completed, _, _) = crate::ecall(
         SYS_PROBE,
-        PROBE_WASI_IMPORTS_DIGEST,
+        selector,
         list.bytes.as_ptr().expose_provenance(),
         list.length,
-        expected.as_ptr().expose_provenance(),
+        digest_address,
         0,
     );
-    marker == PROBE_WASI_IMPORTS_DIGEST && matched == 1
+    marker == selector && completed == 1
 }
 
 fn reply_from_file(

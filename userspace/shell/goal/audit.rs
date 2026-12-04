@@ -298,6 +298,7 @@ fn print_wasm_launch(record: clv_abi::wasm::LaunchAuditWithImports) {
                 ReplyKind::WasmDigestMismatch => b"digest-mismatch",
                 ReplyKind::WasmInputFailed => b"stdin-failed",
                 ReplyKind::WasiExited => b"wasi-exit",
+                ReplyKind::WasiImportDigest => b"wasi-import-digest",
                 ReplyKind::ReadFailed => b"read-failed",
                 _ => b"unknown",
             };

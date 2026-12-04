@@ -136,11 +136,20 @@ address of the 32-byte approval in `a3`. The kernel returns the marker in
 comparison accepts at most 543 bytes and an unreadable or empty buffer
 returns a clear match bit.
 
+ABI 0.0.234 adds call 0 selector `0x434c5648` to hash the same bounded
+list. Here `a3` points to a writable 32-byte destination. The kernel
+returns the marker in `a0` and 1 in `a1` after copying the digest.
+
 The metered command request uses the extended header for an import
 approval at any valid fuel limit. Option bit 0 puts the 32-byte digest
 after the optional module and stdin fields and before the command
 arguments. The worker compares the SHA-256 of the sorted JSON import
 array, including its trailing newline, before invoking the WASI command.
+
+Extended option bit 1 selects inspection. The request names a WASI
+command with empty arguments and no stdin binding, stdout capture or
+import approval. The worker validates the module and replies with the
+import digest without invoking its entry point.
 
 Call 0 with `a0 = 0x434c5647` returns the same marker in `a0`, a bitmap
 of goal creation request layouts in `a1`, a bitmap of accepted egress policies
@@ -449,6 +458,7 @@ queued reply.
 | 24 `WasmDigestMismatch` | Empty | The authorized file's bytes differ from the expected module SHA-256. |
 | 25 `WasmInputFailed` | Empty | The WASI stdin file could not be read within the grant, read balance or size limit. |
 | 26 `WasiExited` | 4–64 bytes | Unsigned little-endian 32-bit WASI command status followed by captured stdout. |
+| 27 `WasiImportDigest` | 32 bytes | SHA-256 of the sorted JSON list of declared WASI imports and its trailing newline. |
 
 For `ReadFile`, `hello` and the external Rust example open the requested path
 through their directory grants using `open_at`. They exit with status 0

@@ -33,8 +33,9 @@ use clv_abi::goal::{
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::wasm::{
     MAX_WASI_IMPORT_JSON_BYTES, PROBE_WASI_COMMAND_IMPORT, PROBE_WASI_IMPORTS_DIGEST,
-    PROBE_WASM_INTERPRETER_LIMITS, PROBE_WASM_LIMITS, PROBE_WASM_MODULE_LIMITS,
-    READ_VERIFY_WASI_STDIN, WASI_COMMAND_IMPORT_NAME_BYTES, WasmInterpreterLimits, WasmLimits,
+    PROBE_WASI_IMPORTS_HASH, PROBE_WASM_INTERPRETER_LIMITS, PROBE_WASM_LIMITS,
+    PROBE_WASM_MODULE_LIMITS, READ_VERIFY_WASI_STDIN, WASI_COMMAND_IMPORT_NAME_BYTES,
+    WasmInterpreterLimits, WasmLimits,
 };
 use clv_abi::{
     ABI_VERSION, AbiVersion, ChildEvent, FileReadError, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT,
@@ -153,22 +154,26 @@ pub(crate) fn dispatch(
             }
             PROBE_WASI_COMMAND_IMPORT
         }
-        SYS_PROBE if a0 == PROBE_WASI_IMPORTS_DIGEST => {
+        SYS_PROBE if matches!(a0, PROBE_WASI_IMPORTS_DIGEST | PROBE_WASI_IMPORTS_HASH) => {
             let mut list = [0; MAX_WASI_IMPORT_JSON_BYTES];
-            let mut expected = [0; SHA256_BYTES];
-            let matches = list.get_mut(..a2).is_some_and(|bytes| {
-                if bytes.is_empty()
-                    || !memory.copy_from_user(a1, bytes)
-                    || !memory.copy_from_user(a3, &mut expected)
-                {
+            let completed = list.get_mut(..a2).is_some_and(|bytes| {
+                if bytes.is_empty() || !memory.copy_from_user(a1, bytes) {
                     return false;
                 }
-                let matched = Sha256::digest(bytes)[..] == expected;
+                let digest = Sha256::digest(bytes);
+                if a0 == PROBE_WASI_IMPORTS_HASH {
+                    return memory.copy_to_user(&digest, a3, SHA256_BYTES);
+                }
+                let mut expected = [0; SHA256_BYTES];
+                if !memory.copy_from_user(a3, &mut expected) {
+                    return false;
+                }
+                let matched = digest[..] == expected;
                 scheduler.record_wasi_import_comparison(&expected, matched);
                 matched
             });
-            frame.results()[1..].copy_from_slice(&[usize::from(matches), 0, 0]);
-            PROBE_WASI_IMPORTS_DIGEST
+            frame.results()[1..].copy_from_slice(&[usize::from(completed), 0, 0]);
+            a0
         }
         SYS_PROBE => {
             if scheduler.current_guest_only_launch().is_none() {

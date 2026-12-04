@@ -475,7 +475,10 @@ impl super::Goal {
                     && !self.egress.is_guest_only()
                     && matches!(
                         kind,
-                        ReplyKind::WasmValue | ReplyKind::WasmOutput | ReplyKind::WasiExited
+                        ReplyKind::WasmValue
+                            | ReplyKind::WasmOutput
+                            | ReplyKind::WasiExited
+                            | ReplyKind::WasiImportDigest
                     )
                 {
                     decoded.result_sha256 = Some(Sha256::digest(bytes).into());

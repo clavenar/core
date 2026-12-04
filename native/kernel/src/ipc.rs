@@ -8,7 +8,9 @@ use clv_abi::audit::{EncodedDenialAlert, EncodedPublicationObservation};
 use clv_abi::goal::{
     EncodedDenialWatchRequest, EncodedGoalObservation, EncodedRenameReviewReceipt,
 };
-use clv_abi::wasm::{MAX_METERED_BYTES, MAX_REQUEST_BYTES, MIN_METERED_BYTES, MIN_REQUEST_BYTES};
+use clv_abi::wasm::{
+    EvaluationReply, MAX_METERED_BYTES, MAX_REQUEST_BYTES, MIN_METERED_BYTES, MIN_REQUEST_BYTES,
+};
 use clv_abi::{
     FILE_REPLY_ERROR, FILE_REPLY_OK, MESSAGE_MAX_BYTES, PATH_MAX_BYTES, ReplyKind, RequestKind,
 };
@@ -87,10 +89,17 @@ impl MessageKind {
             Self::Reply(ReplyKind::RenameReviewed) => {
                 length == size_of::<EncodedRenameReviewReceipt>()
             }
-            Self::Reply(ReplyKind::WasmValue) => length == size_of::<i32>(),
-            Self::Reply(ReplyKind::WasmOutput | ReplyKind::WasiExited) => {
-                (size_of::<i32>()..=MESSAGE_MAX_BYTES).contains(&length)
-            }
+            Self::Reply(
+                kind @ (ReplyKind::WasmValue
+                | ReplyKind::WasmOutput
+                | ReplyKind::WasiExited
+                | ReplyKind::WasiImportDigest
+                | ReplyKind::WasmRejected
+                | ReplyKind::WasmTrapped
+                | ReplyKind::WasmFuelExhausted
+                | ReplyKind::WasmDigestMismatch
+                | ReplyKind::WasmInputFailed),
+            ) => EvaluationReply::new(kind, length, false).is_some(),
             Self::Reply(
                 ReplyKind::HostPlanFailed
                 | ReplyKind::HostToolFailed
@@ -103,12 +112,7 @@ impl MessageKind {
                 ReplyKind::Denied
                 | ReplyKind::ReadFailed
                 | ReplyKind::ResultTooLarge
-                | ReplyKind::DelegationFailed
-                | ReplyKind::WasmRejected
-                | ReplyKind::WasmTrapped
-                | ReplyKind::WasmFuelExhausted
-                | ReplyKind::WasmDigestMismatch
-                | ReplyKind::WasmInputFailed,
+                | ReplyKind::DelegationFailed,
             ) => length == 0,
         }
     }

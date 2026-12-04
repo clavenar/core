@@ -1016,6 +1016,7 @@ fn wasm_request<'a>(
     let mut stdin_path = None;
     let mut stdin_sha256 = None;
     let mut imports_sha256 = None;
+    let mut inspect_imports = false;
     let mut command = false;
     let mut argv: [&[u8]; clv_abi::wasm::MAX_COMMAND_ARGUMENTS] =
         [b""; clv_abi::wasm::MAX_COMMAND_ARGUMENTS];
@@ -1056,6 +1057,10 @@ fn wasm_request<'a>(
                 imports_sha256 = Some(super::goal::parse_digest(digest)?);
                 options = remaining;
             }
+            b"--wasi-inspect-imports" if !inspect_imports => {
+                inspect_imports = true;
+                options = rest;
+            }
             b"--wasi-command" if !command => {
                 command = true;
                 options = rest;
@@ -1085,7 +1090,10 @@ fn wasm_request<'a>(
     if stdin_sha256.is_some() && stdin_path.is_none() {
         return None;
     }
-    if (argc != 0 || imports_sha256.is_some()) && !command {
+    if (argc != 0 || imports_sha256.is_some() || inspect_imports) && !command {
+        return None;
+    }
+    if inspect_imports && fuel.is_some() {
         return None;
     }
     let arguments = wasm_arguments(options)?;
@@ -1110,6 +1118,7 @@ fn wasm_request<'a>(
             stdin_path,
             stdin_sha256,
             imports_sha256,
+            inspect_imports,
         };
         Some(if file {
             agent::RunRequest::WasmFileMetered(input, request)
@@ -1283,6 +1292,12 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
             }
         }
         ReplyKind::WasmRejected => print(b"Wasm module rejected\r\n"),
+        ReplyKind::WasiImportDigest => {
+            let Ok(digest) = bytes.try_into() else {
+                return print(b"invalid WASI import digest\r\n");
+            };
+            print_line(&[b"WASI imports sha256=", &super::goal::hex_digest(digest)]);
+        }
         ReplyKind::WasmTrapped => print(b"Wasm execution trapped\r\n"),
         ReplyKind::WasmFuelExhausted => print(b"Wasm execution limit reached\r\n"),
         ReplyKind::WasmDigestMismatch => print(b"Wasm module digest mismatch\r\n"),
