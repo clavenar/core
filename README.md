@@ -2414,6 +2414,13 @@ nonempty UTF-8 line within 64 bytes, including an optional final newline.
 The default is `Hello from native HTTPS\n`. The boot agent returns the
 verified text under the goal reply budget.
 
+For an approved endpoint whose reply can vary, set
+`https_response_max_bytes` from 1 to 64 and omit `https_body`. The guest
+requests `text/plain` and accepts a nonempty UTF-8 line within that byte
+limit, including any final newline. The limit applies to both fixed-length
+and chunked responses. The goal's reply allowance also applies to the
+returned bytes.
+
 Set `mcp_version = "2026-07-28"` in a peer section to select
 per-request MCP. The default is `2025-11-25`. With the newer revision,
 `mcp-init` checks `server/discover`, and `mcp-list` and `mcp-call` send

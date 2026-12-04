@@ -85,6 +85,8 @@ impl ResponseDecoder {
 pub(super) enum ExpectedResponse {
     Ok,
     #[cfg(feature = "tls-probe")]
+    Text(usize),
+    #[cfg(feature = "tls-probe")]
     McpInitialize,
     #[cfg(feature = "tls-probe")]
     McpReply,
@@ -105,13 +107,15 @@ impl ExpectedResponse {
         match self {
             #[cfg(feature = "tls-probe")]
             Self::McpAccepted => 0,
+            #[cfg(feature = "tls-probe")]
+            Self::Text(limit) => limit,
             _ => MAX_BODY_BYTES,
         }
     }
 
     #[cfg(feature = "tls-probe")]
-    fn expects_mcp_reply(self) -> bool {
-        matches!(self, Self::McpInitialize | Self::McpReply)
+    fn requires_media_type(self) -> bool {
+        matches!(self, Self::Text(_) | Self::McpInitialize | Self::McpReply)
     }
 }
 
@@ -208,7 +212,9 @@ fn final_response_head(
             framing = Some(Framing::Chunked);
         }
         #[cfg(feature = "tls-probe")]
-        if expected != ExpectedResponse::Ok && header.name.eq_ignore_ascii_case("MCP-Session-Id") {
+        if !matches!(expected, ExpectedResponse::Ok | ExpectedResponse::Text(_))
+            && header.name.eq_ignore_ascii_case("MCP-Session-Id")
+        {
             if session.is_some()
                 || header.value.is_empty()
                 || header.value.len() > MAX_SESSION_ID_BYTES
@@ -221,7 +227,7 @@ fn final_response_head(
             session = Some(start..start + header.value.len());
         }
         #[cfg(feature = "tls-probe")]
-        if expected.expects_mcp_reply() && header.name.eq_ignore_ascii_case("Content-Type") {
+        if expected.requires_media_type() && header.name.eq_ignore_ascii_case("Content-Type") {
             let mime = header
                 .value
                 .split(|&byte| byte == b';')
@@ -229,9 +235,12 @@ fn final_response_head(
                 .unwrap_or_default();
             let mime = mime.trim_ascii();
             let sse = mime.eq_ignore_ascii_case(b"text/event-stream");
-            if event_stream.replace(sse).is_some()
-                || !(sse || mime.eq_ignore_ascii_case(b"application/json"))
-            {
+            let supported = if matches!(expected, ExpectedResponse::Text(_)) {
+                mime.eq_ignore_ascii_case(b"text/plain")
+            } else {
+                sse || mime.eq_ignore_ascii_case(b"application/json")
+            };
+            if event_stream.replace(sse).is_some() || !supported {
                 return Err(InvalidResponse);
             }
         }
@@ -249,7 +258,7 @@ fn final_response_head(
         }
     }
     #[cfg(feature = "tls-probe")]
-    if expected.expects_mcp_reply() && event_stream.is_none() {
+    if expected.requires_media_type() && event_stream.is_none() {
         return Err(InvalidResponse);
     }
     Ok(ResponseHead {

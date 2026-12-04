@@ -66,6 +66,7 @@ struct Peer {
     https_path: Option<String>,
     https_timeout_ms: Option<u64>,
     https_body: Option<String>,
+    https_response_max_bytes: Option<usize>,
     mcp_path: Option<String>,
     mcp_pattern: Option<String>,
     mcp_catalog_pages: Option<usize>,
@@ -205,6 +206,12 @@ impl Peer {
                 "network profile {field}.https_body must be one nonempty UTF-8 line within {MESSAGE_MAX_BYTES} bytes, including any final newline"
             );
         }
+        if let Some(limit) = self.https_response_max_bytes {
+            assert!(
+                self.https_body.is_none() && (1..=MESSAGE_MAX_BYTES).contains(&limit),
+                "network profile {field} needs a GET response limit of 1–{MESSAGE_MAX_BYTES} bytes and an unset https_body"
+            );
+        }
         if let Some(pattern) = &self.mcp_pattern {
             assert!(
                 (1..=MCP_PATTERN_MAX_BYTES).contains(&pattern.len())
@@ -222,9 +229,15 @@ impl Peer {
 
     fn source(&self, field: &str, ca_env: &str) -> String {
         let https_path = self.https_path.as_deref().unwrap_or("/probe");
-        let https_body = self.https_body.as_deref().map_or_else(
-            || String::from("clv::net::HTTPS_PROBE_BODY"),
-            |body| format!("{body:?}.as_bytes()"),
+        // Keep the compiled spelling of existing exact policies for checkpoint recovery.
+        let https_response = self.https_response_max_bytes.map_or_else(
+            || {
+                self.https_body.as_deref().map_or_else(
+                    || String::from("clv::net::HTTPS_PROBE_BODY"),
+                    |body| format!("{body:?}.as_bytes()"),
+                )
+            },
+            |limit| format!("text({limit})"),
         );
         let mcp_path = self.mcp_path.as_deref().unwrap_or("/mcp");
         let pattern = self.mcp_pattern.as_deref();
@@ -257,7 +270,7 @@ impl Peer {
             "network profile {field}.leaf_sha256 fingerprints must differ"
         );
         format!(
-            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_body}), {mcp_path:?}, {pattern:?}, {pages}, {:?}, &{pins:?})",
+            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_response}), {mcp_path:?}, {pattern:?}, {pages}, {:?}, &{pins:?})",
             self.hostname, self.port, self.mcp_version,
         )
     }

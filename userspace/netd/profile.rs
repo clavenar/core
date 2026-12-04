@@ -12,13 +12,20 @@ pub(crate) enum McpVersion {
 }
 
 #[cfg(feature = "tls-probe")]
+#[derive(Clone, Copy)]
+pub(crate) enum GetResponse {
+    Exact(&'static [u8]),
+    Text(usize),
+}
+
+#[cfg(feature = "tls-probe")]
 pub(crate) struct HttpsEndpoint {
     pub hostname: &'static str,
     pub port: u16,
     pub trust_anchor: &'static [u8],
     pub leaf_sha256: &'static [[u8; 32]],
     pub https_path: &'static str,
-    pub https_body: &'static [u8],
+    pub https_response: GetResponse,
     pub mcp_path: &'static str,
     pub mcp_pattern: &'static str,
     pub mcp_catalog_pages: usize,
@@ -26,8 +33,18 @@ pub(crate) struct HttpsEndpoint {
 }
 
 #[cfg(feature = "tls-probe")]
+macro_rules! get_response {
+    (text($limit:literal)) => {
+        GetResponse::Text($limit)
+    };
+    ($body:expr) => {
+        GetResponse::Exact($body)
+    };
+}
+
+#[cfg(feature = "tls-probe")]
 macro_rules! https_endpoint {
-    ($hostname:literal, $port:literal, $ca:expr, ($https_path:literal, $https_body:expr),
+    ($hostname:literal, $port:literal, $ca:expr, ($https_path:literal, $($https_response:tt)+),
      $mcp_path:literal, $pattern:expr, $pages:expr, $mcp_version:ident, $pins:expr) => {
         HttpsEndpoint {
             hostname: $hostname,
@@ -35,7 +52,7 @@ macro_rules! https_endpoint {
             trust_anchor: include_bytes!($ca),
             leaf_sha256: $pins,
             https_path: $https_path,
-            https_body: $https_body,
+            https_response: get_response!($($https_response)+),
             mcp_path: $mcp_path,
             mcp_pattern: match $pattern {
                 Some(pattern) => pattern,

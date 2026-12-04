@@ -32,7 +32,7 @@ use super::http_response::{
     ExpectedResponse, RESPONSE_BYTES, Response, ResponseDecoder, ResponseError,
 };
 use super::{GUEST_ADDRESS, Network, UDP_ECHO_ENDPOINT};
-use crate::profile::{HttpsEndpoint, RESOLVER, https_endpoint};
+use crate::profile::{GetResponse, HttpsEndpoint, RESOLVER, https_endpoint};
 
 const CERTIFICATE_BYTES: usize = 3072;
 const READ_RECORD_BYTES: usize = (1 << 14) + 256; // Maximum TLS 1.3 ciphertext payload.
@@ -244,14 +244,21 @@ fn exchange(
         HttpsRequest::Probe => {
             let mut buffer = [0; FRAME_BYTES];
             let mut header = https.header(&mut buffer, "GET", endpoint.https_path)?;
+            let expected = match endpoint.https_response {
+                GetResponse::Exact(_) => ExpectedResponse::Ok,
+                GetResponse::Text(limit) => {
+                    header.write_str("Accept: text/plain\r\n")?;
+                    ExpectedResponse::Text(limit)
+                }
+            };
             header.write_str("\r\n")?;
-            let head = https.request(
-                header.into_bytes(),
-                b"",
-                ExpectedResponse::Ok,
-                &mut response,
-            )?;
+            let head = https.request(header.into_bytes(), b"", expected, &mut response)?;
             let body = &response[head.body];
+            if matches!(expected, ExpectedResponse::Text(_))
+                && (matches!(body, b"" | b"\n") || !net::valid_mcp_result_text(body))
+            {
+                return Err(Failure::InvalidResponse);
+            }
             let destination = output
                 .get_mut(..body.len())
                 .ok_or(Failure::InvalidResponse)?;
@@ -395,7 +402,8 @@ impl HttpsConnection<'_, '_> {
         }
         if let Ok(head) = &result
             && expected == ExpectedResponse::Ok
-            && &response[head.body.clone()] != self.endpoint.https_body
+            && let GetResponse::Exact(body) = self.endpoint.https_response
+            && &response[head.body.clone()] != body
         {
             #[cfg(feature = "qemu-netd-restart-test")]
             match &response[head.body.clone()] {

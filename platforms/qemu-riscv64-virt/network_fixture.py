@@ -95,6 +95,7 @@ class HttpsFixture(NamedTuple):
     https_path: str = "/probe"
     https_timeout_ms: int | None = None
     https_body: str = DEFAULT_HTTPS_BODY
+    https_response_max_bytes: int | None = None
 
 
 default_https = HttpsFixture(guest_ip, host_ip, https_ip, "probe.clavenar.test", 8443)
@@ -120,6 +121,7 @@ quaternary_https = routed_https._replace(
     mcp_version="2026-07-28",
     mcp_pattern='Read "this" \\ file',
     mcp_catalog_pages=1,
+    https_path="/status/ready", https_response_max_bytes=16, https_body="Lab ready λ\n",
 )
 
 
@@ -1116,7 +1118,7 @@ class TlsPeer:
 
 def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https, cached=False,
                    tx_limit=None, on_stop=None, before_dns_answer=None, alpn=False, reply_limit=None,
-                   withhold_peer_fin=False):
+                   withhold_peer_fin=False, response_override=None):
     fault = b"AMD64 user fault vector=6 " if arch == "amd64" else b" fault scause=0x0000000000000003"
     fault_body = b"Clavenar netd restart test\n"
     restarted = b"netd restarted\r\n"
@@ -1164,15 +1166,17 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         }[case]
     else:
         body, marker, expected = termination
+    media_type = "" if profile.https_response_max_bytes is None else "Accept: text/plain\r\n"
     expected_request = (
         f"GET {profile.https_path} HTTP/1.1\r\n"
         f"Host: {profile.hostname}:{profile.port}\r\n"
         "Connection: close\r\n"
-        "Accept-Encoding: identity\r\n\r\n"
+        f"Accept-Encoding: identity\r\n{media_type}\r\n"
     ).encode("ascii")
+    content_type = "" if profile.https_response_max_bytes is None else "Content-Type: text/plain; charset=utf-8\r\n"
     chunks = (
         b"HTTP/1.1 200 OK\r\nContent-Len",
-        f"gth: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body[:5],
+        f"gth: {len(body)}\r\n{content_type}Connection: close\r\n\r\n".encode() + body[:5],
         body[5:],
     )
     if case in ("truncated", "stalled"):
@@ -1210,6 +1214,8 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         head = (f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n"
                 "Content-Encoding: gzip\r\nConnection: close\r\n\r\n").encode()
         chunks = (head + body,)
+    if response_override is not None:
+        chunks = response_override
 
     def respond(server, request):
         if not expected_request.startswith(request):
@@ -1312,6 +1318,35 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     if case == "forbidden" and FORBIDDEN_DETAIL in log:
         raise RuntimeError("The guest console displayed the HTTPS denial body")
     return budget
+
+
+def check_bounded_https_text(host, guest, *, credentials, profile):
+    limit = profile.https_response_max_bytes
+    plain = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+
+    def exchange(case, peer=profile, *, response=None, reply_limit=None):
+        log = bytearray()
+        check_tls_peer(host, guest, log, credentials=credentials, case=case, profile=peer,
+                       cached=True, response_override=response, reply_limit=reply_limit)
+        return log
+
+    exchange("complete")
+    at_limit = profile._replace(https_body="λ" * (limit // 2))
+    body = at_limit.https_body.encode("utf-8")
+    exchange("complete", at_limit, response=chunked_response(plain, body))
+    exchange("complete", at_limit, reply_limit=limit - 1)
+
+    rejected = (
+        (plain + f"Content-Length: {limit + 1}\r\n\r\n".encode(),),
+        (plain + f"Transfer-Encoding: chunked\r\n\r\n{limit + 1:x}\r\n".encode(),),
+        (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1\r\n\r\nx",),
+        (plain + b"Content-Length: 6\r\n\r\nx\x1b[y\r\n",),
+    )
+    for fragments in rejected:
+        log = exchange("malformed", response=fragments)
+        if b"x\x1b[y" in log:
+            raise RuntimeError("The guest console displayed an invalid HTTPS reply")
+    exchange("complete", profile._replace(https_body="Fresh result\n"))
 
 
 def check_tls_prerequisite(host, guest, log, *, reason):
@@ -2610,9 +2645,11 @@ def check_unconfigured_peer(host, guest, _log):
 def profile_endpoint(section, profile, ca):
     https_path = "" if profile.https_path == "/probe" else f'https_path = "{profile.https_path}"\n'
     timeout = "" if profile.https_timeout_ms is None else f"https_timeout_ms = {profile.https_timeout_ms}\n"
-    https_body = "" if profile.https_body == DEFAULT_HTTPS_BODY else (
-        f"https_body = {json.dumps(profile.https_body, ensure_ascii=False)}\n"
-    )
+    response = ""
+    if profile.https_response_max_bytes is not None:
+        response = f"https_response_max_bytes = {profile.https_response_max_bytes}\n"
+    elif profile.https_body != DEFAULT_HTTPS_BODY:
+        response = f"https_body = {json.dumps(profile.https_body, ensure_ascii=False)}\n"
     path = "" if profile.mcp_path == "/mcp" else f'mcp_path = "{profile.mcp_path}"\n'
     version = "" if profile.mcp_version == "2025-11-25" else f'mcp_version = "{profile.mcp_version}"\n'
     bearer = "mcp_bearer_required = true\n" if profile.mcp_bearer_required else ""
@@ -2622,7 +2659,7 @@ def profile_endpoint(section, profile, ca):
     return (
         f'\n[{section}]\nhostname = "{profile.hostname}"\nipv4 = "{inet_ntoa(profile.peer_ip)}"\n'
         f'port = {profile.port}\nca_der = "{ca.name}"\n'
-        f'{https_path}{timeout}{https_body}{path}{version}{bearer}{pin}{pattern}{pages}'
+        f'{https_path}{timeout}{response}{path}{version}{bearer}{pin}{pattern}{pages}'
     )
 
 
@@ -3444,7 +3481,9 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     "Host verified the secondary HTTPS deadline and recovery on the same link",
                 )
                 for peer, credentials, _ in additional:
-                    if peer.https_body != DEFAULT_HTTPS_BODY:
+                    if peer.https_response_max_bytes is not None:
+                        check_bounded_https_text(host, guest, credentials=credentials, profile=peer)
+                    elif peer.https_body != DEFAULT_HTTPS_BODY:
                         check_tls_peer(host, guest, bytearray(), credentials=credentials,
                                        profile=peer, case="complete", cached=True)
                         verified(

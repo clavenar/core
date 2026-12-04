@@ -89,6 +89,13 @@ operator-configured TAP interface. A managed native MCP call records
 its traffic and a durable result. Either architecture can inspect the
 checkpoint offline with the same measured peer policy. [Native MCP with offline recovery](docs/qemu-walkthroughs.md#run-and-recover-a-managed-native-mcp-call)
 
+A Native peer profile can approve a changing HTTPS GET reply as bounded
+plain text. The guest uses the approved path and checks the media type
+and byte limit before it returns the reply under the goal's allowance.
+The QEMU peer check exercises both fixed-length and chunked responses in
+one boot.
+[Native network profiles](README.md#configure-a-native-network-profile)
+
 A settled native MCP result can be backed up, restored, and inspected
 after revoking its producer. RV64 and AMD64 verify successful replies
 and both typed failures. Inspection attaches a read-only journal to an
@@ -733,6 +740,14 @@ AMD64 TCG and AMD64 KVM during paired qualification. Each goal must collect
 the approved reply and close with the expected read charge and a distinct
 child handle. Signed review matches the reuse receipts to the qualified
 workload, kernel, initrd and emulator. [Paired verification](README.md#verify-one-deployment-revision)
+
+Core 0.11.142 passed the Ubuntu paired checks against the signed
+0.11.132 releases. Offline review verified ABI versions 0.0.238 through
+0.0.242, the 64-byte classifier reply on all eleven Virtual restores,
+and the emulated Unleashed SD and GEM receipts. The Hosted service
+recovered one measured model reply and one MCP reply after restart and
+passed the schema 16 to 17 upgrade and rollback.
+[Ubuntu paired deployment](https://github.com/clavenar/core/actions/runs/47428415014/attempts/2)
 
 | Deployment | Reference path | Operations covered |
 | --- | --- | --- |
