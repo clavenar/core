@@ -1700,10 +1700,8 @@ def run_hosted_wasi(runtime, daemon, backend, profile, module_pin, data, input_p
 
 
 def inspect_wasi_command(runtime, daemon, profile, report):
-    inspection = {key: value for key, value in profile.items() if key != "input_max_bytes"}
-    inspection["arguments"] = ["--module", "command-imports"]
     module_pin = profile["module"]["sha256"]
-    summary, output = run_hosted_wasi(runtime, daemon, "--sandbox", inspection, module_pin, None, None,
+    summary, output = run_hosted_wasi(runtime, daemon, "--sandbox", profile, module_pin, None, None,
                                      output_sizes=range(3, 2049))
     names = verify_wasi_command_imports(decode_json(output), declarations=True)
     if (len(names) > report["hosted_wasm_module_limits"]["imports"]
@@ -1790,8 +1788,11 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                                command_stdin=data is not None, command_result=True,
                                command_fuel=options.wasi_fuel, publisher_key=publisher)
         profile = wasm_profile(*profile_args, **profile_options)
-        imports = (inspect_wasi_command(runtime / "imports", daemon, profile, report)
-                   if can_inspect_imports else None)
+        imports = None
+        if can_inspect_imports:
+            inspection = wasm_profile(*profile_args, command=module, command_pin=options.module_sha256,
+                                      inspect_imports=True, publisher_key=publisher)
+            imports = inspect_wasi_command(runtime / "imports", daemon, inspection, report)
         runtime_imports_pin = None
         native_imports_pin = None
         kvm_supports_imports = False

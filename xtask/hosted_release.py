@@ -793,11 +793,17 @@ def install_bundle(bundle, prefix, expected, *, activate=False, expected_current
 
 def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=False,
                  command=None, command_pin=None, command_args=(), command_stdin=False, command_result=False,
-                 command_fuel=None, command_imports_pin=None, publisher_key=None):
+                 command_fuel=None, command_imports_pin=None, inspect_imports=False, publisher_key=None):
     bundle = bundle.resolve()
     receipt = verify_bundle(bundle, expected, publisher_key=publisher_key)
     if sum((file_counter, file_words, command is not None)) > 1:
         raise ValueError("select a single portable workload")
+    if inspect_imports:
+        if (command is None or command_args or command_stdin or command_result
+                or command_fuel is not None or command_imports_pin is not None):
+            raise ValueError("WASI import inspection requires a command and no execution options")
+        if receipt["build"].get("wasi_command_import_probe") != 1:
+            raise ValueError("the packaged worker does not support WASI import inspection")
     if command_imports_pin is not None:
         if command is None or re.fullmatch(r"[a-f0-9]{64}", command_imports_pin) is None:
             raise ValueError("an import approval requires a WASI command and a SHA-256 digest")
@@ -820,6 +826,8 @@ def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=F
             raise ValueError("the WASI command differs from its approved module pin")
         checksum = command_pin
         mode = "command-result" if command_result else "command"
+        if inspect_imports:
+            mode = "command-imports"
         if command_stdin:
             mode += "-stdin"
         arguments = ["--module", mode, *command_args]
@@ -1061,6 +1069,8 @@ def run_release_command(args):
     if args.wasi_imports_sha256 is not None and not (
             native_command or args.wasm_profile is not None and args.wasi_command is not None):
         raise ValueError("--wasi-imports-sha256 requires a WASI command profile")
+    if args.wasi_inspect_imports and (args.wasm_profile is None or args.wasi_command is None):
+        raise ValueError("--wasi-inspect-imports requires --wasm-profile and --wasi-command")
     if (args.wasi_reply_bytes is not None or args.wasi_result_sha256 is not None) and not native_command:
         raise ValueError("WASI reply limits and result pins require a WASI machine profile")
     if args.wasi_stdin and args.wasi_command is None and not packaged_command:
@@ -1126,7 +1136,8 @@ def run_release_command(args):
                             command=args.wasi_command, command_pin=args.module_sha256,
                             command_args=args.wasi_arg, command_stdin=args.wasi_stdin,
                             command_result=args.wasi_result, command_fuel=args.wasi_fuel,
-                            command_imports_pin=args.wasi_imports_sha256, publisher_key=publisher)
+                            command_imports_pin=args.wasi_imports_sha256,
+                            inspect_imports=args.wasi_inspect_imports, publisher_key=publisher)
     approval = {"publisher_key": publisher, "qualification": qualification, "withdrawals": withdrawals}
     if args.rollback:
         if pin is None or args.current_sha256 is None:
@@ -1203,6 +1214,7 @@ def main():
     parser.add_argument("--wasi-result", action="store_true", help="return binary WASI status and stdout from the Linux worker")
     parser.add_argument("--wasi-fuel", type=int, help="set the WASI command's instruction and byte-copy allowance")
     parser.add_argument("--wasi-imports-sha256", type=digest_argument, help="approve the command's exact declared WASI imports")
+    parser.add_argument("--wasi-inspect-imports", action="store_true", help="generate a profile that inspects a pinned command's imports")
     parser.add_argument("--wasi-reply-bytes", type=int, help="limit the WASI machine's total reply bytes")
     parser.add_argument("--wasi-result-sha256", help="require an exact SHA-256 for the WASI machine reply")
     parser.add_argument("--prefix", type=Path)

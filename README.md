@@ -1104,6 +1104,10 @@ WASI profile defines each operation's rights and resource requirements.
 For a pinned command mounted at `/module`, the worker arguments
 `--module command-imports` validate the command and return its declared
 WASI imports as a sorted JSON array that preserves repeated declarations.
+Generate that profile with `--wasm-profile`, `--wasi-command`,
+`--module-sha256` and `--wasi-inspect-imports`. The offline goal returns
+the array in `goal-result` as `stdout_hex`. Decode those bytes before
+calculating the approval digest.
 Pass the SHA-256 of that JSON output to `--wasi-imports-sha256` when
 generating its `--wasm-profile`. The Hosted worker checks that approval
 before it executes the command.
