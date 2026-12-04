@@ -69,6 +69,8 @@ fn classify(features: &[u8], model: &[u8], output: &mut [u8]) {
 #[cfg(network_files)]
 #[link(wasm_import_module = "wasi_snapshot_preview1")]
 unsafe extern "C" {
+    fn args_sizes_get(count: *mut u32, length: *mut u32) -> u32;
+    fn args_get(pointers: *mut *mut u8, buffer: *mut u8) -> u32;
     fn path_open(
         directory: u32,
         lookup: u32,
@@ -84,25 +86,53 @@ unsafe extern "C" {
 
 #[cfg(network_files)]
 pub(super) fn scores_from_files(output: &mut [u8; OUTPUT_CAPACITY]) -> Option<usize> {
+    let (model_fd, features_fd) = open_input_files()?;
     // The spare byte detects a model with trailing data.
     let mut model = [0; MODEL_BYTES + 1];
-    if read(open_file(b"model.bin")?, &mut model)? != MODEL_BYTES {
+    if read(model_fd, &mut model)? != MODEL_BYTES {
         return None;
     }
     let model = model[..MODEL_BYTES].strip_prefix(TAG)?;
 
-    let fd = open_file(b"features.bin")?;
     let mut features = [0; QUANTIZED_VECTOR_BYTES];
     let mut written = 0;
     for result in output.chunks_exact_mut(SCORE_BYTES) {
-        match read(fd, &mut features)? {
+        match read(features_fd, &mut features)? {
             0 => return (written != 0).then_some(written),
             QUANTIZED_VECTOR_BYTES => classify(&features, model, result),
             _ => return None,
         }
         written += SCORE_BYTES;
     }
-    (read(fd, &mut [0])? == 0).then_some(written)
+    (read(features_fd, &mut [0])? == 0).then_some(written)
+}
+
+#[cfg(network_files)]
+fn open_input_files() -> Option<(u32, u32)> {
+    let mut count = 0;
+    let mut length = 0;
+    // SAFETY: Both destinations hold one initialized u32.
+    if unsafe { args_sizes_get(&mut count, &mut length) } != 0 {
+        return None;
+    }
+    if count == 0 {
+        return Some((open_file(b"model.bin")?, open_file(b"features.bin")?));
+    }
+
+    let mut pointers = [core::ptr::null_mut(); 2];
+    let mut bytes = [0; 64];
+    if count != pointers.len() as u32 || length as usize > bytes.len() {
+        return None;
+    }
+    // SAFETY: The runtime reported two pointers and at most 64 argument bytes.
+    if unsafe { args_get(pointers.as_mut_ptr(), bytes.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // The second pointer locates the boundary between the terminated paths.
+    let second = pointers[1].addr().checked_sub(bytes.as_ptr().addr())?;
+    let bytes = bytes.get(..length as usize)?.strip_suffix(b"\0")?;
+    let (model, features) = bytes.split_at_checked(second)?;
+    Some((open_file(model.strip_suffix(b"\0")?)?, open_file(features)?))
 }
 
 #[cfg(network_files)]

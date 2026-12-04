@@ -4,7 +4,8 @@
 //! vectors of 64 i16 features each.
 //! The `simd_model` build evaluates the same inputs with WebAssembly integer SIMD.
 //! Both integer builds also accept a four-unit, three-class quantized network.
-//! The `network_files` build reads that network and its features from two files.
+//! The `network_files` build reads the network and features from the default
+//! filenames or two relative paths supplied as command arguments.
 //! The `float_model` build accepts one or two vectors of 32 little-endian
 //! f32 values, or one vector of 64 values.
 //! The `float_dot` and `float_simd` builds also accept four 32-value feature

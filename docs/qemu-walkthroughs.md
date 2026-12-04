@@ -1941,6 +1941,16 @@ Core 0.11.117 also accepts two consecutive 64-value feature vectors in
 scores per vector in input order. Decode the two-vector reply with
 `unpack("<Iiiiiii", ...)`.
 
+Core 0.11.120 also accepts two command arguments for `network_files`, in
+model then feature order. For an archive with `models/weights.bin` and
+`input/features.bin`, include `"arguments":["models/weights.bin","input/features.bin"]`
+in the Native goal specification or pass `--wasi-arg models/weights.bin
+--wasi-arg input/features.bin` when generating the Hosted WASI profile.
+With no arguments, `model.bin` and `features.bin` remain the defaults.
+Rebuild the module and refresh its approved digest and imports after
+upgrading the SDK. The file build imports `args_get`, `args_sizes_get`,
+`fd_read`, `fd_write`, `path_open` and `proc_exit`.
+
 For a floating-point model, add `--cfg float_model` to the same `rustc`
 command. The compiled command accepts 32 or 64 `f32` weights followed by
 the same number of `f32` features. Pack them with
