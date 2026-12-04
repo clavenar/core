@@ -730,6 +730,9 @@ workloads through the Hosted daemon and binds the results to its launcher.
 The report retains the approved journal produced by a reviewed publication and
 verifies that fresh Firecracker and QEMU KVM guests recover the same bytes
 through read-only disks.
+The verifier also hands a paused goal across those runtimes in both
+directions. The signed report records read-only inspection, confirmed resume
+or cancellation, and refusal to spend the same checkpoint claim again.
 Pass `--firecracker-sha256 SHA256` for offline review of that approval.
 Set `firecracker=true` in the Ubuntu paired deployment workflow to verify
 the pinned Firecracker release and retain the result of a fresh launch

@@ -13,6 +13,7 @@ from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
 from machine_artifact import EMPTY_EXTENDED_TREE, SECTOR_BYTES, latest_tree, tree_receipt
+from machine_checkpoint import MIN_BYTES as LOCAL_CHECKPOINT_BYTES
 from qemu_monitor import approved_qemu_cpu
 from qemu_native import RV64_VECTOR_WIDTHS
 from ssh_signatures import MAX_SIGNATURE_BYTES, verify as verify_ssh
@@ -23,6 +24,10 @@ QUALIFICATION_NAMESPACE = "deployment-qualification-v1@clavenar.com"
 QUALIFICATION_SIGNER = "clavenar-qualification"
 MAX_QUALIFICATION_BYTES = 1024 * 1024
 FIRECRACKER_SNAPSHOT_PROFILE = "amd64-kvm-firecracker"
+FIRECRACKER_CHECKPOINT_HANDOFFS = (
+    ("completed", "resume-search", "firecracker", "qemu"),
+    ("cancelled", "cancel-search", "qemu", "firecracker"),
+)
 PAIRED_CHECKS = {
     "amd64_uefi", "hosted_kvm", "hosted_upgrade", "installed", "native_abi", "native_device_io",
     "native_network", "native_organizer", "native_policy", "native_recovery", "native_upgrade", "portable",
@@ -96,6 +101,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     confirm_rv64_vector_receipts(report)
     confirm_firecracker_wasi_receipts(report)
     confirm_firecracker_publication(report)
+    confirm_firecracker_checkpoint(report)
     verify_snapshot_qboot_receipts(report_value(report, "acceptance", "native_snapshots"),
                                    qualification.get("qboot_sha256"))
     confirm_firecracker_snapshot(report)
@@ -199,6 +205,25 @@ def confirm_firecracker_wasi_receipts(report, expected=None):
             measured_digest(machine, f"Hosted Firecracker {name} {field}", field)
 
 
+def firecracker_comparison_boot(report):
+    pin = measured_digest(report, "Firecracker executable digest", "qualification", "firecracker_sha256")
+    pc = next((sample for sample in report["native_device_io"]
+               if (sample["architecture"], sample["accelerator"]) == ("amd64", "kvm")), None)
+    pc_pin = measured_digest(pc, "AMD64 KVM QEMU executable digest", "qemu_sha256")
+    amd64 = report["native"]["amd64"]
+    publisher = measured_digest(amd64, "AMD64 publisher digest", "publisher_key_sha256")
+    release = {"manifest_sha256": amd64["manifest_sha256"], "publisher_key_sha256": publisher,
+               "version": report["core_version"], "revision": report["revision"], "firecracker_pvh": True}
+    boot = {"architecture": "amd64", "accelerator": "kvm", "transport": "standalone", "broker_session": None,
+            "state": "finished", "exit_status": 0, "readiness": "guest-shell", "board": None, "firmware": None,
+            "kernel_sha256": amd64["kernel_sha256"], "initrd_sha256": amd64["initrd_sha256"]}
+    firecracker = {"vmm": "firecracker", "firecracker_sha256": pin, "firecracker_request_sha256": pin,
+                   "qemu_sha256": None, "qemu_request_sha256": None}
+    qemu = {"vmm": None, "firecracker_sha256": None, "firecracker_request_sha256": None,
+            "qemu_sha256": pc_pin, "qemu_request_sha256": pc_pin}
+    return release, {"firecracker": boot | firecracker, "qemu": boot | qemu}
+
+
 def confirm_firecracker_publication(report):
     check = "firecracker_publication"
     evidence = report_value(report, "acceptance", check)
@@ -207,10 +232,7 @@ def confirm_firecracker_publication(report):
         return
     if check not in checks or not isinstance(evidence, dict):
         raise ValueError("the deployment lacks Firecracker publication evidence")
-    pin = measured_digest(report, "Firecracker executable digest", "qualification", "firecracker_sha256")
-    pc = next((sample for sample in report["native_device_io"]
-               if (sample["architecture"], sample["accelerator"]) == ("amd64", "kvm")), None)
-    pc_pin = measured_digest(pc, "AMD64 KVM QEMU executable digest", "qemu_sha256")
+    release, runtimes = firecracker_comparison_boot(report)
     journal_hex = evidence.get("journal_hex")
     if (not isinstance(journal_hex, str) or len(journal_hex) != 2 * len(EMPTY_EXTENDED_TREE)
             or re.fullmatch(r"[a-f0-9]+", journal_hex) is None):
@@ -223,26 +245,15 @@ def confirm_firecracker_publication(report):
     storage = {"generation": latest.generation, "checksum": f"{latest.checksum:08x}",
                "revision": latest.contents.revision, "batch_sha256": latest.contents.batch_digest}
     tree = tree_receipt(journal, storage | {"state": "committed"})
-    amd64 = report["native"]["amd64"]
-    publisher = measured_digest(amd64, "AMD64 publisher digest", "publisher_key_sha256")
-    release = {"manifest_sha256": amd64["manifest_sha256"], "publisher_key_sha256": publisher,
-               "version": report["core_version"], "revision": report["revision"], "firecracker_pvh": True}
-    common = {"architecture": "amd64", "accelerator": "kvm", "transport": "standalone", "broker_session": None,
-              "state": "finished", "exit_status": 0, "readiness": "guest-shell", "board": None, "firmware": None,
-              "kernel_sha256": amd64["kernel_sha256"], "initrd_sha256": amd64["initrd_sha256"]}
-    firecracker = {"vmm": "firecracker", "firecracker_sha256": pin, "firecracker_request_sha256": pin,
-                   "qemu_sha256": None, "qemu_request_sha256": None}
-    qemu = {"vmm": None, "firecracker_sha256": None, "firecracker_request_sha256": None,
-            "qemu_sha256": pc_pin, "qemu_request_sha256": pc_pin}
     ids = set()
-    for label, runtime in (("published", firecracker), ("restored", firecracker), ("qemu_restored", qemu)):
+    for label, backend in (("published", "firecracker"), ("restored", "firecracker"), ("qemu_restored", "qemu")):
         row = evidence.get(label)
         machine = report_value(row, "machine_id")
         cpu = report_value(row, "resource_usage", "cpu_usec")
         expected_storage = storage | {"state": "committed" if label == "published" else "unchanged"}
-        if runtime["vmm"] == "firecracker":
+        if backend == "firecracker":
             expected_storage["medium"] = "virtio-mmio"
-        if (not isinstance(row, dict) or any(row.get(key) != value for key, value in (common | runtime).items())
+        if (not isinstance(row, dict) or any(row.get(key) != value for key, value in runtimes[backend].items())
                 or any(report_value(row, "release", key) != value for key, value in release.items())
                 or row.get("storage") != expected_storage or report_value(row, "goal", "state") != "completed"
                 or not isinstance(machine, str) or re.fullmatch(r"[a-f0-9]{32}", machine) is None or machine in ids
@@ -271,6 +282,58 @@ def confirm_firecracker_publication(report):
                 or report_value(row, "goal", "definition") != "inspect-tree"
                 or report_value(row, "goal", "tree_sha256") != tree["sha256"]):
             raise ValueError(f"the Firecracker {label} receipt differs from the approved journal handoff")
+
+
+def confirm_firecracker_checkpoint(report):
+    check = "firecracker_checkpoint"
+    evidence = report_value(report, "acceptance", check)
+    checks = report_value(report, "qualification", "checks") or ()
+    if check not in checks and evidence is None:
+        return
+    if (check not in checks or not isinstance(evidence, dict)
+            or evidence.keys() != {phase for phase, *_ in FIRECRACKER_CHECKPOINT_HANDOFFS}):
+        raise ValueError("the deployment lacks both Firecracker checkpoint handoffs")
+    release, runtimes = firecracker_comparison_boot(report)
+    machines, cgroups = set(), set()
+    for phase, operation, source, target in FIRECRACKER_CHECKPOINT_HANDOFFS:
+        handoff = evidence[phase]
+        stages = (("paused", source, "pause-search", "guest-only"),
+                  ("inspected", target, "inspect-search", None),
+                  ("settled", target, operation, "guest-only" if operation == "resume-search" else None))
+        for label, backend, definition, egress in stages:
+            row = report_value(handoff, label)
+            machine = report_value(row, "machine_id")
+            cgroup = report_value(row, "cgroup", "id")
+            cpu = report_value(row, "resource_usage", "cpu_usec")
+            goal = report_value(row, "goal")
+            if (not isinstance(row, dict) or any(row.get(key) != value for key, value in runtimes[backend].items())
+                    or any(report_value(row, "release", key) != value for key, value in release.items())
+                    or not isinstance(goal, dict) or goal.get("state") != "completed"
+                    or goal.get("definition") != definition or goal.get("egress_policy") != egress
+                    or any(key in goal for key in ("reply", "reply_sha256", "stdout_hex", "result_sha256"))
+                    or not isinstance(machine, str) or re.fullmatch(r"[a-f0-9]{32}", machine) is None or machine in machines
+                    or report_value(row, "cgroup", "state") != "released"
+                    or not isinstance(cgroup, list) or len(cgroup) != 2
+                    or any(type(value) is not int or value <= 0 for value in cgroup) or tuple(cgroup) in cgroups
+                    or type(cpu) is not int or cpu <= 0):
+                raise ValueError(f"the Firecracker checkpoint {phase} {label} receipt differs from its lease or release")
+            machines.add(machine)
+            cgroups.add(tuple(cgroup))
+        paused, inspected, settled = (handoff[label] for label, *_ in stages)
+        pin = measured_digest(paused, "paused Firecracker checkpoint digest", "checkpoint", "sha256")
+        checkpoint = {"state": "retained", "phase": "paused", "generation": 1, "bytes": LOCAL_CHECKPOINT_BYTES, "sha256": pin}
+        origin = {"machine_id": paused["machine_id"], "architecture": "amd64", "generation": 1, "sha256": pin}
+        checksum = report_value(settled, "checkpoint_completion", "checksum")
+        completion = {"state": "confirmed", "phase": phase, "generation": 2, "source_sha256": pin, "checksum": checksum}
+        claim = checkpoint | {"state": "claimed", "operation": operation, "consumer_id": settled["machine_id"],
+                              "completion": completion}
+        if (paused.get("checkpoint") != checkpoint or inspected.get("checkpoint_source") != origin
+                or inspected.get("checkpoint") != {"state": "discarded"} or "checkpoint_completion" in inspected
+                or settled.get("checkpoint_source") != origin or settled.get("checkpoint_completion") != completion
+                or settled.get("checkpoint") != {"state": "discarded", "phase": phase, "generation": 2}
+                or not isinstance(checksum, str) or re.fullmatch(r"[a-f0-9]{8}", checksum) is None
+                or handoff.get("claim") != claim or handoff.get("repeat_refused") is not True):
+            raise ValueError(f"the Firecracker checkpoint {phase} handoff lacks a single confirmed disposition")
 
 
 def confirm_firecracker_snapshot(report):

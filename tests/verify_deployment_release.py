@@ -35,6 +35,7 @@ from boot_bundle import (
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES, package_archive
 from host_json import decode_json
 from machine_artifact import latest_tree
+from machine_checkpoint import MIN_BYTES as LOCAL_CHECKPOINT_BYTES
 from machine_goal import NATIVE_MAX_TRAFFIC, packaged_wasi_command
 from machine_record import sync_directory
 from native_policy import verification_host
@@ -48,9 +49,11 @@ from hosted_release import (
 )
 from native_release import release_signer
 from release_qualification import (
-    FIRECRACKER_SNAPSHOT_PROFILE, NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE, RETAINED_WASI_RESULT_SHA256, STORAGE_FILESYSTEM,
+    FIRECRACKER_CHECKPOINT_HANDOFFS, FIRECRACKER_SNAPSHOT_PROFILE, NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE,
+    RETAINED_WASI_RESULT_SHA256, STORAGE_FILESYSTEM,
     archive_approval, compare_native_device_io,
-    confirm_firecracker_publication, confirm_firecracker_snapshot, confirm_firecracker_wasi_receipts,
+    confirm_firecracker_checkpoint, confirm_firecracker_publication, confirm_firecracker_snapshot,
+    confirm_firecracker_wasi_receipts,
     confirm_native_abi_receipt, confirm_native_device_profile,
     confirm_retained_sdk_result, confirm_retained_wasi_results,
     confirm_rv64_vector_receipts,
@@ -1665,10 +1668,10 @@ def verify_native_recovery(report, options):
     return evidence
 
 
-def managed_bridge_command(phase, args, timeout, *, machine=None):
+def managed_bridge_command(phase, args, timeout, *, machine=None, expected_status=0):
     bridge = [sys.executable, "-Bu", ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"]
     result = run([*bridge, *args], capture_output=True, timeout=timeout)
-    if result.returncode:
+    if result.returncode != expected_status:
         detail = result.stderr.decode(errors="replace").strip()[-4096:]
         state = ""
         if machine is not None:
@@ -1680,6 +1683,7 @@ def managed_bridge_command(phase, args, timeout, *, machine=None):
                            "failure": report_value(receipt, "goal", "failure"), "storage": receipt.get("storage")}
                 state = "\n" + json.dumps(summary, sort_keys=True)
         raise ValueError(f"the {phase} exited with status {result.returncode}{state}\n{detail}")
+    return result
 
 
 def unleashed_goal(phase, bundle, options, machine, *args):
@@ -1722,12 +1726,12 @@ def approve_and_export_tree(phase, producer, pin, exported):
                            machine=producer)
 
 
-def qualify_firecracker_publication(report, options):
+def firecracker_comparison_launches(report, options):
     manifest = report["native"]["amd64"]["manifest_sha256"]
     publisher = load_publisher_key(options.native_publisher_key)
     bundle = boot_bundle(options.amd64_bundle, manifest, publisher_key=publisher, verify_files=True)
     if bundle.identity.get("firecracker_pvh") is not True:
-        raise ValueError("Firecracker publication requires a release with PVH boot support")
+        raise ValueError("Firecracker requires a release with PVH boot support")
     pc = next(sample for sample in report["native_device_io"]
               if (sample["architecture"], sample["accelerator"]) == ("amd64", "kvm"))
     firecracker = ["--firecracker-executable", options.firecracker_executable.resolve(),
@@ -1737,23 +1741,56 @@ def qualify_firecracker_publication(report, options):
               "--bundle-sha256", manifest, "--bundle-publisher-key", options.native_publisher_key.resolve(),
               "--lease-ms", "12000", "--systemd-resources"]
 
-    def goal(phase, machine, backend, *args):
-        managed_bridge_command(phase, [*launch, *backend, "--machine-dir", machine, *args], 16, machine=machine)
-        return decode_json(read_limited(machine / "machine.json", 64 * 1024))
+    return {"firecracker": [*launch, *firecracker], "qemu": [*launch, *qemu]}
+
+
+def firecracker_comparison_goal(launch, machine, definition, *args):
+    managed_bridge_command(definition, [*launch, "--machine-dir", machine, "--run-goal", definition, *args],
+                           16, machine=machine)
+    return decode_json(read_limited(machine / "machine.json", 64 * 1024))
+
+
+def qualify_firecracker_publication(launches):
 
     with TemporaryDirectory(prefix="clv-firecracker-publication-") as temporary:
         root = Path(temporary)
         producer = root / "producer"
-        saved = goal("Firecracker publication", producer, firecracker,
-                     "--run-goal", "publish-note", "--retain-tree", "--extended-tree")
+        saved = firecracker_comparison_goal(launches["firecracker"], producer, "publish-note", "--retain-tree", "--extended-tree")
         pin = measured_digest(saved, "retained Firecracker journal digest", "tree", "sha256")
         exported = root / "tree.img"
         approve_and_export_tree("Firecracker", producer, pin, exported)
-        inspect = ("--run-goal", "inspect-tree", "--tree-from-machine", producer, "--tree-sha256", pin)
+        inspect = ("inspect-tree", "--tree-from-machine", producer, "--tree-sha256", pin)
         return {"published": decode_json(read_limited(producer / "machine.json", 64 * 1024)),
-                "restored": goal("Firecracker read-only recovery", root / "firecracker", firecracker, *inspect),
-                "qemu_restored": goal("QEMU read-only recovery", root / "qemu", qemu, *inspect),
+                "restored": firecracker_comparison_goal(launches["firecracker"], root / "firecracker", *inspect),
+                "qemu_restored": firecracker_comparison_goal(launches["qemu"], root / "qemu", *inspect),
                 "journal_hex": read_limited(exported, TREE_BYTES).hex()}
+
+
+def qualify_firecracker_checkpoint(launches):
+    evidence = {}
+    with TemporaryDirectory(prefix="clv-firecracker-checkpoint-") as temporary:
+        root = Path(temporary)
+        for phase, operation, source, target in FIRECRACKER_CHECKPOINT_HANDOFFS:
+            producer, inspector, consumer = (root / f"{phase}-{name}" for name in ("producer", "inspector", "consumer"))
+            paused = firecracker_comparison_goal(launches[source], producer, "pause-search",
+                                                 "--scratch-checkpoint", "--retain-checkpoint")
+            pin = measured_digest(paused, "paused Firecracker checkpoint digest", "checkpoint", "sha256")
+            transfer = ("--checkpoint-from-machine", producer, "--checkpoint-sha256", pin)
+            inspected = firecracker_comparison_goal(launches[target], inspector, "inspect-search", *transfer)
+            settled = firecracker_comparison_goal(launches[target], consumer, operation, *transfer)
+            result = managed_bridge_command("reconcile checkpoint", ["--reconcile-checkpoint", producer,
+                                            "--consumer-machine", consumer, "--checkpoint-sha256", pin], 8)
+            claim = decode_json(result.stdout)["checkpoint"]
+            retry = root / f"{phase}-repeat"
+            refused = managed_bridge_command("repeat checkpoint claim", [*launches[source], "--machine-dir", retry,
+                                             "--run-goal", operation, *transfer], 16, machine=retry, expected_status=2)
+            if (retry.exists() or b"expected an available checkpoint with the specified SHA-256" not in refused.stderr
+                    or (consumer / "checkpoint.img").exists()
+                    or sha256(read_limited(producer / "checkpoint.img", LOCAL_CHECKPOINT_BYTES)).hexdigest() != pin):
+                raise ValueError(f"the Firecracker checkpoint {phase} handoff did not preserve its single claim")
+            evidence[phase] = {"paused": paused, "inspected": inspected, "settled": settled,
+                               "claim": claim, "repeat_refused": True}
+    return evidence
 
 
 def qualify_unleashed_network(report, options):
@@ -2827,7 +2864,9 @@ def run_acceptance(report, options, snapshot_directory=None):
             report, options, name="float_score", expected=pack("<If", 0, 22.0), fuel=fuel_limit
         )
     if getattr(options, "firecracker_executable", None) is not None:
-        acceptance["firecracker_publication"] = qualify_firecracker_publication(report, options)
+        launches = firecracker_comparison_launches(report, options)
+        acceptance["firecracker_publication"] = qualify_firecracker_publication(launches)
+        acceptance["firecracker_checkpoint"] = qualify_firecracker_checkpoint(launches)
     if options.native_tap is not None:
         from verify_native_tap import verify_pair
 
@@ -3546,6 +3585,7 @@ def main():
                         report["qualification"]["hosted_firecracker"] = True
                     confirm_firecracker_wasi_receipts(report)
                     confirm_firecracker_publication(report)
+                    confirm_firecracker_checkpoint(report)
                     if FIRECRACKER_SNAPSHOT_PROFILE in report["acceptance"].get("native_snapshots", {}):
                         report["qualification"]["firecracker_snapshot"] = True
                         confirm_firecracker_snapshot(report)
