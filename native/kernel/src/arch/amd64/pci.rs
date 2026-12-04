@@ -219,6 +219,11 @@ impl Devices {
         let mut devices = [None; 8];
         let mut slots = devices.iter_mut();
         for (function, kind) in virtio_functions() {
+            // The kernel drives only net, block, console and entropy devices.
+            // Firmware can use other endpoints, such as a SCSI boot drive.
+            if !matches!(kind, 1..=4) {
+                continue;
+            }
             let _ = write!(
                 serial::Writer,
                 "PCI virtio 00:{:02x}.{} type={kind}\r\n",
