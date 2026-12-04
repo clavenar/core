@@ -112,9 +112,9 @@ A peer can also pin one MCP resource URI and grant a bounded text read to
 a goal. QEMU checks both wire revisions, the exact reply fingerprint and
 zero-frame denials. [Native MCP resources](docs/qemu-walkthroughs.md#read-an-approved-mcp-resource-over-native-https)
 
-Paired deployment qualification requires these peer, response-limit and
-checkpoint checks on each Native profile. Offline verification uses the
-roster measured by the signed release so earlier results remain verifiable.
+Paired deployment qualification requires peer, response-limit, resource
+authorization and checkpoint checks on each Native profile. Offline
+verification uses the roster measured by the signed release.
 [Native network fixture receipts](docs/qemu-walkthroughs.md#verify-native-network-fixture-receipts)
 
 A settled native MCP result can be backed up, restored, and inspected
