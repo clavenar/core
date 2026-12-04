@@ -1,4 +1,6 @@
-use crate::{Error, Execution, I32, Module, OperandType, Reader, V128, memory_offset};
+use crate::{
+    Error, Execution, F32, F64, I32, I64, Module, OperandType, Reader, V128, memory_offset,
+};
 
 const VECTOR_BYTES: usize = 16;
 pub(super) const CONST: u32 = 0x0c;
@@ -63,8 +65,18 @@ pub(super) enum Instruction {
         store: bool,
     },
     Const([u8; VECTOR_BYTES]),
-    SplatI32,
-    ExtractI32(u8),
+    Shuffle([u8; VECTOR_BYTES]),
+    Swizzle,
+    Splat(u8),
+    Extract {
+        width: u8,
+        lane: u8,
+        signed: bool,
+    },
+    Replace {
+        width: u8,
+        lane: u8,
+    },
     AddI32,
     DotI16,
 }
@@ -100,8 +112,61 @@ impl Instruction {
                 &[],
                 Some(V128),
             ),
-            0x11 => (Self::SplatI32, &[I32], Some(V128)),
-            0x1b => (Self::ExtractI32(lane_index(body, 4)?), &[V128], Some(I32)),
+            0x0d => {
+                let lanes: [u8; VECTOR_BYTES] = body.take(VECTOR_BYTES)?.try_into().unwrap();
+                if lanes
+                    .iter()
+                    .any(|lane| usize::from(*lane) >= VECTOR_BYTES * 2)
+                {
+                    return Err(Error::InvalidModule);
+                }
+                (Self::Shuffle(lanes), &[V128, V128], Some(V128))
+            }
+            0x0e => (Self::Swizzle, &[V128, V128], Some(V128)),
+            0x0f..=0x14 => {
+                let (width, input): (u8, &'static [OperandType]) = match opcode {
+                    0x0f => (1, &[I32]),
+                    0x10 => (2, &[I32]),
+                    0x11 => (4, &[I32]),
+                    0x12 => (8, &[I64]),
+                    0x13 => (4, &[F32]),
+                    _ => (8, &[F64]),
+                };
+                (Self::Splat(width), input, Some(V128))
+            }
+            0x15 | 0x16 | 0x18 | 0x19 | 0x1b | 0x1d | 0x1f | 0x21 => {
+                let (width, output) = match opcode {
+                    0x15 | 0x16 => (1, I32),
+                    0x18 | 0x19 => (2, I32),
+                    0x1b => (4, I32),
+                    0x1d => (8, I64),
+                    0x1f => (4, F32),
+                    _ => (8, F64),
+                };
+                let signed = !matches!(opcode, 0x16 | 0x19);
+                let lane = lane_index(body, width)?;
+                (
+                    Self::Extract {
+                        width,
+                        lane,
+                        signed,
+                    },
+                    &[V128],
+                    Some(output),
+                )
+            }
+            0x17 | 0x1a | 0x1c | 0x1e | 0x20 | 0x22 => {
+                let (width, inputs): (u8, &'static [OperandType]) = match opcode {
+                    0x17 => (1, &[V128, I32]),
+                    0x1a => (2, &[V128, I32]),
+                    0x1c => (4, &[V128, I32]),
+                    0x1e => (8, &[V128, I64]),
+                    0x20 => (4, &[V128, F32]),
+                    _ => (8, &[V128, F64]),
+                };
+                let lane = lane_index(body, width)?;
+                (Self::Replace { width, lane }, inputs, Some(V128))
+            }
             0x54..=0x5b => {
                 let width = 1 << ((opcode - 0x54) % 4);
                 let offset = memory_offset(body, module, width)?;
@@ -177,13 +242,50 @@ impl Instruction {
                 operands[*depth] = i128::from_le_bytes(bytes);
                 *depth += 1;
             }
-            Self::SplatI32 => {
-                let top = &mut operands[*depth - 1];
-                *top = from_i32_lanes([*top as i32; 4]);
+            Self::Shuffle(_) | Self::Swizzle => {
+                *depth -= 1;
+                let left = *depth - 1;
+                let input = operands[left].to_le_bytes();
+                let indices = operands[*depth].to_le_bytes();
+                execution.fuel.charge(VECTOR_BYTES)?;
+                let output = if let Self::Shuffle(lanes) = self {
+                    let inputs = [input, indices];
+                    lanes.map(|lane| inputs.as_flattened()[usize::from(lane)])
+                } else {
+                    indices.map(|lane| input.get(usize::from(lane)).copied().unwrap_or(0))
+                };
+                operands[left] = i128::from_le_bytes(output);
             }
-            Self::ExtractI32(lane) => {
+            Self::Splat(width) => {
                 let top = &mut operands[*depth - 1];
-                *top = i128::from((*top >> (usize::from(lane) * i32::BITS as usize)) as i32);
+                let value = top.to_le_bytes();
+                let width = usize::from(width);
+                *top = i128::from_le_bytes(core::array::from_fn(|byte| value[byte % width]));
+            }
+            Self::Extract {
+                width,
+                lane,
+                signed,
+            } => {
+                let top = &mut operands[*depth - 1];
+                let bits = u32::from(width) * 8;
+                let shift = i128::BITS - bits;
+                let value = (*top >> (u32::from(lane) * bits)) << shift;
+                *top = if signed {
+                    value >> shift
+                } else {
+                    ((value as u128) >> shift) as i128
+                };
+            }
+            Self::Replace { width, lane } => {
+                *depth -= 1;
+                let left = *depth - 1;
+                let mut value = operands[left].to_le_bytes();
+                let width = usize::from(width);
+                let start = usize::from(lane) * width;
+                value[start..start + width]
+                    .copy_from_slice(&operands[*depth].to_le_bytes()[..width]);
+                operands[left] = i128::from_le_bytes(value);
             }
             Self::AddI32 => {
                 *depth -= 1;

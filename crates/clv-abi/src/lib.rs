@@ -339,7 +339,7 @@ pub const FILE_REPLY_OK: u8 = 0;
 pub const FILE_REPLY_ERROR: u8 = 1;
 
 /// Maximum mapped span of a standard native user ELF.
-pub const USER_IMAGE_MAX_BYTES: usize = 88 * 1024;
+pub const USER_IMAGE_MAX_BYTES: usize = 112 * 1024;
 
 pub const PROGRAM_HELLO: usize = Program::Hello as usize;
 pub const PROGRAM_ECHO: usize = Program::Echo as usize;

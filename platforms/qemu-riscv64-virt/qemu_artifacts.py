@@ -7,7 +7,7 @@ from subprocess import check_output, run
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = "riscv64gc-unknown-none-elf"
-USER_IMAGE_MAX_BYTES = 88 * 1024  # Match the mapped image limit in clv-abi.
+USER_IMAGE_MAX_BYTES = 112 * 1024  # Match the mapped image limit in clv-abi.
 
 
 def native_abi_sha256(root=ROOT):

@@ -1147,8 +1147,8 @@ read/execute segment at `0x00400000`. An external ELF may also supply a
 separate read/write segment. The first instruction at the entry
 must be 16-bit aligned and entirely present in the file-backed segment.
 The build and loader use the same image limits. The RV64 shell gets 112 KiB,
-`hello` 88 KiB, `echo` 16 KiB, `grep` 32 KiB and TLS-enabled `netd` 208 KiB.
-The standard mapped limit is 88 KiB. [Bundled image limits](../native/kernel/src/image_limits.rs)
+`hello` 112 KiB, `echo` 16 KiB, `grep` 32 KiB and TLS-enabled `netd` 208 KiB.
+The standard mapped limit is 112 KiB. [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 When linking directly with `userspace/user.ld`, pass the applicable
 `--defsym=USER_IMAGE_MAX_BYTES=<bytes>` to the linker. The loader allocates
@@ -1202,7 +1202,7 @@ the external fixture separately and supply the resulting ELF via `-initrd`.
 ```sh
 rustc --edition 2024 --target riscv64gc-unknown-none-elf \
   -C panic=abort -C "link-arg=-T$PWD/userspace/user.ld" \
-  -C link-arg=--defsym=USER_IMAGE_MAX_BYTES=90112 \
+  -C link-arg=--defsym=USER_IMAGE_MAX_BYTES=114688 \
   -C link-arg=--no-relax -C link-arg=--strip-all \
   tests/fixtures/external_probe.rs -o target/external.elf
 
@@ -1213,7 +1213,7 @@ qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \
 
 QEMU passes the ELF as a raw boot payload. The kernel checks the payload
 range before reading it and accepts a file up to 128 KiB. Its loadable
-segments fit within an 88 KiB user image. The kernel maps the image in its
+segments fit within a 112 KiB user image. The kernel maps the image in its
 own Sv39 task and waits for the boot shell to launch it.
 
 ```text
@@ -1237,7 +1237,7 @@ Pass `programs.cpio` to QEMU's `-initrd` option. A single uncompressed
 `newc` archive can contain `external.elf`, `external2.elf`
 or both. Include both names as separate lines in the CPIO input to load
 two programs. Run the second with `run external2`. Each ELF file has a
-128 KiB input limit and an 88 KiB mapped image limit. A malformed archive
+128 KiB input limit and a 112 KiB mapped image limit. A malformed archive
 or duplicate entry disables both external slots. If the archive is valid,
 a malformed ELF disables its own slot. [CPIO format](https://docs.kernel.org/driver-api/early-userspace/buffer-format.html)
 
@@ -1291,7 +1291,7 @@ crates. [Example source](../userspace/libclv/examples/read_grant.rs)
 cargo rustc --locked -p clv --example read_grant \
   --target riscv64gc-unknown-none-elf --release -- \
   -C "link-arg=-T$PWD/userspace/user.ld" \
-  -C link-arg=--defsym=USER_IMAGE_MAX_BYTES=90112 \
+  -C link-arg=--defsym=USER_IMAGE_MAX_BYTES=114688 \
   -C link-arg=--no-relax -C link-arg=--strip-all
 ```
 

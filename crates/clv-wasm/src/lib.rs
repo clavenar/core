@@ -3849,6 +3849,37 @@ mod tests {
     }
 
     #[test]
+    fn simd_permutations_select_both_vectors_and_zero_unavailable_bytes() {
+        let mut instructions = std::vec![0xfd, 0x0c];
+        instructions.extend(1..=16);
+        instructions.extend([0xfd, 0x0c]);
+        instructions.extend(0xa0..=0xaf);
+        instructions.extend([0xfd, 0x0d, 31, 0, 17, 15]);
+        instructions.extend([0; 12]);
+        instructions.extend([0xfd, 0x0c, 3, 0xff, 0, 1]);
+        instructions.extend([16; 12]);
+        instructions.extend([0xfd, 0x0e, 0xfd, 0x1b, 0, 0x0b]);
+        let parsed = Module::parse(&module(&instructions)).unwrap();
+        let mut fuel = Fuel::new(38).unwrap();
+        assert_eq!(parsed.run_i32_metered(&[], &mut fuel), Ok(0x01af_0010));
+        assert_eq!(fuel.remaining(), 0);
+        instructions[38] = 32;
+        assert_eq!(eval_i32(&module(&instructions)), Err(Error::InvalidModule));
+    }
+
+    #[test]
+    fn simd_float_lane_replacement_preserves_bits_and_checks_types() {
+        let mut instructions = std::vec![0x44]; // f64.const
+        instructions.extend((-0.0_f64).to_le_bytes());
+        instructions.extend([0xfd, 0x14, 0x44]); // f64x2.splat and another f64.const
+        instructions.extend(0x7ff8_0000_1234_5678_u64.to_le_bytes());
+        instructions.extend([0xfd, 0x22, 1, 0xfd, 0x21, 1, 0xbd, 0xa7, 0x0b]);
+        assert_eq!(eval_i32(&module(&instructions)), Ok(0x1234_5678));
+        instructions[21] = 0x1e; // i64x2.replace_lane requires an integer
+        assert_eq!(eval_i32(&module(&instructions)), Err(Error::InvalidModule));
+    }
+
+    #[test]
     fn memory_bounds_check_addresses_and_accesses_across_chunks() {
         let bytes = with_memory(&[0x41, 31, 0x41, 0x7f, 0x36, 0, 0, 0x41, 30, 0x28, 0, 1, 0x0b]);
         assert_eq!(eval_i32(&bytes), Ok(-1));
