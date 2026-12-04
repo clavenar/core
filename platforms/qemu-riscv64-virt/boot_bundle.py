@@ -16,7 +16,7 @@ from machine_checkpoint import EMPTY_CHECKPOINT
 from qemu_artifacts import newc_archive
 from qemu_native import TARGETS, UNLEASHED_SD_TCG_THREAD
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, verify as verify_ssh
-from uboot_media import SD_INPUT_MAX_BYTES, verify_payloads as verify_uboot_payloads, verify_sd_input
+from uboot_media import SD_INPUT_MAX_BYTES, gem_boot_options, verify_payloads as verify_uboot_payloads, verify_sd_input
 from unleashed_sd import (
     FIT_MAX_BYTES, SD_FORMAT, SD_IMAGE, SD_SPL, SPL_MAX_BYTES, valid_tree_receipt,
     verify_image as verify_unleashed_sd,
@@ -392,10 +392,13 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         release["uboot_media"] = uboot_media
     gem_loopback = metadata.get("unleashed_gem_loopback", False)
     gem_network = metadata.get("unleashed_gem_network", False)
+    gem_boot_data = metadata.get("unleashed_gem_boot_data", False)
     if "unleashed_gem_loopback" in metadata and (gem_loopback is not True or "unleashed_sd" not in metadata):
         raise ValueError("the HiFive Unleashed loopback setting requires packaged SD media")
     if "unleashed_gem_network" in metadata and (gem_network is not True or "unleashed_sd" not in metadata or gem_loopback):
         raise ValueError("the HiFive Unleashed network setting requires packaged SD media in network mode")
+    if "unleashed_gem_boot_data" in metadata and (gem_boot_data is not True or not gem_network):
+        raise ValueError("the HiFive Unleashed boot record requires packaged GEM network mode")
     if "unleashed_sd" in metadata or SD_IMAGE in sums or SD_SPL in sums:
         sd = metadata.get("unleashed_sd")
         rebuilt = metadata.get("unleashed_sd_rebuild_verified", False)
@@ -417,12 +420,14 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
             verify_unleashed_sd(directory / SD_IMAGE, sd)
             if gem_loopback or gem_network:
                 verify_uboot_payloads(directory / RV64_BOOT_VOLUME, sums[raw_image], sums["portable.cpio"],
-                                      gem_loopback=gem_loopback, gem_network=gem_network)
+                                      **gem_boot_options(metadata))
         release["unleashed_sd"] = sd | {"rebuild_verified": rebuilt}
         if gem_loopback:
             release["unleashed_gem_loopback"] = True
         if gem_network:
             release["unleashed_gem_network"] = True
+        if gem_boot_data:
+            release["unleashed_gem_boot_data"] = True
     if "unleashed_tree_audit" in metadata:
         audit = metadata["unleashed_tree_audit"]
         if type(audit) is not int or audit not in (1, 2) or "tree" not in release.get("unleashed_sd", {}):
@@ -523,6 +528,8 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         release["goal_create_support"] = support
         release["native_abi_probe"]["goal_create_support"] = support
     network = verified_network_profile(metadata, images[0])
+    if gem_boot_data and network is None:
+        raise ValueError("the HiFive Unleashed boot record requires a native TLS profile")
     if network is not None:
         release["native_network"] = network
     if "native_organizer" in metadata:

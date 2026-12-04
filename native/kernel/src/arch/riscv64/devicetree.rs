@@ -109,18 +109,7 @@ pub(crate) unsafe fn unleashed_ethernet_controller(blob: *const u8) -> Option<Un
     // SAFETY: Firmware provides the readable DTB and its accessible MMIO windows.
     let tree = unsafe { firmware_tree(blob) }?;
     let (base, bytes) = tree.unleashed_ethernet_controller()?;
-    let arguments = tree
-        .property(b"chosen", b"bootargs")
-        .and_then(|arguments| arguments.strip_suffix(b"\0"))
-        .filter(|arguments| !arguments.contains(&0));
-    let enabled = |property: &[u8], option: &[u8]| {
-        tree.property(b"chosen", property) == Some(b"")
-            || arguments.is_some_and(|arguments| {
-                arguments
-                    .split(u8::is_ascii_whitespace)
-                    .any(|arg| arg == option)
-            })
-    };
+    let enabled = |property: &[u8], option: &[u8]| chosen_switch(&tree, property, option);
     let check = if bytes < 0x298 {
         None
     } else if enabled(b"clavenar,gem-loopback", b"clavenar.gem-loopback") {
@@ -144,39 +133,48 @@ pub(crate) unsafe fn unleashed_ethernet_controller(blob: *const u8) -> Option<Un
     })
 }
 
+fn chosen_switch(tree: &DeviceTree<'_>, property: &[u8], option: &[u8]) -> bool {
+    tree.property(b"chosen", property) == Some(b"")
+        || tree
+            .property(b"chosen", b"bootargs")
+            .and_then(|arguments| arguments.strip_suffix(b"\0"))
+            .filter(|arguments| !arguments.contains(&0))
+            .is_some_and(|arguments| {
+                arguments
+                    .split(u8::is_ascii_whitespace)
+                    .any(|arg| arg == option)
+            })
+}
+
 /// Consume the board firmware's initial entropy and optional wall clock.
 ///
 /// # Safety
 /// The boot hart owns the complete DTB. Its seed property, if admitted as
-/// usable RAM, must be writable and accessible only to the boot hart.
+/// usable RAM, must be writable and accessible only to the boot hart. The
+/// managed boot option reserves the boot record below the kernel image.
 pub(crate) unsafe fn unleashed_network_boot_data(blob: *mut u8) -> (NetSeeds, Option<i64>) {
     let (seed, time_offset) = {
         // SAFETY: Firmware provides the readable DTB and this hart owns it.
         let Some(tree) = (unsafe { firmware_tree(blob) }) else {
             return (NetSeeds::default(), None);
         };
+        if chosen_switch(&tree, b"clavenar,gem-boot-data", b"clavenar.gem-boot-data") {
+            // SAFETY: The managed firmware option reserves this boot hart's record.
+            if let Some((seeds, offset)) = unsafe { take_unleashed_boot_record(&tree, blob.addr()) }
+            {
+                return (seeds, Some(offset));
+            }
+        }
         let seed = tree.property(b"chosen", b"rng-seed").and_then(|bytes| {
             let start = bytes.as_ptr().addr();
             let end = start.checked_add(bytes.len())?;
-            if !(32..=256).contains(&bytes.len())
-                || !tree.contains_ram(start as u64, end as u64)
-                || bytes.iter().all(|&byte| byte == 0)
-            {
+            if !tree.contains_ram(start as u64, end as u64) {
                 return None;
             }
-            let transport = Sha256::new()
-                .chain_update(b"Clavenar GEM transport seed\0")
-                .chain_update(bytes)
-                .finalize();
-            let crypto = Sha256::new()
-                .chain_update(b"Clavenar GEM cryptographic seed\0")
-                .chain_update(bytes)
-                .finalize();
-            let seeds = NetSeeds {
-                transport: u64::from_le_bytes(transport[..size_of::<u64>()].try_into().unwrap()),
-                crypto: Some(crypto.into()),
-            };
-            Some((start - blob.addr()..end - blob.addr(), seeds))
+            Some((
+                start - blob.addr()..end - blob.addr(),
+                network_seeds(bytes)?,
+            ))
         });
         let time_offset = tree
             .property(b"chosen", b"clavenar,unix-time-offset-ns")
@@ -192,6 +190,51 @@ pub(crate) unsafe fn unleashed_network_boot_data(blob: *mut u8) -> (NetSeeds, Op
         seeds
     });
     (seeds, time_offset)
+}
+
+unsafe fn take_unleashed_boot_record(tree: &DeviceTree<'_>, dtb: usize) -> Option<(NetSeeds, i64)> {
+    // QEMU's loader places this record below the flat image at 0x80200000.
+    const ADDRESS: usize = 0x801f_f000;
+    const RECORD_BYTES: usize = 80;
+    const END: usize = ADDRESS + RECORD_BYTES;
+    if !tree.contains_ram(ADDRESS as u64, END as u64)
+        || ADDRESS < dtb.checked_add(tree.total_bytes())? && dtb < END
+    {
+        return None;
+    }
+    let slot = ptr::with_exposed_provenance_mut::<[u8; RECORD_BYTES]>(ADDRESS);
+    // SAFETY: Firmware reserves the validated RAM for the boot record.
+    let mut record = unsafe { slot.read_volatile() };
+    let decoded = record.strip_prefix(b"CLVGEM01").and_then(|payload| {
+        let (offset, entropy) = payload.split_at(size_of::<i64>());
+        let offset = i64::from_be_bytes(offset.try_into().ok()?);
+        (offset > 0).then_some((network_seeds(entropy)?, offset))
+    });
+    if record.starts_with(b"CLVGEM01") {
+        // SAFETY: The record is exclusively owned by this hart and has been copied.
+        unsafe { slot.write_volatile([0; RECORD_BYTES]) };
+    }
+    // SAFETY: This hart owns the local copy until the call returns.
+    unsafe { ptr::write_volatile(&mut record, [0; RECORD_BYTES]) };
+    decoded
+}
+
+fn network_seeds(bytes: &[u8]) -> Option<NetSeeds> {
+    if !(32..=256).contains(&bytes.len()) || bytes.iter().all(|&byte| byte == 0) {
+        return None;
+    }
+    let transport = Sha256::new()
+        .chain_update(b"Clavenar GEM transport seed\0")
+        .chain_update(bytes)
+        .finalize();
+    let crypto = Sha256::new()
+        .chain_update(b"Clavenar GEM cryptographic seed\0")
+        .chain_update(bytes)
+        .finalize();
+    Some(NetSeeds {
+        transport: u64::from_le_bytes(transport[..size_of::<u64>()].try_into().unwrap()),
+        crypto: Some(crypto.into()),
+    })
 }
 
 /// # Safety

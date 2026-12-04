@@ -334,8 +334,10 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         if uboot_media:
             boot_image = elf.with_suffix(".Image")
             source_date = int(check_output(["git", "show", "-s", "--format=%ct", revision], cwd=ROOT))
+            gem_boot_data = unleashed_gem_network and network is not None
             media_options = {"source_date": source_date, "revision": revision, "sd_input": unleashed_input,
-                             "gem_loopback": unleashed_gem_loopback, "gem_network": unleashed_gem_network}
+                             "gem_loopback": unleashed_gem_loopback, "gem_network": unleashed_gem_network,
+                             "gem_boot_data": gem_boot_data}
             media = build_uboot_media(output, boot_image, initrd, **media_options)
             with media.open("rb") as source:
                 digest = file_digest(source, "sha256").hexdigest()
@@ -360,6 +362,8 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                     metadata["unleashed_gem_loopback"] = True
                 if unleashed_gem_network:
                     metadata["unleashed_gem_network"] = True
+                if gem_boot_data:
+                    metadata["unleashed_gem_boot_data"] = True
                 if unleashed_input is not None:
                     metadata["unleashed_input"] = {"bytes": len(unleashed_input),
                                                     "sha256": sha256(unleashed_input).hexdigest()}

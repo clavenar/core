@@ -1453,6 +1453,13 @@ Unix timestamp corresponding to the platform timer's zero point.
 Core 0.11.64 consumes and clears the seed in RAM and derives separate
 transport and cryptographic seeds for `netd`.
 
+With Core 0.11.65, build the SD bundle with `--unleashed-gem-network`
+and an approved `--network-profile` to use `--native-tap` with
+`--standalone --unleashed-sd`. The TAP must already route to the peer
+and resolver in the signed network profile. The launcher supplies fresh
+entropy and the host's current time through a one-use RAM record.
+[QEMU generic loader](https://qemu.readthedocs.io/en/v10.2.4/system/generic-loader.html)
+
 The standalone Goal Machine launcher can run the packaged RV64
 classifier on this board. Use an approved RV64 bundle and its checksum
 manifest digest.

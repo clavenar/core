@@ -41,7 +41,7 @@ from qemu_native import (
 from qemu_shell import ARCH, PROMPT, QemuShell
 from release_qualification import qualification_digest, read_signed_qualification
 from release_withdrawals import add_withdrawal_options, load_withdrawals
-from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot_payloads
+from uboot_media import VOLUME_BYTES, gem_boot_options, verify_payloads as verify_uboot_payloads
 from uefi_media import verify_payloads as verify_uefi_payloads
 
 ACCEL = os.getenv("CLV_AMD64_ACCEL", "tcg") if ARCH == "amd64" else "tcg"
@@ -425,8 +425,7 @@ def stage_uboot(release, directory, options):
     firmware = copy_boot_input(options.uboot_firmware, directory / UBOOT_ELF,
                                 options.uboot_sha256, maximum=MAX_UBOOT_BYTES)
     verify_uboot_payloads(volume.path, media["kernel_image_sha256"], release.initrd_sha256,
-                          gem_loopback=release.identity.get("unleashed_gem_loopback", False),
-                          gem_network=release.identity.get("unleashed_gem_network", False))
+                          **gem_boot_options(release.identity))
     return {"medium": "uboot-extlinux", "image_sha256": volume.digest, "code_sha256": firmware.digest,
             "kernel_image_sha256": media["kernel_image_sha256"]}
 

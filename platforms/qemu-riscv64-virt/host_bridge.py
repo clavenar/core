@@ -48,7 +48,8 @@ from ollama_backend import (
 )
 from qemu_native import (
     RV64_VECTOR_WIDTHS, TARGETS, UNLEASHED_SD_HARTS, UNLEASHED_SD_MEMORY_MIB,
-    kernel_path, machine, sd_arguments, uboot_arguments, uefi_arguments, virtio, worker_console,
+    kernel_path, machine, sd_arguments, uboot_arguments, uefi_arguments, unleashed_gem_boot_data,
+    virtio, worker_console,
 )
 from qemu_monitor import qemu_cpu_measurement, qmp_connection
 from release_qualification import (
@@ -57,7 +58,7 @@ from release_qualification import (
     verify_native_qualification,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
-from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot, verify_sd_input
+from uboot_media import VOLUME_BYTES, gem_boot_options, verify_payloads as verify_uboot, verify_sd_input
 from uefi_media import verify_payloads
 from unleashed_sd import (
     SD_BYTES, SD_PRIVATE_COPY, SD_SPL, SPL_MAX_BYTES,
@@ -537,12 +538,17 @@ def run_qemu(
         with tap_descriptor(native_tap) as descriptor, ExitStack() as controls:
             fds = []
             if descriptor is not None:
-                command.extend([
-                    "-netdev", f"tap,id=native,fd={descriptor}",
-                    "-device", virtio(arch, "net", "netdev=native"),
-                    "-object", "rng-random,id=entropy,filename=/dev/urandom",
-                    "-device", virtio(arch, "rng", "rng=entropy"),
-                ])
+                if sd_spl is not None:
+                    boot_fd, options = controls.enter_context(unleashed_gem_boot_data())
+                    command.extend(("-nic", f"tap,fd={descriptor}", *options))
+                    fds.append(boot_fd)
+                else:
+                    command.extend([
+                        "-netdev", f"tap,id=native,fd={descriptor}",
+                        "-device", virtio(arch, "net", "netdev=native"),
+                        "-object", "rng-random,id=entropy,filename=/dev/urandom",
+                        "-device", virtio(arch, "rng", "rng=entropy"),
+                    ])
                 fds.append(descriptor)
             monitor = None
             if qemu_cpu_sha256 is not None or rv64_vector_bits is not None:
@@ -608,9 +614,9 @@ def validate_launch_options(args, parser):
     if args.board is not None:
         if args.arch != "rv64" or args.accel != "tcg" or not args.standalone:
             parser.error("--board sifive_u requires RV64 TCG and --standalone")
-        if any((args.native_tap, args.durable_disk, args.checkpoint_disk, args.scratch_tree and not args.unleashed_sd,
+        if any((args.durable_disk, args.checkpoint_disk, args.scratch_tree and not args.unleashed_sd,
                 args.scratch_checkpoint, args.checkpoint_from_machine)):
-            parser.error("--board sifive_u runs without VirtIO disk or network devices")
+            parser.error("--board sifive_u runs without VirtIO disks")
     checkpoint_disk = args.checkpoint_disk
     if args.mode == "recover" and checkpoint_disk is None:
         parser.error("--mode recover requires --checkpoint-disk")
@@ -1095,6 +1101,8 @@ def run_command(parser, lease_options, args, boot_sources):
     if args.native_tap is not None:
         if not (args.standalone and args.bundle_sha256 and release and release.get("native_network")):
             parser.error("--native-tap requires --standalone and a pinned native TLS bundle")
+        if args.board is not None and not (sd_firmware is not None and release.get("unleashed_gem_boot_data") is True):
+            parser.error("HiFive Unleashed TAP requires pinned SD media with GEM TLS boot support")
         try:
             validate_tap(args.native_tap)
         except (OSError, ValueError) as error:
@@ -1376,7 +1384,10 @@ def run_command(parser, lease_options, args, boot_sources):
             if args.board is not None:
                 record.update("starting", board=args.board)
             if args.native_tap:
-                record.update("starting", network={"interface": args.native_tap, **release["native_network"]})
+                network = {"interface": args.native_tap, **release["native_network"]}
+                if sd_firmware is not None:
+                    network.update(controller="gem", boot_data="host-ram")
+                record.update("starting", network=network)
         if record and args.uefi_boot:
             record.update("starting", firmware_request={
                 "medium": args.uefi_boot, "image_sha256": release["boot_media"]["sha256"],
@@ -1503,8 +1514,7 @@ def run_command(parser, lease_options, args, boot_sources):
                 code = snapshot(args.uboot_firmware, root / "uboot.elf", args.uboot_firmware_sha256,
                                 maximum=8 * 1024 * 1024)
                 verify_uboot(image.path, media["kernel_image_sha256"], initrd.digest,
-                             gem_loopback=release.get("unleashed_gem_loopback", False),
-                             gem_network=release.get("unleashed_gem_network", False))
+                             **gem_boot_options(release))
                 firmware = {
                     "medium": "uboot-extlinux", "image_sha256": image.digest,
                     "code_sha256": code.digest, "kernel_image_sha256": media["kernel_image_sha256"],
@@ -1541,8 +1551,7 @@ def run_command(parser, lease_options, args, boot_sources):
                 volume = snapshot(args.bundle / media["file"], root / media["file"],
                                   media["sha256"], maximum=VOLUME_BYTES)
                 verify_uboot(volume.path, media["kernel_image_sha256"], initrd.digest,
-                             gem_loopback=release.get("unleashed_gem_loopback", False),
-                             gem_network=release.get("unleashed_gem_network", False))
+                             **gem_boot_options(release))
                 verify_unleashed_sd(signed_sd if derived_tree_pin is not None else sd_image, sd_media)
                 if "unleashed_input" in release:
                     verify_sd_input(volume.path, release["unleashed_input"])

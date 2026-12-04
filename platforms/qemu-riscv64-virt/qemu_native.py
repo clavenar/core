@@ -1,8 +1,12 @@
 """Boot settings for the supported native QEMU machines."""
-from os import uname
+from contextlib import contextmanager
+import fcntl
+import os
 from pathlib import Path
 from platform import freedesktop_os_release
+from struct import pack
 from subprocess import run
+from time import time_ns
 
 TARGETS = {"rv64": "riscv64gc-unknown-none-elf", "amd64": "x86_64-unknown-none"}
 RV64_VECTOR_WIDTHS = (128, 256)
@@ -16,7 +20,7 @@ UEFI_USB_CONTROLLER = "ehci"
 
 
 def verification_host():
-    kernel = uname()
+    kernel = os.uname()
     result = {"system": kernel.sysname, "kernel_release": kernel.release, "architecture": kernel.machine}
     try:
         release = freedesktop_os_release()
@@ -102,6 +106,24 @@ def sd_arguments(volume, *, private_copy=False):
     # The SD controller needs a writable backend. A leased private copy can be measured by the owner.
     protection = "cache=writethrough" if private_copy else "snapshot=on"
     return ("-drive", f"if=sd,file={path},format=raw,{protection}")
+
+
+@contextmanager
+def unleashed_gem_boot_data():
+    """Supply the one-use, in-RAM boot record for managed Unleashed networking."""
+    fd = os.memfd_create("clavenar-gem-boot-data", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    try:
+        # Keep the seed out of the signed image, command line and machine record.
+        data = pack(">8sq64s", b"CLVGEM01", time_ns(), os.urandom(64))
+        if os.write(fd, data) != len(data):
+            raise OSError("could not write the complete HiFive Unleashed boot record")
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS,
+                    fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SEAL)
+        # Supplying no CPU index preserves the normal SPL reset entry.
+        loader = f"loader,file=/proc/self/fd/{fd},addr=0x801ff000,force-raw=on"
+        yield fd, ("-device", loader, "-no-reboot")
+    finally:
+        os.close(fd)
 
 
 def uboot_arguments(volume, firmware, *, board=None):
