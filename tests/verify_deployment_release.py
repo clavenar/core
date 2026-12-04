@@ -2429,6 +2429,8 @@ def run_acceptance(report, options, snapshot_directory=None):
     if options.qualify_paired:
         if "linear_score" in report:
             acceptance["linear_score"] = verify_packaged_linear_score(report, options)
+        if "simd_score" in report:
+            acceptance["simd_score"] = verify_packaged_linear_score(report, options, name="simd_score")
         if "float_score" in report:
             fuel_limit = portable_fuel_limit(verify_bundle(hosted, options.manifest_sha256)["build"])
             acceptance["float_score"] = verify_packaged_linear_score(

@@ -68,7 +68,11 @@ OVMF_VARS = "ovmf-vars.fd"
 UBOOT_ELF = "uboot.elf"
 UBOOT_VOLUME = "uboot.img"
 SNAPSHOT_PROFILE = re.compile(r"rv64-tcg(-uboot)?|amd64-(tcg|kvm)(-(optical|usb))?")
-WASI_SNAPSHOT_RESULTS = {"linear_score": pack("<Ii", 0, 159), "float_score": pack("<If", 0, 22.0)}
+WASI_SNAPSHOT_RESULTS = {
+    "linear_score": pack("<Ii", 0, 159),
+    "float_score": pack("<If", 0, 22.0),
+    "simd_score": pack("<Ii", 0, 159),
+}
 
 
 def expect_line(guest, command, expected):

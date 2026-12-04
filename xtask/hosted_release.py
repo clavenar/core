@@ -65,8 +65,7 @@ NATIVE_BRIDGE_FILES = tuple(f"platforms/qemu-riscv64-virt/{name}.py" for name in
     "release_qualification", "release_withdrawals", "replay_backend", "ssh_signatures", "uboot_media", "uefi_media",
 ))
 PORTABLE_ASSETS = {
-    "linear_score": "linear_score_module_sha256",
-    "float_score": "float_score_module_sha256",
+    **{model: f"{model}_module_sha256" for model in PORTABLE_SCORE_INPUTS},
     "stream": "portable_stream_sha256",
     "text_rank": "portable_classifier_sha256",
     "text_bytes": "portable_file_counter_sha256",
@@ -157,7 +156,7 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
     metadata_path = files.get("build.json")
     if metadata_path is None or any(f"bin/{name}" not in admitted for name in BINARIES):
         raise ValueError("Hosted package lacks release metadata or a required binary")
-    raw_metadata = read_limited(metadata_path, 4096)
+    raw_metadata = read_limited(metadata_path, 8192)
     for name, path in files.items():
         actual = sha256(raw_metadata).hexdigest() if name == "build.json" else digest(path)
         if actual != admitted[name]:

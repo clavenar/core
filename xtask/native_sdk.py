@@ -35,7 +35,7 @@ SOURCES = (
 
 
 def build_score_module(directory, name, *, root=ROOT):
-    cfg = ("float_model", "float_dot") if name == "float_score" else ()
+    cfg = {"float_score": ("float_model", "float_dot"), "simd_score": ("simd_model",)}.get(name, ())
     return build_wasm_module(directory, name, root / "userspace/portable/linear_score.rs", root=root, cfg=cfg)
 
 

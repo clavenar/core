@@ -26,7 +26,11 @@ PORTABLE_DEFAULT_FUEL = 1024
 PORTABLE_MAX_FUEL = 8191
 WASM_LAUNCH_LIMIT_FIELDS = ("module_bytes", "stdin_bytes", "default_fuel", "max_fuel")
 LINEAR_SCORE_INPUT = "linear_score.bin"
-PORTABLE_SCORE_INPUTS = {"linear_score": LINEAR_SCORE_INPUT, "float_score": "float_score.bin"}
+PORTABLE_SCORE_INPUTS = {
+    "linear_score": LINEAR_SCORE_INPUT,
+    "float_score": "float_score.bin",
+    "simd_score": "simd_score.bin",
+}
 APPROVED_WASI_COMMAND = "approved-command"
 APPROVED_WASI_INPUT = "approved-input.bin"
 PORTABLE_WORKER_ELF = "portable-worker.elf"

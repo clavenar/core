@@ -1231,7 +1231,7 @@ two programs. Run the second with `run external2`. Each ELF file has a
 or duplicate entry disables both external slots. If the archive is valid,
 a malformed ELF disables its own slot. [CPIO format](https://docs.kernel.org/driver-api/early-userspace/buffer-format.html)
 
-The same archive can contain up to thirteen regular files directly under
+The same archive can contain up to fifteen regular files directly under
 `wasm/`. Boot copies them into read-only `/initrd` under their
 basenames. A file can hold up to 8 KiB. Names contain up to
 64 ASCII letters, digits, dots, underscores or hyphens. Use
@@ -1781,6 +1781,10 @@ The command imports only `fd_read`, `fd_write` and `proc_exit` from
 `wasi_snapshot_preview1`. Recompute the module SHA-256 after compiling.
 Use the default fuel for one vector or `"fuel":4096` in the goal
 specification for up to five.
+Core 0.11.4 bundles a single-vector run as `simd_score`. Select it with
+`"packaged_sample":"simd_score"` in the Native goal specification or with
+`--wasi-sample simd_score` in the Hosted KVM profile generator. The
+packaged command reads the approved input and returns `159`.
 
 For a floating-point model, add `--cfg float_model` to the same `rustc`
 command. The compiled command accepts 32 or 64 `f32` weights followed by

@@ -220,7 +220,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
             ("wasi_stdout_fixture", "stdout"),
             ("wasi_stream_fixture", "stream"),
             ("wasi_command_fixture", "command"), ("local_rank_model", "text_rank"),
-            ("linear_score_module", "linear_score"), ("float_score_module", "float_score"),
+            *((f"{model}_module", model) for model in PORTABLE_SCORE_INPUTS),
             ("text_words_module", "text_words"),
         ):
             module = portable_module(output, fixture)

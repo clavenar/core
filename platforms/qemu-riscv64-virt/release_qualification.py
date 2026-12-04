@@ -138,8 +138,8 @@ def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_
                 if name in acceptance or name in report or name in checks}
     commands.update({f"retained ABI {abi}": result for abi, result in acceptance.get("retained_wasi", {}).items()})
     native = report.get("native")
-    if require_runtime_approval and not PORTABLE_SCORE_INPUTS.keys() <= commands.keys():
-        raise ValueError("WASI import approval requires both packaged scoring commands")
+    if require_runtime_approval and not {"linear_score", "float_score"} <= commands.keys():
+        raise ValueError("WASI import approval requires the packaged scoring commands")
     for label, command in commands.items():
         receipt = command.get("import_validation") if isinstance(command, dict) else None
         if not isinstance(receipt, dict):

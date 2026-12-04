@@ -226,6 +226,7 @@ struct Admission {
 enum WasiSample {
     LinearScore,
     FloatScore,
+    SimdScore,
 }
 
 impl WasiSample {
@@ -233,6 +234,7 @@ impl WasiSample {
         match self {
             Self::LinearScore => ("linear_score.wasm", "linear_score.bin"),
             Self::FloatScore => ("float_score.wasm", "float_score.bin"),
+            Self::SimdScore => ("simd_score.wasm", "simd_score.bin"),
         }
     }
 }
