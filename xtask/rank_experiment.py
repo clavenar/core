@@ -34,6 +34,7 @@ from machine_record import read_status, sync_directory
 from qemu_monitor import approved_qemu_cpu
 from qemu_native import RV64_VECTOR_WIDTHS, verification_host
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, sign as sign_ssh, valid_public_key, verify as verify_ssh
+from unleashed_sd import boot_firmware as unleashed_sd_firmware
 
 MAX_PLAN_BYTES = 8192
 MAX_TRIALS = 8
@@ -56,7 +57,9 @@ UBOOT_BOOT_PINS = {"uboot_volume_sha256": "image_sha256", "uboot_code_sha256": "
                    "uboot_kernel_image_sha256": "kernel_image_sha256"}
 UEFI_BOOT_PINS = {"uefi_image_sha256": "image_sha256", "uefi_code_sha256": "code_sha256",
                   "uefi_vars_sha256": "variables_sha256", "uefi_medium": "medium"}
-FIRMWARE_BOOT_PINS = UBOOT_BOOT_PINS.keys() | UEFI_BOOT_PINS.keys()
+UNLEASHED_SD_BOOT_PINS = {"unleashed_sd_sha256": "image_sha256", "unleashed_spl_sha256": "code_sha256",
+                          "unleashed_fit_sha256": "fit_sha256", "unleashed_kernel_image_sha256": "kernel_image_sha256"}
+FIRMWARE_BOOT_PINS = UBOOT_BOOT_PINS.keys() | UEFI_BOOT_PINS.keys() | UNLEASHED_SD_BOOT_PINS.keys()
 FIRMWARE_RUNTIME_PINS = {"uboot_code_sha256", "uefi_code_sha256", "uefi_vars_sha256"}
 FIRMWARE_MEDIA_PINS = FIRMWARE_BOOT_PINS - FIRMWARE_RUNTIME_PINS - {"uefi_medium"}
 OPTIONAL_BOOT_PINS = WORKER_BOOT_PINS | CPU_BOOT_PINS | FIRMWARE_BOOT_PINS
@@ -101,6 +104,12 @@ class Trial:
         if self.boot is None or "uboot_code_sha256" not in self.boot:
             return None
         return {"medium": "uboot-extlinux", **{field: self.boot[pin] for pin, field in UBOOT_BOOT_PINS.items()}}
+
+    @property
+    def unleashed_sd(self):
+        if self.boot is None or "unleashed_sd_sha256" not in self.boot:
+            return None
+        return {"medium": "unleashed-sd", **{field: self.boot[pin] for pin, field in UNLEASHED_SD_BOOT_PINS.items()}}
 
     @property
     def uefi(self):
@@ -160,6 +169,10 @@ class Trial:
             if (pins != UEFI_BOOT_PINS.keys() or not firmware_allowed or arch != "amd64"
                     or boot["uefi_medium"] not in UEFI_MEDIA):
                 raise ValueError("UEFI media and all three pins require an AMD64 packaged WASI trial")
+        if pinned_boot and (pins := boot.keys() & UNLEASHED_SD_BOOT_PINS.keys()):
+            if (pins != UNLEASHED_SD_BOOT_PINS.keys() or not firmware_allowed or board != "sifive_u"
+                    or "qemu_sha256" not in boot or boot.keys() & (UBOOT_BOOT_PINS.keys() | {"opensbi_sha256"})):
+                raise ValueError("all SD pins require a packaged Unleashed WASI trial with pinned QEMU and bundled firmware")
         executor = value.get("executor")
         if named_executor and (not isinstance(executor, str) or not NAME.fullmatch(executor)):
             raise ValueError("invalid rank trial executor name")
@@ -289,7 +302,8 @@ def parse_plan(data):
         raise ValueError("an executor host pin requires a distribution and version for every signed executor")
     if measured:
         admitted = {}
-        runtimes = {}
+        emulators = {}
+        opensbi = {}
         images = {}
         firmware = {}
         for trial in trials:
@@ -298,12 +312,14 @@ def parse_plan(data):
             if admitted.setdefault(trial.arch, inputs) != inputs:
                 raise ValueError("measured trials on one architecture require identical release and base boot pins")
             worker = (trial.arch, trial.executor)
-            runtime = {name: pin for name, pin in trial.boot.items() if name in WORKER_BOOT_PINS}
-            if runtimes.setdefault(worker, runtime) != runtime:
-                raise ValueError("trials for one executor and architecture require identical QEMU and OpenSBI pins")
+            if emulators.setdefault(worker, trial.qemu_sha256) != trial.qemu_sha256:
+                raise ValueError("trials for one executor and architecture require identical QEMU pins")
+            sd = trial.unleashed_sd is not None
+            if not sd and opensbi.setdefault(worker, trial.opensbi_sha256) != trial.opensbi_sha256:
+                raise ValueError("trials with external firmware require identical OpenSBI pins for each executor")
             media = {name: pin for name, pin in trial.boot.items() if name in FIRMWARE_MEDIA_PINS}
-            if media and images.setdefault(trial.arch, media) != media:
-                raise ValueError("firmware trials on one architecture require identical release media pins")
+            if media and images.setdefault((trial.arch, sd), media) != media:
+                raise ValueError("firmware trials on one architecture and boot path require identical release media pins")
             pins = {name: pin for name, pin in trial.boot.items() if name in FIRMWARE_RUNTIME_PINS}
             if pins and firmware.setdefault(worker, pins) != pins:
                 raise ValueError("firmware trials for one executor and architecture require identical firmware pins")
@@ -371,6 +387,8 @@ def approve(trials, bundles, source=None):
                 raise ValueError("the trial U-Boot volume or flat Image differs from its release")
         if trial.uefi is not None and approved.get("boot_media", {}).get("sha256") != trial.boot["uefi_image_sha256"]:
             raise ValueError("the trial UEFI image differs from its release")
+        if trial.unleashed_sd is not None and unleashed_sd_firmware(approved) != trial.unleashed_sd:
+            raise ValueError("the trial Unleashed SD image or firmware differs from its release")
     if len(modules) != 1:
         raise ValueError("rank trials must use identical portable module bytes")
     module, = modules
@@ -392,11 +410,15 @@ def admit_file(directory, selected):
 
 def measure(trial, bundle, module, directory, resources, boot, source, boot_paths):
     record = directory / trial.name
+    sd = trial.unleashed_sd is not None
+    lease_ms = 75000 if sd else 12000
     command = [sys.executable, "-B", PLATFORM / "host_bridge.py",
                "--arch", trial.arch, "--accel", trial.accel, "--standalone",
                "--bundle", bundle, "--bundle-sha256", trial.bundle_sha256,
-               "--lease-ms", "12000", "--machine-dir", record]
-    if trial.board is not None:
+               "--lease-ms", str(lease_ms), "--machine-dir", record]
+    if sd:
+        command.append("--unleashed-sd")
+    elif trial.board is not None:
         command.extend(["--board", trial.board])
     if trial.qemu_sha256 is not None:
         command.extend(["--qemu-sha256", trial.qemu_sha256])
@@ -434,7 +456,7 @@ def measure(trial, bundle, module, directory, resources, boot, source, boot_path
                         "--memory-mib", str(HOST_LIMITS["memory_bytes"] // 1024**2),
                         "--cpu-percent", str(HOST_LIMITS["cpu_percent"])])
     started = monotonic_ns()
-    result = run(command, capture_output=True, timeout=16, check=False)
+    result = run(command, capture_output=True, timeout=lease_ms / 1000 + 4, check=False)
     elapsed = monotonic_ns() - started
     if result.returncode:
         summary = f"rank trial {trial.name} ended with status {result.returncode}"
@@ -570,7 +592,7 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
     elif "qemu_cpu" in receipt or "rv64_vector_bits" in receipt:
         raise ValueError(f"rank trial {trial.name} recorded a CPU outside its approval")
     uefi = trial.uefi
-    firmware = trial.uboot or uefi
+    firmware = trial.unleashed_sd or trial.uboot or uefi
     measured_firmware = firmware
     if uefi is not None:
         measured_firmware = receipt.get("firmware")
@@ -643,7 +665,9 @@ def repeated_measurements(entries):
     runtimes = {}
     for entry in entries:
         platform = (entry["architecture"], entry["accelerator"])
-        if "uboot_code_sha256" in entry:
+        if "unleashed_sd_sha256" in entry:
+            medium = "unleashed-sd"
+        elif "uboot_code_sha256" in entry:
             medium = "uboot-extlinux-sd" if entry.get("board") == "sifive_u" else "uboot-extlinux"
         else:
             medium = entry.get("uefi_medium", "direct-elf")
@@ -663,7 +687,7 @@ def repeated_measurements(entries):
         result = {"architecture": arch, "accelerator": accel, "trials": [trial["name"] for trial in trials],
                   "guest_cpu_ns": [min(guest), max(guest)], "lease_elapsed_ns": [min(lease), max(lease)],
                   "host_cpu_usec": [min(host), max(host)]}
-        if medium == "uboot-extlinux-sd" or len(boot_media[arch, accel]) > 1:
+        if medium in ("unleashed-sd", "uboot-extlinux-sd") or len(boot_media[arch, accel]) > 1:
             result["boot_medium"] = medium
         variants = runtimes[arch, accel, medium]
         if len(variants) > 1:

@@ -451,6 +451,18 @@ identify the boot medium as `uboot-extlinux-sd`.
 You can compare that boot with a direct ELF trial using the same bundle,
 QEMU and OpenSBI pins. Give the direct trial just those base boot pins.
 
+To measure the complete HiFive Unleashed boot chain, use the bundle built
+with `--unleashed-spl` and `--unleashed-fit`. Keep `"board": "sifive_u"` on
+the trial and set `unleashed_sd_sha256`, `unleashed_spl_sha256`,
+`unleashed_fit_sha256` and `unleashed_kernel_image_sha256` in its `boot`
+object. Read the first three digests from `unleashed_sd` in the bundle
+manifest and the kernel Image digest from `uboot_media`. Pin the QEMU
+executable for each executor. The packaged SD trial gets its firmware from
+the bundle. An executor can compare it with a VirtIO U-Boot trial using the
+same release and QEMU, and pass external OpenSBI and U-Boot only for that
+VirtIO trial. The offline report identifies the full chain as `unleashed-sd`.
+[Build the SD bundle](../README.md#assemble-a-hifive-unleashed-sd-image)
+
 For AMD64 UEFI trials, use the bundle built with `--uefi-media`. Set
 `uefi_medium` to `optical` or `usb` in the trial's `boot` object and set
 `uefi_image_sha256`, `uefi_code_sha256` and `uefi_vars_sha256` to the

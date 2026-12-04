@@ -57,7 +57,9 @@ from release_qualification import (
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot
 from uefi_media import verify_payloads
-from unleashed_sd import SD_BYTES, SD_SPL, SPL_MAX_BYTES, verify_image as verify_unleashed_sd
+from unleashed_sd import (
+    SD_BYTES, SD_SPL, SPL_MAX_BYTES, boot_firmware as unleashed_sd_firmware, verify_image as verify_unleashed_sd,
+)
 from replay_backend import ReplayJournal, journal_files, load_goal_replay
 
 KERNEL = kernel_path("rv64")
@@ -1009,7 +1011,7 @@ def run_command(parser, lease_options, args, boot_sources):
     if args.machine_status is not None:
         print(json.dumps(owner_status(args.machine_status), sort_keys=True))
         return 0
-    release = sd_media = sd_firmware = None
+    release = sd_firmware = None
     qualification_sha256 = None
     qualified_archive = None
     firmware_pins = {}
@@ -1078,16 +1080,9 @@ def run_command(parser, lease_options, args, boot_sources):
         if args.uboot_firmware and (bundle.arch != "rv64" or "uboot_media" not in release):
             parser.error("--uboot-firmware requires packaged RV64 U-Boot media")
         if args.unleashed_sd:
-            sd_media = release.get("unleashed_sd")
-            if sd_media is None:
+            sd_firmware = unleashed_sd_firmware(release)
+            if sd_firmware is None:
                 parser.error("--unleashed-sd requires a bundle with packaged HiFive Unleashed SD media")
-            sd_firmware = {
-                "medium": "unleashed-sd",
-                "code_sha256": sd_media["spl_sha256"],
-                "fit_sha256": sd_media["fit_sha256"],
-                "image_sha256": sd_media["sha256"],
-                "kernel_image_sha256": release["uboot_media"]["kernel_image_sha256"],
-            }
         args.arch = bundle.arch
         args.kernel, args.kernel_sha256 = bundle.kernel, bundle.kernel_sha256
         args.initrd, args.initrd_sha256 = bundle.initrd, bundle.initrd_sha256
@@ -1471,6 +1466,7 @@ def run_command(parser, lease_options, args, boot_sources):
                 }
                 boot_files = uboot_arguments(image.path, code.path, board=args.board)
             if sd_firmware is not None:
+                sd_media = release["unleashed_sd"]
                 image = snapshot(args.bundle / sd_media["file"], root / sd_media["file"],
                                  sd_media["sha256"], maximum=SD_BYTES)
                 sd_spl = snapshot(args.bundle / SD_SPL, root / SD_SPL,

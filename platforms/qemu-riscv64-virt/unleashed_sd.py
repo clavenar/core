@@ -38,6 +38,14 @@ PARTITIONS = (
 )
 
 
+def boot_firmware(release):
+    media = release.get("unleashed_sd")
+    if media is None:
+        return None
+    return {"medium": "unleashed-sd", "code_sha256": media["spl_sha256"], "fit_sha256": media["fit_sha256"],
+            "image_sha256": media["sha256"], "kernel_image_sha256": release["uboot_media"]["kernel_image_sha256"]}
+
+
 def partition_tables(pins):
     domain = "https://clavenar.io/sifive-unleashed-sd/"
     disk = uuid5(NAMESPACE_URL, domain + "/".join(pins))
