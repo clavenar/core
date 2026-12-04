@@ -1495,6 +1495,15 @@ python3 -B "$bridge" --unleashed-sd --standalone \
 python3 -B "$bridge" --machine-status "$sd_machine"
 ```
 
+To include the SD boot in deployment qualification, add
+`--rv64-unleashed-qemu "$sd_qemu" --rv64-unleashed-qemu-sha256 "$sd_qemu_pin"`
+to the live verification command. The check compares the packaged SIMD
+result with the reference RV64, AMD64 and Hosted runs. For offline review,
+pass the QEMU digest flag with the signed qualification and its original
+release archives. The verifier checks the board, firmware and boot image
+measurements against the approved RV64 bundle.
+[Deployment verification](#verify-one-deployment-revision)
+
 ### Launch an RV64 user program from the boot archive
 
 To launch a separately compiled program on the same kernel, pass its raw

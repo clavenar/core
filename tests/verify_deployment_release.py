@@ -59,6 +59,7 @@ from release_qualification import (
     verify_wasi_command_import_observation,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
+from unleashed_sd import boot_firmware as unleashed_sd_firmware
 
 
 SNAPSHOT_RESTORE_FIELDS = ("arch", "accel", "uefi", "uboot", "release", "tree_journal", "manifest_sha256",
@@ -623,6 +624,40 @@ def check_wasi_import_approval_bundles(report, options, *, require_native_inspec
             raise ValueError(f"the packaged {arch} worker must support WASI import inspection")
 
 
+def verify_unleashed_boot_receipt(report, options):
+    sample = report.get("acceptance", {}).get("simd_score", {})
+    observed = sample.get("rv64_unleashed_sd")
+    qemu_pin = getattr(options, "rv64_unleashed_qemu_sha256", None)
+    if observed is None and qemu_pin is None:
+        return
+    native = report["native"]["rv64"]
+    publisher = load_publisher_key(options.native_publisher_key) if options.native_publisher_key is not None else None
+    bundle = boot_bundle(options.rv64_bundle, native["manifest_sha256"], verify_files=True, publisher_key=publisher)
+    firmware = unleashed_sd_firmware(bundle.identity)
+    model = bundle.identity.get("simd_score", {})
+    expected_result = sha256(pack("<Ii", 0, 159)).hexdigest()
+    expected = {"architecture": "rv64", "accelerator": "tcg", "board": "sifive_u", "firmware": firmware,
+                "egress_policy": "offline",
+                "kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256,
+                "result_sha256": expected_result}
+    if (firmware is None or not model or not isinstance(observed, dict)
+            or (options.require_reproducible and bundle.identity["unleashed_sd"]["rebuild_verified"] is not True)
+            or any(observed.get(key) != value for key, value in expected.items())
+            or sample.get("packaged_sample") != "simd_score" or sample.get("module_sha256") != model.get("sha256")
+            or sample.get("input_sha256") != model.get("input", {}).get("sha256")
+            or sample.get("result_sha256") != expected_result
+            or type(observed.get("guest_cpu_ns")) is not int or observed["guest_cpu_ns"] <= 0):
+        raise ValueError("the signed Unleashed SD boot differs from the packaged WASI workload or firmware")
+    if qemu_pin not in (None, observed.get("qemu_sha256")):
+        raise ValueError("the signed Unleashed SD boot differs from the approved QEMU executable")
+    measured_digest(observed, "QEMU executable digest for the Unleashed SD boot", "qemu_sha256")
+    imports = sample.get("runtime_imports_sha256")
+    if (observed.get("runtime_imports_sha256") != imports
+            or imports is not None and native.get("measures_wasi_import_digest") is True
+            and observed.get("inspected_imports_sha256") != imports):
+        raise ValueError("the signed Unleashed SD boot differs from the WASI import approval")
+
+
 def verify_saved_boot_pins(report, options):
     requested_sample = getattr(options, "snapshot_wasi_sample", None)
     if requested_sample is not None and requested_sample != required_snapshot_model(report):
@@ -638,6 +673,7 @@ def verify_saved_boot_pins(report, options):
         if pin != expected_imports:
             raise ValueError("the signed WASI command imports differ from their approved digest")
     qemu_pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
+    verify_unleashed_boot_receipt(report, options)
     for sample in report.get("native_device_io", ()):
         arch = sample["architecture"]
         pin = qemu_pins[arch]
@@ -1814,6 +1850,14 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                  "amd64": getattr(options, "amd64_qemu_sha256", None)}
     uboot = (approved_wasi_uboot(report, options, code, data, native_publisher, sample=packaged_sample)
              if options.rv64_uboot_firmware is not None else None)
+    unleashed = None
+    sd_qemu = getattr(options, "rv64_unleashed_qemu", None)
+    if packaged_sample == "simd_score" and sd_qemu is not None:
+        sd_bundle = approved_packaged_wasi(report, options, "rv64", code, data, native_publisher, sample=packaged_sample)
+        unleashed = unleashed_sd_firmware(sd_bundle.identity)
+        if unleashed is None or (options.require_reproducible and
+                                 sd_bundle.identity["unleashed_sd"]["rebuild_verified"] is not True):
+            raise ValueError("the RV64 release lacks the required HiFive Unleashed SD media")
     uefi_modes = ()
     stock_workload = stock_command or packaged_sample is not None
     if stock_workload and options.qualify_paired:
@@ -1903,25 +1947,31 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
         targets = [("rv64", "rv64", options.rv64_bundle, None), ("amd64", "amd64", options.amd64_bundle, None)]
         if uboot is not None:
             targets.append(("rv64_uboot", "rv64", options.rv64_bundle, uboot))
+        if unleashed is not None:
+            targets.append(("rv64_unleashed_sd", "rv64", options.rv64_bundle, unleashed))
         for medium in uefi_modes:
             targets.append((f"amd64_uefi_{medium}", "amd64", options.amd64_bundle, uefi | {"medium": medium}))
         for name, arch, bundle, firmware in targets:
             expected = report["native"][arch]
             accelerator = "kvm" if arch == "amd64" and options.kvm else "tcg"
             directory = runtime / name
+            sd = name == "rv64_unleashed_sd"
+            lease_ms = 75000 if sd else 12000
             launch = [sys.executable, "-B", ROOT / "platforms/qemu-riscv64-virt/host_bridge.py",
                       "--arch", arch, "--accel", accelerator, "--standalone", "--bundle", bundle.resolve(),
-                      "--bundle-sha256", expected["manifest_sha256"], "--lease-ms", "12000", "--machine-dir", directory,
+                      "--bundle-sha256", expected["manifest_sha256"], "--lease-ms", str(lease_ms), "--machine-dir", directory,
                       "--wasi-result", "--goal-spec", spec, "--goal-sha256", spec_pin]
-            qemu_pin = qemu_pins[arch]
+            qemu_pin = options.rv64_unleashed_qemu_sha256 if sd else qemu_pins[arch]
             if qemu_pin is not None:
                 launch.extend(["--qemu-sha256", qemu_pin])
-            vector_bits = getattr(options, "rv64_vector_bits", None) if arch == "rv64" else None
+            vector_bits = getattr(options, "rv64_vector_bits", None) if arch == "rv64" and not sd else None
             if vector_bits is not None:
                 launch.extend(["--rv64-vector-bits", str(vector_bits)])
             if firmware is None:
                 if not stock_workload:
                     launch.extend(["--wasi-command", module, "--module-sha256", options.module_sha256, *stdin_options])
+            elif sd:
+                launch.extend(["--unleashed-sd", "--qemu-executable", sd_qemu.resolve()])
             elif arch == "rv64":
                 launch.extend(["--uboot-firmware", options.rv64_uboot_firmware.resolve(),
                                "--uboot-firmware-sha256", options.rv64_uboot_sha256])
@@ -1930,12 +1980,12 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                                "--uefi-vars", efi_vars.path, "--uefi-code-sha256", efi_code.digest,
                                "--uefi-vars-sha256", efi_vars.digest])
             opensbi_pin = None
-            if arch == "rv64" and opensbi is not None:
+            if arch == "rv64" and opensbi is not None and not sd:
                 opensbi_pin = opensbi.digest
                 launch.extend(["--opensbi-firmware", opensbi.path, "--opensbi-sha256", opensbi_pin])
             if options.native_publisher_key is not None:
                 launch.extend(["--bundle-publisher-key", options.native_publisher_key.resolve()])
-            result = run(launch, capture_output=True, timeout=16)
+            result = run(launch, capture_output=True, timeout=lease_ms / 1000 + 4)
             record_path = directory / "machine.json"
             if result.returncode:
                 detail = result.stderr.decode(errors="replace").strip()[-4096:]
@@ -1959,6 +2009,7 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                 firmware = firmware | {"efi_loader_sha256": loader}
             if (record["state"] != "finished" or record["transport"] != "standalone" or record["broker_session"] is not None
                     or record["architecture"] != arch or record["accelerator"] != accelerator
+                    or record.get("board") != ("sifive_u" if sd else None)
                     or record["release"]["manifest_sha256"] != expected["manifest_sha256"]
                     or record["kernel_sha256"] != expected["kernel_sha256"]
                     or record["initrd_sha256"] != initrd or record.get("firmware") != firmware
@@ -1989,6 +2040,8 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                     measurement["inspected_imports_sha256"] = guest["inspected_imports_sha256"]
             if firmware is not None:
                 measurement["firmware"] = firmware
+            if sd:
+                measurement.update(board=record["board"], egress_policy=guest["egress_policy"])
             if opensbi_pin is not None:
                 measurement["opensbi_sha256"] = opensbi_pin
             if qemu_pin is not None:
@@ -2013,6 +2066,8 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
             result["fuel_limit"] = fuel
         if uboot is not None:
             result["rv64_uboot"] = native_results["rv64_uboot"]
+        if unleashed is not None:
+            result["rv64_unleashed_sd"] = native_results["rv64_unleashed_sd"]
         if options.wasi_uefi is not None:
             result["amd64_uefi"] = native_results[f"amd64_uefi_{options.wasi_uefi}"]
         elif uefi_modes:
@@ -2448,16 +2503,18 @@ def run_acceptance(report, options, snapshot_directory=None):
         acceptance["wasi_command"] = verify_wasi_command(report, options)
     elif options.qualify_paired and (command := verify_packaged_approved_command(report, options)) is not None:
         acceptance["wasi_command"] = command
-    if options.qualify_paired:
-        if "linear_score" in report:
-            acceptance["linear_score"] = verify_packaged_linear_score(report, options)
-        if "simd_score" in report:
-            acceptance["simd_score"] = verify_packaged_linear_score(report, options, name="simd_score")
-        if "float_score" in report:
-            fuel_limit = portable_fuel_limit(verify_bundle(hosted, options.manifest_sha256)["build"])
-            acceptance["float_score"] = verify_packaged_linear_score(
-                report, options, name="float_score", expected=pack("<If", 0, 22.0), fuel=fuel_limit
-            )
+    if options.qualify_paired and "linear_score" in report:
+        acceptance["linear_score"] = verify_packaged_linear_score(report, options)
+    sd_qemu = getattr(options, "rv64_unleashed_qemu", None)
+    if sd_qemu is not None and "simd_score" not in report:
+        raise ValueError("the Unleashed SD boot check requires the packaged SIMD workload")
+    if "simd_score" in report and (options.qualify_paired or sd_qemu is not None):
+        acceptance["simd_score"] = verify_packaged_linear_score(report, options, name="simd_score")
+    if options.qualify_paired and "float_score" in report:
+        fuel_limit = portable_fuel_limit(verify_bundle(hosted, options.manifest_sha256)["build"])
+        acceptance["float_score"] = verify_packaged_linear_score(
+            report, options, name="float_score", expected=pack("<If", 0, 22.0), fuel=fuel_limit
+        )
     if options.native_tap is not None:
         from verify_native_tap import verify_pair
 
@@ -2532,7 +2589,7 @@ def additional_evidence_paths(parser, qualifications, inputs, flag):
 
 
 def additional_boot_pins(parser, qualifications, inputs):
-    names = {"rv64-qemu", "amd64-qemu", "rv64-opensbi", "rv64-uboot", "uefi-code", "uefi-vars"}
+    names = {"rv64-qemu", "amd64-qemu", "rv64-unleashed-qemu", "rv64-opensbi", "rv64-uboot", "uefi-code", "uefi-vars"}
     approved = {}
     for location, name, value in inputs:
         report = Path(location).resolve()
@@ -2641,6 +2698,8 @@ def main():
     parser.add_argument("--wasi-result-sha256", type=digest_argument, help="also require an approved binary reply digest")
     parser.add_argument("--wasi-imports-sha256", type=digest_argument, help="pin the exact sorted JSON import list of the supplied command")
     parser.add_argument("--rv64-qemu-sha256", type=digest_argument, help="pin QEMU for RV64 WASI, journal measurements or snapshots")
+    parser.add_argument("--rv64-unleashed-qemu", type=Path, help="execute the HiFive Unleashed SD qualification with this QEMU")
+    parser.add_argument("--rv64-unleashed-qemu-sha256", type=digest_argument, help="run or require an Unleashed SD boot with this QEMU pin")
     parser.add_argument("--amd64-qemu-sha256", type=digest_argument, help="pin QEMU for AMD64 WASI, journal measurements or snapshots")
     parser.add_argument("--rv64-uboot-firmware", type=Path, help="boot the approved RV64 U-Boot media for WASI or snapshots")
     parser.add_argument("--rv64-uboot-sha256", type=digest_argument, help="pin the U-Boot firmware")
@@ -2788,7 +2847,7 @@ def main():
         if any((options.bubblewrap, options.qualify_paired, options.qualify_standalone,
                 options.measure_native_devices, options.native_snapshots,
                 options.uefi_code, options.uefi_vars, options.rv64_uboot_firmware, options.rv64_opensbi_firmware,
-                options.tree_journal)):
+                options.rv64_unleashed_qemu, options.tree_journal)):
             parser.error("--verify-qualification checks the saved report without live execution inputs")
         if not (options.revision and options.native_publisher_key and options.hosted_publisher_key):
             parser.error("--verify-qualification requires the revision and bundle publisher keys")
@@ -2797,6 +2856,9 @@ def main():
         options.require_network_kvm |= bool(options.native_network_receipt)
     elif options.manifest_sha256 is None:
         parser.error("--manifest-sha256 is required unless reviewing a signed qualification")
+    if not reviewing and ((options.rv64_unleashed_qemu is None) != (options.rv64_unleashed_qemu_sha256 is None)
+                          or options.rv64_unleashed_qemu is not None and options.bubblewrap is None):
+        parser.error("the Unleashed SD boot check requires --rv64-unleashed-qemu, its SHA-256 pin and --bubblewrap")
     if not reviewing and ((options.tree_journal is None) != (options.tree_journal_sha256 is None)
                           or (options.tree_journal is not None and not options.native_snapshots)):
         parser.error("--tree-journal requires a snapshot check and --tree-journal-sha256")
@@ -3119,6 +3181,7 @@ def main():
                     report["snapshot_wasi_limits"] = snapshot_limits
             report["acceptance"] = run_acceptance(report, options, snapshot_directory)
             confirm_rv64_vector_receipts(report)
+            verify_unleashed_boot_receipt(report, options)
         if options.qualify_standalone:
             check_standalone_results(report)
             report["qualification"] = {
