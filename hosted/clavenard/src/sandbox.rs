@@ -6,12 +6,15 @@ use crate::process::Run;
 use crate::publication::{Publication, PublicationSource, PublicationState};
 use crate::seccomp::SyscallProfile;
 use crate::tool_ledger::ToolEvidence;
+use clavenar_kernel_portable::cpio;
+use clv_wasm::{MAX_PREOPEN_FILES, WasiInputFile};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::ffi::CStr;
+use std::ffi::{CStr, OsStr};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -37,6 +40,8 @@ struct Profile {
     glibc_runtime: Option<GlibcProfile>,
     limits: Option<ResourceLimits>,
     input_max_bytes: Option<u16>,
+    #[serde(default)]
+    input_format: InputFormat,
     #[serde(default)]
     syscalls: SyscallProfile,
     #[serde(default)]
@@ -77,13 +82,14 @@ struct RuntimeLibrary {
     image: Image,
 }
 
-struct RuntimeMount {
-    target: String,
+struct ReadOnlyMount {
+    target: PathBuf,
     image: File,
+    mode: &'static str,
 }
 
 impl GlibcProfile {
-    fn load(&self, policy: &mut Sha256) -> io::Result<Vec<RuntimeMount>> {
+    fn load(&self, policy: &mut Sha256) -> io::Result<Vec<ReadOnlyMount>> {
         let mut libraries: Vec<_> = self.libraries.iter().collect();
         libraries.sort_unstable_by(|left, right| left.name.cmp(&right.name));
         if libraries.len() > MAX_RUNTIME_LIBRARIES
@@ -125,12 +131,32 @@ impl GlibcProfile {
             }
             remaining -= bytes.len() as u64;
             policy.update(serde_json::to_vec(&(&target, &image.sha256))?);
-            mounts.push(RuntimeMount {
-                target,
+            let mode = if target == linux_elf::GLIBC_LOADER {
+                "0555"
+            } else {
+                "0444"
+            };
+            mounts.push(ReadOnlyMount {
+                target: target.into(),
                 image: seal_bytes(c"clavenar-glibc-runtime", &bytes)?,
+                mode,
             });
         }
         Ok(mounts)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum InputFormat {
+    #[default]
+    File,
+    Newc,
+}
+
+impl InputFormat {
+    fn is_file(&self) -> bool {
+        *self == Self::File
     }
 }
 
@@ -149,6 +175,8 @@ pub struct SandboxInfo {
     limits: Option<ResourceLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     input_max_bytes: Option<u16>,
+    #[serde(default, skip_serializing_if = "InputFormat::is_file")]
+    input_format: InputFormat,
     syscalls: SyscallProfile,
 }
 
@@ -406,7 +434,7 @@ pub struct Sandbox {
     launcher: PathBuf,
     image: File,
     module: Option<File>,
-    runtime: Vec<RuntimeMount>,
+    runtime: Vec<ReadOnlyMount>,
     filter: File,
     arguments: Vec<String>,
     delegation: Option<Delegation>,
@@ -426,6 +454,7 @@ impl Sandbox {
         if profile.version != 1
             || !profile.launcher.is_absolute()
             || !profile.launcher.metadata()?.is_file()
+            || (profile.module.is_some() && !profile.input_format.is_file())
             || profile
                 .input_max_bytes
                 .is_some_and(|maximum| usize::from(maximum) > MAX_INPUT_BYTES)
@@ -468,6 +497,9 @@ impl Sandbox {
             policy.update(b"\0input-max-bytes\0");
             policy.update(maximum.to_le_bytes());
         }
+        if !profile.input_format.is_file() {
+            policy.update(b"\0input-format-newc\0");
+        }
         let (profile_name, runtime) = match (linux_elf::runtime(&bytes), profile.glibc_runtime) {
             (Some(Runtime::Static), None) => ("linux-static-v1", Vec::new()),
             (Some(Runtime::Glibc), Some(runtime)) if module.is_none() => {
@@ -504,6 +536,7 @@ impl Sandbox {
                 workspace_bytes: WORKSPACE_BYTES,
                 limits: profile.limits,
                 input_max_bytes: profile.input_max_bytes,
+                input_format: profile.input_format,
                 syscalls: profile.syscalls,
             },
         })
@@ -527,6 +560,17 @@ impl Sandbox {
 
     pub(super) fn input_max_bytes(&self) -> Option<usize> {
         self.info.input_max_bytes.map(usize::from)
+    }
+
+    pub fn requires_input(&self) -> bool {
+        !self.info.input_format.is_file()
+    }
+
+    pub fn validate_input(&self, bytes: &[u8]) -> io::Result<()> {
+        if self.requires_input() {
+            archive_files(bytes)?;
+        }
+        Ok(())
     }
 
     pub fn limits(&self) -> Option<ResourceLimits> {
@@ -558,18 +602,30 @@ impl Sandbox {
         let image = reopen(&self.image)?;
         let filter = reopen(&self.filter)?;
         let filter_fd = filter.as_raw_fd();
-        let input = input
+        let mut input = input
             .and_then(|grant| grant.sealed.as_ref())
             .map(reopen)
             .transpose()?;
+        let files = if self.requires_input() {
+            let archive = input.take().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the worker needs a sealed input archive",
+                )
+            })?;
+            archive_mounts(archive)?
+        } else {
+            Vec::new()
+        };
         let input_fd = input.as_ref().map(AsRawFd::as_raw_fd);
         let module = self.module.as_ref().map(reopen).transpose()?;
         let module_fd = module.as_ref().map(AsRawFd::as_raw_fd);
         let image_fd = image.as_raw_fd();
-        let runtime = self
+        let mounts = self
             .runtime
             .iter()
-            .map(|mount| Ok((&mount.target, reopen(&mount.image)?)))
+            .chain(&files)
+            .map(|mount| Ok((mount, reopen(&mount.image)?)))
             .collect::<io::Result<Vec<_>>>()?;
         let mut command = Command::new(&self.launcher);
         command
@@ -611,26 +667,27 @@ impl Sandbox {
                 .arg(fd.to_string())
                 .arg("/module");
         }
-        for (target, image) in &runtime {
-            let mode = if target.as_str() == linux_elf::GLIBC_LOADER {
-                "0555"
-            } else {
-                "0444"
-            };
-            command
-                .args(["--perms", mode, "--ro-bind-data"])
-                .arg(image.as_raw_fd().to_string())
-                .arg(target);
+        if self.requires_input() {
+            command.args(["--dir", "/input"]);
         }
-        if !runtime.is_empty() {
-            command.args(["--setenv", "LD_LIBRARY_PATH", "/lib", "--remount-ro", "/"]);
+        for (mount, image) in &mounts {
+            command
+                .args(["--perms", mount.mode, "--ro-bind-data"])
+                .arg(image.as_raw_fd().to_string())
+                .arg(&mount.target);
+        }
+        if !self.runtime.is_empty() {
+            command.args(["--setenv", "LD_LIBRARY_PATH", "/lib"]);
+        }
+        if !self.runtime.is_empty() || self.requires_input() {
+            command.args(["--remount-ro", "/"]);
         }
         command.args(["--", "/worker"]).args(&self.arguments);
 
         let inherited_fds: Vec<_> = [Some(image_fd), Some(filter_fd), input_fd, module_fd]
             .into_iter()
             .flatten()
-            .chain(runtime.iter().map(|(_, image)| image.as_raw_fd()))
+            .chain(mounts.iter().map(|(_, image)| image.as_raw_fd()))
             .collect();
         // SAFETY: The child uses only fcntl and write on descriptors held until spawn returns.
         unsafe {
@@ -650,6 +707,50 @@ impl Sandbox {
         }
         Run::spawn(&mut command, domain, timeout_ms, cpu_ms)
     }
+}
+
+fn archive_files(bytes: &[u8]) -> io::Result<Vec<WasiInputFile<'_>>> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid sealed newc input archive",
+        )
+    };
+    let members = cpio::regular_members::<MAX_PREOPEN_FILES>(bytes).ok_or_else(invalid)?;
+    let files: Vec<_> = members
+        .into_iter()
+        .flatten()
+        .map(|entry| WasiInputFile {
+            name: entry.name,
+            bytes: entry.contents,
+        })
+        .collect();
+    WasiInputFile::validate(&files).map_err(|_| invalid())?;
+    Ok(files)
+}
+
+fn archive_mounts(archive: File) -> io::Result<Vec<ReadOnlyMount>> {
+    let mut bytes = Vec::new();
+    archive
+        .take((MAX_INPUT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the input archive exceeds its byte limit",
+        ));
+    }
+    let root = Path::new("/input");
+    archive_files(&bytes)?
+        .into_iter()
+        .map(|entry| {
+            Ok(ReadOnlyMount {
+                target: root.join(OsStr::from_bytes(entry.name)),
+                image: seal_bytes(c"clavenar-input-file", entry.bytes)?,
+                mode: "0444",
+            })
+        })
+        .collect()
 }
 
 pub fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {

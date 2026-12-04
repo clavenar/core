@@ -39,7 +39,10 @@ impl Backend {
     }
 
     pub fn requires_input(&self) -> bool {
-        matches!(self, Self::Kvm(machine) if machine.info.input_max_bytes.is_some())
+        match self {
+            Self::Linux(sandbox) => sandbox.requires_input(),
+            Self::Kvm(machine) => machine.info.input_max_bytes.is_some(),
+        }
     }
 
     pub fn input_max_bytes(&self) -> Option<usize> {

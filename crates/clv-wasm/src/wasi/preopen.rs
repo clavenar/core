@@ -38,6 +38,32 @@ pub struct WasiInputFile<'a> {
     pub bytes: &'a [u8],
 }
 
+impl WasiInputFile<'_> {
+    /// Validate a bounded archive's file paths and byte count before use.
+    pub fn validate(files: &[Self]) -> Result<(), Error> {
+        if files.len() > MAX_PREOPEN_FILES {
+            return Err(Error::LimitExceeded);
+        }
+        let mut bytes = 0usize;
+        for (index, file) in files.iter().enumerate() {
+            if !valid_file_name(file.name)
+                || files[..index]
+                    .iter()
+                    .any(|other| overlapping_paths(other.name, file.name))
+            {
+                return Err(Error::InvalidArgument);
+            }
+            bytes = bytes
+                .checked_add(file.bytes.len())
+                .ok_or(Error::LimitExceeded)?;
+            if bytes > MAX_PREOPEN_BYTES {
+                return Err(Error::LimitExceeded);
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct Preopen<'a> {
     files: [WasiInputFile<'a>; MAX_PREOPEN_FILES],
     file_count: usize,
@@ -83,25 +109,7 @@ impl<'a> Preopen<'a> {
     }
 
     pub(crate) fn from_files(files: &[WasiInputFile<'a>]) -> Result<Self, Error> {
-        if files.len() > MAX_PREOPEN_FILES {
-            return Err(Error::LimitExceeded);
-        }
-        let mut bytes = 0usize;
-        for (index, file) in files.iter().enumerate() {
-            if !valid_file_name(file.name)
-                || files[..index]
-                    .iter()
-                    .any(|other| overlapping_paths(other.name, file.name))
-            {
-                return Err(Error::InvalidArgument);
-            }
-            bytes = bytes
-                .checked_add(file.bytes.len())
-                .ok_or(Error::LimitExceeded)?;
-            if bytes > MAX_PREOPEN_BYTES {
-                return Err(Error::LimitExceeded);
-            }
-        }
+        WasiInputFile::validate(files)?;
         // Explicit files are independent of stdin and have their own inode numbers.
         Ok(Self::with_files(files, INPUT_INODE + 1))
     }

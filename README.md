@@ -1273,6 +1273,25 @@ printf 'sealed sample\n' > "$runtime/input.txt"
 "$daemon_bin" goal "$runtime" grant-input "$goal" "$runtime/input.txt"
 ```
 
+### Mount a sealed input archive in a Hosted worker
+
+In a static or glibc Linux worker profile, set `"input_format": "newc"`.
+Grant an uncompressed `newc` archive to the ready goal before starting
+it. The archive can contain up to four regular files with relative
+paths, including subdirectories. The 8 KiB input allowance includes
+the archive headers. The daemon checks the archive before recording the
+grant and mounts its files read-only under `/input`.
+
+```sh
+"$daemon_bin" goal "$runtime" grant-input "$goal" "$approved_archive"
+"$daemon_bin" goal "$runtime" start "$goal"
+```
+
+Set `approved_archive` to the approved archive's path. Use the existing
+`arguments` field to pass the mounted paths to the worker. `/work` stays
+available for private writes, and the goal audit records the archive's
+digest.
+
 ### Verify the Hosted organizer
 
 Use the same AMD64 Linux prerequisites. Run Ollama on loopback with cloud

@@ -55,6 +55,15 @@ fn main() -> ExitCode {
             assert!(std::fs::OpenOptions::new().write(true).open("/input").is_err());
             io::stdout().write_all(&input).unwrap();
         }
+        Some("input-archive") => {
+            for path in ["/input/left.txt", "/input/nested/right.txt"] {
+                let contents = std::fs::read(path).unwrap();
+                assert!(std::fs::OpenOptions::new().write(true).open(path).is_err());
+                io::stdout().write_all(&contents).unwrap();
+            }
+            assert!(std::fs::write("/input/new.txt", b"rejected").is_err());
+            std::fs::write("/work/new.txt", b"allowed").unwrap();
+        }
         Some("workspace") => {
             let note = std::path::Path::new("/work/note");
             assert!(!note.exists());

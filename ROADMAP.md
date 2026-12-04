@@ -146,6 +146,11 @@ read-only and includes their measurements in the sandbox policy digest.
 The worker receives the same isolated workspace and scoped input grant.
 [Run a glibc-linked Hosted worker](README.md#run-a-glibc-linked-hosted-worker)
 
+A Linux worker can receive a bounded immutable input snapshot. The
+daemon validates the approved archive before issuing the grant, mounts
+its files under `/input` and records the archive digest in the goal audit.
+[Hosted input archives](README.md#mount-a-sealed-input-archive-in-a-hosted-worker)
+
 Hosted can grant published bytes as sealed input to another goal. A
 checkpoint preserves the source approval, and reissuing the grant can
 use a pinned archive after the original file is removed. A second backup

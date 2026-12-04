@@ -17,6 +17,7 @@ from time import monotonic, sleep
 import unittest
 
 from test_qemu_guest_only import HOST_SEARCH_TEXT, mcp_search_fixture
+from qemu_artifacts import newc_archive
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "target" / "hosted-acceptance"
@@ -1704,6 +1705,46 @@ class SandboxTest(unittest.TestCase):
         refused = run([DAEMON, "serve", self.runtime, *options], capture_output=True, timeout=4)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(b"image SHA-256 differs from the profile", refused.stderr)
+
+    def test_linux_input_archive_is_validated_reissued_and_mounted_read_only(self):
+        profile = self.runtime / "archive.json"
+        profile.write_text(json.dumps({
+            "version": 1, "launcher": LAUNCHER, "arguments": ["input-archive"], "input_format": "newc",
+            "worker": {"file": str(self.worker), "sha256": self.worker_pin},
+        }))
+        state = self.runtime / "state"
+        options = ("--sandbox", profile, "--state", state)
+        payload = newc_archive([(b"left.txt", b"Hi "), (b"nested/right.txt", b"OS!")])
+        with serve(self.runtime, *options):
+            reported = require(self.runtime, "features", "features")["sandbox"]
+            self.assertEqual(reported["input_format"], "newc")
+            goal = create(self.runtime, egress="offline")
+            denied = require(self.runtime, "goal-start", "error", id=goal)
+            self.assertEqual(denied["code"], "invalid-state")
+            malformed = (b"not an archive", newc_archive([(b"../outside", b"data")]),
+                         newc_archive([(b"nested", b"file"), (b"nested/child", b"shadowed")]))
+            for invalid in malformed:
+                refused = require(self.runtime, "goal-grant-input", "error", id=goal, data_hex=invalid.hex())
+                self.assertEqual(refused["code"], "invalid-request")
+            approval = require(self.runtime, "goal-grant-input", "goal-input", id=goal,
+                               data_hex=payload.hex())["input"]
+            self.assertEqual(approval["sha256"], sha256(payload).hexdigest())
+        with serve(self.runtime, *options):
+            saved = require(self.runtime, "goal-input-status", "goal-input", id=goal)["input"]
+            self.assertEqual(saved, approval | {"state": "discarded"})
+            restored = require(self.runtime, "goal-grant-input", "goal-input", id=goal,
+                               data_hex=payload.hex())["input"]
+            self.assertEqual(restored["sha256"], approval["sha256"])
+            self.assertNotEqual(restored["grant_id"], approval["grant_id"])
+            require(self.runtime, "goal-start", "goal", id=goal)
+            terminal = await_outcome(self.runtime, goal)
+            self.assertEqual(terminal["state"], "succeeded")
+            self.assertEqual(terminal["sandbox_sha256"], reported["policy_sha256"])
+            reply = require(self.runtime, "goal-result", "goal-result", id=goal)
+            self.assertEqual(bytes.fromhex(reply["stdout_hex"]), b"Hi OS!")
+            require(self.runtime, "goal-close", "goal", id=goal)
+            audit = require(self.runtime, "goal-audit", "goal-audit", id=goal)["packet"]["record"]
+            self.assertEqual(audit["input"], restored | {"state": "dispatched"})
 
     @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
     def test_delegated_admission_binds_the_actual_worker_domain(self):

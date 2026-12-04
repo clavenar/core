@@ -185,7 +185,10 @@ impl Goals {
         {
             return Reply::error(
                 ErrorCode::InvalidState,
-                "issue a sealed WASI input before starting",
+                match sandbox {
+                    Backend::Linux(_) => "issue a sealed newc input archive before starting",
+                    Backend::Kvm(_) => "issue a sealed WASI input before starting",
+                },
             );
         }
         if let (Some(store), Some(generation)) = (&self.store, goal.summary.checkpoint_generation) {

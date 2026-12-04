@@ -731,6 +731,11 @@ impl Goals {
                 format!("the input exceeds the execution profile limit of {maximum} bytes"),
             );
         }
+        if let Some(Backend::Linux(sandbox)) = &self.sandbox
+            && let Err(error) = sandbox.validate_input(data)
+        {
+            return Reply::error(ErrorCode::InvalidRequest, error.to_string());
+        }
         if let (Some(store), Some(generation)) = (&self.store, goal.summary.checkpoint_generation) {
             let checkpoint = match store.checkpoint(&id) {
                 Ok(checkpoint) => checkpoint,
