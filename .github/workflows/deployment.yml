@@ -35,6 +35,10 @@ on:
         description: Qualify a packaged WASI command with two preopened files
         default: false
         type: boolean
+      wasi_feature_windows:
+        description: Qualify the compact classifier with a five-row window from a sealed feature file
+        default: false
+        type: boolean
       microvm_snapshots:
         description: Save and restore AMD64 TCG and KVM microVMs with measured qboot
         default: false
@@ -76,7 +80,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.uefi_replay_run || inputs.previous_deployment_run || inputs.previous_revision || 'parent' }}-${{ inputs.rv64_vector_bits || 'scalar' }}-${{ inputs.unleashed_sd && 'unleashed' || 'reference' }}-${{ inputs.wasi_file_archive && 'file-archive' || 'default-wasi' }}-${{ inputs.microvm_snapshots && 'microvm' || 'default-vm' }}-${{ inputs.firecracker && 'firecracker' || 'qemu' }}
+  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.uefi_replay_run || inputs.previous_deployment_run || inputs.previous_revision || 'parent' }}-${{ inputs.rv64_vector_bits || 'scalar' }}-${{ inputs.unleashed_sd && 'unleashed' || 'reference' }}-${{ inputs.wasi_feature_windows && 'feature-windows' || inputs.wasi_file_archive && 'file-archive' || 'default-wasi' }}-${{ inputs.microvm_snapshots && 'microvm' || 'default-vm' }}-${{ inputs.firecracker && 'firecracker' || 'qemu' }}
   cancel-in-progress: true
 
 jobs:
@@ -372,10 +376,11 @@ jobs:
           PREVIOUS_DEPLOYMENT_RUN: ${{ inputs.previous_deployment_run }}
           REQUIRED_ABI_VERSIONS: ${{ inputs.required_abi_versions }}
           REQUIRED_WASI_COMMAND_IMPORTS: ${{ inputs.required_wasi_command_imports }}
-          REQUIRE_WASI_IMPORT_APPROVAL: ${{ inputs.require_wasi_import_approval }}
-          REQUIRE_WASI_IMPORT_INSPECTION: ${{ inputs.require_wasi_import_inspection }}
+          REQUIRE_WASI_IMPORT_APPROVAL: ${{ inputs.require_wasi_import_approval || inputs.wasi_feature_windows }}
+          REQUIRE_WASI_IMPORT_INSPECTION: ${{ inputs.require_wasi_import_inspection || inputs.wasi_feature_windows }}
           SNAPSHOT_WASI_SAMPLE: ${{ inputs.snapshot_wasi_sample }}
-          WASI_FILE_ARCHIVE: ${{ inputs.wasi_file_archive }}
+          WASI_FILE_ARCHIVE: ${{ inputs.wasi_file_archive || inputs.wasi_feature_windows }}
+          WASI_FEATURE_WINDOWS: ${{ inputs.wasi_feature_windows }}
           MICROVM_SNAPSHOTS: ${{ inputs.microvm_snapshots }}
           FIRECRACKER: ${{ inputs.firecracker }}
           RV64_VECTOR_BITS: ${{ inputs.rv64_vector_bits }}
@@ -485,17 +490,22 @@ jobs:
                       --unleashed-writable-tree --unleashed-gem-network)
           fi
           if [[ "$WASI_FILE_ARCHIVE" == true ]]; then
-            PYTHONPATH="$PWD/platforms/qemu-riscv64-virt" python3 -B - "$fixture" <<'PY'
+            PYTHONPATH="$PWD/tests:$PWD/platforms/qemu-riscv64-virt" python3 -B - "$fixture" <<'PY'
+          import os
           from pathlib import Path
           import sys
 
           from qemu_artifacts import build_wasm_fixture, newc_archive
+          from verify_rank_deployment import feature_window_fixture
 
           fixture = Path(sys.argv[1])
-          build_wasm_fixture(fixture, "file_archive")
-          (fixture / "files.cpio").write_bytes(newc_archive([(b"left.txt", b"Hi "), (b"right.txt", b"OS!")]))
-          (fixture / "archive-reply.bin").write_bytes(b"\0\0\0\0Hi OS!")
-          (fixture / "archive-imports.json").write_bytes(b'["fd_read","fd_write","path_open","proc_exit"]\n')
+          if os.environ["WASI_FEATURE_WINDOWS"] == "true":
+              feature_window_fixture(fixture)
+          else:
+              build_wasm_fixture(fixture, "file_archive")
+              (fixture / "files.cpio").write_bytes(newc_archive([(b"left.txt", b"Hi "), (b"right.txt", b"OS!")]))
+              (fixture / "archive-reply.bin").write_bytes(b"\0\0\0\0Hi OS!")
+              (fixture / "archive-imports.json").write_bytes(b'["fd_read","fd_write","path_open","proc_exit"]\n')
           PY
             wasi_package=(--wasi-command "$fixture/file_archive.wasm" --module-sha256 "$(pin "$fixture/file_archive.wasm")"
                           --wasi-files "$fixture/files.cpio" --stdin-sha256 "$(pin "$fixture/files.cpio")"
@@ -517,6 +527,16 @@ jobs:
             "${previous_approval[@]}"
             --require-abi-continuity
           )
+          if [[ "$WASI_FILE_ARCHIVE" == true ]]; then
+            releases+=(--wasi-result-sha256 "$(pin "$fixture/archive-reply.bin")")
+          fi
+          if [[ "$WASI_FEATURE_WINDOWS" == true ]]; then
+            mapfile -t wasi_arguments < "$fixture/archive-arguments.txt"
+            releases+=(--wasi-fuel 16383)
+            for argument in "${wasi_arguments[@]}"; do
+              releases+=(--wasi-arg "$argument")
+            done
+          fi
           read -r -a abi_versions <<< "${REQUIRED_ABI_VERSIONS//$'\n'/ }"
           for version in "${abi_versions[@]}"; do
             releases+=(--require-abi-version "$version")
@@ -590,6 +610,12 @@ jobs:
             snapshots+=(--snapshot-wasi-sample "$SNAPSHOT_WASI_SAMPLE")
           elif [[ "$WASI_FILE_ARCHIVE" == true ]]; then
             snapshots+=(--snapshot-wasi-command-result-sha256 "$(pin "$fixture/archive-reply.bin")")
+            if [[ "$WASI_FEATURE_WINDOWS" == true ]]; then
+              snapshots+=(--snapshot-wasi-fuel 16383)
+              for argument in "${wasi_arguments[@]}"; do
+                snapshots+=(--snapshot-wasi-arg "$argument")
+              done
+            fi
           fi
           if [[ -n "$RV64_VECTOR_BITS" && "$RV64_VECTOR_BITS" != scalar ]]; then
             snapshots+=(--rv64-vector-bits "$RV64_VECTOR_BITS")
@@ -759,6 +785,8 @@ jobs:
               spec["packaged_sample"] = sample["packaged_sample"]
           if "fuel_limit" in sample:
               spec["fuel"] = sample["fuel_limit"]
+          if "arguments" in sample:
+              spec["arguments"] = sample["arguments"]
           Path(sys.argv[2]).write_text(json.dumps(spec, sort_keys=True), encoding="ascii")
           PY
             machine="$RUNNER_TEMP/qualified-firecracker"
@@ -780,7 +808,7 @@ jobs:
               > "$output/qualified-firecracker-restore.json"
           fi
 
-          python3 -B - "$output" "$snapshot_profile" <<'PY'
+          python3 -B - "$output" "$snapshot_profile" "$fixture" <<'PY'
           from hashlib import sha256
           import json
           import os
@@ -789,6 +817,7 @@ jobs:
 
           output = Path(sys.argv[1])
           snapshot_profile = sys.argv[2]
+          fixture = Path(sys.argv[3])
           report = json.loads((output / "deployment.json").read_bytes())
           assert report["revision"] == os.environ["GITHUB_SHA"]
           assert report["previous_native"]["revision"] == os.environ["PREVIOUS_REVISION"]
@@ -822,7 +851,12 @@ jobs:
           if os.environ["WASI_FILE_ARCHIVE"] == "true":
               archive = report["acceptance"]["wasi_command"]
               assert archive["packaged_command"] is True and archive["input_format"] == "newc"
-              assert archive["result_sha256"] == sha256(b"\0\0\0\0Hi OS!").hexdigest()
+              expected = (fixture / "archive-reply.bin").read_bytes()
+              assert archive["result_sha256"] == sha256(expected).hexdigest()
+              if os.environ["WASI_FEATURE_WINDOWS"] == "true":
+                  assert len(expected) == 64 and archive["stdout_bytes"] == 60 and archive["wasi_status"] == 0
+                  assert archive["arguments"] == (fixture / "archive-arguments.txt").read_text().splitlines()
+                  assert archive["fuel_limit"] == 16383
               if os.environ["UNLEASHED_SD"] == "true":
                   sd_archive = archive["rv64_unleashed_sd"]
                   sd_sample = report["acceptance"]["simd_score"]["rv64_unleashed_sd"]
@@ -966,7 +1000,7 @@ jobs:
           REQUIRE_WASI_IMPORT_APPROVAL: ${{ inputs.require_wasi_import_approval }}
           REQUIRE_WASI_IMPORT_INSPECTION: ${{ inputs.require_wasi_import_inspection }}
           SNAPSHOT_WASI_SAMPLE: ${{ inputs.snapshot_wasi_sample }}
-          WASI_FILE_ARCHIVE: ${{ inputs.wasi_file_archive }}
+          WASI_FILE_ARCHIVE: ${{ inputs.wasi_file_archive || inputs.wasi_feature_windows }}
           MICROVM_SNAPSHOTS: ${{ inputs.microvm_snapshots }}
           RV64_VECTOR_BITS: ${{ inputs.rv64_vector_bits }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
@@ -995,7 +1029,7 @@ jobs:
             exit 1
           fi
           if [[ "$WASI_FILE_ARCHIVE" == true ]]; then
-            echo '::error::wasi_file_archive applies to full paired qualification'
+            echo '::error::wasi_file_archive and wasi_feature_windows apply to full paired qualification'
             exit 1
           fi
           if [[ "$MICROVM_SNAPSHOTS" == true ]]; then

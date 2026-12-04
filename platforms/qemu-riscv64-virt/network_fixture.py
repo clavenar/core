@@ -2463,9 +2463,7 @@ def check_netd_entropy_wait(host, guest, log, *, credentials, arm, requested, re
 def check_idle_netd_restart(host, guest, boot_log, *, trace, arm, requested, release):
     if b"retained handle test passed" not in boot_log:
         raise RuntimeError("The test shell did not finish before recovery")
-    initial_exit = task_exit(1)
-    if initial_exit not in boot_log:
-        wait_for_serial(guest, initial_exit)
+    wait_for_serial(guest, task_exit(1), log=boot_log)
     check_ethernet_echo(host)
     restart_trace_start = trace.stat().st_size
     arm()

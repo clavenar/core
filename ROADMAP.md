@@ -636,6 +636,12 @@ boot paths, Hosted Wasm and Hosted KVM. Its Virtual snapshots use this
 command when no scoring sample is selected. With `unleashed_sd` enabled,
 the signed report also binds the archive result to the complete SD boot.
 
+Enable `wasi_feature_windows` to package the compact classifier and an
+approved archive with twelve feature vectors. The paired gate selects rows
+3 through 7 with 16,383 fuel units and requires the exact 64-byte typed
+reply and a separate import inspection. The signed report retains the
+arguments and fuel allowance for offline review and Virtual recovery.
+
 Core 0.11.66 qualified the HiFive Unleashed SD boot on Ubuntu. The paired
 run published an approved file to a blank card journal and recovered it
 from a read-only derived image on a cold boot. The same signed release

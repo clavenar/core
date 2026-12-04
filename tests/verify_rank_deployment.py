@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from shutil import copyfile, which
+from struct import pack
 from subprocess import TimeoutExpired, check_output, run
 import sys
 from tempfile import TemporaryDirectory
@@ -18,6 +19,7 @@ from rank_experiment import (  # noqa: E402
     PLAN_SIGNATURE_NAMESPACE, linux_boot_pin, parse_plan, read_regular, report_bytes,
 )
 from boot_bundle import load_publisher_key
+from qemu_artifacts import build_wasm_module, newc_archive
 from qemu_native import verification_host
 from release_qualification import qualification_digest, read_signed_qualification
 from ssh_signatures import sign
@@ -27,6 +29,29 @@ OPEN_SBI = Path("/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin")
 REPORT = "deployment-signed.json"
 QUALIFIER = "qualifier.pub"
 PUBLISHER = "publisher.pub"
+
+
+def feature_window_fixture(directory):
+    """Build the compact classifier and an independent score oracle for twelve rows."""
+    build_wasm_module(directory, "file_archive", ROOT / "userspace/portable/linear_score.rs",
+                      cfg=("network_files", "compact_network"))
+    weights = [0] * (4 * 64)
+    weights[0], weights[64], weights[129] = 64, -64, 1
+    model = (b"CLVQNN02" + pack("<256b4i12h3i", *weights, 0, 256, 0, -256,
+                                 2, -1, 1, 0, 0, 3, -2, 0, -1, 0, 2, 0, 5, -7, 11))
+    features = bytearray()
+    scores = []
+    for row in range(12):
+        features.extend(pack("<64h", (row - 3) * 4, row * 256, *([0] * 62)))
+        positive = max(0, row - 3)
+        negative = max(0, 4 - row)
+        scores.append(pack("<3i", 5 + 2 * positive - negative + row,
+                           -7 + 3 * negative - 2 * row, 11 - positive + 2 * row))
+    (directory / "files.cpio").write_bytes(newc_archive(((b"model.bin", model), (b"features.bin", features))))
+    (directory / "archive-reply.bin").write_bytes(bytes(4) + b"".join(scores[3:8]))
+    (directory / "archive-arguments.txt").write_text("model.bin\nfeatures.bin\n3\n5\n", encoding="ascii")
+    (directory / "archive-imports.json").write_bytes(
+        b'["args_get","args_sizes_get","fd_read","fd_seek","fd_write","path_open","proc_exit"]\n')
 
 
 def pin(path):

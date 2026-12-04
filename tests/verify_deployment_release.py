@@ -2433,6 +2433,26 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
         return result
 
 
+def packaged_wasi_requirements(options):
+    return {field: value for field, value in (
+        ("arguments", options.wasi_arg or None),
+        ("fuel_limit", options.wasi_fuel),
+        ("result_sha256", options.wasi_result_sha256),
+    ) if value is not None}
+
+
+def verify_saved_packaged_wasi(qualification, options):
+    requirements = packaged_wasi_requirements(options)
+    if not requirements:
+        return
+    command = qualification["acceptance"].get("wasi_command", {})
+    observed = {"fuel_limit": PORTABLE_DEFAULT_FUEL} | command
+    if command.get("packaged_command") is not True or any(
+        observed.get(field) != value for field, value in requirements.items()
+    ):
+        raise ValueError("the signed qualification differs from the requested packaged WASI command run")
+
+
 def verify_packaged_approved_command(report, options):
     publisher = load_publisher_key(options.native_publisher_key) if options.native_publisher_key else None
     rv64 = options.rv64_bundle
@@ -2441,6 +2461,8 @@ def verify_packaged_approved_command(report, options):
         native = boot_bundle(directory, report["native"][arch]["manifest_sha256"], publisher_key=publisher)
         command = native.identity.get("approved_wasi_command")
         if command is None or "imports_sha256" not in command:
+            if packaged_wasi_requirements(options):
+                raise ValueError(f"the {arch} release lacks a packaged WASI command with an approved import digest")
             return None
         packages.append({name: value for name, value in command.items() if name != "worker_sha256"})
     command, amd64_command = packages
@@ -3291,9 +3313,10 @@ def main():
             parser.error("--wasi-command requires --bubblewrap and --module-sha256")
         if (options.wasi_stdin_file is None and options.wasi_files is None) != (options.stdin_sha256 is None):
             parser.error("a WASI input file and --stdin-sha256 are used together")
-    elif options.wasi_fuel is not None or any((options.module_sha256, options.wasi_arg, options.wasi_stdin_file, options.wasi_files,
-                                              options.stdin_sha256, options.wasi_result_sha256)):
-        parser.error("portable command options require --wasi-command")
+    elif any((options.module_sha256, options.wasi_stdin_file, options.wasi_files, options.stdin_sha256)):
+        parser.error("external WASI module and input pins require --wasi-command")
+    elif packaged_wasi_requirements(options) and not (options.qualify_paired or reviewing):
+        parser.error("WASI arguments, fuel and reply approval require --wasi-command or a paired qualification")
     if not reviewing and (options.rv64_uboot_firmware is None) != (options.rv64_uboot_sha256 is None):
         parser.error("--rv64-uboot-firmware and --rv64-uboot-sha256 are used together")
     if options.rv64_uboot_firmware is not None and not (options.wasi_command or options.qualify_paired or options.native_snapshots):
@@ -3479,6 +3502,7 @@ def main():
                 raise ValueError("the signed qualification differs from the requested RV64 vector width")
             verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256,
                                  previous_qualification=previous_approval, hosted_bundle=options.hosted_bundle)
+            verify_saved_packaged_wasi(qualified, options)
             verify_saved_boot_pins(qualified, options)
             coverage = verify_saved_native_coverage(qualified, report, options)
             result = qualified | {"qualification_publisher_key_sha256": qualification_publisher,
