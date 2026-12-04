@@ -48,13 +48,26 @@ impl Entry<'_> {
 
 /// Visits normalized entries in one uncompressed archive.
 /// A failed scan invalidates any results collected by the caller.
-pub fn scan<'a>(
+pub fn scan<'a>(archive: &'a [u8], visit: impl FnMut(Entry<'a>) -> Option<()>) -> Option<()> {
+    scan_entries(archive, visit, false)
+}
+
+/// Visits a complete archive with an explicit TRAILER!!! entry.
+pub fn scan_complete<'a>(
+    archive: &'a [u8],
+    visit: impl FnMut(Entry<'a>) -> Option<()>,
+) -> Option<()> {
+    scan_entries(archive, visit, true)
+}
+
+fn scan_entries<'a>(
     mut archive: &'a [u8],
     mut visit: impl FnMut(Entry<'a>) -> Option<()>,
+    require_trailer: bool,
 ) -> Option<()> {
     loop {
         if archive.is_empty() || (archive[0] == 0 && archive.iter().all(|&byte| byte == 0)) {
-            return Some(());
+            return (!require_trailer).then_some(());
         }
         let (_, words) = archive.get(..HEADER_BYTES)?.split_at(MAGIC.len());
         if !is_newc(archive) {

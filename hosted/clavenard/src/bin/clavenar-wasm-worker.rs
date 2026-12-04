@@ -1,10 +1,12 @@
 //! The Hosted sandbox entry point for the shared bounded Wasm interpreter.
 
+use clavenar_kernel_portable::cpio;
 use clv_wasm::{
     DEFAULT_EXECUTION_STEPS, Error, Fuel, MAX_CALL_FRAMES, MAX_EXECUTION_STEPS, MAX_FUNCTIONS,
     MAX_IMPORTS, MAX_INSTRUCTIONS, MAX_LIVE_MEMORY_BYTES, MAX_LOCALS, MAX_MEMORY_PAGES,
-    MAX_MODULE_BYTES, MAX_NESTING, MAX_OPERANDS, MAX_PARAMETERS, MAX_STDIN_BYTES, MAX_STDOUT_BYTES,
-    MAX_TYPES, Module, WASI_COMMAND_IMPORTS, WasiBindings,
+    MAX_MODULE_BYTES, MAX_NESTING, MAX_OPERANDS, MAX_PARAMETERS, MAX_PREOPEN_FILES,
+    MAX_STDIN_BYTES, MAX_STDOUT_BYTES, MAX_TYPES, Module, WASI_COMMAND_IMPORTS, WasiBindings,
+    WasiInputFile,
 };
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -69,6 +71,22 @@ fn command_import_output(module: &Module) -> Vec<u8> {
     output.into_bytes()
 }
 
+fn preopened_files(archive: &[u8]) -> Result<Vec<WasiInputFile<'_>>, Error> {
+    let mut files = Vec::new();
+    cpio::scan_complete(archive, |entry| {
+        if !entry.is_regular() || entry.links != 1 || files.len() == MAX_PREOPEN_FILES {
+            return None;
+        }
+        files.push(WasiInputFile {
+            name: entry.name,
+            bytes: entry.contents,
+        });
+        Some(())
+    })
+    .ok_or(Error::InvalidArgument)?;
+    Ok(files)
+}
+
 struct Outcome {
     status: u8,
     bytes: Vec<u8>,
@@ -118,8 +136,14 @@ fn run() -> Result<Outcome, Error> {
         return Err(Error::InvalidArgument);
     };
     let bytes = read_bounded(module, MAX_MODULE_BYTES).map_err(|_| Error::InvalidModule)?;
+    let files_mode = matches!(mode.as_str(), "command-files" | "command-result-files");
     let input = match mode.as_str() {
-        "run-stdin" | "run-stdio" | "command-stdin" | "command-result-stdin" => {
+        "run-stdin"
+        | "run-stdio"
+        | "command-stdin"
+        | "command-result-stdin"
+        | "command-files"
+        | "command-result-files" => {
             if module != "/module" {
                 return Err(Error::MissingStdin);
             }
@@ -153,10 +177,15 @@ fn run() -> Result<Outcome, Error> {
             bytes.extend_from_slice(&capture[..length]);
             Ok(Outcome { status: 0, bytes })
         }
-        "command" | "command-stdin" | "command-result" | "command-result-stdin" => {
+        "command"
+        | "command-stdin"
+        | "command-result"
+        | "command-result-stdin"
+        | "command-files"
+        | "command-result-files" => {
             let arguments: Vec<_> = values.iter().map(|value| value.as_bytes()).collect();
             let bindings = WasiBindings {
-                stdin: input.is_some(),
+                stdin: input.is_some() && !files_mode,
                 stdout: true,
             };
             let module = Module::parse_wasi_command(&bytes, bindings)?;
@@ -167,13 +196,27 @@ fn run() -> Result<Outcome, Error> {
                 }
             }
             let mut stdout = [0; MAX_STDOUT_BYTES];
-            let (status, length) = module.run_wasi_command_with_args(
-                &arguments,
-                &mut fuel,
-                input.as_deref(),
-                Some(&mut stdout),
-            )?;
-            if matches!(mode.as_str(), "command-result" | "command-result-stdin") {
+            let (status, length) = if files_mode {
+                let files = preopened_files(input.as_deref().ok_or(Error::InvalidArgument)?)?;
+                module.run_wasi_command_with_files(
+                    &arguments,
+                    &mut fuel,
+                    None,
+                    Some(&mut stdout),
+                    &files,
+                )?
+            } else {
+                module.run_wasi_command_with_args(
+                    &arguments,
+                    &mut fuel,
+                    input.as_deref(),
+                    Some(&mut stdout),
+                )?
+            };
+            if matches!(
+                mode.as_str(),
+                "command-result" | "command-result-stdin" | "command-result-files"
+            ) {
                 let mut bytes = status.to_le_bytes().to_vec();
                 bytes.extend_from_slice(&stdout[..length]);
                 return Ok(Outcome { status: 0, bytes });

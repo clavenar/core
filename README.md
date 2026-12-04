@@ -1154,6 +1154,13 @@ generating its `--wasm-profile`. The Hosted worker checks that approval
 before it executes the command.
 [WASI command profile](docs/qemu-walkthroughs.md#evaluate-a-webassembly-function-in-an-external-elf)
 
+For a command that opens named files, generate its Hosted profile with
+`--wasi-files`. Grant an uncompressed `newc` archive with up to four
+regular files at its root. The archive, including its headers, fits in the
+4 KiB input grant. The worker exposes those files through the WASI
+read-only directory. Use `--wasi-result` to capture the command's status
+with its stdout.
+
 ### Verify the Hosted KVM Goal Machine
 
 Use an AMD64 Linux host with `/dev/kvm`, QEMU, Python and a systemd user

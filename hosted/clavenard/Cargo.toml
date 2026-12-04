@@ -6,6 +6,7 @@ publish = false
 default-run = "clavenard"
 
 [dependencies]
+clavenar-kernel-portable = { path = "../../native/kernel/portable" }
 clv-wasm = { path = "../../crates/clv-wasm" }
 libc = "0.2"
 rusqlite = { version = "0.39", default-features = false, features = ["bundled", "serialize"] }
