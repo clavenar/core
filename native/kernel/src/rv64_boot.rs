@@ -1,13 +1,13 @@
 use crate::arch::riscv64::{
     boot_payload, contains_ram, has_double_float, has_vector, idle, initialize_timer, is_qemu_virt,
     select_console, select_plic, select_virtio, stop_before_console, trap, unix_time_offset,
-    vector,
+    unleashed_sd_controller, vector,
 };
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES, NO_EXTERNAL_FILES};
-use crate::console::write_hex;
+use crate::console::{write_hex, write_hex_bytes};
 use crate::drivers::virtio::console::{Console, probe_bridge};
 use crate::drivers::virtio::{net, rng};
-use crate::drivers::{plic, uart};
+use crate::drivers::{plic, spi_sd, uart};
 use crate::fs::ramfs::{InitrdAssets, RamFs};
 use crate::memory::frame::{FrameAllocator, boot_pool, boot_pool_range};
 use crate::memory::sv39;
@@ -73,6 +73,14 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
     // SAFETY: The boot hart selects the firmware's MMIO windows before probing them.
     if unsafe { select_virtio(dtb) }.is_none() {
         uart::write(b"VirtIO MMIO firmware description invalid\r\n");
+    }
+    // SAFETY: Firmware describes the Unleashed SPI controller and the boot hart owns it.
+    if let Some(base) = unsafe { unleashed_sd_controller(dtb) } {
+        // SAFETY: The boot hart accesses the validated physical registers before paging.
+        match unsafe { spi_sd::Card::initialize(base) } {
+            Ok(card) => report_sd_card(card),
+            Err(error) => uart::write(error.diagnostic()),
+        }
     }
     // SAFETY: The boot hart probes the block transports before paging.
     let journals = unsafe { crate::boot_storage::Storage::discover() };
@@ -165,6 +173,26 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
             vector_enabled,
             after_paging,
         )
+    }
+}
+
+fn report_sd_card(card: spi_sd::Card) {
+    uart::write(b"spi sd sectors=");
+    write_hex(card.sectors() as usize);
+    uart::write(b"\r\n");
+    for sector in 0..=1 {
+        let data = match card.read_sector(sector) {
+            Ok(data) => data,
+            Err(error) => {
+                uart::write(error.diagnostic());
+                return;
+            }
+        };
+        uart::write(b"spi sd sector=");
+        write_hex(sector as usize);
+        uart::write(b" sha256=");
+        write_hex_bytes(&Sha256::digest(data));
+        uart::write(b"\r\n");
     }
 }
 

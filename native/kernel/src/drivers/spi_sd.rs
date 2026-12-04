@@ -1,0 +1,275 @@
+//! Read-only SD access over the HiFive Unleashed's SiFive SPI controller.
+
+use core::ptr::without_provenance_mut;
+
+use crate::arch::{monotonic_nanos, order_device_accesses};
+
+const SCKDIV: usize = 0x00;
+const SCKMODE: usize = 0x04;
+const CSID: usize = 0x10;
+const CSDEF: usize = 0x14;
+const CSMODE: usize = 0x18;
+const FORMAT: usize = 0x40;
+const TXDATA: usize = 0x48;
+const RXDATA: usize = 0x4c;
+const INTERRUPT_ENABLE: usize = 0x70;
+const CS_HOLD: u32 = 2;
+const CS_OFF: u32 = 3;
+const FIFO_NOT_READY: u32 = 1 << 31;
+const INIT_NS: u64 = 1_500_000_000;
+const READ_NS: u64 = 1_000_000_000;
+const SECTOR_BYTES: usize = 512;
+const DUMMY: u8 = 0xff;
+const IDLE: u8 = 1;
+const HIGH_CAPACITY: u32 = 1 << 30;
+
+pub(crate) enum Error {
+    Timeout,
+    Response,
+    Address,
+    Checksum,
+}
+
+impl Error {
+    pub(crate) fn diagnostic(&self) -> &'static [u8] {
+        match self {
+            Self::Timeout => b"spi sd timed out\r\n",
+            Self::Response => b"spi sd card rejected a read or initialization command\r\n",
+            Self::Address => b"spi sd sector is out of range\r\n",
+            Self::Checksum => b"spi sd sector checksum mismatch\r\n",
+        }
+    }
+}
+
+struct Spi(usize);
+
+impl Spi {
+    fn read(&self, offset: usize) -> u32 {
+        // SAFETY: Card::initialize admits the accessible SPI register span.
+        unsafe { without_provenance_mut::<u32>(self.0 + offset).read_volatile() }
+    }
+
+    fn write(&self, offset: usize, value: u32) {
+        // SAFETY: Card::initialize admits the accessible SPI register span.
+        unsafe { without_provenance_mut::<u32>(self.0 + offset).write_volatile(value) };
+        order_device_accesses();
+    }
+
+    fn exchange(&self, byte: u8, deadline: u64) -> Result<u8, Error> {
+        self.ready(TXDATA, deadline)?;
+        self.write(TXDATA, u32::from(byte));
+        Ok(self.ready(RXDATA, deadline)? as u8)
+    }
+
+    fn ready(&self, offset: usize, deadline: u64) -> Result<u32, Error> {
+        while monotonic_nanos() < deadline {
+            let value = self.read(offset);
+            if value & FIFO_NOT_READY == 0 {
+                return Ok(value);
+            }
+        }
+        Err(Error::Timeout)
+    }
+
+    fn selected<T>(
+        &self,
+        deadline: u64,
+        operation: impl FnOnce() -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.write(CSMODE, CS_HOLD);
+        let result = self.exchange(DUMMY, deadline).and_then(|_| operation());
+        self.write(CSMODE, CS_OFF);
+        let trailing_clocks = self.exchange(DUMMY, deadline);
+        result.and_then(|value| trailing_clocks.map(|_| value))
+    }
+
+    fn command(&self, opcode: u8, argument: u32, deadline: u64) -> Result<u8, Error> {
+        let [a, b, c, d] = argument.to_be_bytes();
+        let packet = [0x40 | opcode, a, b, c, d];
+        for byte in packet.into_iter().chain([command_crc(packet)]) {
+            self.exchange(byte, deadline)?;
+        }
+        for _ in 0..8 {
+            let status = self.exchange(DUMMY, deadline)?;
+            if status < 0x80 {
+                return Ok(status);
+            }
+        }
+        Err(Error::Timeout)
+    }
+
+    fn read_word(&self, deadline: u64) -> Result<u32, Error> {
+        let mut bytes = [0; 4];
+        for byte in &mut bytes {
+            *byte = self.exchange(DUMMY, deadline)?;
+        }
+        Ok(u32::from_be_bytes(bytes))
+    }
+
+    fn read_data<const N: usize>(
+        &self,
+        opcode: u8,
+        address: u32,
+        deadline: u64,
+    ) -> Result<[u8; N], Error> {
+        self.selected(deadline, || {
+            if self.command(opcode, address, deadline)? != 0 {
+                return Err(Error::Response);
+            }
+            loop {
+                match self.exchange(DUMMY, deadline)? {
+                    DUMMY => {}
+                    0xfe => break,
+                    _ => return Err(Error::Response),
+                }
+            }
+            let mut data = [0; N];
+            for byte in &mut data {
+                *byte = self.exchange(DUMMY, deadline)?;
+            }
+            let check = u16::from_be_bytes([
+                self.exchange(DUMMY, deadline)?,
+                self.exchange(DUMMY, deadline)?,
+            ]);
+            if check != data_crc(&data) {
+                return Err(Error::Checksum);
+            }
+            Ok(data)
+        })
+    }
+}
+
+pub(crate) struct Card {
+    spi: Spi,
+    block_addressing: bool,
+    sectors: u64,
+}
+
+impl Card {
+    /// # Safety
+    /// The caller must exclusively own the accessible HiFive Unleashed QSPI2 registers.
+    pub(crate) unsafe fn initialize(base: usize) -> Result<Self, Error> {
+        let spi = Spi(base);
+        spi.write(INTERRUPT_ENABLE, 0);
+        spi.write(CSMODE, CS_OFF);
+        spi.write(CSID, 0);
+        spi.write(CSDEF, 1);
+        spi.write(SCKMODE, 0);
+        // The largest divisor keeps the FU540's TLCLK / 8192 within the SD initialization range.
+        spi.write(SCKDIV, 0xfff);
+        spi.write(FORMAT, 8 << 16);
+        for _ in 0..8 {
+            spi.read(RXDATA);
+        }
+
+        let deadline = monotonic_nanos().saturating_add(INIT_NS);
+        // A fresh card needs at least 74 clocks with chip select deasserted.
+        for _ in 0..10 {
+            spi.exchange(DUMMY, deadline)?;
+        }
+        if spi.selected(deadline, || spi.command(0, 0, deadline))? != IDLE {
+            return Err(Error::Response);
+        }
+        let version_two = spi.selected(deadline, || match spi.command(8, 0x1aa, deadline)? {
+            IDLE if spi.read_word(deadline)? == 0x1aa => Ok(true),
+            0x05 => Ok(false), // An idle legacy card reports an illegal CMD8.
+            _ => Err(Error::Response),
+        })?;
+        let high_capacity = if version_two { HIGH_CAPACITY } else { 0 };
+        loop {
+            if spi.selected(deadline, || spi.command(55, 0, deadline))? != IDLE {
+                return Err(Error::Response);
+            }
+            match spi.selected(deadline, || spi.command(41, high_capacity, deadline))? {
+                0 => break,
+                IDLE => {}
+                _ => return Err(Error::Response),
+            }
+        }
+        let ocr = spi.selected(deadline, || {
+            if spi.command(58, 0, deadline)? != 0 {
+                return Err(Error::Response);
+            }
+            spi.read_word(deadline)
+        })?;
+        if ocr & (1 << 31) == 0 {
+            return Err(Error::Response);
+        }
+        let block_addressing = ocr & HIGH_CAPACITY != 0;
+        let csd = spi.read_data::<16>(9, 0, deadline)?;
+        let sectors = card_sectors(csd, block_addressing)?;
+        if !block_addressing
+            && spi.selected(deadline, || spi.command(16, SECTOR_BYTES as u32, deadline))? != 0
+        {
+            return Err(Error::Response);
+        }
+        Ok(Self {
+            spi,
+            block_addressing,
+            sectors,
+        })
+    }
+
+    pub(crate) fn sectors(&self) -> u64 {
+        self.sectors
+    }
+
+    pub(crate) fn read_sector(&self, sector: u32) -> Result<[u8; SECTOR_BYTES], Error> {
+        if u64::from(sector) >= self.sectors {
+            return Err(Error::Address);
+        }
+        let address = if self.block_addressing {
+            sector
+        } else {
+            sector
+                .checked_mul(SECTOR_BYTES as u32)
+                .ok_or(Error::Address)?
+        };
+        let deadline = monotonic_nanos().saturating_add(READ_NS);
+        self.spi.read_data(17, address, deadline)
+    }
+}
+
+fn card_sectors(csd: [u8; 16], block_addressing: bool) -> Result<u64, Error> {
+    match (csd[0] >> 6, block_addressing) {
+        (0, false) => {
+            let size =
+                u64::from(u16::from_be_bytes([csd[6] & 3, csd[7]])) << 2 | u64::from(csd[8] >> 6);
+            let multiplier = ((csd[9] & 3) << 1) | (csd[10] >> 7);
+            let block_shift = csd[5] & 0x0f;
+            let bytes = (size + 1) << (multiplier + 2 + block_shift);
+            Ok(bytes / SECTOR_BYTES as u64)
+        }
+        (1, true) => {
+            let size = u64::from(u32::from_be_bytes([0, csd[7] & 0x3f, csd[8], csd[9]]));
+            Ok((size + 1) * 1024)
+        }
+        _ => Err(Error::Response),
+    }
+}
+
+fn command_crc(bytes: [u8; 5]) -> u8 {
+    let mut crc = 0u8;
+    for mut byte in bytes {
+        for _ in 0..8 {
+            crc <<= 1;
+            if (byte ^ crc) & 0x80 != 0 {
+                crc ^= 0x09;
+            }
+            byte <<= 1;
+        }
+    }
+    (crc << 1) | 1
+}
+
+fn data_crc(bytes: &[u8]) -> u16 {
+    let mut crc = 0u16;
+    for &byte in bytes {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            let polynomial = if crc & 0x8000 == 0 { 0 } else { 0x1021 };
+            crc = (crc << 1) ^ polynomial;
+        }
+    }
+    crc
+}

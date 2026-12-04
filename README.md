@@ -1460,6 +1460,13 @@ qemu-system-riscv64 -machine sifive_u,msel=11 -smp 5 -m 8G \
   -drive if=sd,format=raw,snapshot=on,file=clavenar-sifive-unleashed-sd.img
 ```
 
+After firmware hands over control, the kernel checks for the SD slot in
+the device tree. It reads the card capacity and reports the SHA-256 of
+sectors 0 and 1 after the device CRC check. The shell still starts if the
+card is absent. This path has been tested on the emulated board.
+[FU540 SPI registers](https://pdos.csail.mit.edu/6.1810/2024/readings/FU540-C000-v1.0.pdf#page=103) ·
+[SD physical layer specification](https://www.sdcard.org/cms/wp-content/themes/sdcard-org/dl.php?f=Part1_Physical_Layer_Simplified_Specification_Ver7.10.pdf#page=39)
+
 With Mtools available, the managed launcher can boot an approved SD bundle
 under a lease. Its receipt includes the SD image, SPL and FIT digests.
 

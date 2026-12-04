@@ -84,6 +84,13 @@ pub(crate) unsafe fn select_virtio(blob: *const u8) -> Option<()> {
 }
 
 /// # Safety
+/// The boot hart supplies a readable DTB describing accessible SPI registers.
+pub(crate) unsafe fn unleashed_sd_controller(blob: *const u8) -> Option<usize> {
+    // SAFETY: Firmware provides the readable DTB and its accessible MMIO windows.
+    usize::try_from(unsafe { firmware_tree(blob) }?.unleashed_sd_controller()?).ok()
+}
+
+/// # Safety
 /// The boot hart supplies a readable DTB describing accessible clock registers.
 pub(crate) unsafe fn unix_time_offset(blob: *const u8) -> Option<i64> {
     // SAFETY: Firmware provides the readable DTB.

@@ -217,6 +217,24 @@ impl<'a> DeviceTree<'a> {
         rtc
     }
 
+    /// Locate the enabled chip-select-zero SD slot on the HiFive Unleashed's QSPI2 bus.
+    pub fn unleashed_sd_controller(&self) -> Option<u64> {
+        let board = self.property(b"", b"compatible");
+        let bus = b"/soc/spi@10050000";
+        let card = b"/soc/spi@10050000/mmc@0";
+        if !compatible(board, b"sifive,hifive-unleashed-a00")
+            || !compatible(self.property(bus, b"compatible"), b"sifive,spi0")
+            || !compatible(self.property(card, b"compatible"), b"mmc-spi-slot")
+            || !enabled(self.find_property(bus, b"status")?)
+            || !enabled(self.find_property(card, b"status")?)
+            || self.word_property(card, b"reg", None)? != 0
+        {
+            return None;
+        }
+        let (base, bytes) = self.mmio_range(parent_path(bus), self.property(bus, b"reg")?)?;
+        (base == 0x1005_0000 && bytes >= 0x74).then_some(base)
+    }
+
     /// Visit enabled VirtIO transports reachable through firmware MMIO buses.
     pub fn virtio_mmio(&self, mut visit: impl FnMut(MmioWindow) -> Option<()>) -> Option<()> {
         self.mmio_nodes(|parent, node| {
