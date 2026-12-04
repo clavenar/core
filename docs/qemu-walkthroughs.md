@@ -1921,6 +1921,16 @@ it to the range 0 through 32,767. Use the same per-run command with the
 new input digest and a `4096` fuel allowance. Decode the status and the
 three class scores with `unpack("<Iiii", ...)`.
 
+To load the model and features from a read-only archive, compile the
+same source with `--cfg network_files`. Create a `newc` archive with
+`model.bin` and `features.bin` at its root. The model file contains the
+eight-byte tag followed by the weights and biases, and the feature file
+contains the 64 signed 16-bit values. From the sealed stdin packet above,
+take `packet[:8] + packet[136:]` for the model and `packet[8:136]` for the
+features. Supply the archive with `--wasi-files`, pin its digest with
+`--stdin-sha256` and set `"fuel":8191` in the goal specification. The
+output uses the same class order and reply format.
+
 For a floating-point model, add `--cfg float_model` to the same `rustc`
 command. The compiled command accepts 32 or 64 `f32` weights followed by
 the same number of `f32` features. Pack them with
