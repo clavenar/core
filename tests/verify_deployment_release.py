@@ -52,8 +52,8 @@ from release_qualification import (
     confirm_native_abi_receipt, confirm_native_device_profile, confirm_retained_sdk_result, confirm_retained_wasi_results,
     confirm_rv64_vector_receipts,
     confirm_wasi_command_import_receipts,
-    measured_digest,
-    qualification_bytes, qualification_digest, read_signed_qualification, require_native_journal_filesystems,
+    measured_digest, qualified_unleashed_qemu_digest,
+    qualification_bytes, qualification_digest, read_signed_qualification, report_value, require_native_journal_filesystems,
     require_native_journal_retirement, require_native_publication_retirement, require_wasi_command_imports,
     retained_worker_import_receipt, verify_native_qualification,
     verify_wasi_command_import_observation,
@@ -625,37 +625,15 @@ def check_wasi_import_approval_bundles(report, options, *, require_native_inspec
 
 
 def verify_unleashed_boot_receipt(report, options):
-    sample = report.get("acceptance", {}).get("simd_score", {})
-    observed = sample.get("rv64_unleashed_sd")
     qemu_pin = getattr(options, "rv64_unleashed_qemu_sha256", None)
-    if observed is None and qemu_pin is None:
+    if qemu_pin is None and report_value(report, "acceptance", "simd_score", "rv64_unleashed_sd") is None:
         return
     native = report["native"]["rv64"]
     publisher = load_publisher_key(options.native_publisher_key) if options.native_publisher_key is not None else None
     bundle = boot_bundle(options.rv64_bundle, native["manifest_sha256"], verify_files=True, publisher_key=publisher)
-    firmware = unleashed_sd_firmware(bundle.identity)
-    model = bundle.identity.get("simd_score", {})
-    expected_result = sha256(pack("<Ii", 0, 159)).hexdigest()
-    expected = {"architecture": "rv64", "accelerator": "tcg", "board": "sifive_u", "firmware": firmware,
-                "egress_policy": "offline",
-                "kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256,
-                "result_sha256": expected_result}
-    if (firmware is None or not model or not isinstance(observed, dict)
-            or (options.require_reproducible and bundle.identity["unleashed_sd"]["rebuild_verified"] is not True)
-            or any(observed.get(key) != value for key, value in expected.items())
-            or sample.get("packaged_sample") != "simd_score" or sample.get("module_sha256") != model.get("sha256")
-            or sample.get("input_sha256") != model.get("input", {}).get("sha256")
-            or sample.get("result_sha256") != expected_result
-            or type(observed.get("guest_cpu_ns")) is not int or observed["guest_cpu_ns"] <= 0):
-        raise ValueError("the signed Unleashed SD boot differs from the packaged WASI workload or firmware")
-    if qemu_pin not in (None, observed.get("qemu_sha256")):
+    approved = qualified_unleashed_qemu_digest(report, bundle, require_reproducible=options.require_reproducible)
+    if qemu_pin not in (None, approved):
         raise ValueError("the signed Unleashed SD boot differs from the approved QEMU executable")
-    measured_digest(observed, "QEMU executable digest for the Unleashed SD boot", "qemu_sha256")
-    imports = sample.get("runtime_imports_sha256")
-    if (observed.get("runtime_imports_sha256") != imports
-            or imports is not None and native.get("measures_wasi_import_digest") is True
-            and observed.get("inspected_imports_sha256") != imports):
-        raise ValueError("the signed Unleashed SD boot differs from the WASI import approval")
 
 
 def verify_saved_boot_pins(report, options):

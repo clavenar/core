@@ -51,7 +51,8 @@ from qemu_native import (
 )
 from qemu_monitor import qemu_cpu_measurement, qmp_connection
 from release_qualification import (
-    qualified_qemu_cpu, qualified_qemu_digest, qualified_snapshot_digest, read_signed_qualification, stage_qualified_archive,
+    qualified_qemu_cpu, qualified_qemu_digest, qualified_snapshot_digest, qualified_unleashed_qemu_digest,
+    read_signed_qualification, stage_qualified_archive,
     verify_native_qualification,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
@@ -809,8 +810,8 @@ def run_command(parser, lease_options, args, boot_sources):
     if args.require_archive_digest and args.qualification is None:
         parser.error("--require-archive-digest requires --qualification")
     qualified_qemu = args.qemu_from_qualification or args.qemu_cpu_from_qualification
-    if qualified_qemu and (args.qualification is None or args.board is not None):
-        parser.error("qualified QEMU pins require a signed reference boot profile")
+    if qualified_qemu and (args.qualification is None or (args.board is not None and not args.unleashed_sd)):
+        parser.error("qualified QEMU pins require a signed reference or packaged Unleashed SD boot profile")
     if (args.qemu_cpu_from_qualification or args.qemu_cpu_sha256) and not (args.standalone and args.board is None):
         parser.error("a QEMU CPU pin requires standalone reference boot")
     if args.qemu_cpu_sha256 is not None and not (args.qemu_sha256 or qualified_qemu):
@@ -1050,13 +1051,14 @@ def run_command(parser, lease_options, args, boot_sources):
             if qualified is not None:
                 qualification_sha256 = verify_native_qualification(bundle, qualified)
                 args.bundle_sha256 = bundle.identity["manifest_sha256"]
-                if qualified_qemu or args.firmware_from_qualification:
+                if (qualified_qemu and not args.unleashed_sd) or args.firmware_from_qualification:
                     profile = f"{bundle.arch}-{args.accel}"
                     medium = args.uefi_boot or ("uboot" if args.uboot_firmware else None)
                     if medium:
                         profile = f"{profile}-{medium}"
                 if qualified_qemu:
-                    args.qemu_sha256 = qualified_qemu_digest(qualified, profile)
+                    args.qemu_sha256 = (qualified_unleashed_qemu_digest(qualified, bundle) if args.unleashed_sd
+                                        else qualified_qemu_digest(qualified, profile))
                 if args.qemu_cpu_from_qualification:
                     cpu = qualified_qemu_cpu(qualified, profile, bundle.arch)
                     if args.qemu_cpu_sha256 not in (None, cpu["sha256"]):

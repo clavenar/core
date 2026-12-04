@@ -16,6 +16,7 @@ from machine_artifact import SECTOR_BYTES
 from qemu_monitor import approved_qemu_cpu
 from qemu_native import RV64_VECTOR_WIDTHS
 from ssh_signatures import MAX_SIGNATURE_BYTES, verify as verify_ssh
+from unleashed_sd import boot_firmware as unleashed_sd_firmware
 
 
 QUALIFICATION_NAMESPACE = "deployment-qualification-v1@clavenar.com"
@@ -106,7 +107,7 @@ def wasi_native_executions(command):
     if not isinstance(direct, list) or not isinstance(media, dict):
         raise ValueError("the signed WASI result has malformed native runs")
     runs = [*direct, *media.values()]
-    runs.extend(command[name] for name in ("rv64_uboot", "amd64_uefi", "hosted_kvm") if name in command)
+    runs.extend(command[name] for name in ("rv64_uboot", "rv64_unleashed_sd", "amd64_uefi", "hosted_kvm") if name in command)
     if any(not isinstance(run, dict) for run in runs):
         raise ValueError("the signed WASI result has malformed native runs")
     return runs
@@ -716,6 +717,34 @@ def measured_digest(report, description, *fields):
     if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
         raise ValueError(f"the signed qualification lacks a {description}")
     return pin
+
+
+def qualified_unleashed_qemu_digest(report, bundle, *, require_reproducible=False):
+    sample = report_value(report, "acceptance", "simd_score")
+    observed = report_value(sample, "rv64_unleashed_sd")
+    if observed is None:
+        raise ValueError("the signed qualification lacks the HiFive Unleashed SD boot")
+    release = bundle.identity
+    firmware = unleashed_sd_firmware(release)
+    model = release.get("simd_score", {})
+    expected = {"architecture": "rv64", "accelerator": "tcg", "board": "sifive_u", "firmware": firmware,
+                "egress_policy": "offline", "kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256,
+                "result_sha256": RETAINED_WASI_RESULT_SHA256}
+    if (firmware is None or not model or not isinstance(observed, dict)
+            or (require_reproducible and release["unleashed_sd"]["rebuild_verified"] is not True)
+            or any(observed.get(key) != value for key, value in expected.items())
+            or sample.get("packaged_sample") != "simd_score" or sample.get("module_sha256") != model.get("sha256")
+            or sample.get("input_sha256") != model.get("input", {}).get("sha256")
+            or sample.get("result_sha256") != RETAINED_WASI_RESULT_SHA256
+            or type(observed.get("guest_cpu_ns")) is not int or observed["guest_cpu_ns"] <= 0):
+        raise ValueError("the signed Unleashed SD boot differs from the packaged WASI workload or firmware")
+    imports = sample.get("runtime_imports_sha256")
+    probe = release.get("native_abi_probe", {})
+    if (observed.get("runtime_imports_sha256") != imports
+            or imports is not None and probe.get("measures_wasi_import_digest") is True
+            and observed.get("inspected_imports_sha256") != imports):
+        raise ValueError("the signed Unleashed SD boot differs from the WASI import approval")
+    return measured_digest(observed, "QEMU executable digest for the Unleashed SD boot", "qemu_sha256")
 
 
 def qualified_snapshot_digest(report, profile, artifact, *fields):

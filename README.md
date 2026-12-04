@@ -1504,6 +1504,12 @@ release archives. The verifier checks the board, firmware and boot image
 measurements against the approved RV64 bundle.
 [Deployment verification](#verify-one-deployment-revision)
 
+A fresh `--unleashed-sd` launch can use `--qemu-from-qualification` with
+`--qualification` and `--qualification-publisher-key`. The launcher
+checks the SD, SPL and FIT measurements before taking the emulator digest
+from the signed report. Use `--qemu-executable` to locate that executable
+when it is outside the normal search path.
+
 ### Launch an RV64 user program from the boot archive
 
 To launch a separately compiled program on the same kernel, pass its raw
