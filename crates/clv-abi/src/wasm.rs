@@ -95,9 +95,9 @@ pub struct WasmModuleLimits {
 
 impl WasmModuleLimits {
     pub const CURRENT: Self = Self {
-        imports: 12,
-        functions: 16,
-        types: 12,
+        imports: 20,
+        functions: 32,
+        types: 16,
         locals: 24,
         operands: 12,
         control_blocks: 16,

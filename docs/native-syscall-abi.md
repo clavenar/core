@@ -116,8 +116,8 @@ The four low bytes of `a1` carry the import, function, type and local
 limits from least to most significant. The three low bytes of `a2` carry
 the operand, nested control block and call frame limits. Remaining bits
 and `a3` are zero. The SDK exposes the silent query as
-`clv::wasm::running_module_limits()`. ABI 0.0.223 returns 12 imports,
-16 functions, 12 types, 24 declared locals, 12 operands, 16 nested control
+`clv::wasm::running_module_limits()`. ABI 0.0.231 reports 20 imports,
+32 functions, 16 types, 24 declared locals, 12 operands, 16 nested control
 blocks and four call frames.
 
 Call 0 with `a0 = 0x434c5649` and a zero-based import index in `a1` returns

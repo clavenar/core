@@ -33,10 +33,10 @@ const _: () = assert!(MAX_INSTRUCTIONS < u16::MAX as usize);
 pub const MAX_OPERANDS: usize = 12;
 pub const MAX_LOCALS: usize = 24;
 pub const MAX_NESTING: usize = 16;
-pub const MAX_TYPES: usize = 12;
-pub const MAX_FUNCTIONS: usize = 16;
-const _: () = assert!(MAX_FUNCTIONS <= u16::BITS as usize);
-pub const MAX_IMPORTS: usize = 12;
+pub const MAX_TYPES: usize = 16;
+pub const MAX_FUNCTIONS: usize = 32;
+const _: () = assert!(MAX_FUNCTIONS <= u32::BITS as usize);
+pub const MAX_IMPORTS: usize = 20;
 pub const MAX_CALL_FRAMES: usize = 4;
 const MAX_TABLE_ELEMENTS: usize = 16;
 const MAX_ELEMENT_SEGMENTS: usize = 4;
@@ -99,7 +99,7 @@ pub struct Module {
     length: usize,
     functions: [Function; MAX_FUNCTIONS],
     function_count: usize,
-    declared_references: u16,
+    declared_references: u32,
     signatures: [Signature; MAX_TYPES],
     type_count: usize,
     table: Option<Table>,
@@ -2341,12 +2341,14 @@ mod tests {
         ]);
         bytes.extend(function_types);
         bytes.extend([7, 7, 1, 3, b'r', b'u', b'n', 0, entry]);
-        let code_size = 1 + bodies.iter().map(|body| body.len() + 1).sum::<usize>();
-        bytes.extend([10, code_size as u8, bodies.len() as u8]);
+        let mut code = std::vec![bodies.len() as u8];
         for body in bodies {
-            bytes.push(body.len() as u8);
-            bytes.extend(*body);
+            append_leb_count(&mut code, body.len());
+            code.extend(*body);
         }
+        bytes.push(10);
+        append_leb_count(&mut bytes, code.len());
+        bytes.extend(code);
         bytes
     }
 
@@ -2739,6 +2741,25 @@ mod tests {
         bytes[27] += 4;
         bytes[28] += 1;
         bytes.splice(35..35, [1, b'f', 0, 1]);
+        assert_eq!(eval_i32(&bytes), Ok(42));
+    }
+
+    #[test]
+    fn ref_func_reaches_the_last_function_index() {
+        let types = [1, 0x60, 0, 1, 0x7f];
+        let last = (MAX_FUNCTIONS - 1) as u8;
+        let entry = [0, 0x41, 0, 0xd2, last, 0x26, 0, 0x41, 0, 0x11, 0, 0, 0x0b];
+        let helper = [0, 0x41, 42, 0x0b];
+        let mut bodies = [helper.as_slice(); MAX_FUNCTIONS];
+        bodies[0] = &entry;
+        let mut bytes = with_functions(&types, &[0; MAX_FUNCTIONS], 0, &bodies);
+        let after_functions = 13 + types.len() + MAX_FUNCTIONS;
+        let table = [4, 4, 1, 0x70, 0, 1];
+        bytes.splice(after_functions..after_functions, table);
+        assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
+
+        let after_exports = after_functions + table.len() + 9;
+        bytes.splice(after_exports..after_exports, [9, 5, 1, 3, 0, 1, last]);
         assert_eq!(eval_i32(&bytes), Ok(42));
     }
 

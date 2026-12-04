@@ -1543,7 +1543,8 @@ output descriptors and the append flag on writable captured stdout.
 `fd_fdstat_get` reports the selected flags.
 `fd_advise` accepts standard file access hints for granted sealed inputs.
 Input bytes are already resident, so advice leaves the read position intact.
-Modules can use up to 12 imports within the 16-function limit.
+Modules can use up to 20 imports within the 32-function limit and declare
+up to 16 function types.
 Pass `--wasi-command` after the module or path in `agent run`. This mode
 uses repeatable `--wasi-arg <literal>` options for its argument vector.
 For example, append `--wasi-command --wasi-arg 'demo tool' --wasi-arg ''`
