@@ -442,6 +442,12 @@ Image digests in each trial's `boot` object under `uboot_volume_sha256`,
 with the approved `--uboot-media` and pass `--uboot-firmware PATH` on
 the worker. The signed packages retain the confirmed firmware and volume
 measurements.
+For a HiFive Unleashed SD trial, also set `"board": "sifive_u"` on the
+trial and supply the board's S-mode U-Boot ELF. A worker can use
+`--rv64-qemu-executable PATH` or `--amd64-qemu-executable PATH` with the
+corresponding `qemu_sha256` in the plan. The repeated SD measurements
+identify the boot medium as `uboot-extlinux-sd`.
+[HiFive Unleashed SD launch](../README.md#boot-the-emulated-sifive-hifive-unleashed)
 You can compare that boot with a direct ELF trial using the same bundle,
 QEMU and OpenSBI pins. Give the direct trial just those base boot pins.
 

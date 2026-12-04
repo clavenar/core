@@ -154,7 +154,7 @@ class Trial:
                 if arch != "rv64" or type(width) is not int or width not in RV64_VECTOR_WIDTHS:
                     raise ValueError("a trial vector width requires a supported RV64 virt CPU")
         if pinned_boot and (pins := boot.keys() & UBOOT_BOOT_PINS.keys()):
-            if pins != UBOOT_BOOT_PINS.keys() or not firmware_allowed or arch != "rv64" or board is not None:
+            if pins != UBOOT_BOOT_PINS.keys() or not firmware_allowed or arch != "rv64":
                 raise ValueError("all U-Boot pins require an RV64 trial with a packaged WASI command")
         if pinned_boot and (pins := boot.keys() & UEFI_BOOT_PINS.keys()):
             if (pins != UEFI_BOOT_PINS.keys() or not firmware_allowed or arch != "amd64"
@@ -390,7 +390,7 @@ def admit_file(directory, selected):
             "words": len(re.findall(rb"[\x21-\xff]+", data)), "approval": approval}
 
 
-def measure(trial, bundle, module, directory, resources, boot, source, firmware):
+def measure(trial, bundle, module, directory, resources, boot, source, boot_paths):
     record = directory / trial.name
     command = [sys.executable, "-B", PLATFORM / "host_bridge.py",
                "--arch", trial.arch, "--accel", trial.accel, "--standalone",
@@ -400,18 +400,21 @@ def measure(trial, bundle, module, directory, resources, boot, source, firmware)
         command.extend(["--board", trial.board])
     if trial.qemu_sha256 is not None:
         command.extend(["--qemu-sha256", trial.qemu_sha256])
+        executable = boot_paths[f"{trial.arch}_qemu"]
+        if executable is not None:
+            command.extend(["--qemu-executable", executable])
     planned_cpu = trial.boot or {}
     if "qemu_cpu_sha256" in planned_cpu:
         command.extend(["--qemu-cpu-sha256", planned_cpu["qemu_cpu_sha256"]])
     if "rv64_vector_bits" in planned_cpu:
         command.extend(["--rv64-vector-bits", str(planned_cpu["rv64_vector_bits"])])
     if trial.opensbi_sha256 is not None:
-        command.extend(["--opensbi-firmware", firmware["opensbi"], "--opensbi-sha256", trial.opensbi_sha256])
+        command.extend(["--opensbi-firmware", boot_paths["opensbi"], "--opensbi-sha256", trial.opensbi_sha256])
     if trial.uboot is not None:
-        command.extend(["--uboot-firmware", firmware["uboot"], "--uboot-firmware-sha256", trial.boot["uboot_code_sha256"]])
+        command.extend(["--uboot-firmware", boot_paths["uboot"], "--uboot-firmware-sha256", trial.boot["uboot_code_sha256"]])
     if (uefi := trial.uefi) is not None:
-        command.extend(["--uefi-boot", uefi["medium"], "--uefi-code", firmware["uefi_code"],
-                        "--uefi-vars", firmware["uefi_vars"], "--uefi-code-sha256", uefi["code_sha256"],
+        command.extend(["--uefi-boot", uefi["medium"], "--uefi-code", boot_paths["uefi_code"],
+                        "--uefi-vars", boot_paths["uefi_vars"], "--uefi-code-sha256", uefi["code_sha256"],
                         "--uefi-vars-sha256", uefi["variables_sha256"]])
     if source is None:
         command.extend(["--run-goal", "local-rank", "--rank-result", "--rank-counts", *map(str, trial.counts)])
@@ -640,7 +643,10 @@ def repeated_measurements(entries):
     runtimes = {}
     for entry in entries:
         platform = (entry["architecture"], entry["accelerator"])
-        medium = entry.get("uefi_medium", "uboot-extlinux" if "uboot_code_sha256" in entry else "direct-elf")
+        if "uboot_code_sha256" in entry:
+            medium = "uboot-extlinux-sd" if entry.get("board") == "sifive_u" else "uboot-extlinux"
+        else:
+            medium = entry.get("uefi_medium", "direct-elf")
         pins = (WORKER_BOOT_PINS | CPU_BOOT_PINS | FIRMWARE_RUNTIME_PINS) & entry.keys()
         runtime = tuple((name, entry[name]) for name in sorted(pins))
         boot = (*platform, medium)
@@ -657,7 +663,7 @@ def repeated_measurements(entries):
         result = {"architecture": arch, "accelerator": accel, "trials": [trial["name"] for trial in trials],
                   "guest_cpu_ns": [min(guest), max(guest)], "lease_elapsed_ns": [min(lease), max(lease)],
                   "host_cpu_usec": [min(host), max(host)]}
-        if len(boot_media[arch, accel]) > 1:
+        if medium == "uboot-extlinux-sd" or len(boot_media[arch, accel]) > 1:
             result["boot_medium"] = medium
         variants = runtimes[arch, accel, medium]
         if len(variants) > 1:
@@ -675,6 +681,7 @@ def archive_trial_attempt(record, trial, state):
             or state.get("transport") != "standalone" or state.get("broker_session") is not None
             or state.get("cgroup", {}).get("state") != "released"
             or state.get("architecture") != trial.arch or state.get("accelerator") != trial.accel
+            or state.get("board") != trial.board
             or state.get("release", {}).get("manifest_sha256") != trial.bundle_sha256):
         raise ValueError(f"trial {trial.name} lacks a reconciled offline attempt to retry")
     history = record.parent / ".attempts"
@@ -695,19 +702,19 @@ def archive_trial_attempt(record, trial, state):
         sync_directory(record.parent)
 
 
-def complete_trial(trial, bundles, module, directory, resources, boots, source, firmware, retry):
+def complete_trial(trial, bundles, module, directory, resources, boots, source, boot_paths, retry):
     record = directory / trial.name
     if record.exists():
         state = read_status(record)
         if trial.name != retry or state["state"] == "finished":
             return confirm_record(trial, record, module, resources, None, boots[trial.arch], source)
         archive_trial_attempt(record, trial, state)
-    return measure(trial, bundles[trial.arch], module, directory, resources, boots[trial.arch], source, firmware)
+    return measure(trial, bundles[trial.arch], module, directory, resources, boots[trial.arch], source, boot_paths)
 
 
-def execute(trials, bundles, module, directory, workers, resources, boots, source, firmware, retry):
+def execute(trials, bundles, module, directory, workers, resources, boots, source, boot_paths, retry):
     def launch(trial):
-        return complete_trial(trial, bundles, module, directory, resources, boots, source, firmware, retry)
+        return complete_trial(trial, bundles, module, directory, resources, boots, source, boot_paths, retry)
 
     started = monotonic_ns()
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -767,10 +774,11 @@ def run_experiment(options, report, trials, bundles, module, boots, source):
             write_record(directory, "wasi-goal.json", source["spec"])
             source = source | {"spec_path": directory / "wasi-goal.json"}
         approved = report.copy()
-        firmware = {"opensbi": options.opensbi_firmware, "uboot": options.uboot_firmware,
-                    "uefi_code": options.uefi_code, "uefi_vars": options.uefi_vars}
+        boot_paths = {"opensbi": options.opensbi_firmware, "uboot": options.uboot_firmware,
+                      "uefi_code": options.uefi_code, "uefi_vars": options.uefi_vars,
+                      "rv64_qemu": options.rv64_qemu_executable, "amd64_qemu": options.amd64_qemu_executable}
         report.update(execute(trials, bundles, module, directory, options.workers, options.resources,
-                              boots, source, firmware, options.retry_trial))
+                              boots, source, boot_paths, options.retry_trial))
         if report.get("measured_resources") is True:
             report["repeated_measurements"] = repeated_measurements(report["trials"])
         encoded = report_bytes(report)
@@ -1195,6 +1203,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
     parser.add_argument("--coordinator-key", type=Path, help="verify the adjacent plan signature against this public key")
+    parser.add_argument("--rv64-qemu-executable", type=Path, help="supply the pinned QEMU binary for selected RV64 trials")
+    parser.add_argument("--amd64-qemu-executable", type=Path, help="supply the pinned QEMU binary for selected AMD64 trials")
     parser.add_argument("--opensbi-firmware", type=Path, help="supply the pinned firmware for selected RV64 trials")
     parser.add_argument("--uboot-firmware", type=Path, help="supply the pinned U-Boot ELF for selected RV64 trials")
     parser.add_argument("--uefi-code", type=Path, help="supply the pinned OVMF code for selected AMD64 trials")
@@ -1232,6 +1242,9 @@ def main():
                        help="verify and merge one transportable package per planned shard")
     parser.add_argument("--merge-output", type=Path, help="retain the merged receipt in a new private directory")
     options = parser.parse_args()
+    executables = {"rv64": options.rv64_qemu_executable, "amd64": options.amd64_qemu_executable}
+    if any(executables.values()) and options.output is None:
+        parser.error("QEMU executable paths apply to local trial execution")
     if options.opensbi_firmware is not None and options.output is None:
         parser.error("--opensbi-firmware applies to local trial execution")
     if options.uboot_firmware is not None and options.output is None:
@@ -1354,6 +1367,11 @@ def main():
         if options.retry_trial is not None and (command is None or options.retry_trial not in {trial.name for trial in trials}):
             raise ValueError("--retry-trial requires one WASI trial assigned to this executor")
         if options.output is not None:
+            for arch, executable in executables.items():
+                if executable is not None:
+                    selected_platform = [trial for trial in trials if trial.arch == arch]
+                    if not selected_platform or any(trial.qemu_sha256 is None for trial in selected_platform):
+                        raise ValueError(f"--{arch}-qemu-executable requires a QEMU pin for each selected {arch} trial")
             if executor_hosts:
                 host = verification_host()
                 verify_executor_host(options.executor, host, executor_hosts[options.executor])
