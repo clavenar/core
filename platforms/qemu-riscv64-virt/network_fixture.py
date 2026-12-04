@@ -1,6 +1,7 @@
 """Run the native networking walkthroughs on a private QEMU link."""
 
 import argparse
+from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -133,10 +134,10 @@ extended_https_peers = tuple(
         peer_ip=inet_aton(f"198.51.100.{6 + slot}"), hostname=f"mcp{slot}.lab.clavenar.test",
         port=9442 + slot, selection=f"peer{slot}", result_text=f"Hello from Peer {slot}",
         mcp_path=f"/rpc/peer{slot}",
-        mcp_tool={5: "library.lookup", 6: "inventory.find"}.get(slot, "text.search"),
-        mcp_argument={5: "query", 6: "term"}.get(slot, "pattern"),
-        mcp_version="2026-07-28" if slot == 6 else "2025-11-25",
-        mcp_pattern='Find "item" \\ name' if slot == 6 else "Hello",
+        mcp_tool={5: "library.lookup", 6: "inventory.find", 7: "catalog.match"}.get(slot, "text.search"),
+        mcp_argument={5: "query", 6: "term", 7: "filter"}.get(slot, "pattern"),
+        mcp_version="2026-07-28" if slot in (6, 7) else "2025-11-25",
+        mcp_pattern={6: 'Znajdź "Łódź" \\ 📚', 7: "=?base64?SGVsbG8=?="}.get(slot, "Hello"),
     )
     for slot in range(5, 9)
 )
@@ -1538,6 +1539,12 @@ def modern_mcp_reply(method, message_id, case):
     return json.dumps({"jsonrpc": "2.0", "id": message_id, "result": result}).encode()
 
 
+def mcp_header_value(value):
+    if not value.isascii() or (value.startswith("=?base64?") and value.endswith("?=")):
+        return f"=?base64?{b64encode(value.encode()).decode('ascii')}?="
+    return value
+
+
 def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=default_https, hold_reply=None):
     head, separator, body = request.partition(b"\r\n\r\n")
     if len(head) > 1024 or len(body) > 1024:
@@ -1556,7 +1563,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
     expected_session = [session] if stateful and method != "initialize" else []
     pattern_header = MCP_PATTERN_HEADERS.get(case)
     expected_params = (
-        [(f"mcp-param-{pattern_header.lower()}", profile.mcp_pattern)]
+        [(f"mcp-param-{pattern_header.lower()}", mcp_header_value(profile.mcp_pattern))]
         if pattern_header is not None and method == "tools/call" else []
     )
     bearer = MCP_FIXTURE_BEARERS.get(case)
@@ -2744,11 +2751,11 @@ def profile_endpoint(section, profile, ca):
     bearer = "mcp_bearer_required = true\n" if profile.mcp_bearer_required else ""
     pin = "" if profile.leaf_sha256 is None else f"leaf_sha256 = {json.dumps(profile.leaf_sha256)}\n"
     tool = "" if profile.mcp_tool == "text.search" else f"mcp_tool = {json.dumps(profile.mcp_tool)}\n"
+    value = json.dumps(profile.mcp_pattern, ensure_ascii=False)
     if profile.mcp_argument != "pattern":
-        argument = (f"mcp_argument = {{ name = {json.dumps(profile.mcp_argument)}, "
-                    f"value = {json.dumps(profile.mcp_pattern)} }}\n")
+        argument = f"mcp_argument = {{ name = {json.dumps(profile.mcp_argument)}, value = {value} }}\n"
     else:
-        argument = "" if profile.mcp_pattern == "Hello" else f"mcp_pattern = {json.dumps(profile.mcp_pattern)}\n"
+        argument = "" if profile.mcp_pattern == "Hello" else f"mcp_pattern = {value}\n"
     pages = "" if profile.mcp_catalog_pages is None else f"mcp_catalog_pages = {profile.mcp_catalog_pages}\n"
     result = "" if profile.mcp_result_max_bytes is None else f"mcp_result_max_bytes = {profile.mcp_result_max_bytes}\n"
     return (

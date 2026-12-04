@@ -2907,9 +2907,11 @@ with a read-only journal and no peer traffic.
 
 Peers `peer5` and `peer6` approve `library.lookup` with `query` and
 `inventory.find` with `term`, respectively. The fixture checks the
-reported discovery name, exact JSON arguments and the per-request MCP
-headers. A catalog that omits, duplicates or changes the schema of the
-approved tool stops before invocation on either protocol.
+reported discovery name, JSON arguments and per-request MCP headers.
+The sixth peer uses a UTF-8 argument and the seventh uses an argument
+that matches the Base64 marker. In both cases the decoded header must
+match the original argument bytes. A catalog that omits, duplicates or
+changes the schema of the approved tool stops before invocation.
 
 Use this sequence for a secondary search with a finite allowance.
 

@@ -13,6 +13,7 @@ test = false
 http-probe = ["dep:httparse", "dep:rand_chacha"]
 qemu-netd-restart-test = ["tls-probe"]
 tls-probe = [
+    "dep:base64ct",
     "dep:embedded-io",
     "dep:embedded-tls",
     "dep:httparse",
@@ -25,6 +26,7 @@ tls-probe = [
 ]
 
 [dependencies]
+base64ct = { version = "=1.8.3", default-features = false, optional = true }
 clv = { path = "../libclv" }
 embedded-io = { version = "=0.7.1", default-features = false, optional = true }
 embedded-tls = { version = "=0.19.0", default-features = false, features = ["rustpki"], optional = true }

@@ -1,7 +1,11 @@
 //! MCP initialization, tool discovery and search over HTTPS.
 
+use base64ct::{Base64, Encoding};
 use clv::mcp::{self, FRAME_BYTES, Frame, Value};
-use clv::net::{MAX_MCP_CATALOG_PAGES, MESSAGE_MAX_BYTES, erase_secret, valid_mcp_result_text};
+use clv::net::{
+    MAX_MCP_CATALOG_PAGES, MCP_ARGUMENT_VALUE_MAX_BYTES, MESSAGE_MAX_BYTES, erase_secret,
+    valid_mcp_result_text,
+};
 use core::fmt::{self, Write};
 
 use super::{ExpectedResponse, Failure, HttpsConnection, RESPONSE_BYTES, sse};
@@ -10,6 +14,7 @@ use crate::profile::McpVersion;
 
 const PER_REQUEST_VERSION: &str = "2026-07-28";
 const ARGUMENT_HEADER_BYTES: usize = 64;
+const ENCODED_ARGUMENT_BYTES: usize = MCP_ARGUMENT_VALUE_MAX_BYTES.div_ceil(3) * 4;
 // The request may include a maximum-size path, tool name, argument header and bearer token.
 const REQUEST_HEADER_BYTES: usize = 1024;
 // Invocation keeps ID 3 on both the single-page and paginated paths.
@@ -383,8 +388,7 @@ impl HttpsConnection<'_, '_> {
                 if let Method::Search(argument_header) = method {
                     write!(header, "Mcp-Name: {}\r\n", self.endpoint.mcp_tool)?;
                     if let Some(name) = argument_header {
-                        let value = self.endpoint.mcp_argument_value;
-                        write!(header, "Mcp-Param-{name}: {value}\r\n")?;
+                        write_argument_header(&mut header, name, self.endpoint.mcp_argument_value)?;
                     }
                 }
             } else if expected != ExpectedResponse::McpInitialize {
@@ -425,4 +429,17 @@ impl HttpsConnection<'_, '_> {
             session: response_session,
         })
     }
+}
+
+fn write_argument_header(header: &mut Frame<'_>, name: &str, value: &str) -> Result<(), Failure> {
+    let sentinel = value.starts_with("=?base64?") && value.ends_with("?=");
+    if value.is_ascii() && !sentinel {
+        write!(header, "Mcp-Param-{name}: {value}\r\n")?;
+    } else {
+        let mut encoded = [0; ENCODED_ARGUMENT_BYTES];
+        let value =
+            Base64::encode(value.as_bytes(), &mut encoded).map_err(|_| Failure::InvalidResponse)?;
+        write!(header, "Mcp-Param-{name}: =?base64?{value}?=\r\n")?;
+    }
+    Ok(())
 }

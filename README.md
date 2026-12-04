@@ -2435,10 +2435,12 @@ approved name after verifying its descriptor. Set `mcp_argument` to pin
 the required string property and its value, for example
 `mcp_argument = { name = "query", value = "Hello" }`. The name can contain
 1–32 ASCII letters, digits, periods, underscores or hyphens. The value
-takes 1–64 printable ASCII bytes with no leading or trailing spaces.
+takes 1–64 UTF-8 bytes on one line with no surrounding whitespace.
 Use `mcp_pattern` by itself to set the value for the default `pattern`
-property. The default value is `Hello`. A declared `Mcp-Param-*` header
-carries the same value as the JSON argument.
+property. The default value is `Hello`. The client encodes a declared
+`Mcp-Param-*` header when the value contains non-ASCII text or matches
+the Base64 marker. Decoding the header yields the JSON argument exactly.
+[MCP header encoding](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#value-encoding)
 Use `mcp_catalog_pages` to set the peer's discovery limit from one to
 three pages. The default is three. A cursor on the last allowed page
 ends the operation with a catalog page limit result.

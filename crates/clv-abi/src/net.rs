@@ -36,6 +36,7 @@ pub const ACK_NETD_READY: usize = 7;
 pub const SET_MCP_TOKEN: usize = 8;
 pub const MCP_TOKEN_BYTES: usize = 128;
 pub const MAX_MCP_CATALOG_PAGES: usize = 3;
+pub const MCP_ARGUMENT_VALUE_MAX_BYTES: usize = 64;
 /// Reserve one reply byte for the newline after a discovered tool name.
 pub const MAX_MCP_TOOL_NAME_BYTES: usize = MESSAGE_MAX_BYTES - 1;
 pub const HTTPS_PROBE_IPV4: [u8; 4] = [192, 0, 2, 3];

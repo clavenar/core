@@ -44,6 +44,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4c7f02d4ea65f2c1853089ffd8d2787bdbc63de2f0d29dedbcf8ccdfa0ccd4cf"
 
 [[package]]
+name = "base64ct"
+version = "1.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
+
+[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -119,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "clavenar-kernel"
-version = "0.11.156"
+version = "0.11.157"
 dependencies = [
  "clavenar-kernel-portable",
  "clv-abi",
@@ -142,6 +148,7 @@ dependencies = [
 name = "clavenar-netd"
 version = "0.0.0"
 dependencies = [
+ "base64ct",
  "clv",
  "embedded-io",
  "embedded-tls",
@@ -180,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "clv-abi"
-version = "0.0.244"
+version = "0.0.245"
 
 [[package]]
 name = "clv-wasm"

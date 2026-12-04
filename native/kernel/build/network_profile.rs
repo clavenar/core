@@ -2,7 +2,7 @@ use clv_abi::MESSAGE_MAX_BYTES;
 use clv_abi::agent::SHA256_BYTES;
 use clv_abi::net::{
     HTTPS_PROBE_BODY, HTTPS_PROBE_IPV4, HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, MAX_MCP_CATALOG_PAGES,
-    MAX_MCP_TOOL_NAME_BYTES, MCP_SEARCH_TOOL,
+    MAX_MCP_TOOL_NAME_BYTES, MCP_ARGUMENT_VALUE_MAX_BYTES, MCP_SEARCH_TOOL,
 };
 use rustls_pki_types::{CertificateDer, DnsName};
 use serde::Deserialize;
@@ -18,7 +18,6 @@ const TLS_HOSTNAME_MAX_BYTES: usize = 64;
 const HTTPS_PATH_MAX_BYTES: usize = 128;
 const HTTPS_TIMEOUT_MAX_MS: u64 = HTTPS_PROBE_TIMEOUT_NS / 1_000_000;
 const MCP_ARGUMENT_NAME_MAX_BYTES: usize = 32;
-const MCP_ARGUMENT_VALUE_MAX_BYTES: usize = 64;
 const LEGACY_PEER_SLOTS: usize = 4;
 
 struct PeerSection {
@@ -275,9 +274,11 @@ impl Peer {
         if let Some(value) = self.mcp_argument_value() {
             assert!(
                 (1..=MCP_ARGUMENT_VALUE_MAX_BYTES).contains(&value.len())
-                    && value.bytes().all(|byte| (b' '..=b'~').contains(&byte))
-                    && value.trim_ascii() == value,
-                "network profile {field} MCP argument must be 1–{MCP_ARGUMENT_VALUE_MAX_BYTES} printable ASCII bytes with no leading or trailing spaces"
+                    && !value.chars().any(|character| {
+                        character.is_control() || matches!(character, '\u{2028}' | '\u{2029}')
+                    })
+                    && value.trim() == value,
+                "network profile {field} MCP argument must be one UTF-8 line within {MCP_ARGUMENT_VALUE_MAX_BYTES} bytes with no leading or trailing whitespace"
             );
         }
         assert!(
