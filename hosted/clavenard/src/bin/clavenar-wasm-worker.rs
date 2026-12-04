@@ -6,6 +6,7 @@ use clv_wasm::{
     MAX_MODULE_BYTES, MAX_NESTING, MAX_OPERANDS, MAX_PARAMETERS, MAX_STDIN_BYTES, MAX_STDOUT_BYTES,
     MAX_TYPES, Module, WASI_COMMAND_IMPORTS, WasiBindings,
 };
+use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
@@ -42,6 +43,28 @@ fn fuel_option(arguments: &[String]) -> Result<(Fuel, &[String]), Error> {
         }
         _ => Ok((Fuel::new(DEFAULT_EXECUTION_STEPS)?, arguments)),
     }
+}
+
+fn import_approval_option(arguments: &[String]) -> Result<(Option<&str>, &[String]), Error> {
+    match arguments {
+        [flag, expected, remaining @ ..] if flag == "--wasi-imports-sha256" => {
+            if expected.len() != 64
+                || !expected
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return Err(Error::InvalidArgument);
+            }
+            Ok((Some(expected), remaining))
+        }
+        _ => Ok((None, arguments)),
+    }
+}
+
+fn command_import_output(module: &Module) -> Vec<u8> {
+    let mut imports: Vec<_> = module.wasi_imports().collect();
+    imports.sort_unstable();
+    format!("{}\n", serde_json::json!(imports)).into_bytes()
 }
 
 struct Outcome {
@@ -84,6 +107,7 @@ fn run() -> Result<Outcome, Error> {
         });
     }
     let (mut fuel, arguments) = fuel_option(&arguments)?;
+    let (import_approval, arguments) = import_approval_option(arguments)?;
     let (module, arguments) = match arguments {
         [flag, remaining @ ..] if flag == "--module" => ("/module", remaining),
         _ => ("/input", arguments),
@@ -102,16 +126,14 @@ fn run() -> Result<Outcome, Error> {
         _ => None,
     };
     match mode.as_str() {
-        "command-imports" if values.is_empty() => {
+        "command-imports" if values.is_empty() && import_approval.is_none() => {
             let module = Module::parse_wasi_command(&bytes, WasiBindings::default())?;
-            let mut imports: Vec<_> = module.wasi_imports().collect();
-            imports.sort_unstable();
             Ok(Outcome {
                 status: 0,
-                bytes: format!("{}\n", serde_json::json!(imports)).into_bytes(),
+                bytes: command_import_output(&module),
             })
         }
-        "run" | "run-stdin" | "run-stdio" => {
+        "run" | "run-stdin" | "run-stdio" if import_approval.is_none() => {
             let mut capture = [0; MAX_STDOUT_BYTES];
             let stdout = (mode == "run-stdio").then_some(capture.as_mut_slice());
             let bindings = WasiBindings {
@@ -136,6 +158,12 @@ fn run() -> Result<Outcome, Error> {
                 stdout: true,
             };
             let module = Module::parse_wasi_command(&bytes, bindings)?;
+            if let Some(expected) = import_approval {
+                let observed = Sha256::digest(command_import_output(&module));
+                if format!("{observed:x}") != expected {
+                    return Err(Error::InvalidArgument);
+                }
+            }
             let mut stdout = [0; MAX_STDOUT_BYTES];
             let (status, length) = module.run_wasi_command_with_args(
                 &arguments,

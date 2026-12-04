@@ -1084,6 +1084,9 @@ WASI profile defines each operation's rights and resource requirements.
 For a pinned command mounted at `/module`, the worker arguments
 `--module command-imports` validate the command and return its declared
 WASI imports as a sorted JSON array.
+Pass the SHA-256 of that JSON output to `--wasi-imports-sha256` when
+generating its `--wasm-profile`. The Hosted worker checks that approval
+before it executes the command.
 [WASI command profile](docs/qemu-walkthroughs.md#evaluate-a-webassembly-function-in-an-external-elf)
 
 ### Verify the Hosted KVM Goal Machine

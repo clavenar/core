@@ -287,6 +287,10 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
             type(metadata["wasi_command_import_probe"]) is not int or metadata["wasi_command_import_probe"] != 1
             or not {"wasi_command_imports", "portable_module_limits"} <= metadata.keys()):
         raise ValueError("invalid Hosted WASI command import probe capability")
+    if "wasi_command_import_approval" in metadata and (
+            type(metadata["wasi_command_import_approval"]) is not int or metadata["wasi_command_import_approval"] != 1
+            or metadata.get("wasi_command_import_probe") != 1):
+        raise ValueError("invalid Hosted WASI command import approval capability")
     if "portable_launch_limits_probe" in metadata and (
             type(metadata["portable_launch_limits_probe"]) is not int or metadata["portable_launch_limits_probe"] != 1):
         raise ValueError("invalid Hosted Wasm launch limits probe capability")
@@ -395,6 +399,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "portable_launch_limits_probe": 1,
                 "wasi_command_imports": wasi_command_imports,
                 "wasi_command_import_probe": 1,
+                "wasi_command_import_approval": 1,
                 "native_tree_input": 1,
                 "offline_goal_policy": 1,
                 "native_publisher_key": 1,
@@ -777,11 +782,16 @@ def install_bundle(bundle, prefix, expected, *, activate=False, expected_current
 
 def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=False,
                  command=None, command_pin=None, command_args=(), command_stdin=False, command_result=False,
-                 command_fuel=None, publisher_key=None):
+                 command_fuel=None, command_imports_pin=None, publisher_key=None):
     bundle = bundle.resolve()
     receipt = verify_bundle(bundle, expected, publisher_key=publisher_key)
     if sum((file_counter, file_words, command is not None)) > 1:
         raise ValueError("select a single portable workload")
+    if command_imports_pin is not None:
+        if command is None or re.fullmatch(r"[a-f0-9]{64}", command_imports_pin) is None:
+            raise ValueError("an import approval requires a WASI command and a SHA-256 digest")
+        if receipt["build"].get("wasi_command_import_approval") != 1:
+            raise ValueError("the packaged worker does not support a WASI import approval")
     if command is not None:
         if command_pin is None or re.fullmatch(r"[a-f0-9]{64}", command_pin) is None:
             raise ValueError("a WASI command requires --module-sha256")
@@ -802,6 +812,8 @@ def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=F
         if command_stdin:
             mode += "-stdin"
         arguments = ["--module", mode, *command_args]
+        if command_imports_pin is not None:
+            arguments[:0] = ["--wasi-imports-sha256", command_imports_pin]
         if command_fuel is not None:
             limit = portable_fuel_limit(receipt["build"])
             if type(command_fuel) is not int or not 1 <= command_fuel <= limit:
@@ -1028,6 +1040,8 @@ def run_release_command(args):
     native_command = args.machine_profile is not None and (packaged_command or args.wasi_command is not None)
     if args.wasi_fuel is not None and not (native_command or args.wasm_profile is not None and args.wasi_command is not None):
         raise ValueError("--wasi-fuel requires a WASI command profile")
+    if args.wasi_imports_sha256 is not None and (args.wasm_profile is None or args.wasi_command is None):
+        raise ValueError("--wasi-imports-sha256 requires --wasm-profile and --wasi-command")
     if (args.wasi_reply_bytes is not None or args.wasi_result_sha256 is not None) and not native_command:
         raise ValueError("WASI reply limits and result pins require a WASI machine profile")
     if args.wasi_stdin and args.wasi_command is None and not packaged_command:
@@ -1091,7 +1105,8 @@ def run_release_command(args):
                             file_counter=args.file_counter, file_words=args.file_words,
                             command=args.wasi_command, command_pin=args.module_sha256,
                             command_args=args.wasi_arg, command_stdin=args.wasi_stdin,
-                            command_result=args.wasi_result, command_fuel=args.wasi_fuel, publisher_key=publisher)
+                            command_result=args.wasi_result, command_fuel=args.wasi_fuel,
+                            command_imports_pin=args.wasi_imports_sha256, publisher_key=publisher)
     approval = {"publisher_key": publisher, "qualification": qualification, "withdrawals": withdrawals}
     if args.rollback:
         if pin is None or args.current_sha256 is None:
@@ -1167,6 +1182,7 @@ def main():
     parser.add_argument("--wasi-stdin", action="store_true", help="bind the approved goal input to command stdin")
     parser.add_argument("--wasi-result", action="store_true", help="return binary WASI status and stdout from the Linux worker")
     parser.add_argument("--wasi-fuel", type=int, help="set the WASI command's instruction and byte-copy allowance")
+    parser.add_argument("--wasi-imports-sha256", type=digest_argument, help="approve the command's exact declared WASI imports")
     parser.add_argument("--wasi-reply-bytes", type=int, help="limit the WASI machine's total reply bytes")
     parser.add_argument("--wasi-result-sha256", help="require an exact SHA-256 for the WASI machine reply")
     parser.add_argument("--prefix", type=Path)
