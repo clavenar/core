@@ -62,9 +62,11 @@ fn import_approval_option(arguments: &[String]) -> Result<(Option<&str>, &[Strin
 }
 
 fn command_import_output(module: &Module) -> Vec<u8> {
-    let mut imports: Vec<_> = module.wasi_imports().collect();
-    imports.sort_unstable();
-    format!("{}\n", serde_json::json!(imports)).into_bytes()
+    let mut output = String::new();
+    module
+        .write_wasi_imports(&mut output)
+        .expect("formatting into a String cannot fail");
+    output.into_bytes()
 }
 
 struct Outcome {

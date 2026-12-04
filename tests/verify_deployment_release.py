@@ -1654,9 +1654,7 @@ def inspect_wasi_command(runtime, daemon, profile, report):
     module_pin = profile["module"]["sha256"]
     summary, output = run_hosted_wasi(runtime, daemon, "--sandbox", inspection, module_pin, None, None,
                                      output_sizes=range(3, 2049))
-    names = decode_json(output)
-    if names != []:
-        verify_wasi_command_imports(names)
+    names = verify_wasi_command_imports(decode_json(output), declarations=True)
     if (len(names) > report["hosted_wasm_module_limits"]["imports"]
             or not set(names) <= set(report["hosted_wasi_command_imports"])
             or output != qualification_bytes(names) + b"\n"):

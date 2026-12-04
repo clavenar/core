@@ -200,11 +200,11 @@ def verify_wasm_launch_limits(limits):
     return limits
 
 
-def verify_wasi_command_imports(imports):
-    if (not isinstance(imports, list) or not 1 <= len(imports) <= 64
+def verify_wasi_command_imports(imports, *, declarations=False):
+    if (not isinstance(imports, list) or len(imports) > 64 or not declarations and not imports
             or any(not isinstance(name, str) or re.fullmatch(r"[a-z][a-z0-9_]{0,62}", name) is None
                    for name in imports)
-            or imports != sorted(set(imports))):
+            or imports != sorted(imports if declarations else set(imports))):
         raise ValueError("invalid WASI command import inventory")
     return imports
 

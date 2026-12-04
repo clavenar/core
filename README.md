@@ -1085,7 +1085,7 @@ prints the Preview 1 import names recognized by its command parser. The
 WASI profile defines each operation's rights and resource requirements.
 For a pinned command mounted at `/module`, the worker arguments
 `--module command-imports` validate the command and return its declared
-WASI imports as a sorted JSON array.
+WASI imports as a sorted JSON array that preserves repeated declarations.
 Pass the SHA-256 of that JSON output to `--wasi-imports-sha256` when
 generating its `--wasm-profile`. The Hosted worker checks that approval
 before it executes the command.

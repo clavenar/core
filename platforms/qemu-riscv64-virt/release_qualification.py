@@ -117,9 +117,7 @@ def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_
         receipt = command.get("import_validation") if isinstance(command, dict) else None
         if not isinstance(receipt, dict):
             raise ValueError(f"the signed {label} result lacks the measured WASI command imports")
-        names = receipt.get("imports")
-        if names != []:
-            verify_wasi_command_imports(names)
+        names = verify_wasi_command_imports(receipt.get("imports"), declarations=True)
         module = measured_digest(command, f"{label} module digest", "module_sha256")
         worker = measured_digest(command, f"{label} Hosted worker digest", "hosted", "worker_sha256")
         execution_policy = measured_digest(command, f"{label} execution policy digest", "hosted", "policy_sha256")

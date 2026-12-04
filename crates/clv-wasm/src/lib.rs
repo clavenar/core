@@ -11,7 +11,7 @@ mod math;
 mod memory;
 mod wasi;
 
-use core::ops::Range;
+use core::{fmt, ops::Range};
 use memory::Memory;
 pub use wasi::{
     MAX_COMMAND_ARGUMENT_BYTES, MAX_COMMAND_ARGUMENTS, MAX_STDIN_BYTES, MAX_STDOUT_BYTES,
@@ -498,6 +498,27 @@ impl Module {
             })
     }
 
+    /// Writes the sorted JSON list of declared WASI imports and its trailing newline.
+    pub fn write_wasi_imports(&self, output: &mut impl fmt::Write) -> fmt::Result {
+        let mut names = [""; MAX_IMPORTS];
+        let mut count = 0;
+        for name in self.wasi_imports() {
+            names[count] = name;
+            count += 1;
+        }
+        let names = &mut names[..count];
+        names.sort_unstable();
+        output.write_char('[')?;
+        for (index, name) in names.iter().enumerate() {
+            if index != 0 {
+                output.write_char(',')?;
+            }
+            // These names come from the ASCII identifier table in wasi.rs.
+            write!(output, "\"{name}\"")?;
+        }
+        output.write_str("]\n")
+    }
+
     /// Accepts the WASI Preview 1 stdout import in addition to the core profile.
     pub fn parse_with_wasi_stdout(bytes: &[u8]) -> Result<Self, Error> {
         Self::parse_with_wasi(
@@ -582,9 +603,16 @@ impl Module {
                         }
                         _ => return Err(Error::UnsupportedModule),
                     };
-                if functions_by_index[..index]
-                    .iter()
-                    .any(|function| function.kind == kind)
+                // Command imports can refer to the same WASI operation from
+                // multiple function indices. Each declaration uses one slot.
+                let wasi_command_import = matches!(
+                    (entry_kind, kind),
+                    (EntryKind::Command, FunctionKind::Wasi(_))
+                );
+                if !wasi_command_import
+                    && functions_by_index[..index]
+                        .iter()
+                        .any(|function| function.kind == kind)
                 {
                     return Err(Error::UnsupportedModule);
                 }
