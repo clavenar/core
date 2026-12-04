@@ -51,7 +51,8 @@ from release_qualification import (
     confirm_wasi_command_import_receipts,
     measured_digest,
     qualification_bytes, qualification_digest, read_signed_qualification, require_native_journal_filesystems,
-    require_native_journal_retirement, require_native_publication_retirement, require_wasi_command_imports, verify_native_qualification,
+    require_native_journal_retirement, require_native_publication_retirement, require_wasi_command_imports,
+    retained_worker_import_receipt, verify_native_qualification,
     verify_wasi_command_import_observation,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
@@ -1257,7 +1258,7 @@ def retained_native_identity(report, inputs, *, publisher_key=None, expected_ref
     return releases
 
 
-def retained_wasi_inputs(inputs, *, worker_refusals=None):
+def retained_wasi_inputs(inputs, *, worker_refusals=None, measure_worker_imports=False):
     identities = {}
     sources = {}
     workers = {}
@@ -1281,8 +1282,16 @@ def retained_wasi_inputs(inputs, *, worker_refusals=None):
             if plan["read_bytes"] != expected_reads:
                 raise ValueError(f"the retained {abi} WASI sample sizes differ between architectures")
             plan["native"][arch] = worker["sha256"]
+            if measure_worker_imports and expected_reads and supports_wasi_import_approval(bundle.identity):
+                plan.setdefault("import_approval_architectures", []).append(arch)
+                if bundle.identity.get("native_abi_probe", {}).get("measures_wasi_import_digest") is True:
+                    plan.setdefault("import_inspection_architectures", []).append(arch)
     if worker_refusals is not None and not set(worker_refusals) <= workers.keys():
         raise ValueError("a WASI worker refusal requires a retained SDK pair for that ABI")
+    for plan in workers.values():
+        for field in ("import_approval_architectures", "import_inspection_architectures"):
+            if field in plan:
+                plan[field].sort()
     return identities, sources, workers
 
 
@@ -2263,6 +2272,7 @@ def verify_retained_native_sdks(report, options):
                 proof["wasi_worker"] = verify_retained_wasi_worker(
                     candidate, accel, sdk, expect_refusal=expected["expectation"] == "abi-version-refused",
                     result_sha256=RETAINED_WASI_RESULT_SHA256,
+                    imports_sha256=retained_worker_import_receipt(report, abi, arch).get("imports_sha256"),
                 )
             confirm_retained_sdk_result(report, release, arch, accel, proof)
             exercised[f"{arch}-{accel}"] = proof
@@ -2441,10 +2451,10 @@ def run_acceptance(report, options, snapshot_directory=None):
         acceptance["native_snapshots"] = verify_native_snapshots(
             report | {"acceptance": acceptance}, options, snapshot_directory
         )
-    if options.retained_native_sdk:
-        acceptance["retained_native_sdk"] = verify_retained_native_sdks(report, options)
     if options.require_retained_wasi:
         acceptance["retained_wasi"] = verify_retained_wasi(report, options)
+    if options.retained_native_sdk:
+        acceptance["retained_native_sdk"] = verify_retained_native_sdks(report | {"acceptance": acceptance}, options)
     if options.previous_native:
         acceptance["native_upgrade"] = verify_native_upgrade(report, options, acceptance.get("native_abi", {}))
     if options.hosted_kvm:
@@ -2935,10 +2945,15 @@ def main():
                     retained_support[abi] = support
             if retained_support:
                 continuity["retained_goal_create_support"] = retained_support
+        measure_worker_imports = options.require_retained_wasi_workers and (
+            requirements.get("required_retained_worker_import_approvals") is True if qualified is not None
+            else options.require_wasi_import_approval or options.require_wasi_import_inspection
+        )
         if options.require_retained_wasi:
             refusals = options.expect_retained_wasi_worker_refusal if options.require_retained_wasi_workers else None
             samples, options.retained_wasi_sources, workers = retained_wasi_inputs(options.retained_native_sdk,
-                                                                                 worker_refusals=refusals)
+                                                                                 worker_refusals=refusals,
+                                                                                 measure_worker_imports=measure_worker_imports)
             report["retained_wasi"] = samples
             if workers:
                 report["retained_wasi_workers"] = workers
@@ -3084,6 +3099,8 @@ def main():
                     report["qualification"]["required_wasi_import_inspection"] = True
                 if options.require_wasi_import_approval or options.require_wasi_import_inspection:
                     confirm_wasi_command_import_receipts(report)
+                if measure_worker_imports:
+                    report["qualification"]["required_retained_worker_import_approvals"] = True
                 if options.require_snapshot_wasi_import_approval:
                     report["qualification"]["required_snapshot_wasi_import_approval"] = True
                 if options.require_snapshot_wasi_import_inspection:

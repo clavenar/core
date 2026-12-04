@@ -254,6 +254,19 @@ def confirm_signed_native_abi(report):
             raise ValueError("the signed qualification does not confirm its required native ABI versions")
 
 
+def retained_worker_import_receipt(report, abi, arch):
+    worker = report["retained_wasi_workers"][abi]
+    if arch not in worker.get("import_approval_architectures", ()):
+        return {}
+    pin = measured_digest(report, f"retained {abi} WASI import approval",
+                          "acceptance", "retained_wasi", abi, "runtime_imports_sha256")
+    receipt = {"imports_sha256": pin}
+    if (arch in worker.get("import_inspection_architectures", ())
+            and report["native"][arch].get("measures_wasi_import_digest") is True):
+        receipt["inspected_imports_sha256"] = pin
+    return receipt
+
+
 def confirm_retained_sdk_result(report, release, arch, accel, proof):
     candidate = report["native"][arch]
     sdk = release["native"][arch]
@@ -276,7 +289,7 @@ def confirm_retained_sdk_result(report, release, arch, accel, proof):
         expected["wasi_worker"] = report["retained_wasi"][abi] | {
             "worker_sha256": worker["native"][arch], "exit_status": 3 if refused else 0,
             "read_bytes": worker["read_bytes"], "result_sha256": None if refused else RETAINED_WASI_RESULT_SHA256,
-        }
+        } | retained_worker_import_receipt(report, abi, arch)
     if not isinstance(proof, dict) or any(proof.get(field) != value for field, value in expected.items()):
         raise ValueError(f"the retained {release['abi_version']} SDK differs from its approval on {arch} {accel}")
 
@@ -284,6 +297,10 @@ def confirm_retained_sdk_result(report, release, arch, accel, proof):
 def confirm_signed_retained_sdks(report):
     field = "retained_native_sdk"
     acceptance = report["acceptance"]
+    if "required_retained_worker_import_approvals" in report["qualification"] and (
+            report["qualification"]["required_retained_worker_import_approvals"] is not True
+            or "retained_wasi_workers" not in report):
+        raise ValueError("the signed retained WASI worker import approval requirement is invalid")
     if (field not in report and field not in acceptance and field not in report["qualification"]["checks"]
             and "retained_wasi_workers" not in report):
         return
@@ -304,6 +321,12 @@ def confirm_signed_retained_sdks(report):
                         or type(worker["read_bytes"]) is not int or worker["read_bytes"] < 0
                         or (worker["read_bytes"] == 0) != (worker["expectation"] == "abi-version-refused")):
                     raise ValueError(f"the retained {abi} WASI worker has an invalid expected outcome")
+                approvals = worker.get("import_approval_architectures", [])
+                inspections = worker.get("import_inspection_architectures", [])
+                if (any(not isinstance(names, list) or any(arch not in ("amd64", "rv64") for arch in names)
+                        or names != sorted(set(names)) for names in (approvals, inspections))
+                        or not set(inspections) <= set(approvals) or approvals and worker["expectation"] != "completed"):
+                    raise ValueError(f"the retained {abi} WASI worker has invalid import capabilities")
                 for arch in ("rv64", "amd64"):
                     measured_digest(worker, f"retained {abi} {arch} WASI worker digest", "native", arch)
         for abi, release in approved.items():

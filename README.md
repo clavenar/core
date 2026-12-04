@@ -811,6 +811,10 @@ qualification. Signed review can require this evidence from the saved runs.
 Use `--require-wasi-import-inspection` to also require a matching
 pre-execution inspection on each Native and Hosted KVM run. That
 requirement is kept in the signed qualification for offline review.
+Combine either requirement with `--require-retained-wasi-workers` to
+apply the measured digest to the original workers that support approval.
+The saved receipts include a separate inspection when both the retained
+worker and the candidate guest support it.
 If both native releases package the same command with an import approval,
 paired qualification runs that workload by default with its packaged
 input, default fuel and empty argument list.
