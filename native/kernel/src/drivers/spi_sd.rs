@@ -203,6 +203,8 @@ impl Card {
         {
             return Err(Error::Response);
         }
+        // FU540 TLCLK is at most 750 MHz. Dividing by 128 stays below the slot's 20 MHz limit.
+        spi.write(SCKDIV, 63);
         Ok(Self {
             spi,
             block_addressing,

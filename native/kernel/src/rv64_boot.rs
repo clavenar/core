@@ -1,3 +1,4 @@
+use crate::arch::monotonic_nanos;
 use crate::arch::riscv64::{
     boot_payload, contains_ram, has_double_float, has_vector, idle, initialize_timer, is_qemu_virt,
     select_console, select_plic, select_virtio, stop_before_console, trap, unix_time_offset,
@@ -14,6 +15,7 @@ use crate::memory::sv39;
 use crate::memory::user_image;
 use crate::programs::{self, EXTERNAL_IMAGE_COUNT, EXTERNAL_IMAGE_INDEX};
 use crate::scheduler::Scheduler;
+use clavenar_kernel_portable::gpt;
 use clv_abi::agent::SHA256_BYTES;
 use clv_abi::net::NO_UNIX_TIME_OFFSET;
 use core::panic::PanicInfo;
@@ -193,6 +195,25 @@ fn report_sd_card(card: spi_sd::Card) {
         uart::write(b" sha256=");
         write_hex_bytes(&Sha256::digest(data));
         uart::write(b"\r\n");
+    }
+    let started = monotonic_nanos();
+    let partition = gpt::clavenar_boot_partition(card.sectors(), |sector| {
+        card.read_sector(u32::try_from(sector).ok()?).ok()
+    });
+    match partition {
+        Ok(Some(partition)) => {
+            uart::write(b"spi sd boot partition=");
+            write_hex(partition.index);
+            uart::write(b" start=");
+            write_hex(partition.start as usize);
+            uart::write(b" sectors=");
+            write_hex(partition.sectors as usize);
+            uart::write(b" check_ns=");
+            write_hex(monotonic_nanos().saturating_sub(started) as usize);
+            uart::write(b"\r\n");
+        }
+        Ok(None) => {}
+        Err(_) => uart::write(b"spi sd boot partition table rejected\r\n"),
     }
 }
 
