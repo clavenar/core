@@ -2,13 +2,13 @@ use crate::arch::monotonic_nanos;
 use crate::arch::riscv64::{
     boot_payload, contains_ram, has_double_float, has_vector, idle, initialize_timer, is_qemu_virt,
     select_console, select_plic, select_virtio, stop_before_console, trap, unix_time_offset,
-    unleashed_sd_controller, vector,
+    unleashed_ethernet_controller, unleashed_sd_controller, vector,
 };
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES, NO_EXTERNAL_FILES};
 use crate::console::{write_hex, write_hex_bytes};
 use crate::drivers::virtio::console::{Console, probe_bridge};
 use crate::drivers::virtio::{net, rng};
-use crate::drivers::{plic, spi_sd, uart};
+use crate::drivers::{gem, plic, spi_sd, uart};
 use crate::fs::ramfs::{InitrdAssets, RamFs};
 use crate::memory::frame::{FrameAllocator, boot_pool, boot_pool_range};
 use crate::memory::sv39;
@@ -64,6 +64,24 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
     let vector_enabled = unsafe { has_vector(dtb, hart) } && vector::supported_width();
     if vector_enabled {
         uart::write(b"RV64 vector context enabled\r\n");
+    }
+    // SAFETY: Firmware provides the board's GEM registers and the timer is running.
+    if let Some(base) = unsafe { unleashed_ethernet_controller(dtb) } {
+        // SAFETY: The DTB identifies the supported MAC and PHY before paging.
+        match unsafe { gem::probe(base) } {
+            Ok(phy) => {
+                uart::write(b"gem phy module=");
+                write_hex(phy.module_id as usize);
+                uart::write(b" id=");
+                write_hex(phy.identifier as usize);
+                uart::write(if phy.link_up {
+                    b" link=up\r\n"
+                } else {
+                    b" link=down\r\n"
+                });
+            }
+            Err(error) => uart::write(error.diagnostic()),
+        }
     }
 
     // SAFETY: OpenSBI passes a readable DTB on the boot hart.

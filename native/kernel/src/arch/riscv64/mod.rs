@@ -1,7 +1,8 @@
 mod devicetree;
 pub(crate) use devicetree::{
     boot_payload, contains_ram, has_double_float, has_vector, is_qemu_virt, select_console,
-    select_plic, select_virtio, unix_time_offset, unleashed_sd_controller,
+    select_plic, select_virtio, unix_time_offset, unleashed_ethernet_controller,
+    unleashed_sd_controller,
 };
 pub(crate) mod fpu;
 mod interrupt;

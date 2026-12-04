@@ -1400,6 +1400,12 @@ Once `clsh>` appears, type `cat /hello.txt` to check the console and
 RamFS. The automated test checks for a supervisor external interrupt
 when input arrives.
 
+Core 0.11.37 also detects the board's Ethernet controller from the
+firmware device tree. The `gem phy` boot line reports the controller
+revision, the PHY identifier and the current link state. The probe
+leaves receive and transmit DMA disabled.
+[FU540 Ethernet subsystem](https://pdos.csail.mit.edu/6.1810/2024/readings/FU540-C000-v1.0.pdf#page=119)
+
 The standalone Goal Machine launcher can run the packaged RV64
 classifier on this board. Use an approved RV64 bundle and its checksum
 manifest digest.

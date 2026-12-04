@@ -235,6 +235,37 @@ impl<'a> DeviceTree<'a> {
         (base == 0x1005_0000 && bytes >= 0x74).then_some(base)
     }
 
+    /// Locate the enabled FU540 Ethernet controller and its on-board MDIO PHY.
+    pub fn unleashed_ethernet_controller(&self) -> Option<u64> {
+        let board = self.property(b"", b"compatible");
+        let controller = b"/soc/ethernet@10090000";
+        let phy = b"/soc/ethernet@10090000/ethernet-phy@0";
+        if !compatible(board, b"sifive,hifive-unleashed-a00")
+            || !compatible(
+                self.property(controller, b"compatible"),
+                b"sifive,fu540-c000-gem",
+            )
+            || self.property(controller, b"phy-mode")? != b"gmii\0"
+            || !enabled(self.find_property(controller, b"status")?)
+            || !enabled(self.find_property(phy, b"status")?)
+            || phandle(self.property(controller, b"phy-handle")?)?
+                != phandle(self.property(phy, b"phandle")?)?
+            || self.word_property(phy, b"reg", None)? != 0
+        {
+            return None;
+        }
+        let parent = parent_path(controller);
+        let [address_cells, size_cells] = self.bus_reg_cells(parent)?;
+        let range_bytes = (address_cells + size_cells) as usize * size_of::<u32>();
+        let registers = self.property(controller, b"reg")?;
+        // The firmware describes the MAC first and the TX clock selector second.
+        if registers.len() != 2 * range_bytes {
+            return None;
+        }
+        let (base, bytes) = self.mmio_range(parent, &registers[..range_bytes])?;
+        (base == 0x1009_0000 && (0x100..=0x2000).contains(&bytes)).then_some(base)
+    }
+
     /// Visit enabled VirtIO transports reachable through firmware MMIO buses.
     pub fn virtio_mmio(&self, mut visit: impl FnMut(MmioWindow) -> Option<()>) -> Option<()> {
         self.mmio_nodes(|parent, node| {
