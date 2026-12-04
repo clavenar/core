@@ -340,13 +340,26 @@ fn print_wasm_launch(record: clv_abi::wasm::LaunchAuditWithImports) {
         line.write(b" entry=command");
     }
     if let Some(stdin) = record.execution.stdin {
-        line.write(b" stdin=bound");
+        let (bound, pin, size): (&[u8], &[u8], &[u8]) = if stdin.preopened_files {
+            (
+                b" files=bound",
+                b" expected_files_sha256=",
+                b" verified_files_bytes=",
+            )
+        } else {
+            (
+                b" stdin=bound",
+                b" expected_stdin_sha256=",
+                b" verified_stdin_bytes=",
+            )
+        };
+        line.write(bound);
         if let Some(digest) = stdin.expected_sha256 {
-            line.write(b" expected_stdin_sha256=");
+            line.write(pin);
             line.write(&hex_digest(&digest));
         }
         if let Some(bytes) = stdin.verified_bytes {
-            line.write(b" verified_stdin_bytes=");
+            line.write(size);
             line.write(decimal(usize::from(bytes), &mut [0; DIGITS]));
         }
     }

@@ -40,15 +40,16 @@ const METERED_FLAGS: u16 = CAPTURE_STDOUT | PIN_MODULE | BIND_STDIN | PIN_STDIN 
 const PACKED_FUEL_MASK: u16 = !METERED_FLAGS;
 // The original encoding rejects a stdin pin without a stdin path.
 const EXTENDED_METERED_HEADER: u16 = PIN_STDIN;
-// This bit is a fuel bit in the packed header and is only a flag in the extended header.
+// The low bits are flags only in the extended header.
 const PIN_IMPORTS: u16 = 1;
 const INSPECT_IMPORTS: u16 = 2;
-const EXTENDED_OPTIONS: u16 = PIN_IMPORTS | INSPECT_IMPORTS;
+const PREOPEN_FILES: u16 = 4;
+const EXTENDED_OPTIONS: u16 = PIN_IMPORTS | INSPECT_IMPORTS | PREOPEN_FILES;
 const AUDIT_COMMAND: u8 = 0x80;
 pub const GOAL_AUDIT_WASM: usize = 6;
 pub const WASM_AUDIT_WITH_STDIN: usize = 1;
 pub const WASM_AUDIT_WITH_IMPORTS: usize = 2;
-/// Classifies a SHA-256 verified read as stdin for this launch's WASI audit.
+/// Classifies a SHA-256 verified read as the launch's sealed WASI input.
 pub const READ_VERIFY_WASI_STDIN: usize = 1 << 2;
 
 /// One name recognized by the packaged WASI Preview 1 command parser.
@@ -463,6 +464,7 @@ pub struct LaunchAuditWithStdin {
 pub struct StdinAudit {
     pub expected_sha256: Option<[u8; SHA256_BYTES]>,
     pub verified_bytes: Option<u16>,
+    pub preopened_files: bool,
 }
 
 impl LaunchAuditWithStdin {
@@ -475,6 +477,9 @@ impl LaunchAuditWithStdin {
                 .verified_bytes
                 .map_or(0, |bytes| u64::from(bytes) + 1);
             stdin[0] = ((count << 8) | 1).to_le_bytes();
+            if stdin_info.preopened_files {
+                stdin[0][0] |= 4;
+            }
             if let Some(digest) = stdin_info.expected_sha256 {
                 stdin[0][0] |= 2;
                 stdin[1..].as_flattened_mut().copy_from_slice(&digest);
@@ -493,10 +498,15 @@ impl LaunchAuditWithStdin {
         }
         let stdin = match flags_and_count & 0xff {
             0 if count == 0 && stdin[1..].iter().all(|word| *word == [0; 8]) => None,
-            flags @ (1 | 3) if launch.source == ModuleSource::File => Some(StdinAudit {
-                expected_sha256: decode_audit_digest(&stdin[1..], flags & 2 != 0)?,
-                verified_bytes: count.checked_sub(1).map(|bytes| bytes as u16),
-            }),
+            flags @ (1 | 3 | 5 | 7)
+                if launch.source == ModuleSource::File && (flags & 4 == 0 || launch.command) =>
+            {
+                Some(StdinAudit {
+                    expected_sha256: decode_audit_digest(&stdin[1..], flags & 2 != 0)?,
+                    verified_bytes: count.checked_sub(1).map(|bytes| bytes as u16),
+                    preopened_files: flags & 4 != 0,
+                })
+            }
             _ => return None,
         };
         Some(Self { launch, stdin })
@@ -694,6 +704,7 @@ impl<'a> CommandArguments<'a> {
 pub enum Entry<'a> {
     Function(Arguments),
     Command(CommandArguments<'a>),
+    CommandFiles(CommandArguments<'a>),
 }
 
 #[derive(Clone, Copy)]
@@ -712,13 +723,15 @@ impl<'a> Metered<'a> {
     pub fn encode<'out>(&self, input: &[u8], output: &'out mut [u8]) -> Option<&'out [u8]> {
         if self.fuel > MAX_FUEL
             || self.stdin_sha256.is_some() && self.stdin_path.is_none()
-            || self.imports_sha256.is_some() && !matches!(self.entry, Entry::Command(_))
-            || !self.valid_inspection()
+            || self.imports_sha256.is_some() && matches!(self.entry, Entry::Function(_))
+            || !self.valid_options()
         {
             return None;
         }
-        let extended =
-            self.fuel > PACKED_FUEL_MASK || self.imports_sha256.is_some() || self.inspect_imports;
+        let extended = self.fuel > PACKED_FUEL_MASK
+            || self.imports_sha256.is_some()
+            || self.inspect_imports
+            || matches!(self.entry, Entry::CommandFiles(_));
         let header_bytes = if extended { 6 } else { 2 };
         let (prefix, body) = output.split_at_mut_checked(header_bytes)?;
         let (body, mut extra, pin) = if let Some(expected) = &self.expected_sha256 {
@@ -759,6 +772,10 @@ impl<'a> Metered<'a> {
         let (length, entry) = match self.entry {
             Entry::Function(arguments) => (arguments.encode_body(input, body)?.len(), 0),
             Entry::Command(arguments) => (arguments.encode(input, body)?.len(), COMMAND_ENTRY),
+            Entry::CommandFiles(arguments) => (
+                arguments.encode(input, body)?.len(),
+                COMMAND_ENTRY | PREOPEN_FILES,
+            ),
         };
         let capture = if self.capture_stdout {
             CAPTURE_STDOUT
@@ -836,7 +853,12 @@ impl<'a> Metered<'a> {
             (Entry::Function(arguments), input)
         } else {
             let (arguments, input) = CommandArguments::decode(body)?;
-            (Entry::Command(arguments), input)
+            let entry = if options & PREOPEN_FILES != 0 {
+                Entry::CommandFiles(arguments)
+            } else {
+                Entry::Command(arguments)
+            };
+            (entry, input)
         };
         let request = Self {
             fuel,
@@ -848,10 +870,13 @@ impl<'a> Metered<'a> {
             imports_sha256,
             inspect_imports: options & INSPECT_IMPORTS != 0,
         };
-        request.valid_inspection().then_some((request, input))
+        request.valid_options().then_some((request, input))
     }
 
-    fn valid_inspection(&self) -> bool {
+    fn valid_options(&self) -> bool {
+        if matches!(self.entry, Entry::CommandFiles(_)) && self.stdin_path.is_none() {
+            return false;
+        }
         !self.inspect_imports
             || (matches!(self.entry, Entry::Command(arguments) if arguments.values().is_empty())
                 && !self.capture_stdout
@@ -970,6 +995,7 @@ mod tests {
                     assert!(values.is_empty() && arguments.values().is_empty())
                 }
                 Entry::Function(arguments) => assert_eq!(arguments.values(), values),
+                Entry::CommandFiles(_) => panic!("a legacy request decoded as a file archive"),
             }
             assert_eq!(input, b"module");
             let above_limit = Metered {
@@ -986,6 +1012,34 @@ mod tests {
         assert!(Metered::decode(b"\0\x10\0\0\xff\x07\0x").is_none());
         assert!(Metered::decode(b"\0\x10\0\0\0\x20\0x").is_none());
         assert!(Metered::decode(b"\0\x10\x01\0\0\x08\0x").is_none());
+    }
+
+    #[test]
+    fn encodes_wasi_file_archives_in_the_extended_header() {
+        let archive = Metered {
+            entry: Entry::CommandFiles(CommandArguments::default()),
+            fuel: 8,
+            capture_stdout: true,
+            expected_sha256: None,
+            stdin_path: Some(b"files.cpio"),
+            stdin_sha256: Some([9; SHA256_BYTES]),
+            imports_sha256: None,
+            inspect_imports: false,
+        };
+        let mut buffer = [0; MAX_METERED_BYTES];
+        let bytes = archive.encode(b"command.wasm", &mut buffer).unwrap();
+        assert_eq!(bytes[..2], EXTENDED_METERED_HEADER.to_le_bytes());
+        let (decoded, target) = Metered::decode(bytes).unwrap();
+        assert!(matches!(decoded.entry, Entry::CommandFiles(_)));
+        assert_eq!(target, b"command.wasm");
+        assert_eq!(decoded.stdin_path, archive.stdin_path);
+        assert_eq!(decoded.stdin_sha256, archive.stdin_sha256);
+        let without_path = Metered {
+            stdin_path: None,
+            stdin_sha256: None,
+            ..archive
+        };
+        assert!(without_path.encode(b"command.wasm", &mut buffer).is_none());
     }
 
     #[test]

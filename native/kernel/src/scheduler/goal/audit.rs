@@ -99,7 +99,7 @@ impl GoalAudit {
                 let (metered, input) = Metered::decode(bytes)?;
                 row.arguments = match metered.entry {
                     Entry::Function(arguments) => arguments.values().len() as u8,
-                    Entry::Command(arguments) => {
+                    Entry::Command(arguments) | Entry::CommandFiles(arguments) => {
                         row.command = true;
                         arguments.values().len() as u8
                     }
@@ -121,6 +121,7 @@ impl GoalAudit {
                         metered.stdin_sha256
                     },
                     verified_bytes: None,
+                    preopened_files: matches!(metered.entry, Entry::CommandFiles(_)),
                 });
                 input
             }

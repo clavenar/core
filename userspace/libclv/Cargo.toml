@@ -12,6 +12,7 @@ name = "goal_layout_probe"
 path = "../../tests/fixtures/goal_layout_probe.rs"
 
 [dependencies]
+clavenar-kernel-portable = { path = "../../native/kernel/portable" }
 clv-abi = { path = "../../crates/clv-abi" }
 clv-wasm = { path = "../../crates/clv-wasm" }
 

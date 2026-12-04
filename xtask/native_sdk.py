@@ -12,7 +12,7 @@ from qemu_artifacts import ROOT, build_cargo_example, build_wasm_module
 
 WORKSPACE = """\
 [workspace]
-members = ["crates/clv-abi", "crates/clv-wasm", "userspace/libclv"]
+members = ["crates/clv-abi", "crates/clv-wasm", "native/kernel/portable", "userspace/libclv"]
 resolver = "3"
 
 [profile.release]
@@ -26,7 +26,7 @@ opt-level = "z"
 """
 
 SOURCES = (
-    "crates/clv-abi", "crates/clv-wasm", "userspace/libclv",
+    "crates/clv-abi", "crates/clv-wasm", "native/kernel/portable", "userspace/libclv",
     "userspace/portable/linear_score.rs",
     "userspace/user.ld", "userspace/external.ld", "rust-toolchain.toml",
     "tests/fixtures/abi_probe.rs", "tests/fixtures/goal_layout_probe.rs",

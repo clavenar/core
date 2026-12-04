@@ -60,6 +60,20 @@ pub fn scan_complete<'a>(
     scan_entries(archive, visit, true)
 }
 
+/// Collects a bounded list of single-link regular members from a complete archive.
+pub fn regular_members<const N: usize>(archive: &[u8]) -> Option<[Option<Entry<'_>>; N]> {
+    let mut files = [const { None }; N];
+    let mut slots = files.iter_mut();
+    scan_complete(archive, |entry| {
+        if !entry.is_regular() || entry.links != 1 {
+            return None;
+        }
+        *slots.next()? = Some(entry);
+        Some(())
+    })?;
+    Some(files)
+}
+
 fn scan_entries<'a>(
     mut archive: &'a [u8],
     mut visit: impl FnMut(Entry<'a>) -> Option<()>,

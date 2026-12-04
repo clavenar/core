@@ -159,10 +159,16 @@ fn build_user_libraries(root: &Path, userspace: &Path, output: &Path) {
     build_library("clv_abi", &root.join("crates/clv-abi/src"), output, &[]);
     build_library("clv_wasm", &root.join("crates/clv-wasm/src"), output, &[]);
     build_library(
+        "clavenar_kernel_portable",
+        &root.join("native/kernel/portable/src"),
+        output,
+        &[],
+    );
+    build_library(
         "clv",
         &userspace.join("libclv"),
         output,
-        &["clv_abi", "clv_wasm"],
+        &["clv_abi", "clv_wasm", "clavenar_kernel_portable"],
     );
 }
 

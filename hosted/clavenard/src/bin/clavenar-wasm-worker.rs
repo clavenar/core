@@ -71,22 +71,6 @@ fn command_import_output(module: &Module) -> Vec<u8> {
     output.into_bytes()
 }
 
-fn preopened_files(archive: &[u8]) -> Result<Vec<WasiInputFile<'_>>, Error> {
-    let mut files = Vec::new();
-    cpio::scan_complete(archive, |entry| {
-        if !entry.is_regular() || entry.links != 1 || files.len() == MAX_PREOPEN_FILES {
-            return None;
-        }
-        files.push(WasiInputFile {
-            name: entry.name,
-            bytes: entry.contents,
-        });
-        Some(())
-    })
-    .ok_or(Error::InvalidArgument)?;
-    Ok(files)
-}
-
 struct Outcome {
     status: u8,
     bytes: Vec<u8>,
@@ -197,7 +181,18 @@ fn run() -> Result<Outcome, Error> {
             }
             let mut stdout = [0; MAX_STDOUT_BYTES];
             let (status, length) = if files_mode {
-                let files = preopened_files(input.as_deref().ok_or(Error::InvalidArgument)?)?;
+                let members = cpio::regular_members::<MAX_PREOPEN_FILES>(
+                    input.as_deref().ok_or(Error::InvalidArgument)?,
+                )
+                .ok_or(Error::InvalidArgument)?;
+                let files: Vec<_> = members
+                    .into_iter()
+                    .flatten()
+                    .map(|entry| WasiInputFile {
+                        name: entry.name,
+                        bytes: entry.contents,
+                    })
+                    .collect();
                 module.run_wasi_command_with_files(
                     &arguments,
                     &mut fuel,

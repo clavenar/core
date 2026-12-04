@@ -1015,6 +1015,7 @@ fn wasm_request<'a>(
     let mut expected_sha256 = None;
     let mut stdin_path = None;
     let mut stdin_sha256 = None;
+    let mut preopened_files = false;
     let mut imports_sha256 = None;
     let mut inspect_imports = false;
     let mut command = false;
@@ -1042,9 +1043,10 @@ fn wasm_request<'a>(
                 expected_sha256 = Some(super::goal::parse_digest(digest)?);
                 options = remaining;
             }
-            b"--wasi-stdin" if file && stdin_path.is_none() => {
+            b"--wasi-stdin" | b"--wasi-files" if file && stdin_path.is_none() => {
                 let (path, remaining) = split_literal(rest)?;
                 stdin_path = Some(path);
+                preopened_files = option == b"--wasi-files";
                 options = remaining;
             }
             b"--stdin-sha256" if file && stdin_sha256.is_none() => {
@@ -1090,7 +1092,7 @@ fn wasm_request<'a>(
     if stdin_sha256.is_some() && stdin_path.is_none() {
         return None;
     }
-    if (argc != 0 || imports_sha256.is_some() || inspect_imports) && !command {
+    if (argc != 0 || imports_sha256.is_some() || inspect_imports || preopened_files) && !command {
         return None;
     }
     if inspect_imports && fuel.is_some() {
@@ -1109,7 +1111,12 @@ fn wasm_request<'a>(
         let request = agent::MeteredWasm {
             fuel: fuel.unwrap_or(clv_abi::wasm::DEFAULT_FUEL),
             entry: if command {
-                agent::WasmEntry::Command(agent::WasiArguments::new(&argv[..argc])?)
+                let arguments = agent::WasiArguments::new(&argv[..argc])?;
+                if preopened_files {
+                    agent::WasmEntry::CommandFiles(arguments)
+                } else {
+                    agent::WasmEntry::Command(arguments)
+                }
             } else {
                 agent::WasmEntry::Function(arguments)
             },

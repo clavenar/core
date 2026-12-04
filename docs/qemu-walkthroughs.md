@@ -1596,6 +1596,11 @@ with a combined 4 KiB limit in the read-only directory. A command can
 enumerate the files, open them with independent cursors and read a
 separately bound stdin stream.
 
+Core 0.11.69 supports `--wasi-files files.cpio` on a native
+`agent run ... --wasm-file ... --wasi-command` request. Place the archive
+in the same directory grant as the command. Use `--stdin-sha256` to pin
+the archive and `goal audit --wasm` to verify its digest and byte count.
+
 Commands can import `fd_read`, `fd_pread` and `fd_write` before the caller
 chooses stream bindings. A call on an unbound stream returns `BADF`, so the
 command can handle the missing descriptor. A granted input or output keeps

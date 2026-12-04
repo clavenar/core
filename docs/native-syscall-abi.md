@@ -157,6 +157,12 @@ import approval. The worker validates the module and replies with the
 import digest without invoking its entry point. The `WasiImportDigest`
 reply tag is 27 and its payload is exactly 32 bytes.
 
+ABI 0.0.238 uses extended option bit 2 to select a read-only `newc`
+archive for tag 30 and command entry. The existing WASI input path and
+optional digest identify the archive. The worker exposes up to four root
+files and the launch audit reports `files=bound`, with the expected digest
+and verified byte count when supplied.
+
 Call 0 with `a0 = 0x434c5647` returns the same marker in `a0`, a bitmap
 of goal creation request layouts in `a1`, a bitmap of accepted egress policies
 in `a2` and the largest request size in bytes in `a3`. Layout version
@@ -251,9 +257,9 @@ bytes at the file cursor before copying. The whole range must fit the
 destination. The usual file policy, read scope and budgets apply before
 the digest comparison. A mismatch leaves the destination, cursor and
 byte balances unchanged. Rust callers can use `clv::fs::read_verified`.
-Bit 2 of `a3` classifies a verified read as WASI stdin. It requires bit 1
-and an expected hash matching the current launch's stdin pin. A matching
-delivery of up to 64 bytes also updates that launch's stdin audit.
+Bit 2 of `a3` classifies a verified read as sealed WASI input. It requires
+bit 1 and an expected hash matching the current launch's input pin. The
+successful read updates the launch audit with the delivered byte count.
 
 Call 7 includes protected filenames for live guest-only goal members.
 Use `a3=0` for the standard listing. The boot shell can use `a3=1` to
@@ -1807,7 +1813,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or
 
 For fuel from 2,048 through 8,191, ABI 0.0.224 extends the header of tags
 29 and 30. A little-endian `u16` marker `0x1000` is followed by a `u16`
-containing only options bits 11–15 and a `u16` fuel value. The optional
+options word and a `u16` fuel value. The optional
 digests, path and argument fields use the same order. The original form
 continues to encode fuel up to 2,047.
 

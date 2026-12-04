@@ -1,4 +1,5 @@
 use crate::{fs, net, send_reply};
+use clavenar_kernel_portable::cpio;
 use clv_abi::agent::SHA256_BYTES;
 use clv_abi::wasm::{
     Arguments, CommandArguments, DEFAULT_FUEL, Entry, MAX_ARGUMENTS, MAX_COMMAND_ARGUMENT_BYTES,
@@ -8,6 +9,7 @@ use clv_abi::wasm::{
 };
 pub use clv_abi::wasm::{WasiCommandImport, WasmInterpreterLimits, WasmLimits, WasmModuleLimits};
 use clv_abi::{FileReadError, MESSAGE_MAX_BYTES, ReplyKind, RequestKind, SYS_PROBE};
+use clv_wasm::{MAX_PREOPEN_FILES, WasiInputFile};
 use core::fmt;
 
 const _: () = assert!(MAX_ARGUMENTS <= clv_wasm::MAX_PARAMETERS);
@@ -82,6 +84,7 @@ struct Evaluation<'a> {
     imports_sha256: Option<[u8; SHA256_BYTES]>,
     inspect_imports: bool,
     command_arguments: Option<CommandArguments<'a>>,
+    preopened_files: bool,
 }
 
 const DEFAULT: Evaluation<'static> = Evaluation {
@@ -93,6 +96,7 @@ const DEFAULT: Evaluation<'static> = Evaluation {
     imports_sha256: None,
     inspect_imports: false,
     command_arguments: None,
+    preopened_files: false,
 };
 
 /// Evaluates a WebAssembly launch request and queues its typed reply.
@@ -127,7 +131,9 @@ pub fn reply_to_request(
             };
             let (arguments, command_arguments): (&[i32], _) = match &metered.entry {
                 Entry::Function(arguments) => (arguments.values(), None),
-                Entry::Command(arguments) => (&[], Some(*arguments)),
+                Entry::Command(arguments) | Entry::CommandFiles(arguments) => {
+                    (&[], Some(*arguments))
+                }
             };
             let evaluation = Evaluation {
                 fuel: usize::from(metered.fuel),
@@ -138,6 +144,7 @@ pub fn reply_to_request(
                 imports_sha256: metered.imports_sha256,
                 inspect_imports: metered.inspect_imports,
                 command_arguments,
+                preopened_files: matches!(metered.entry, Entry::CommandFiles(_)),
             };
             if kind == RequestKind::WasmFileMetered {
                 Some(reply_from_file(directory, input, arguments, evaluation))
@@ -161,7 +168,7 @@ fn reply_value(
     let mut reply = [0; MESSAGE_MAX_BYTES];
     let result = clv_wasm::Fuel::new(evaluation.fuel).and_then(|mut fuel| {
         let bindings = clv_wasm::WasiBindings {
-            stdin: stdin.is_some(),
+            stdin: stdin.is_some() && !evaluation.preopened_files,
             stdout: evaluation.capture_stdout,
         };
         let parsed = if evaluation.command_arguments.is_some() {
@@ -215,8 +222,32 @@ fn reply_value(
         let stdout = evaluation.capture_stdout.then_some(payload);
         let (kind, status, written, failed) = if let Some(arguments) = evaluation.command_arguments
         {
-            let (status, written) =
-                parsed.run_wasi_command_with_args(arguments.values(), &mut fuel, stdin, stdout)?;
+            let (status, written) = if evaluation.preopened_files {
+                let members = cpio::regular_members::<MAX_PREOPEN_FILES>(
+                    stdin.ok_or(clv_wasm::Error::InvalidArgument)?,
+                )
+                .ok_or(clv_wasm::Error::InvalidArgument)?;
+                let count = members.iter().flatten().count();
+                let files = members.map(|entry| match entry {
+                    Some(entry) => WasiInputFile {
+                        name: entry.name,
+                        bytes: entry.contents,
+                    },
+                    None => WasiInputFile {
+                        name: b"",
+                        bytes: b"",
+                    },
+                });
+                parsed.run_wasi_command_with_files(
+                    arguments.values(),
+                    &mut fuel,
+                    None,
+                    stdout,
+                    &files[..count],
+                )?
+            } else {
+                parsed.run_wasi_command_with_args(arguments.values(), &mut fuel, stdin, stdout)?
+            };
             (
                 ReplyKind::WasiExited,
                 status.to_le_bytes(),
