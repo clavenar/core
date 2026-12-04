@@ -187,8 +187,15 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                         if goal and goal.receipt["state"] == "running" and boot_inputs_ready:
                             try:
                                 previous = goal.index
+                                previous_attempt = goal.publication_attempt
                                 goal.advance(worker, min(remaining, 0.05))
-                                if record and previous != goal.index:
+                                if record and scratch and previous_attempt is None and goal.publication_attempt is not None:
+                                    storage = {"state": "unconfirmed", "attempt": goal.publication_attempt}
+                                    values = {"goal": goal.receipt, "storage": storage}
+                                    if artifact_path:
+                                        values["artifact"] = {"state": "unavailable", "guest_path": artifact_path}
+                                    record.update(record.data["state"], **values)
+                                elif record and previous != goal.index:
                                     if previous == 0 and record.data.get("transport") in ("standalone", "native-network"):
                                         record_readiness(owner_events, record)
                                         record.update("running", readiness="guest-shell", goal=goal.receipt)

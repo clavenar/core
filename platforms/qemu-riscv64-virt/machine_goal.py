@@ -817,6 +817,7 @@ class MachineGoal:
         self.expected_tree_files = self.output_data = None
         self.wasi_reply = None
         self.publication_attempt = None
+        self.publication_status_requested = False
         if spec["definition"] == "publish-note":
             self.steps, self.output_path, self.output_sha256 = publication(spec, existing_tree=tree is not None)
             self.output_data = spec["text"].encode("ascii")
@@ -915,7 +916,14 @@ class MachineGoal:
             break
 
     def advance(self, worker, timeout):
-        if self.receipt["state"] != "running" or not select([worker.stdout], [], [], timeout)[0]:
+        if self.receipt["state"] != "running":
+            return
+        if self.publication_attempt is not None and not self.publication_status_requested:
+            worker.stdin.write(b"goal status --durable\n")
+            worker.stdin.flush()
+            self.publication_status_requested = True
+            return
+        if not select([worker.stdout], [], [], timeout)[0]:
             return
         data = os.read(worker.stdout.fileno(), 4096)
         self.buffer.extend(data)
@@ -932,10 +940,8 @@ class MachineGoal:
         if command == COMMIT_REVIEWED_BATCH and (attempted := unconfirmed_publication(response)) is not None:
             self.publication_attempt = attempted | {"batch_sha256": self.receipt["batch_sha256"]}
             self.receipt["failure"] = "publication-storage-unconfirmed"
-            # Query the live journal once under the original lease deadline.
+            # Give the supervisor a chance to persist the attempt before querying status.
             self.buffer = remainder
-            worker.stdin.write(b"goal status --durable\n")
-            worker.stdin.flush()
             return
         match = re.search(pattern, response)
         if match is None:

@@ -968,6 +968,8 @@ If the guest reports an unconfirmed durable publication, `--machine-status`
 shows `storage.state` as `unconfirmed` and records the attempted generation,
 checksum and reviewed batch digest under `storage.attempt`. When the guest
 can still report journal health, the receipt includes the failure cause.
+The supervisor saves the attempted receipt before asking the guest for this
+detail, so the record remains available after an interrupted lease.
 The failed lease leaves the artifact unavailable.
 
 For a signed release, add `--bundle-publisher-key "$publisher_public_key"`
