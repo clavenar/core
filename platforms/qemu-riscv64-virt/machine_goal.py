@@ -43,6 +43,21 @@ def unconfirmed_publication(response):
     generation, checksum = receipts[0]
     return {"generation": int(generation, 16), "checksum": checksum.decode("ascii")}
 
+
+def publication_failure_cause(response, attempt):
+    state = re.findall(rb"(?m)^journal_state=outcome-unknown(?: invalid_slot_sector=" + HANDLE
+                       + rb")? attempted_generation=(0x[0-9a-f]{16}) "
+                       rb"attempted_checksum=(0x0{8}[0-9a-f]{8})\r?$", response)
+    expected = (f"{attempt['generation']:#018x}".encode("ascii"),
+                f"0x00000000{attempt['checksum']}".encode("ascii"))
+    causes = re.findall(rb"(?m)^attempt_failure=([a-z-]+)\r?$", response)
+    if (state == [expected] and len(causes) == 1
+            and causes[0] in (b"device-unavailable", b"write-error", b"flush-error", b"invalid-completion",
+                              b"append-timeout", b"flush-timeout")):
+        return causes[0].decode("ascii")
+    return None
+
+
 def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, input_data=None):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
@@ -909,11 +924,19 @@ class MachineGoal:
         if PROMPT not in self.buffer:
             return
         response, _, remainder = self.buffer.partition(PROMPT)
+        if self.publication_attempt is not None:
+            if cause := publication_failure_cause(response, self.publication_attempt):
+                self.publication_attempt["cause"] = cause
+            raise ValueError("the guest reported an unconfirmed durable publication")
         command, pattern = self.steps[self.index]
         if command == COMMIT_REVIEWED_BATCH and (attempted := unconfirmed_publication(response)) is not None:
             self.publication_attempt = attempted | {"batch_sha256": self.receipt["batch_sha256"]}
             self.receipt["failure"] = "publication-storage-unconfirmed"
-            raise ValueError("the guest reported an unconfirmed durable publication")
+            # Query the live journal once under the original lease deadline.
+            self.buffer = remainder
+            worker.stdin.write(b"goal status --durable\n")
+            worker.stdin.flush()
+            return
         match = re.search(pattern, response)
         if match is None:
             worker = self.receipt.get("agent_program", "hello")
