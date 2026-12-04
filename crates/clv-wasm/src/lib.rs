@@ -9,6 +9,7 @@
 mod float;
 mod math;
 mod memory;
+mod simd;
 mod wasi;
 
 use core::{fmt, ops::Range};
@@ -203,19 +204,19 @@ enum FunctionKind {
 }
 
 enum FunctionOutcome {
-    Returned([i64; MAX_FUNCTION_RESULTS]),
+    Returned([i128; MAX_FUNCTION_RESULTS]),
     Exited(u32),
 }
 
 impl FunctionOutcome {
     fn returned_i32(value: i32) -> Self {
-        Self::Returned([i64::from(value), 0])
+        Self::Returned([i128::from(value), 0])
     }
 }
 
 #[derive(Clone, Copy, Default)]
 struct Global {
-    initial: i64,
+    initial: i128,
     kind: OperandType,
     mutable: bool,
 }
@@ -229,7 +230,9 @@ impl Global {
             _ => return Err(Error::InvalidModule),
         };
         let initial = if kind == FuncRef {
-            reference_value(section.reference_expression(function_count)?)
+            i128::from(reference_value(
+                section.reference_expression(function_count)?,
+            ))
         } else {
             section.constant_expression(kind)?
         };
@@ -243,7 +246,7 @@ impl Global {
 
 struct Execution<'a> {
     fuel: &'a mut Fuel,
-    globals: [i64; MAX_GLOBALS],
+    globals: [i128; MAX_GLOBALS],
     memory: Memory,
     table: Option<Table>,
     stdout: Option<Stdout>,
@@ -334,7 +337,7 @@ impl Table {
     }
 }
 
-fn reference_index(reference: i64) -> Option<u8> {
+fn reference_index(reference: i128) -> Option<u8> {
     (reference != 0).then(|| (reference - 1) as u8)
 }
 
@@ -459,6 +462,7 @@ enum Instruction {
         tail: bool,
     },
     Const(i64),
+    Simd(simd::Instruction),
     Unary(u8),
     Binary(u8),
     FloatUnary(u8),
@@ -1011,7 +1015,7 @@ impl Module {
         };
         let mut operands = [0; MAX_PARAMETERS];
         for (slot, &argument) in operands.iter_mut().zip(arguments) {
-            *slot = i64::from(argument);
+            *slot = i128::from(argument);
         }
         let initialized = self
             .initializer
@@ -1047,7 +1051,7 @@ impl Module {
     fn run_function(
         &self,
         mut function: Function,
-        arguments: &[i64],
+        arguments: &[i128],
         execution: &mut Execution<'_>,
         frames: usize,
     ) -> Result<FunctionOutcome, Error> {
@@ -1123,12 +1127,12 @@ impl Module {
                     execution.globals[usize::from(index)] = operands[depth];
                 }
                 Instruction::MemorySize => {
-                    operands[depth] = i64::from(execution.memory.pages());
+                    operands[depth] = i128::from(execution.memory.pages());
                     depth += 1;
                 }
                 Instruction::MemoryGrow => {
                     let top = &mut operands[depth - 1];
-                    *top = i64::from(execution.memory.grow(*top as u32));
+                    *top = i128::from(execution.memory.grow(*top as u32));
                 }
                 Instruction::MemoryCopy | Instruction::MemoryFill => {
                     depth -= 3;
@@ -1193,7 +1197,7 @@ impl Module {
                         .table
                         .as_ref()
                         .expect("validated table.size")
-                        .length as i64;
+                        .length as i128;
                     depth += 1;
                 }
                 Instruction::TableGrow => {
@@ -1201,11 +1205,12 @@ impl Module {
                     let count = operands[depth] as u32 as usize;
                     let top = &mut operands[depth - 1];
                     let value = reference_index(*top);
-                    *top = execution
+                    let previous = execution
                         .table
                         .as_mut()
                         .expect("validated table.grow")
                         .grow(value, count, execution.fuel)?;
+                    *top = i128::from(previous);
                 }
                 Instruction::TableFill => {
                     depth -= 3;
@@ -1224,7 +1229,7 @@ impl Module {
                         .as_ref()
                         .expect("validated table.get")
                         .get(*top as u32 as usize)?;
-                    *top = reference_value(index);
+                    *top = i128::from(reference_value(index));
                 }
                 Instruction::TableSet => {
                     depth -= 2;
@@ -1238,7 +1243,7 @@ impl Module {
                 }
                 Instruction::RefIsNull => {
                     let top = &mut operands[depth - 1];
-                    *top = i64::from(*top == 0);
+                    *top = i128::from(*top == 0);
                 }
                 Instruction::Load {
                     offset,
@@ -1257,9 +1262,9 @@ impl Module {
                         value = (value << shift) >> shift;
                     }
                     *top = if matches!(value_type, I32 | F32) {
-                        i64::from(value as i32)
+                        i128::from(value as i32)
                     } else {
-                        value
+                        i128::from(value)
                     };
                 }
                 Instruction::Store { offset, width } => {
@@ -1348,12 +1353,15 @@ impl Module {
                     operands[input..depth].copy_from_slice(&values[..count]);
                 }
                 Instruction::Const(value) => {
-                    operands[depth] = value;
+                    operands[depth] = i128::from(value);
                     depth += 1;
+                }
+                Instruction::Simd(operation) => {
+                    operation.execute(&mut operands, &mut depth, execution)?;
                 }
                 Instruction::Unary(opcode) => {
                     let top = depth - 1;
-                    operands[top] = match opcode {
+                    let value = match opcode {
                         0x50
                         | 0x79..=0x7b
                         | 0x99..=0x9a
@@ -1361,15 +1369,16 @@ impl Module {
                         | 0xac..=0xad
                         | 0xbd
                         | 0xbf
-                        | 0xc2..=0xc4 => unary_wide(opcode, operands[top]),
+                        | 0xc2..=0xc4 => unary_wide(opcode, operands[top] as i64),
                         _ => i64::from(unary(opcode, operands[top] as i32)),
                     };
+                    operands[top] = i128::from(value);
                 }
                 Instruction::Binary(opcode) => {
                     let left = depth - 2;
-                    operands[left] = match opcode {
+                    let value = match opcode {
                         0x51..=0x5a | 0x7c..=0x8a => {
-                            binary_wide(opcode, operands[left], operands[left + 1])?
+                            binary_wide(opcode, operands[left] as i64, operands[left + 1] as i64)?
                         }
                         _ => i64::from(binary(
                             opcode,
@@ -1377,24 +1386,29 @@ impl Module {
                             operands[left + 1] as i32,
                         )?),
                     };
+                    operands[left] = i128::from(value);
                     depth -= 1;
                 }
                 Instruction::FloatUnary(opcode) => {
                     let top = &mut operands[depth - 1];
-                    *top = float::unary(opcode, *top);
+                    *top = i128::from(float::unary(opcode, *top as i64));
                 }
                 Instruction::FloatBinary(opcode) => {
                     let left = depth - 2;
-                    operands[left] = float::binary(opcode, operands[left], operands[left + 1]);
+                    operands[left] = i128::from(float::binary(
+                        opcode,
+                        operands[left] as i64,
+                        operands[left + 1] as i64,
+                    ));
                     depth -= 1;
                 }
                 Instruction::FloatPromote => {
                     let top = &mut operands[depth - 1];
-                    *top = float::promote(*top);
+                    *top = i128::from(float::promote(*top as i64));
                 }
                 Instruction::FloatDemote => {
                     let top = &mut operands[depth - 1];
-                    *top = float::demote(*top);
+                    *top = i128::from(float::demote(*top as i64));
                 }
                 Instruction::FloatFromInteger {
                     source,
@@ -1405,9 +1419,9 @@ impl Module {
                     let value = if source == I32 && !signed {
                         i64::from(*top as u32)
                     } else {
-                        *top
+                        *top as i64
                     };
-                    *top = float::from_integer(value, signed, double);
+                    *top = i128::from(float::from_integer(value, signed, double));
                 }
                 Instruction::FloatToInteger {
                     result,
@@ -1417,7 +1431,13 @@ impl Module {
                 } => {
                     let top = &mut operands[depth - 1];
                     let width = if result == I32 { 32 } else { 64 };
-                    *top = float::to_integer(*top, width, signed, saturating, double)?;
+                    *top = i128::from(float::to_integer(
+                        *top as i64,
+                        width,
+                        signed,
+                        saturating,
+                        double,
+                    )?);
                 }
             }
         }
@@ -1465,11 +1485,12 @@ enum OperandType {
     I64,
     F32,
     F64,
+    V128,
     FuncRef,
     Unknown,
 }
 
-use OperandType::{F32, F64, FuncRef, I32, I64, Unknown};
+use OperandType::{F32, F64, FuncRef, I32, I64, Unknown, V128};
 
 impl OperandType {
     fn decode(value: u8) -> Result<Self, Error> {
@@ -1478,6 +1499,7 @@ impl OperandType {
             0x7e => Ok(I64),
             0x7d => Ok(F32),
             0x7c => Ok(F64),
+            0x7b => Ok(V128),
             0x70 => Ok(FuncRef),
             _ => Err(Error::UnsupportedModule),
         }
@@ -2043,6 +2065,10 @@ fn parse_sequence(
                     _ => return Err(Error::UnsupportedModule),
                 }
             }
+            0xfd => {
+                let (operation, inputs, output) = simd::Instruction::decode(body, module)?;
+                (Instruction::Simd(operation), inputs, output)
+            }
             _ => return Err(Error::UnsupportedModule),
         };
         stack.pop_types(inputs)?;
@@ -2279,12 +2305,15 @@ impl<'a> Reader<'a> {
         Ok(index)
     }
 
-    fn constant_expression(&mut self, kind: OperandType) -> Result<i64, Error> {
+    fn constant_expression(&mut self, kind: OperandType) -> Result<i128, Error> {
         let value = match (kind, self.byte()?) {
-            (I32, 0x41) => i64::from(self.leb32(true)? as i32),
-            (I64, 0x42) => self.signed_i64()?,
-            (F32, 0x43) => self.f32_bits()?,
-            (F64, 0x44) => self.f64_bits()?,
+            (I32, 0x41) => i128::from(self.leb32(true)? as i32),
+            (I64, 0x42) => i128::from(self.signed_i64()?),
+            (F32, 0x43) => i128::from(self.f32_bits()?),
+            (F64, 0x44) => i128::from(self.f64_bits()?),
+            (V128, 0xfd) if self.leb32(false)? == simd::CONST => {
+                i128::from_le_bytes(self.take(16)?.try_into().unwrap())
+            }
             _ => return Err(Error::UnsupportedModule),
         };
         if self.byte()? != 0x0b {
@@ -2531,7 +2560,7 @@ mod tests {
         assert_eq!(eval_i32(&module(&[0x1a, 0x0b])), Err(Error::InvalidModule));
         assert_eq!(eval_i32(&module(&[0x1b, 0x0b])), Err(Error::InvalidModule));
         assert_eq!(
-            eval_i32(&module(&[0x1c, 1, 0x7b, 0x0b])),
+            eval_i32(&module(&[0x1c, 1, 0x6f, 0x0b])),
             Err(Error::UnsupportedModule)
         );
     }
@@ -3276,7 +3305,7 @@ mod tests {
         let overflow = module_with_locals(&[1, (MAX_LOCALS + 1) as u8, 0x7f], &[0x20, 0, 0x0b]);
         assert_eq!(eval_i32(&overflow), Err(Error::LimitExceeded));
         let wrong_type = module_with_locals(&[1, 1, 0x7b], &[0x20, 0, 0x0b]);
-        assert_eq!(eval_i32(&wrong_type), Err(Error::UnsupportedModule));
+        assert_eq!(eval_i32(&wrong_type), Err(Error::InvalidModule));
         let wide = module_with_locals(&[1, 1, 0x7e], &[0x42, 42, 0x22, 0, 0xa7, 0x0b]);
         assert_eq!(eval_i32(&wide), Ok(42));
     }
@@ -3681,6 +3710,75 @@ mod tests {
         let mut bytes = module(instructions);
         bytes.splice(19..19, [5, 3, 1, 0, 1]);
         bytes
+    }
+
+    #[test]
+    fn simd_dot_product_wraps_lanes_and_meters_unaligned_memory() {
+        let mut code = std::vec![0x41, 31, 0xfd, 0x0c];
+        code.extend([i16::MIN; 8].map(i16::to_le_bytes).as_flattened());
+        code.extend([0xfd, 0x0b, 0, 0, 0x41, 31, 0xfd, 0x00, 4, 0]);
+        code.extend([0xfd, 0x0c]);
+        code.extend([i16::MIN; 8].map(i16::to_le_bytes).as_flattened());
+        code.extend([
+            0xfd, 0xba, 1, // i32x4.dot_i16x8_s
+            0x41, 3, 0xfd, 0x11, // i32x4.splat
+            0xfd, 0xae, 1, // i32x4.add
+            0xfd, 0x1b, 3, 0x0b, // i32x4.extract_lane
+        ]);
+        let parsed = Module::parse(&with_memory(&code)).unwrap();
+        let mut fuel = Fuel::new(51).unwrap();
+        assert_eq!(parsed.run_i32_metered(&[], &mut fuel), Ok(i32::MIN + 3));
+        assert_eq!(fuel.remaining(), 0);
+        assert_eq!(
+            parsed.run_i32_metered(&[], &mut Fuel::new(50).unwrap()),
+            Err(Error::FuelExhausted),
+        );
+    }
+
+    #[test]
+    fn vector_arguments_and_results_survive_calls_branches_and_locals() {
+        let types = [2, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7b, 1, 0x7b];
+        let mut entry = std::vec![0, 0xfd, 0x0c];
+        entry.extend([1_i32, 2, 3, -42].map(i32::to_le_bytes).as_flattened());
+        entry.extend([0x10, 1, 0xfd, 0x1b, 3, 0x0b]);
+        let callee = [
+            1, 1, 0x7b, // one local vector
+            0x02, 0x7b, 0x20, 0, 0x21, 1, 0x20, 1, 0x0c, 0, 0x0b, 0x0b,
+        ];
+        let bytes = with_functions(&types, &[0, 1], 0, &[&entry, &callee]);
+        assert_eq!(eval_i32(&bytes), Ok(-42));
+    }
+
+    #[test]
+    fn simd_validates_types_lane_indices_and_memory_bounds() {
+        assert_eq!(
+            eval_i32(&module(&[0x41, 1, 0xfd, 0x1b, 0, 0x0b])),
+            Err(Error::InvalidModule),
+        );
+        assert_eq!(
+            eval_i32(&module(&[0x41, 1, 0xfd, 0x11, 0xfd, 0x1b, 4, 0x0b])),
+            Err(Error::InvalidModule),
+        );
+        let load = [0x41, 0xff, 0xff, 3, 0xfd, 0, 0, 0, 0xfd, 0x1b, 0, 0x0b];
+        assert_eq!(eval_i32(&module(&load)), Err(Error::InvalidModule));
+        assert_eq!(eval_i32(&with_memory(&load)), Err(Error::Trap));
+    }
+
+    #[test]
+    fn simd_store_lane_writes_only_the_selected_word() {
+        let mut code = std::vec![0x41, 31, 0xfd, 0x0c];
+        code.extend(
+            [0x0102_i32, 0x0304, 0x0506, 0x0708]
+                .map(i32::to_le_bytes)
+                .as_flattened(),
+        );
+        code.extend([0xfd, 0x5a, 2, 0, 3, 0x41, 30, 0x28, 0, 0, 0x0b]);
+        let verified = Module::parse(&with_memory(&code)).unwrap();
+        let mut fuel = Fuel::new(9).unwrap();
+        assert_eq!(verified.run_i32_metered(&[], &mut fuel), Ok(0x0007_0800));
+        assert_eq!(fuel.remaining(), 0);
+        code[24] = 4;
+        assert_eq!(eval_i32(&with_memory(&code)), Err(Error::InvalidModule));
     }
 
     #[test]

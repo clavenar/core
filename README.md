@@ -1507,6 +1507,12 @@ integer operations that preserve signed zero and work without hardware
 floating-point support. Promotion preserves finite values exactly, and
 demotion rounds to nearest with ties to even.
 [WebAssembly numerics](https://webassembly.github.io/spec/core/exec/numerics.html)
+The integer SIMD subset supports internal `v128` values, `v128.const`,
+`v128.load`, `v128.store`, `v128.store32_lane`, `i32x4.splat`, `i32x4.extract_lane`,
+`i32x4.add` and `i32x4.dot_i16x8_s` for quantized inference.
+Vector memory operations charge one fuel unit per byte and the dot
+product charges eight lane operations, in addition to the instruction charge.
+[WebAssembly SIMD encodings](https://github.com/WebAssembly/simd/blob/main/proposals/simd/BinarySIMD.md)
 Globals are initialized fresh for every evaluation.
 Modules can initialize linear memory from passive data with `memory.init`
 and discard those segments with `data.drop` for the current evaluation.

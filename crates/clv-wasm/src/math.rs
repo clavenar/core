@@ -8,7 +8,7 @@ const FLOAT_BYTES: usize = size_of::<f32>();
 const RESULT_BYTES: usize = size_of::<i32>();
 
 fn charge_dot_inputs(
-    &[left, right, count]: &[i64; 3],
+    &[left, right, count]: &[i128; 3],
     memory: &Memory,
     fuel: &mut Fuel,
     element_bytes: usize,
@@ -27,7 +27,7 @@ fn charge_dot_inputs(
 }
 
 fn charge_dot_batch(
-    &[weights, features, count, rows, output]: &[i64; 5],
+    &[weights, features, count, rows, output]: &[i128; 5],
     memory: &Memory,
     fuel: &mut Fuel,
     element_bytes: usize,
@@ -48,7 +48,7 @@ fn charge_dot_batch(
 }
 
 pub(super) fn dot_i16(
-    arguments: &[i64; 3],
+    arguments: &[i128; 3],
     memory: &Memory,
     fuel: &mut Fuel,
 ) -> Result<i32, Error> {
@@ -63,7 +63,7 @@ pub(super) fn dot_i16(
 }
 
 pub(super) fn dot_i16_batch(
-    arguments: &[i64; 5],
+    arguments: &[i128; 5],
     memory: &mut Memory,
     fuel: &mut Fuel,
 ) -> Result<(), Error> {
@@ -91,7 +91,7 @@ pub(super) fn dot_i16_batch(
 struct FloatInputs([u8; MAX_DOT_INPUTS * FLOAT_BYTES]);
 
 pub(super) fn dot_f32(
-    arguments: &[i64; 3],
+    arguments: &[i128; 3],
     memory: &Memory,
     fuel: &mut Fuel,
 ) -> Result<i32, Error> {
@@ -105,7 +105,7 @@ pub(super) fn dot_f32(
 }
 
 pub(super) fn dot_f32_batch(
-    arguments: &[i64; 5],
+    arguments: &[i128; 5],
     memory: &mut Memory,
     fuel: &mut Fuel,
 ) -> Result<(), Error> {

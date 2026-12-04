@@ -350,7 +350,7 @@ impl Import {
 
     pub(crate) fn call(
         self,
-        operands: &[i64],
+        operands: &[i128],
         execution: &mut Execution<'_>,
     ) -> Result<FunctionOutcome, Error> {
         let Execution {
@@ -450,7 +450,7 @@ impl Import {
                 match input_descriptor(fd, stdin.as_mut(), preopen.as_mut()) {
                     Some(input) if self == Self::Tell => input.tell(arguments[1], memory, fuel)?,
                     Some(input) => {
-                        input.seek(operands[1], arguments[2], arguments[3], memory, fuel)?
+                        input.seek(operands[1] as i64, arguments[2], arguments[3], memory, fuel)?
                     }
                     _ => BADF,
                 }
@@ -505,7 +505,7 @@ impl Import {
                         fuel,
                     )?,
                     _ => directory.open(
-                        operands.try_into().expect("validated path_open signature"),
+                        &core::array::from_fn(|index| operands[index] as i64),
                         memory,
                         fuel,
                     )?,
