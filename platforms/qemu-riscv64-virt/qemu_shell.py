@@ -23,7 +23,7 @@ SHELL_TIMEOUT = 12
 class QemuShell:
     def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=None,
                  boot_args=(), qemu_args=(), pass_fds=(), env=None, arch=ARCH, accel=None,
-                 qemu_executable=None, opensbi=None, memory_mib=128, owned=False, cgroup_fd=None,
+                 qemu_executable=None, opensbi=None, qboot=None, board=None, memory_mib=128, owned=False, cgroup_fd=None,
                  rv64_vector_bits=None):
         if accel is None:
             accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg"
@@ -32,11 +32,11 @@ class QemuShell:
         self.broker_pending = bytearray()
         self.with_broker = bool(broker_args)
         if self.with_broker:
-            if qemu_executable is not None or opensbi is not None or boot_args or rv64_vector_bits is not None:
+            if boot_args or any(option is not None for option in (qemu_executable, opensbi, qboot, board, rv64_vector_bits)):
                 raise ValueError("use broker arguments to select QEMU, CPU or firmware for a brokered launch")
             args = [sys.executable, "-B", HOST_BRIDGE, "--arch", arch, "--accel", accel, *broker_args]
         else:
-            platform = machine(arch, accel, opensbi=opensbi, rv64_vector_bits=rv64_vector_bits)
+            platform = machine(arch, accel, board=board, opensbi=opensbi, qboot=qboot, rv64_vector_bits=rv64_vector_bits)
             if qemu_executable is not None:
                 platform[0] = qemu_executable
             args = [

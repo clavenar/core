@@ -923,6 +923,12 @@ to attach a committed native RamFS journal. The snapshot retains the exact
 journal bytes and checks the committed generation and revision before save
 and after restore. Both VMs attach the journal read-only.
 
+To save a microVM, add `--board microvm --qboot-firmware "$qboot_rom"
+--qboot-sha256 "$qboot_sha256"` to the save command with an approved AMD64
+bundle. The snapshot retains the ROM and records the microVM settings.
+Offline verification checks the ROM digest. Live restore boots the same
+machine type with the retained ROM and recovers the saved goal or reply.
+
 To save a guest booted through AMD64 UEFI, use a release with UEFI media
 and supply the OVMF code and initial variable store with their approved
 digests. The verifier uses `xorriso` and `mcopy` to check the boot image.

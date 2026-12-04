@@ -34,7 +34,7 @@ from machine_goal import (
 from machine_record import sync_directory
 from machine_resources import Limits, configured_limits, final_usage, systemd_parent, worker_group
 from qemu_native import (
-    RV64_VECTOR_WIDTHS,
+    MAX_QBOOT_BYTES, QBOOT_ROM, RV64_VECTOR_WIDTHS,
     QEMU_SANDBOX_ARGS, UEFI_OPTICAL_BOOT_INDEX, UEFI_OPTICAL_CONTROLLER, UEFI_USB_CONTROLLER,
     machine, uboot_arguments, uefi_arguments,
 )
@@ -68,7 +68,7 @@ OVMF_CODE = "ovmf-code.fd"
 OVMF_VARS = "ovmf-vars.fd"
 UBOOT_ELF = "uboot.elf"
 UBOOT_VOLUME = "uboot.img"
-SNAPSHOT_PROFILE = re.compile(r"rv64-tcg(-uboot)?|amd64-(tcg|kvm)(-(optical|usb))?")
+SNAPSHOT_PROFILE = re.compile(r"rv64-tcg(-uboot)?|amd64-(tcg|kvm)(-(optical|usb|microvm))?")
 WASI_SNAPSHOT_RESULTS = {
     "linear_score": pack("<Ii", 0, 159),
     "float_score": pack("<If", 0, 22.0),
@@ -357,15 +357,16 @@ def approved_qemu_libraries(measurement):
     return measurement
 
 
-def runtime_identity(guest, command, opensbi, boot_args, *, pin_libraries=False, cpu_arch=None):
+def runtime_identity(guest, command, opensbi, boot_args, *, qboot=None, pin_libraries=False, cpu_arch=None):
     executable = Path("/proc") / str(guest.guest.pid) / "exe"
     args = guest.launch_arguments
     arguments = args[1:args.index(boot_args[0] if boot_args else "-kernel")]
-    if opensbi is not None:
-        firmware = arguments.index("-bios") + 1
-        if arguments[firmware] != str(opensbi):
-            raise RuntimeError("QEMU did not start with the verified OpenSBI firmware")
-        arguments[firmware] = OPENSBI
+    firmware = opensbi if opensbi is not None else qboot
+    if firmware is not None:
+        index = arguments.index("-bios") + 1
+        if arguments[index] != str(firmware):
+            raise RuntimeError("QEMU did not start with the verified firmware")
+        arguments[index] = firmware.name
     runtime = {
         "qemu_sha256": digest_file(executable),
         "qemu_version": command("query-version"),
@@ -473,7 +474,8 @@ def verify_tree_journal(guest, journal):
         raise RuntimeError("The guest did not recover the approved tree journal read-only")
 
 
-def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha256=None, opensbi=None, uefi=None, uboot=None,
+def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha256=None, opensbi=None, qboot=None,
+           uefi=None, uboot=None,
            journal=None, retain_qemu=False, wasi_sample=None, wasi_result_pin=None, wasi_arguments=(), retain_wasi_reply=False,
            wasi_fuel=None, wasi_reply_bytes=None, wasi_imports_pin=None,
            pin_qemu_libraries=False, pin_qemu_cpu=False, cgroup_fd=None, rv64_vector_bits=None):
@@ -490,6 +492,8 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
                             if field in release.identity}}
     if opensbi is not None:
         boot["opensbi_sha256"] = opensbi.digest
+    if qboot is not None:
+        boot.update(version=6, board="microvm", qboot_sha256=qboot.digest)
     sample = None
     inspection = None
     arguments = ""
@@ -501,6 +505,7 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
         arguments = snapshot_argument_options(sample.get("arguments", []), hex_arguments=release.identity.get("wasi_hex_arguments") == 1)
         boot["wasi_sample"] = sample
     firmware = opensbi.path if opensbi is not None else None
+    qboot_rom = qboot.path if qboot is not None else None
     boot_args, memory = snapshot_boot_options(directory, uefi, uboot)
     kernel_digest = digest_file(guest_kernel)
     snapshot = directory / "vm.state"
@@ -516,6 +521,7 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
     disk = directory / TREE_JOURNAL if journal is not None else None
     with closing(QemuShell(disk, read_only=True, kernel=guest_kernel, boot_args=boot_args, qemu_args=options,
                           arch=arch, accel=accel, qemu_executable=emulator, opensbi=firmware,
+                          board=boot.get("board"), qboot=qboot_rom,
                           memory_mib=memory, owned=True, cgroup_fd=cgroup_fd, rv64_vector_bits=rv64_vector_bits)) as source:
         source.read_prompt("boot the snapshot source")
         if journal is not None:
@@ -542,7 +548,7 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
             command("stop")
             require_paused(command)
             measure_cpu = pin_qemu_cpu or rv64_vector_bits is not None
-            runtime = runtime_identity(source, command, firmware, boot_args, pin_libraries=pin_qemu_libraries,
+            runtime = runtime_identity(source, command, firmware, boot_args, qboot=qboot_rom, pin_libraries=pin_qemu_libraries,
                                        cpu_arch=arch if measure_cpu else None)
             if runtime.get("qemu_cpu", {}).get("rv64_vector_bits") != rv64_vector_bits:
                 raise ValueError("The source QEMU CPU differs from the requested RV64 vector width")
@@ -560,7 +566,8 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
     if uboot is not None:
         boot.update(version=5, uboot=uboot)
     snapshot_digest = digest_file(snapshot)
-    recovery = verify_restore(directory, runtime, child[1], arch=arch, accel=accel, opensbi=firmware, uefi=uefi, uboot=uboot,
+    recovery = verify_restore(directory, runtime, child[1], arch=arch, accel=accel, opensbi=firmware, qboot=qboot_rom,
+                              uefi=uefi, uboot=uboot,
                               journal=journal, wasi_sample=sample, wasi_inspection=inspection,
                               pending_wasi_reply=retain_wasi_reply, cgroup_fd=cgroup_fd)
     child_field = "wasi_reply_child" if retain_wasi_reply else "suspended_child"
@@ -607,7 +614,7 @@ def restored_console(guest):
         termios.tcsetattr(terminal, termios.TCSADRAIN, mode)
 
 
-def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi=None, uefi=None, uboot=None,
+def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi=None, qboot=None, uefi=None, uboot=None,
                    journal=None, console=False, wasi_sample=None, wasi_inspection=None, pending_wasi_reply=False,
                    cancel_goal=False, cgroup_fd=None):
     destination_monitor = directory / "destination.qmp"
@@ -620,11 +627,13 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
     with closing(QemuShell(disk, read_only=True, kernel=directory / "clavenar-kernel", boot_args=boot_args,
                           qemu_args=options,
                           arch=arch, accel=accel, qemu_executable=emulator, opensbi=opensbi,
+                          board="microvm" if qboot is not None else None, qboot=qboot,
                           memory_mib=memory, owned=True, cgroup_fd=cgroup_fd,
                           rv64_vector_bits=cpu.get("rv64_vector_bits"))) as restored:
         wait_for_monitor(destination_monitor, restored)
         with qmp_session(destination_monitor) as command:
-            measured = runtime_identity(restored, command, opensbi, boot_args, pin_libraries="qemu_libraries" in runtime,
+            measured = runtime_identity(restored, command, opensbi, boot_args, qboot=qboot,
+                                        pin_libraries="qemu_libraries" in runtime,
                                         cpu_arch=arch if "qemu_cpu" in runtime else None)
             if measured.get("qemu_libraries") != runtime.get("qemu_libraries"):
                 raise RuntimeError("The destination QEMU shared libraries differ from the source")
@@ -693,6 +702,8 @@ def snapshot_files(report):
         files.update({UBOOT_VOLUME: firmware["image_sha256"], UBOOT_ELF: firmware["code_sha256"]})
     if "opensbi_sha256" in report:
         files[OPENSBI] = report["opensbi_sha256"]
+    if report["version"] == 6:
+        files[QBOOT_ROM] = report["qboot_sha256"]
     if "qemu_executable" in report:
         files[report["qemu_executable"]] = approved_qemu_digest(report["runtime"])
     return files
@@ -785,7 +796,7 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     if len(payload) > MAX_MANIFEST_BYTES or sha256(payload).hexdigest() != pin:
         raise ValueError("The snapshot manifest does not match the approved digest")
     report = json.loads(payload)
-    if not isinstance(report, dict) or type(report.get("version")) is not int or report["version"] not in (1, 2, 3, 4, 5):
+    if not isinstance(report, dict) or type(report.get("version")) is not int or report["version"] not in (1, 2, 3, 4, 5, 6):
         raise ValueError("Unsupported snapshot manifest version")
     if expected_wasi is not None and any(report.get(field) != value for field, value in expected_wasi.items()):
         raise ValueError("The archived WASI sample differs from its signed snapshot receipt")
@@ -797,6 +808,14 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
         raise ValueError("The snapshot has an unsupported architecture or accelerator")
     if report.get("arch") != arch or report.get("accel") != accel:
         raise ValueError("The snapshot architecture or accelerator differs from this invocation")
+    qboot_pin = report.get("qboot_sha256")
+    if report["version"] == 6:
+        if (arch != "amd64" or report.get("board") != "microvm"
+                or not isinstance(qboot_pin, str) or re.fullmatch(r"[0-9a-f]{64}", qboot_pin) is None
+                or {"uefi", "uboot", "opensbi_sha256", "tree_journal"} & report.keys()):
+            raise ValueError("The snapshot lacks an approved AMD64 microvm boot configuration")
+    elif {"board", "qboot_sha256"} & report.keys():
+        raise ValueError("The snapshot format does not identify a microvm board or qboot ROM")
     release = None
     if report["version"] >= 2:
         release = report.get("release")
@@ -819,6 +838,11 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     if pending_wasi_reply and ("suspended_child" in report or "wasi_sample" not in report):
         raise ValueError("The manifest has inconsistent WASI reply state")
     qemu_pin = approved_qemu_digest(report["runtime"])
+    if qboot_pin is not None:
+        expected = machine(arch, accel, board="microvm", qboot=QBOOT_ROM)[1:]
+        arguments = report["runtime"].get("machine_arguments")
+        if not isinstance(arguments, list) or arguments[:len(expected)] != expected:
+            raise ValueError("The snapshot runtime differs from its approved microvm arguments")
     libraries = None
     if "qemu_libraries" in report["runtime"]:
         libraries = approved_qemu_libraries(report["runtime"]["qemu_libraries"])
@@ -906,6 +930,10 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
             raise ValueError("The snapshot has an invalid OpenSBI firmware measurement")
         opensbi = copy_boot_input(bundle / OPENSBI, directory / OPENSBI, expected, maximum=MAX_OPENSBI_BYTES).path
         boot["opensbi_sha256"] = expected
+    qboot = None
+    if qboot_pin is not None:
+        qboot = copy_boot_input(bundle / QBOOT_ROM, directory / QBOOT_ROM, qboot_pin, maximum=MAX_QBOOT_BYTES).path
+        boot.update(board="microvm", qboot_sha256=qboot_pin)
     if emulator is not None:
         copy_boot_input(bundle / emulator, directory / emulator, qemu_pin,
                         maximum=MAX_QEMU_BYTES, executable=True)
@@ -924,7 +952,7 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
                          "snapshot_bytes": size, "kernel_sha256": report["kernel_sha256"],
                          "required_qemu_sha256": qemu_pin}
     recovery = verify_restore(directory, report["runtime"], child.encode("ascii"), arch=arch, accel=accel,
-                              opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal, console=console,
+                              opensbi=opensbi, qboot=qboot, uefi=uefi, uboot=uboot, journal=journal, console=console,
                               wasi_sample=sample, wasi_inspection=inspection,
                               pending_wasi_reply=pending_wasi_reply, cancel_goal=cancel_goal,
                               cgroup_fd=cgroup_fd)
@@ -1040,11 +1068,12 @@ def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawa
     approved = native.get(arch) if isinstance(native, dict) else None
     manifest = saved.get("manifest_sha256")
     firmware = saved.get("uefi") if arch == "amd64" else saved.get("uboot")
-    medium = suffix[0] if suffix else None
+    board = "microvm" if suffix == ["microvm"] else None
+    medium = suffix[0] if suffix and board is None else None
     if medium == "uboot":
         medium = "uboot-extlinux"
     if (not isinstance(approved, dict) or not isinstance(manifest, str) or re.fullmatch(r"[0-9a-f]{64}", manifest) is None
-            or saved.get("arch") != arch or saved.get("accel") != accel
+            or saved.get("arch") != arch or saved.get("accel") != accel or saved.get("board") != board
             or (medium is not None and (not isinstance(firmware, dict) or firmware.get("medium") != medium))
             or (medium is None and firmware is not None)):
         raise ValueError("the signed qualification lacks the requested snapshot profile")
@@ -1074,7 +1103,7 @@ def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawa
                              withdrawals=withdrawals, verify_only=verify_only, console=console,
                              require_wasi_reply=require_wasi_reply, cancel_goal=cancel_goal, cgroup_fd=cgroup_fd,
                              expected_wasi=expected_wasi)
-    boot_fields = ("initrd_sha256", "opensbi_sha256", "uboot", "uefi", "tree_journal", "qemu_executable")
+    boot_fields = ("initrd_sha256", "opensbi_sha256", "uboot", "uefi", "tree_journal", "qemu_executable", "board", "qboot_sha256")
     if restored.get("release") != release or any(restored.get(field) != saved.get(field) for field in boot_fields):
         raise ValueError("the restored boot assets differ from the signed snapshot receipt")
     if restored.get("saved_resource_receipt") != snapshot_resource_receipt(saved):
@@ -1106,7 +1135,7 @@ def verify_snapshot_collection(report, source, directory, *, withdrawals=None):
 
 def qualified_snapshot_reply(report, profile, snapshot):
     receipt = report["acceptance"]["native_snapshots"][profile].get("restored")
-    fields = ("arch", "accel", "manifest_sha256", "archive_sha256", "release", "qemu_libraries",
+    fields = ("arch", "accel", "manifest_sha256", "archive_sha256", "release", "qemu_libraries", "board", "qboot_sha256",
               "qemu_cpu", "wasi_sample", "wasi_reply_child")
     if (not isinstance(receipt, dict) or receipt.get("offline_goal_recovered") is not True
             or receipt.get("qemu_seccomp") is not True or "wasi_reply" not in receipt
@@ -1136,6 +1165,7 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     parser = argparse.ArgumentParser(description=__doc__, prog=prog)
     parser.add_argument("--arch", choices=("rv64", "amd64"), help="Native architecture for the snapshot")
     parser.add_argument("--accel", choices=("tcg", "kvm"), help="QEMU accelerator for the snapshot")
+    parser.add_argument("--board", choices=("microvm",), help="Save an AMD64 microVM with its measured qboot ROM")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--kernel", type=Path, help="Prebuilt native kernel for the selected architecture")
     source.add_argument("--bundle", type=Path, help="Native release directory or archive")
@@ -1158,6 +1188,8 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     parser.add_argument("--retain-qemu", action="store_true", help="Include the measured QEMU executable in the snapshot")
     parser.add_argument("--opensbi-firmware", type=Path, help="Save an RV64 snapshot using this OpenSBI firmware")
     parser.add_argument("--opensbi-sha256", type=digest_argument, help="Approved SHA-256 digest of the OpenSBI firmware")
+    parser.add_argument("--qboot-firmware", type=Path, help="Save the approved qboot ROM with a microVM snapshot")
+    parser.add_argument("--qboot-sha256", type=digest_argument, help="Approved SHA-256 digest of the qboot ROM")
     parser.add_argument("--uboot-firmware", type=Path, help="Save an RV64 snapshot booted with this U-Boot ELF")
     parser.add_argument("--uboot-sha256", type=digest_argument, help="Approved SHA-256 digest of the U-Boot ELF")
     parser.add_argument("--uefi-boot", choices=("optical", "usb"), help="Save an AMD64 snapshot booted with this medium")
@@ -1186,7 +1218,7 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     parser.add_argument("--systemd-resources", action="store_true", help="isolate live QEMU in a delegated cgroup v2 domain")
     add_withdrawal_options(parser)
     args = parser.parse_args(argv)
-    arch = args.arch or ARCH
+    arch = args.arch or ("amd64" if args.board == "microvm" else ARCH)
     accel = args.accel or (os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg")
     if args.restore is None and args.bundle is None and args.kernel is None and build_default_kernel is None:
         parser.error("saving a snapshot requires an approved native bundle or a kernel")
@@ -1226,6 +1258,12 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
         parser.error("--opensbi-firmware and --opensbi-sha256 are used together")
     if args.opensbi_firmware is not None and arch != "rv64":
         parser.error("OpenSBI firmware requires an RV64 snapshot")
+    if args.board == "microvm":
+        if (arch != "amd64" or args.bundle is None or args.restore is not None or args.uefi_boot is not None
+                or args.tree_journal is not None or args.qboot_firmware is None or args.qboot_sha256 is None):
+            parser.error("microvm snapshots require a direct AMD64 release and pinned qboot ROM")
+    elif args.qboot_firmware is not None or args.qboot_sha256 is not None:
+        parser.error("qboot firmware options require --board microvm")
     if (args.uboot_firmware is None) != (args.uboot_sha256 is None) or (args.uboot_firmware and (
             arch != "rv64" or args.bundle is None)):
         parser.error("--uboot-firmware requires an RV64 release and --uboot-sha256")
@@ -1301,8 +1339,11 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
                     uboot = stage_uboot(bundle, directory, args) if args.uboot_firmware is not None else None
                     journal = (stage_tree_journal(args.tree_journal, directory, args.tree_journal_sha256)
                                if args.tree_journal is not None else None)
+                    qboot = (copy_boot_input(args.qboot_firmware, directory / QBOOT_ROM, args.qboot_sha256,
+                                             maximum=MAX_QBOOT_BYTES) if args.qboot_firmware is not None else None)
                     report = verify(bundle.kernel, directory, arch=arch, accel=accel, release=bundle,
-                                    qemu_sha256=args.qemu_sha256, opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal,
+                                    qemu_sha256=args.qemu_sha256, opensbi=opensbi, qboot=qboot,
+                                    uefi=uefi, uboot=uboot, journal=journal,
                                     retain_qemu=args.retain_qemu, wasi_sample=args.wasi_sample,
                                     wasi_result_pin=args.wasi_command_result_sha256, wasi_arguments=args.wasi_arg,
                                     wasi_fuel=args.wasi_fuel, wasi_reply_bytes=args.wasi_reply_bytes,
