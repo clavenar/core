@@ -76,8 +76,7 @@ extern "C" fn amd64_main(start_info: usize, protocol: u32) -> ! {
     fpu::initialize();
     syscall::initialize();
     timer::initialize();
-    let (hz, local_hz) =
-        timer::calibrate().expect("could not calibrate TSC against PIT channel two");
+    let (hz, local_hz) = timer::calibrate().expect("could not calibrate TSC against the PIT");
     let _ = write!(
         serial::Writer,
         "AMD64 TSC frequency={hz} Hz, uptime={} ns\r\n",

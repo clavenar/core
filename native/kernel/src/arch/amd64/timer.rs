@@ -88,23 +88,32 @@ pub(super) fn ticks() -> u64 {
 
 pub(super) fn calibrate() -> Option<(u64, u64)> {
     use super::io::read_u8;
-    // PIT channel two provides a known interval without depending on an IRQ.
-    let speaker = read_u8(0x61);
-    write_u8(0x61, speaker & !3);
-    write_u8(0x43, 0xb0);
-    for byte in PIT_DIVISOR.to_le_bytes() {
-        write_u8(0x42, byte);
-    }
+    // Channel zero runs with IRQ0 masked and works without the speaker port.
+    const MODE_ZERO: u8 = 0x30;
+    const CHANNEL_ZERO_STATUS: u8 = 0xe2;
+    write_u8(0x43, MODE_ZERO);
+    let [low, high] = PIT_DIVISOR.to_le_bytes();
+    write_u8(0x40, low);
     let apic = super::apic::LocalApic::get();
     if let Some(apic) = apic {
         apic.start_measurement();
     }
     let start = ticks();
-    write_u8(0x61, (speaker & !2) | 1);
-    let elapsed = (0..10_000_000)
-        .find_map(|_| (read_u8(0x61) & 0x20 != 0).then(|| ticks().saturating_sub(start)));
+    write_u8(0x40, high);
+    let mut elapsed = None;
+    for _ in 0..10_000_000 {
+        write_u8(0x43, CHANNEL_ZERO_STATUS);
+        let status = read_u8(0x40);
+        if status & 0x3f != MODE_ZERO {
+            break;
+        }
+        // Wait for OUT high after the counter accepts the divisor.
+        if status & 0xc0 == 0x80 {
+            elapsed = Some(ticks().saturating_sub(start));
+            break;
+        }
+    }
     let local_count = apic.map_or(0, |apic| apic.finish_measurement());
-    write_u8(0x61, speaker);
     let hz =
         u64::try_from(u128::from(elapsed?) * u128::from(PIT_HZ) / u128::from(PIT_DIVISOR)).ok()?;
     if hz == 0 {
