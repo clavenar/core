@@ -108,6 +108,12 @@ impl Instruction {
                 *depth -= 1;
                 let left = *depth - 1;
                 execution.fuel.charge(8)?;
+                #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+                if execution.riscv_vector {
+                    // SAFETY: The caller selected the backend after checking OS support.
+                    operands[left] = unsafe { dot_i16_rvv(operands[left], operands[*depth]) };
+                    return Ok(());
+                }
                 operands[left] = dot_i16(operands[left], operands[*depth]);
             }
         }
@@ -158,6 +164,56 @@ fn dot_i16(left: i128, right: i128) -> i128 {
         scalar_dot_i16(&left, &right)
     }
 }
+
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+unsafe fn dot_i16_rvv(left: i128, right: i128) -> i128 {
+    #[repr(align(16))]
+    struct AlignedVector([u8; VECTOR_BYTES]);
+
+    let left = AlignedVector(left.to_le_bytes());
+    let right = AlignedVector(right.to_le_bytes());
+    let mut result = AlignedVector([0; VECTOR_BYTES]);
+    // SAFETY: The vectors are aligned and the caller confirmed RVV support.
+    unsafe {
+        clavenar_wasm_i16x8_dot_rvv(left.0.as_ptr(), right.0.as_ptr(), result.0.as_mut_ptr());
+    }
+    i128::from_le_bytes(result.0)
+}
+
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+unsafe extern "C" {
+    fn clavenar_wasm_i16x8_dot_rvv(left: *const u8, right: *const u8, result: *mut u8);
+}
+
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+core::arch::global_asm!(
+    r#"
+    .pushsection .text.clavenar_wasm_i16x8_dot_rvv, "ax", @progbits
+    .option push
+    .option arch, +v
+    .global clavenar_wasm_i16x8_dot_rvv
+    .hidden clavenar_wasm_i16x8_dot_rvv
+    .type clavenar_wasm_i16x8_dot_rvv, @function
+clavenar_wasm_i16x8_dot_rvv:
+    vsetivli zero, 8, e16, m1, ta, ma
+    vle16.v v0, (a0)
+    vle16.v v1, (a1)
+    vwmul.vv v2, v0, v1
+    vsetivli zero, 8, e32, m2, ta, ma
+    vslidedown.vi v4, v2, 1
+    vadd.vv v4, v2, v4
+    # Keep the four even lanes, each of which holds one pair's wrapping sum.
+    li t0, 0x55
+    vmv.s.x v0, t0
+    vcompress.vm v6, v4, v0
+    vsetivli zero, 4, e32, m1, ta, ma
+    vse32.v v6, (a2)
+    ret
+    .size clavenar_wasm_i16x8_dot_rvv, . - clavenar_wasm_i16x8_dot_rvv
+    .option pop
+    .popsection
+"#,
+);
 
 #[cfg(any(
     test,

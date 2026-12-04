@@ -41,7 +41,7 @@ from network_fixture import check_ethernet_echo
 from qemu_monitor import block_stats, qmp_session
 from qemu_shell import PROMPT, SHELL_TIMEOUT, QemuShell
 from ollama_backend import read_decision
-from qemu_artifacts import build_cargo_example as compile_example, build_wasm_fixture, newc_archive
+from qemu_artifacts import build_cargo_example as compile_example, build_wasm_fixture, build_wasm_module, newc_archive
 
 BROKER_REQUESTS_SQL = "SELECT state, max_units, used_units FROM requests"
 CHECKPOINT_REQUESTS_SQL = "SELECT session_id, request_id, state, max_units, used_units, reply FROM requests"
@@ -408,6 +408,37 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertNotIn(b"RV64 vector context enabled", boot)
                 self.shell.command("run external")
                 self.expect_line("wait external", b"external exited 0x0000000000000000")
+
+    @unittest.skipUnless(ARCH == "rv64", "compares the RV64 vector and scalar backends")
+    def test_rv64_wasm_simd_scores_match_with_and_without_v(self):
+        weights = [-32768, -32768] + [12000 - 509 * index for index in range(62)]
+        vectors = [[-32768, -32768] + [700 * row - 219 * index for index in range(62)] for row in range(5)]
+        input_bytes = pack("<384h", *weights, *(value for row in vectors for value in row))
+        scores = []
+        for row in vectors:
+            total = sum(weight * feature for weight, feature in zip(weights, row))
+            scores.append((total + 2**31) % 2**32 - 2**31)
+        expected = sha256(pack("<I5i", 0, *scores)).hexdigest().encode()
+        with TemporaryDirectory(prefix="clv-rv64-wasm-vector-") as work:
+            directory = Path(work)
+            source = ROOT / "userspace/portable/linear_score.rs"
+            module = build_wasm_module(directory, "simd_score", source, cfg=("simd_model",)).read_bytes()
+            archive = directory / "simd-score.cpio"
+            archive.write_bytes(newc_archive(((b"wasm/simd.wasm", module), (b"wasm/input.bin", input_bytes))))
+            for width in (None, 128, 256):
+                cpu = "rv64,v=false" if width is None else f"rv64,v=true,vlen={width},elen=64"
+                with self.subTest(width=width), self.boot_shell(qemu_args=("-cpu", cpu, "-initrd", archive)) as boot:
+                    self.assertEqual(b"RV64 vector context enabled" in boot.splitlines(), width is not None)
+                    read_bytes = len(module) + len(input_bytes)
+                    self.create_goal(f"--egress offline --read-under /initrd --read-bytes {read_bytes} --reply-bytes 24")
+                    self.expect_line("goal grant-file --directory /initrd", b"file granted")
+                    self.launch_agent(f"--wasm-file simd.wasm --module-sha256 {sha256(module).hexdigest()} "
+                                      f"--wasi-command --wasi-stdin input.bin --stdin-sha256 {sha256(input_bytes).hexdigest()} "
+                                      "--wasi-stdout --fuel 4096")
+                    self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                    self.assertIn(b"WASI exit status 0", self.shell.command("recv hello").splitlines())
+                    self.assertIn(b"result_sha256=" + expected, self.shell.command("goal audit --wasm"))
+                    self.expect_line("goal close", b"goal closed")
 
     def test_boot_and_launch_external_elf(self):
         with TemporaryDirectory(prefix="clavenar-external-") as directory:

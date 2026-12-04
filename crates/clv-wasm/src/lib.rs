@@ -118,6 +118,8 @@ pub struct Module {
     passive_data: [u8; MAX_MODULE_BYTES],
     passive_ranges: [[u16; 2]; MAX_DATA_SEGMENTS],
     requires_float_arithmetic: bool,
+    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+    riscv_vector: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -255,6 +257,8 @@ struct Execution<'a> {
     command_arguments: wasi::ArgumentList<'a>,
     dropped_data: u8,
     dropped_elements: u8,
+    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+    riscv_vector: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -492,6 +496,16 @@ impl Module {
         self.requires_float_arithmetic
     }
 
+    /// Selects the native RV64 vector backend for signed integer dot products.
+    ///
+    /// # Safety
+    /// The OS must enable and preserve V state with 128-bit or 256-bit registers
+    /// on the hart that will execute this module.
+    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+    pub unsafe fn enable_riscv_vector(&mut self) {
+        self.riscv_vector = true;
+    }
+
     /// Lists the validated module's WASI Preview 1 imports in declaration order.
     pub fn wasi_imports(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.functions[..self.function_count]
@@ -669,6 +683,8 @@ impl Module {
             passive_data: [0; MAX_MODULE_BYTES],
             passive_ranges: [[0; 2]; MAX_DATA_SEGMENTS],
             requires_float_arithmetic,
+            #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+            riscv_vector: false,
         };
         for function in &mut decoded.functions[imported..function_count] {
             let index = functions.leb32(false)? as usize;
@@ -1012,6 +1028,8 @@ impl Module {
             command_arguments,
             dropped_data: 0,
             dropped_elements: 0,
+            #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+            riscv_vector: self.riscv_vector,
         };
         let mut operands = [0; MAX_PARAMETERS];
         for (slot, &argument) in operands.iter_mut().zip(arguments) {

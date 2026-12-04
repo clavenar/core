@@ -189,14 +189,28 @@ fn reply_value(
         {
             return Err(clv_wasm::Error::InvalidArgument);
         }
-        if parsed.requires_float_arithmetic()
-            && !crate::running_cpu_features().is_some_and(|features| {
-                features.contains(clv_abi::NativeCpuFeatures::RV64_FD)
-                    || features.contains(clv_abi::NativeCpuFeatures::AMD64_SSE2)
-            })
+        let native_riscv = cfg!(all(target_arch = "riscv64", target_os = "none"));
+        let needs_float = parsed.requires_float_arithmetic();
+        let features = if needs_float || native_riscv {
+            crate::running_cpu_features().unwrap_or_default()
+        } else {
+            clv_abi::NativeCpuFeatures::default()
+        };
+        if needs_float
+            && !features.contains(clv_abi::NativeCpuFeatures::RV64_FD)
+            && !features.contains(clv_abi::NativeCpuFeatures::AMD64_SSE2)
         {
             return Err(clv_wasm::Error::UnsupportedModule);
         }
+        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+        let parsed = {
+            let mut parsed = parsed;
+            if features.contains(clv_abi::NativeCpuFeatures::RV64_V) {
+                // SAFETY: The running kernel advertised that it enables and preserves V.
+                unsafe { parsed.enable_riscv_vector() };
+            }
+            parsed
+        };
         let (header, payload) = reply.split_at_mut(RESULT_BYTES);
         let stdout = evaluation.capture_stdout.then_some(payload);
         let (kind, status, written, failed) = if let Some(arguments) = evaluation.command_arguments
