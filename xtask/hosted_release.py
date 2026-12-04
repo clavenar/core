@@ -119,6 +119,26 @@ def verify_interpreter_limits(limits):
     return limits
 
 
+def verify_wasi_command_imports(imports):
+    if (not isinstance(imports, list) or not 1 <= len(imports) <= 64
+            or any(not isinstance(name, str) or re.fullmatch(r"[a-z][a-z0-9_]{0,62}", name) is None
+                   for name in imports)
+            or imports != sorted(set(imports))):
+        raise ValueError("invalid Hosted WASI command import inventory")
+    return imports
+
+
+def measure_wasi_command_imports(worker):
+    output = check_output([worker, "--wasi-command-imports"], timeout=5)
+    return verify_wasi_command_imports(json.loads(output))
+
+
+def verify_wasi_command_import_observation(report, expected):
+    acceptance = report.get("acceptance")
+    if (not isinstance(acceptance, dict) or acceptance.get("hosted_wasi_command_imports") != expected):
+        raise ValueError("the signed report lacks the approved Hosted WASI command imports")
+
+
 def verify_bundle(directory, expected=None, *, publisher_key=None, qualification=None, withdrawals=None):
     files = package_files(directory)
     manifest_path = files.pop("SHA256SUMS", None)
@@ -276,6 +296,8 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
         verify_interpreter_limits(metadata["portable_interpreter_limits"])
     if "portable_module_limits" in metadata:
         verify_wasm_module_limits(metadata["portable_module_limits"])
+    if "wasi_command_imports" in metadata:
+        verify_wasi_command_imports(metadata["wasi_command_imports"])
     if "portable_launch_limits_probe" in metadata and (
             type(metadata["portable_launch_limits_probe"]) is not int or metadata["portable_launch_limits_probe"] != 1):
         raise ValueError("invalid Hosted Wasm launch limits probe capability")
@@ -360,6 +382,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
     limits = verify_interpreter_limits(json.loads(check_output([binaries["clavenar-wasm-worker"], "--limits"], timeout=5)))
     module_limits = verify_wasm_module_limits(json.loads(check_output([binaries["clavenar-wasm-worker"], "--module-limits"], timeout=5)))
     launch_limits = verify_wasm_launch_limits(json.loads(check_output([binaries["clavenar-wasm-worker"], "--launch-limits"], timeout=5)))
+    wasi_command_imports = measure_wasi_command_imports(binaries["clavenar-wasm-worker"])
     abi = package_version("crates/clv-abi/Cargo.toml")
     metadata = {"schema": 1, "target": TARGET, "hosted_version": hosted_version,
                 "core_abi_version": abi,
@@ -381,6 +404,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "portable_interpreter_limits": limits,
                 "portable_module_limits": module_limits,
                 "portable_launch_limits_probe": 1,
+                "wasi_command_imports": wasi_command_imports,
                 "native_tree_input": 1,
                 "offline_goal_policy": 1,
                 "native_publisher_key": 1,
@@ -709,6 +733,10 @@ def verify_hosted_qualification(release, report, *, worker_sha256):
         approved["hosted_wasm_module_limits"] = build["portable_module_limits"]
     if "portable_launch_limits_probe" in build:
         approved["hosted_wasm_launch_limits"] = portable_launch_limits(build)
+    if "wasi_command_imports" in build:
+        imports = build["wasi_command_imports"]
+        approved["hosted_wasi_command_imports"] = imports
+        verify_wasi_command_import_observation(report, imports)
     if "retained_wasi" in report:
         approved["retained_wasi_worker_sha256"] = worker_sha256
     if any(report.get(field) != value for field, value in approved.items()):

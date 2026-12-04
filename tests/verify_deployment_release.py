@@ -36,7 +36,10 @@ from native_policy import verification_host
 from ssh_signatures import sign as sign_ssh
 
 sys.path.insert(0, str(ROOT / "xtask"))
-from hosted_release import LAUNCHER_DIRECTORY, hosted_bundle_directory, machine_profile, verify_bundle, verify_interpreter_limits, wasm_profile
+from hosted_release import (
+    LAUNCHER_DIRECTORY, hosted_bundle_directory, machine_profile, measure_wasi_command_imports, verify_bundle,
+    verify_interpreter_limits, verify_wasi_command_import_observation, wasm_profile,
+)
 from native_release import release_signer
 from release_qualification import (
     NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE, RETAINED_WASI_RESULT_SHA256, STORAGE_FILESYSTEM,
@@ -162,6 +165,8 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None, previous
         if acceptance.get(hosted_field) != limits:
             raise ValueError(f"the signed report lacks the approved Hosted {description}")
         confirm_native_abi_measurement(acceptance, field, limits, f"the Hosted {description}")
+    if "hosted_wasi_command_imports" in identity:
+        verify_wasi_command_import_observation(report, identity["hosted_wasi_command_imports"])
     if "goal_create_support" in identity["native"]["rv64"]:
         support = identity["native"]["rv64"]["goal_create_support"]
         confirm_native_abi_measurement(acceptance, "goal_create_support", support, "the approved goal creation support")
@@ -750,6 +755,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         report["hosted_wasm_module_limits"] = build["portable_module_limits"]
     if "portable_launch_limits_probe" in build:
         report["hosted_wasm_launch_limits"] = launch_limits
+    if "wasi_command_imports" in build:
+        report["hosted_wasi_command_imports"] = build["wasi_command_imports"]
     for name, model in score_models.items():
         sdk_checks = {f"native_sdk_{name}_rebuild_verified" in item for item in identities.values()}
         if len(sdk_checks) != 1:
@@ -2139,6 +2146,11 @@ def run_acceptance(report, options, snapshot_directory=None):
         if limits != report[hosted_field]:
             raise ValueError(f"the packaged Hosted Wasm worker differs from its manifest {description}")
         acceptance[hosted_field] = limits
+    if "hosted_wasi_command_imports" in report:
+        imports = measure_wasi_command_imports(hosted / "bin/clavenar-wasm-worker")
+        if imports != report["hosted_wasi_command_imports"]:
+            raise ValueError("the packaged Hosted Wasm worker differs from its manifest WASI command imports")
+        acceptance["hosted_wasi_command_imports"] = imports
     if options.wasi_command is not None:
         acceptance["wasi_command"] = verify_wasi_command(report, options)
     if options.qualify_paired:

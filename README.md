@@ -759,6 +759,9 @@ The candidate also preserves published goal creation layouts, egress
 policies and request capacity from the previous release and retained pairs.
 With the previous Hosted bundle, this check preserves the published Wasm
 interpreter, module and launch capacity across the paired release.
+It also compares the Hosted worker's WASI Preview 1 import inventory with the
+signed build metadata when the package publishes an inventory. Offline review
+checks the measured inventory against the approved package.
 Supply `--previous-qualification REPORT` and
 `--previous-qualification-publisher-key PUBLIC_KEY` with the previous three
 archives to require the exact downloads from their earlier qualification.
