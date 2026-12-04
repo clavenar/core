@@ -286,6 +286,40 @@ impl JournalDevice {
     }
 }
 
+#[cfg(target_arch = "riscv64")]
+pub(crate) struct ReadOnlyTree<T> {
+    pub(crate) latest: Option<(JournalRecord, T)>,
+    pub(crate) previous: Option<T>,
+    pub(crate) degraded: bool,
+}
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) fn read_extended_tree<T>(
+    sectors: u64,
+    mut read: impl FnMut(u64) -> Option<Sector>,
+    decode: impl Fn(&[u8]) -> Option<T>,
+) -> Result<ReadOnlyTree<T>, JournalLoadError> {
+    if sectors != 17 {
+        return Err(JournalLoadError::TooSmall);
+    }
+    let mut read = |sector| read(sector).ok_or(ProbeError::Read);
+    if read(0).map_err(JournalLoadError::Io)? != DURABLE_EXTENDED_TREE_HEADER {
+        return Err(JournalLoadError::InvalidSlots);
+    }
+    let (journal, latest, previous) = Journal::load_from(
+        sectors,
+        read,
+        Format::EightSectors,
+        RecoveryMode::Rename,
+        decode,
+    )?;
+    Ok(ReadOnlyTree {
+        latest: journal.latest.zip(latest),
+        previous,
+        degraded: journal.had_read_error || journal.invalid_slot_sector.is_some(),
+    })
+}
+
 pub(crate) struct JournalDisk {
     block: Block,
     kind: JournalKind,

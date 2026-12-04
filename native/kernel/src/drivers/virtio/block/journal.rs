@@ -51,13 +51,16 @@ impl Format {
         self.payload_end() - RECORD_HEADER_BYTES
     }
 
-    fn read_slot(self, block: &mut Block, slot: usize) -> Result<Slot, JournalLoadError> {
+    fn read_slot(
+        self,
+        read_sector: &mut impl FnMut(u64) -> Result<Sector, ProbeError>,
+        slot: usize,
+    ) -> Result<Slot, JournalLoadError> {
         let mut bytes = [0; MAX_SLOT_BYTES];
         let (sectors, _) = bytes[..self.slot_bytes()].as_chunks_mut::<SECTOR_BYTES>();
         for (offset, sector) in sectors.iter_mut().enumerate() {
-            *sector = block
-                .read_sector(self.slot_start(slot) + offset as u64)
-                .map_err(JournalLoadError::Io)?;
+            *sector =
+                read_sector(self.slot_start(slot) + offset as u64).map_err(JournalLoadError::Io)?;
         }
         Ok(bytes)
     }
@@ -198,11 +201,27 @@ impl Journal {
         mode: RecoveryMode,
         decode: impl Fn(&[u8]) -> Option<T>,
     ) -> Result<(Self, Option<T>, Option<T>), JournalLoadError> {
-        if block.sectors < 1 + 2 * format.slot_sectors() as u64 {
+        Self::load_from(
+            block.sectors,
+            |sector| block.read_sector(sector),
+            format,
+            mode,
+            decode,
+        )
+    }
+
+    pub(super) fn load_from<T>(
+        sectors: u64,
+        mut read_sector: impl FnMut(u64) -> Result<Sector, ProbeError>,
+        format: Format,
+        mode: RecoveryMode,
+        decode: impl Fn(&[u8]) -> Option<T>,
+    ) -> Result<(Self, Option<T>, Option<T>), JournalLoadError> {
+        if sectors < 1 + 2 * format.slot_sectors() as u64 {
             return Err(JournalLoadError::TooSmall);
         }
         let mut had_read_error = false;
-        let mut read_slot = |slot| match format.read_slot(block, slot) {
+        let mut read_slot = |slot| match format.read_slot(&mut read_sector, slot) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(JournalLoadError::Io(ProbeError::Read)) if mode == RecoveryMode::Rename => {
                 // A failed read completed and released the queue, so try the other slot.

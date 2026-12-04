@@ -1,6 +1,6 @@
 //! Read the optional boot input from the root of a FAT16 boot partition.
 
-use crate::gpt::BootPartition;
+use crate::gpt::Partition;
 
 const SECTOR_BYTES: usize = 512;
 const DIRECTORY_ENTRY_BYTES: usize = 32;
@@ -154,7 +154,7 @@ struct Input {
 
 /// Copy the complete CLVINPUT.TXT file, checking both FAT copies for its chain.
 pub fn read_boot_input(
-    partition: BootPartition,
+    partition: Partition,
     output: &mut [u8; BOOT_INPUT_BYTES],
     mut read_sector: impl FnMut(u64) -> Option<Sector>,
 ) -> Result<Option<usize>, Error> {

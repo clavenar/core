@@ -5,6 +5,7 @@ use crate::arch::riscv64::{
     unleashed_ethernet_controller, unleashed_sd_controller, vector,
 };
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES, NO_EXTERNAL_FILES};
+use crate::boot_storage::{SdTree, Storage};
 use crate::console::{write_hex, write_hex_bytes};
 use crate::drivers::virtio::console::{Console, probe_bridge};
 use crate::drivers::virtio::{net, rng};
@@ -99,7 +100,7 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
         uart::write(b"VirtIO MMIO firmware description invalid\r\n");
     }
     // SAFETY: The boot hart probes the block transports before paging.
-    let journals = unsafe { crate::boot_storage::Storage::discover() };
+    let journals = unsafe { Storage::discover() };
     // SAFETY: The firmware windows are accessible before paging.
     let nic = unsafe { net::Nic::attach() };
     let (entropy, net_seeds, time_offset) = if nic.is_some() {
@@ -131,13 +132,16 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
         },
     );
     // SAFETY: Firmware describes the Unleashed SPI controller and the boot hart owns it.
-    if let Some(base) = unsafe { unleashed_sd_controller(dtb) } {
+    let sd_tree = unsafe { unleashed_sd_controller(dtb) }.and_then(|base| {
         // SAFETY: The boot hart accesses the validated physical registers before paging.
         match unsafe { spi_sd::Card::initialize(base) } {
-            Ok(card) => read_sd_boot_input(card, &mut assets),
-            Err(error) => uart::write(error.diagnostic()),
+            Ok(card) => read_sd_boot_data(card, &mut assets, !journals.has_tree_journal()),
+            Err(error) => {
+                uart::write(error.diagnostic());
+                None
+            }
         }
-    }
+    });
     let mut measurements = [None; EXTERNAL_IMAGE_COUNT];
     let images: [_; programs::BOOT_IMAGE_COUNT] = core::array::from_fn(|index| {
         let slot = index.checked_sub(EXTERNAL_IMAGE_INDEX);
@@ -182,6 +186,9 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
     });
     let after_paging = |scheduler: &mut Scheduler, fs: &mut RamFs| {
         scheduler.set_external_elf_digests(measurements);
+        if let Some(tree) = sd_tree {
+            tree.install(fs);
+        }
         journals.install(scheduler, fs, &mut assets);
         scheduler.attach_host_bridge(bridge.and_then(probe_bridge));
     };
@@ -217,7 +224,11 @@ unsafe fn measure_ethernet_loopback(base: usize) {
     }
 }
 
-fn read_sd_boot_input(card: spi_sd::Card, assets: &mut InitrdAssets) {
+fn read_sd_boot_data(
+    card: spi_sd::Card,
+    assets: &mut InitrdAssets,
+    recover_tree: bool,
+) -> Option<SdTree> {
     uart::write(b"spi sd sectors=");
     write_hex(card.sectors() as usize);
     uart::write(b"\r\n");
@@ -226,7 +237,7 @@ fn read_sd_boot_input(card: spi_sd::Card, assets: &mut InitrdAssets) {
             Ok(data) => data,
             Err(error) => {
                 uart::write(error.diagnostic());
-                return;
+                return None;
             }
         };
         uart::write(b"spi sd sector=");
@@ -237,14 +248,14 @@ fn read_sd_boot_input(card: spi_sd::Card, assets: &mut InitrdAssets) {
     }
     let started = monotonic_nanos();
     let read = |sector| card.read_sector(u32::try_from(sector).ok()?).ok();
-    let partition = match gpt::clavenar_boot_partition(card.sectors(), read) {
-        Ok(Some(partition)) => partition,
-        Ok(None) => return,
+    let partitions = match gpt::clavenar_partitions(card.sectors(), read) {
+        Ok(partitions) => partitions,
         Err(_) => {
             uart::write(b"spi sd boot partition table rejected\r\n");
-            return;
+            return None;
         }
     };
+    let partition = partitions.boot?;
     uart::write(b"spi sd boot partition=");
     write_hex(partition.index);
     uart::write(b" start=");
@@ -260,14 +271,19 @@ fn read_sd_boot_input(card: spi_sd::Card, assets: &mut InitrdAssets) {
             let contents = &buffer[..length];
             if assets.insert(b"board-input.txt", contents).is_none() {
                 uart::write(b"spi sd input could not be added to initrd assets\r\n");
-                return;
+            } else {
+                uart::write(b"spi sd input sha256=");
+                write_hex_bytes(&Sha256::digest(contents));
+                uart::write(b"\r\n");
             }
-            uart::write(b"spi sd input sha256=");
-            write_hex_bytes(&Sha256::digest(contents));
-            uart::write(b"\r\n");
         }
         Ok(None) => {}
         Err(_) => uart::write(b"spi sd input rejected\r\n"),
+    }
+    if recover_tree {
+        SdTree::read(partitions.tree_journal?, read)
+    } else {
+        None
     }
 }
 

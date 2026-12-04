@@ -1,4 +1,4 @@
-//! Locate the Clavenar boot partition using both GPT copies on a 512-byte-sector disk.
+//! Locate Clavenar partitions using both GPT copies on a 512-byte-sector disk.
 
 const SECTOR_BYTES: usize = 512;
 const ENTRY_BYTES: usize = 128;
@@ -7,7 +7,11 @@ const MIN_HEADER_BYTES: usize = 92;
 const EFI_SYSTEM_PARTITION: [u8; 16] = [
     0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b,
 ];
+const TREE_JOURNAL_PARTITION: [u8; 16] = [
+    0x2e, 0x1a, 0x9b, 0xb9, 0x7e, 0xa0, 0x1c, 0x5d, 0xb6, 0xf1, 0xb4, 0x45, 0x48, 0x1d, 0x08, 0x4f,
+];
 const CLAVENAR_NAME: &[u8] = b"c\0l\0a\0v\0e\0n\0a\0r\0";
+const TREE_JOURNAL_NAME: &[u8] = b"c\0l\0a\0v\0e\0n\0a\0r\0-\0t\0r\0e\0e\0";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -17,10 +21,16 @@ pub enum Error {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct BootPartition {
+pub struct Partition {
     pub index: usize,
     pub start: u64,
     pub sectors: u64,
+}
+
+#[derive(Default)]
+pub struct ClavenarPartitions {
+    pub boot: Option<Partition>,
+    pub tree_journal: Option<Partition>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -76,15 +86,15 @@ impl Header {
     }
 }
 
-/// Return the unique bootable Clavenar ESP after checking both bounded partition tables.
+/// Return the bootable Clavenar ESP and optional tree journal after checking both GPTs.
 /// An image occupies the sectors covered by its protective MBR, even on a larger card.
-pub fn clavenar_boot_partition(
+pub fn clavenar_partitions(
     sectors: u64,
     mut read: impl FnMut(u64) -> Option<[u8; SECTOR_BYTES]>,
-) -> Result<Option<BootPartition>, Error> {
+) -> Result<ClavenarPartitions, Error> {
     let mbr = read(0).ok_or(Error::Read)?;
     if mbr[510..] != [0x55, 0xaa] || mbr[450] != 0xee {
-        return Ok(None);
+        return Ok(ClavenarPartitions::default());
     }
     let last = u64::from(word(&mbr, 458));
     if word(&mbr, 454) != 1 || !(3..sectors).contains(&last) {
@@ -108,7 +118,7 @@ pub fn clavenar_boot_partition(
 
     let mut spans = [(0, 0); MAX_ENTRIES];
     let mut used = 0;
-    let mut partition = None;
+    let mut partitions = ClavenarPartitions::default();
     let mut checksum = !0;
     for offset in 0..table_sectors {
         let front = read(primary.table_start + offset).ok_or(Error::Read)?;
@@ -138,14 +148,18 @@ pub fn clavenar_boot_partition(
             spans[used] = (first, last);
             used += 1;
 
-            let name = &entry[56..];
             let bootable = wide(entry, 48) & 4 != 0;
-            if bootable
-                && entry[..16] == EFI_SYSTEM_PARTITION
-                && name.starts_with(CLAVENAR_NAME)
-                && name[CLAVENAR_NAME.len()..].iter().all(|&byte| byte == 0)
-                && partition
-                    .replace(BootPartition {
+            let selected =
+                if bootable && entry[..16] == EFI_SYSTEM_PARTITION && named(entry, CLAVENAR_NAME) {
+                    Some(&mut partitions.boot)
+                } else if entry[..16] == TREE_JOURNAL_PARTITION && named(entry, TREE_JOURNAL_NAME) {
+                    Some(&mut partitions.tree_journal)
+                } else {
+                    None
+                };
+            if let Some(selected) = selected
+                && selected
+                    .replace(Partition {
                         index: base / ENTRY_BYTES + index + 1,
                         start: first,
                         sectors: last - first + 1,
@@ -159,7 +173,13 @@ pub fn clavenar_boot_partition(
     if !checksum != geometry.table_crc {
         return Err(Error::Table);
     }
-    Ok(partition)
+    Ok(partitions)
+}
+
+fn named(entry: &[u8], expected: &[u8]) -> bool {
+    entry[56..]
+        .strip_prefix(expected)
+        .is_some_and(|tail| tail.iter().all(|&byte| byte == 0))
 }
 
 fn word(bytes: &[u8], offset: usize) -> u32 {

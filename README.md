@@ -1516,6 +1516,13 @@ matching guest boot measurement, and the worker verifies the input digest
 again when it reads the file. The receipt includes the input digest, byte
 count and offline policy.
 
+Core 0.11.43 restores a RamFS tree from a dedicated SD partition named
+`clavenar-tree` with GPT type `b99b1a2e-a07e-5d1c-b6f1-b445481d084f`.
+Place the approved 17-sector `CLVRNM08` journal there. The kernel checks
+both journal slots and reports the recovered generation and checksum.
+The restored files are available in RamFS and the SD journal remains
+read-only. A separately attached VirtIO tree journal takes precedence.
+
 With Mtools available, the managed launcher can boot an approved SD bundle
 under a lease. Its receipt includes the SD image, SPL and FIT digests.
 

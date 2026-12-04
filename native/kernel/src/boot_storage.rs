@@ -4,6 +4,9 @@ use crate::drivers::{uart, virtio::block};
 use crate::fs::ramfs::{InitrdAssets, RamFs, RenameJournalFormat, SavedFiles};
 use crate::scheduler::Scheduler;
 
+#[cfg(target_arch = "riscv64")]
+use clavenar_kernel_portable::gpt::Partition;
+
 pub(crate) struct Storage([Option<block::JournalDevice>; block::JOURNAL_TYPES]);
 
 impl Storage {
@@ -15,6 +18,14 @@ impl Storage {
     #[cfg(target_arch = "riscv64")]
     pub(crate) fn bases(&self) -> impl Iterator<Item = usize> + '_ {
         self.0.iter().flatten().map(block::JournalDevice::base)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) fn has_tree_journal(&self) -> bool {
+        self.0
+            .iter()
+            .flatten()
+            .any(|disk| disk.rename_format().is_some())
     }
 
     pub(crate) fn install(
@@ -34,6 +45,68 @@ impl Storage {
             uart::write(b"User initramfs assets conflict with the recovered /initrd path\r\n");
         }
     }
+}
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) struct SdTree {
+    files: SavedFiles,
+    record: block::JournalRecord,
+}
+
+#[cfg(target_arch = "riscv64")]
+impl SdTree {
+    pub(crate) fn read(
+        partition: Partition,
+        mut read: impl FnMut(u64) -> Option<[u8; 512]>,
+    ) -> Option<Self> {
+        let format = RenameJournalFormat::ExtendedTree;
+        let recovered = match block::read_extended_tree(
+            partition.sectors,
+            |offset| read(partition.start + offset),
+            |payload| SavedFiles::decode(payload, format),
+        ) {
+            Ok(recovered) => recovered,
+            Err(error) => {
+                uart::write(match error {
+                    block::JournalLoadError::TooSmall => {
+                        b"spi sd tree journal requires seventeen sectors\r\n"
+                    }
+                    block::JournalLoadError::InvalidSlots => {
+                        b"spi sd tree journal invalid header or slots\r\n"
+                    }
+                    block::JournalLoadError::Io(_) => b"spi sd tree journal read failed\r\n",
+                });
+                return None;
+            }
+        };
+        let (record, files) = recovered.latest?;
+        if inconsistent_revisions(Some(&files), recovered.previous.as_ref()) {
+            uart::write(b"spi sd tree journal inconsistent revisions\r\n");
+            return None;
+        }
+        if recovered.degraded {
+            uart::write(b"spi sd tree journal recovered a surviving slot\r\n");
+        }
+        Some(Self { files, record })
+    }
+
+    pub(crate) fn install(self, fs: &mut RamFs) {
+        let format = RenameJournalFormat::ExtendedTree;
+        fs.set_durable_format(format);
+        fs.restore_durable_files(self.files, format);
+        uart::write(b"spi sd tree recovered generation=");
+        write_hex(self.record.generation as usize);
+        uart::write(b" checksum=");
+        write_hex(self.record.checksum as usize);
+        uart::write(b"\r\n");
+    }
+}
+
+fn inconsistent_revisions(saved: Option<&SavedFiles>, previous: Option<&SavedFiles>) -> bool {
+    previous
+        .and_then(SavedFiles::revision)
+        .zip(saved.and_then(SavedFiles::revision))
+        .is_some_and(|(earlier, latest)| earlier >= latest)
 }
 
 fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<block::JournalDisk> {
@@ -69,11 +142,7 @@ fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<bl
             return None;
         }
     };
-    let revisions = previous
-        .as_ref()
-        .and_then(SavedFiles::revision)
-        .zip(saved.as_ref().and_then(SavedFiles::revision));
-    if revisions.is_some_and(|(earlier, latest)| earlier >= latest) {
+    if inconsistent_revisions(saved.as_ref(), previous.as_ref()) {
         uart::write(b"durable rename journal inconsistent revisions\r\n");
         journal.reject_recovery();
         return None;
