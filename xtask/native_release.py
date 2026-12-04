@@ -149,6 +149,7 @@ def bundled_workers(directory, arch, organizer):
 
 def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_media=False, uboot_media=False,
            signer=None, approved_command=None, approved_input=None, approved_imports=None, archive=False,
+           approved_input_files=False,
            unleashed_firmware=None, unleashed_input=None, unleashed_gem_loopback=False, unleashed_tree=None,
            unleashed_scratch=False, unleashed_writable_tree=False, unleashed_gem_network=False):
     version = package_version("native/kernel/Cargo.toml")
@@ -294,6 +295,8 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
             (output / APPROVED_WASI_INPUT).write_bytes(approved_input)
             metadata["approved_wasi_input"] = APPROVED_WASI_INPUT
             metadata["approved_wasi_input_sha256"] = sha256(approved_input).hexdigest()
+            if approved_input_files:
+                metadata["approved_wasi_input_format"] = "newc"
             input_assets.append((f"wasm/{APPROVED_WASI_INPUT}".encode("ascii"), approved_input))
         assets = [(f"wasm/{path.name}".encode("ascii"), path.read_bytes()) for path in modules.values()]
         archive = newc_archive((*workers.items(), *assets, *input_assets))
@@ -446,10 +449,11 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         if approved_command is not None:
             reads = len(approved_command)
             import_options = f" --wasi-imports-sha256 {approved_imports}" if approved_imports is not None else ""
-            stdin_options = ""
+            input_options = ""
             if approved_input is not None:
                 reads += len(approved_input)
-                stdin_options = (f" --wasi-stdin {APPROVED_WASI_INPUT} "
+                input_kind = "files" if approved_input_files else "stdin"
+                input_options = (f" --wasi-{input_kind} {APPROVED_WASI_INPUT} "
                                  f"--stdin-sha256 {metadata['approved_wasi_input_sha256']}")
             instructions += (
                 "\nRun the approved WASI command in an offline goal.\n"
@@ -458,7 +462,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                 "goal grant-file --directory /initrd\n"
                 f"agent run external --wasm-file {metadata['approved_wasi_command']} "
                 f"--module-sha256 {metadata['approved_wasi_command_sha256']} --wasi-command "
-                f"--wasi-stdout{stdin_options}{import_options}\n"
+                f"--wasi-stdout{input_options}{import_options}\n"
                 "wait external\nrecv external\ngoal close\n"
             )
         if uefi_media:
@@ -556,8 +560,10 @@ def main():
     parser.add_argument("--module-sha256", help="required SHA-256 of the WASI command module")
     parser.add_argument("--wasi-imports-sha256", type=digest_argument,
                         help="require the bundled command to match this import list digest")
-    parser.add_argument("--wasi-stdin-file", type=Path, help="include sealed stdin for the WASI command")
-    parser.add_argument("--stdin-sha256", help="required SHA-256 of the sealed stdin file")
+    command_input = parser.add_mutually_exclusive_group()
+    command_input.add_argument("--wasi-stdin-file", type=Path, help="include sealed stdin for the WASI command")
+    command_input.add_argument("--wasi-files", type=Path, help="include a sealed newc archive of read-only WASI files")
+    parser.add_argument("--stdin-sha256", help="required SHA-256 of the sealed WASI input")
     parser.add_argument("--verify-reproducible", action="store_true",
                         help="independently rebuild the ELF and bundled workers, Wasm modules and boot media")
     parser.add_argument("--signing-key", type=Path, help="OpenSSH Ed25519 key for a boot bundle")
@@ -575,7 +581,7 @@ def main():
                 or args.unleashed_sd_scratch or args.unleashed_writable_tree
                 or any(sd_inputs + sd_input + sd_tree)
                 or any(item is not None for item in (args.wasi_command, args.module_sha256, args.wasi_imports_sha256,
-                                                    args.wasi_stdin_file, args.stdin_sha256))):
+                                                    args.wasi_stdin_file, args.wasi_files, args.stdin_sha256))):
             parser.error("--verify-bundle requires --publisher-key and takes no build options")
         try:
             verified = verify_bundle(args.verify_bundle, load_publisher_key(args.publisher_key))
@@ -653,11 +659,13 @@ def main():
     approved_input = None
     if args.wasi_imports_sha256 is not None and approved_command is None:
         parser.error("--wasi-imports-sha256 requires --wasi-command")
-    if args.wasi_stdin_file is not None or args.stdin_sha256 is not None:
-        if approved_command is None or args.wasi_stdin_file is None or args.stdin_sha256 is None:
-            parser.error("--wasi-stdin-file requires --wasi-command and --stdin-sha256")
+    input_path = args.wasi_files or args.wasi_stdin_file
+    if input_path is not None or args.stdin_sha256 is not None:
+        if approved_command is None or input_path is None or args.stdin_sha256 is None:
+            parser.error("packaged WASI input requires a file, --wasi-command and --stdin-sha256")
         try:
-            approved_input = read_approved_stdin(args.wasi_stdin_file, args.stdin_sha256)
+            approved_input = read_approved_stdin(input_path, args.stdin_sha256,
+                                                preopened_files=args.wasi_files is not None)
         except (OSError, ValueError) as error:
             parser.exit(1, f"{error}\n")
     revision = source_revision() if args.bundle_dir else None
@@ -678,6 +686,7 @@ def main():
                            args.verify_reproducible, args.arch, uefi_media=args.uefi_media,
                            uboot_media=args.uboot_media, signer=signer,
                            approved_command=approved_command, approved_input=approved_input,
+                           approved_input_files=args.wasi_files is not None,
                            approved_imports=args.wasi_imports_sha256,
                            archive=args.archive, unleashed_firmware=unleashed_firmware, unleashed_input=unleashed_input,
                            unleashed_gem_loopback=args.unleashed_gem_loopback, unleashed_tree=unleashed_tree,

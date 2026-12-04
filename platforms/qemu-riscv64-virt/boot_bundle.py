@@ -640,10 +640,14 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
             raise ValueError("invalid packaged WASI command import approval")
         command["imports_sha256"] = imports_pin
     if (APPROVED_WASI_INPUT in sums or "approved_wasi_input" in metadata
-            or "approved_wasi_input_sha256" in metadata):
+            or "approved_wasi_input_sha256" in metadata or "approved_wasi_input_format" in metadata):
         if command is None:
             raise ValueError("a packaged WASI input requires an approved command")
         command["input"] = portable_input(directory, metadata, sums, APPROVED_WASI_INPUT, "approved_wasi_input", stdin_limit)
+        if "approved_wasi_input_format" in metadata:
+            if metadata["approved_wasi_input_format"] != "newc" or release.get("portable_command_files") != 1:
+                raise ValueError("the packaged WASI file archive requires newc support")
+            command["input"]["format"] = "newc"
     if command is not None:
         if "local_rank" not in release:
             raise ValueError("a packaged WASI command requires a measured portable worker")

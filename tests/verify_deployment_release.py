@@ -1974,13 +1974,13 @@ def approved_wasi_uboot(report, options, code, data, publisher, *, sample=None):
             "code_sha256": options.rv64_uboot_sha256, "kernel_image_sha256": media["kernel_image_sha256"]}
 
 
-def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=False):
+def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=False, preopened_files=False):
     import_pin = getattr(options, "wasi_imports_sha256", None)
     can_inspect_imports = report.get("hosted_wasi_command_import_probe") == 1
     if import_pin is not None and not can_inspect_imports:
         raise ValueError("approving WASI command imports requires a Hosted package with import inspection")
     code = read_approved_command(options.wasi_command, options.module_sha256)
-    data = (read_approved_stdin(options.wasi_stdin_file, options.stdin_sha256)
+    data = (read_approved_stdin(options.wasi_stdin_file, options.stdin_sha256, preopened_files=preopened_files)
             if options.wasi_stdin_file is not None else None)
     hosted = options.hosted_bundle.resolve()
     daemon = hosted / "bin/clavenard"
@@ -2028,7 +2028,8 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
         module.write_bytes(code)
         profile_args = hosted, options.manifest_sha256, options.bubblewrap.resolve()
         profile_options = dict(command=module, command_pin=options.module_sha256, command_args=options.wasi_arg,
-                               command_stdin=data is not None, command_result=True,
+                               command_stdin=data is not None and not preopened_files, command_files=preopened_files,
+                               command_result=True,
                                command_fuel=options.wasi_fuel, publisher_key=publisher)
         profile = wasm_profile(*profile_args, **profile_options)
         imports = None
@@ -2078,11 +2079,12 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
         spec_bytes = json.dumps(native_goal, sort_keys=True).encode("ascii")
         spec.write_bytes(spec_bytes)
         spec_pin = sha256(spec_bytes).hexdigest()
-        stdin_options = []
+        input_options = []
         if data is not None:
             stdin = runtime / "input.bin"
             stdin.write_bytes(data)
-            stdin_options = ["--wasi-stdin-file", stdin, "--stdin-sha256", options.stdin_sha256]
+            input_options = ["--wasi-files" if preopened_files else "--wasi-stdin-file", stdin,
+                             "--stdin-sha256", options.stdin_sha256]
 
         native_results = {}
         targets = [("rv64", "rv64", options.rv64_bundle, None), ("amd64", "amd64", options.amd64_bundle, None)]
@@ -2110,7 +2112,7 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                 launch.extend(["--rv64-vector-bits", str(vector_bits)])
             if firmware is None:
                 if not stock_workload:
-                    launch.extend(["--wasi-command", module, "--module-sha256", options.module_sha256, *stdin_options])
+                    launch.extend(["--wasi-command", module, "--module-sha256", options.module_sha256, *input_options])
             elif sd:
                 launch.extend(["--unleashed-sd", "--qemu-executable", sd_qemu.resolve()])
             elif arch == "rv64":
@@ -2159,6 +2161,7 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                     or record.get("qemu_sha256") != qemu_pin
                     or guest["state"] != "completed" or guest["egress_policy"] != "offline" or guest["spec_sha256"] != spec_pin
                     or guest["module_sha256"] != options.module_sha256 or guest.get("input_sha256") != options.stdin_sha256
+                    or guest.get("input_format") != ("newc" if preopened_files else None)
                     or guest.get("packaged_sample") != packaged_sample
                     or guest.get("expected_imports_sha256") != native_imports_pin
                     or guest.get("imports_sha256") != native_imports_pin
@@ -2203,6 +2206,8 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
             result["packaged_sample"] = packaged_sample
         if stock_command:
             result["packaged_command"] = True
+        if preopened_files:
+            result["input_format"] = "newc"
         if options.wasi_fuel is not None:
             result["fuel_limit"] = fuel
         if uboot is not None:
@@ -2277,7 +2282,8 @@ def verify_packaged_approved_command(report, options):
         "stdin_sha256": stdin["sha256"] if stdin else None,
         "wasi_imports_sha256": command["imports_sha256"],
     }))
-    return verify_wasi_command(report, selected, stock_command=True)
+    return verify_wasi_command(report, selected, stock_command=True,
+                               preopened_files=stdin is not None and stdin.get("format") == "newc")
 
 
 def verify_packaged_linear_score(report, options, *, name="linear_score", expected=pack("<Ii", 0, 159), fuel=None):

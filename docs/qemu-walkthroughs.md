@@ -1798,6 +1798,12 @@ files and pass `--wasi-files "$archive"` with the archive's digest in
 limited to 4 KiB including headers. Core 0.11.70 records its measured
 digest, byte count and `newc` input format in `machine.json`.
 
+To include the archive in signed boot media, pass `--wasi-files` and
+`--stdin-sha256` to `xtask/native_release.py` with the approved command.
+Core 0.11.71 measures the archive and its input format in the release.
+The stock `wasi-command` goal can then read those files from the packaged
+initrd on a cold boot.
+
 Run the command with the approved module and input digests.
 
 ```sh
