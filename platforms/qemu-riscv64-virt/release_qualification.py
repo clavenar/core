@@ -109,8 +109,17 @@ def wasi_native_executions(command):
     return runs
 
 
-def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_approval=None):
+def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_approval=None,
+                                         require_runtime_approval=False):
+    qualification = report.get("qualification")
+    checks = qualification.get("checks", ()) if isinstance(qualification, dict) else ()
+    if isinstance(qualification, dict) and "required_wasi_import_approval" in qualification:
+        if qualification["required_wasi_import_approval"] is not True:
+            raise ValueError("the signed WASI import approval requirement is invalid")
+        require_runtime_approval = True
     if "hosted_wasi_command_import_probe" not in report:
+        if require_runtime_approval:
+            raise ValueError("WASI import approval requires measured Hosted command imports")
         return
     probe = report["hosted_wasi_command_import_probe"]
     if type(probe) is not int or probe != 1:
@@ -120,11 +129,11 @@ def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_
     acceptance = report.get("acceptance")
     if not isinstance(acceptance, dict) or not isinstance(acceptance.get("retained_wasi", {}), dict):
         raise ValueError("the signed report lacks its WASI command observations")
-    qualification = report.get("qualification")
-    checks = qualification.get("checks", ()) if isinstance(qualification, dict) else ()
     commands = {name: acceptance.get(name) for name in ("wasi_command", *PORTABLE_SCORE_INPUTS)
                 if name in acceptance or name in report or name in checks}
     commands.update({f"retained ABI {abi}": result for abi, result in acceptance.get("retained_wasi", {}).items()})
+    if require_runtime_approval and not PORTABLE_SCORE_INPUTS.keys() <= commands.keys():
+        raise ValueError("WASI import approval requires both packaged scoring commands")
     for label, command in commands.items():
         receipt = command.get("import_validation") if isinstance(command, dict) else None
         if not isinstance(receipt, dict):
@@ -143,10 +152,17 @@ def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_
             raise ValueError(f"the signed {label} WASI import inspection differs from its approved module or worker")
         if "runtime_imports_sha256" in command and (runtime_approval is False or command["runtime_imports_sha256"] != reply):
             raise ValueError(f"the signed {label} WASI runtime import approval differs from its inspection or worker")
-        for execution in wasi_native_executions(command):
+        executions = wasi_native_executions(command)
+        for execution in executions:
             if ("runtime_imports_sha256" in execution and (
                     command.get("runtime_imports_sha256") != reply or execution["runtime_imports_sha256"] != reply)):
                 raise ValueError(f"the signed {label} native WASI import approval differs from the measured digest")
+        if require_runtime_approval:
+            direct = command.get("native", [])
+            if (command.get("runtime_imports_sha256") != reply or len(direct) != 2 or "hosted_kvm" not in command
+                    or not all(any(run.get("architecture") == arch for run in direct) for arch in ("rv64", "amd64"))
+                    or any(execution.get("runtime_imports_sha256") != reply for execution in executions)):
+                raise ValueError(f"the signed {label} lacks WASI import approval across the recorded runtimes")
         if label in PORTABLE_SCORE_INPUTS and label in report:
             if module != measured_digest(report, f"packaged {label} module digest", label, "module_sha256"):
                 raise ValueError(f"the signed {label} import inspection differs from its approved sample")

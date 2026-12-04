@@ -719,6 +719,10 @@ def durable_release(directory):
 
 def verify_hosted_qualification(release, report, *, worker_sha256):
     build = release["build"]
+    qualification = report.get("qualification")
+    if (isinstance(qualification, dict) and qualification.get("required_wasi_import_approval") is True
+            and (build.get("wasi_command_import_approval") != 1 or build.get("native_wasi_import_approval") != 1)):
+        raise ValueError("the approved Hosted release lacks required WASI import approval")
     approved = {"hosted_manifest_sha256": release["manifest_sha256"], "revision": build["git_revision"],
                 "core_version": build["core_kernel_version"], "hosted_version": build["hosted_version"],
                 "launcher_manifest_sha256": build.get("launcher_manifest_sha256"),

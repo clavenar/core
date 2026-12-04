@@ -45,6 +45,7 @@ from release_qualification import (
     NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE, RETAINED_WASI_RESULT_SHA256, STORAGE_FILESYSTEM,
     archive_approval, compare_native_device_io,
     confirm_native_abi_receipt, confirm_native_device_profile, confirm_retained_sdk_result, confirm_retained_wasi_results,
+    confirm_wasi_command_import_receipts,
     measured_digest,
     qualification_bytes, qualification_digest, read_signed_qualification, require_native_journal_filesystems,
     require_native_journal_retirement, require_native_publication_retirement, require_wasi_command_imports, verify_native_qualification,
@@ -240,6 +241,8 @@ def verify_additional_qualifications(primary, identity, archives, options, *,
             result["verified_wasi_command_imports"] = require_wasi_command_imports(
                 report, options.required_wasi_command_imports
             )
+        if options.require_wasi_import_approval:
+            result["verified_wasi_import_approval"] = True
         if scoped_pins:
             result["verified_boot_pins"] = scoped_pins
         if path in coverage_directories:
@@ -550,7 +553,19 @@ def verify_snapshot_resource_receipts(snapshots, *, required=False):
             raise ValueError(f"the {profile} {error}") from error
 
 
+def check_wasi_import_approval_bundles(report, options):
+    build = verify_bundle(options.hosted_bundle, report["hosted_manifest_sha256"])["build"]
+    if build.get("wasi_command_import_approval") != 1 or build.get("native_wasi_import_approval") != 1:
+        raise ValueError("the packaged Hosted sandbox and Goal Machine must support WASI import approval")
+    for arch, bundle in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle)):
+        release = boot_bundle(bundle, report["native"][arch]["manifest_sha256"])
+        if release.identity.get("wasi_command_import_approval") != 1:
+            raise ValueError(f"the packaged {arch} worker must support WASI import approval")
+
+
 def verify_saved_boot_pins(report, options):
+    if getattr(options, "require_wasi_import_approval", False):
+        confirm_wasi_command_import_receipts(report, require_runtime_approval=True)
     if expected_imports := getattr(options, "wasi_imports_sha256", None):
         if report.get("hosted_wasi_command_import_probe") != 1:
             raise ValueError("the signed release lacks measured WASI command import inspection")
@@ -2391,6 +2406,8 @@ def main():
     parser.add_argument("--require-wasi-command-import", action="append", metavar="NAME",
                         dest="required_wasi_command_imports", default=[],
                         help="require a named WASI import in the measured Native and Hosted command inventories")
+    parser.add_argument("--require-wasi-import-approval", action="store_true",
+                        help="require the measured command imports to be enforced across the paired runtimes")
     parser.add_argument("--policy-receipt", metavar=("FILE", "SHA256"), nargs=2, action="append",
                         help="bind qualified native policy evidence to this deployment")
     parser.add_argument("--require-policy-kvm", action="store_true", help="require an AMD64 KVM policy receipt")
@@ -2571,6 +2588,8 @@ def main():
             )
         except ValueError as error:
             parser.error(str(error))
+    if options.require_wasi_import_approval and not (options.qualify_paired or reviewing):
+        parser.error("--require-wasi-import-approval requires --qualify-paired or --verify-qualification")
     if options.require_retained_wasi and (not (options.qualify_paired or reviewing) or not options.retained_native_sdk):
         parser.error("--require-retained-wasi requires retained native SDKs and paired qualification or signed review")
     if reviewing:
@@ -2736,6 +2755,9 @@ def main():
                                                   if options.hosted_publisher_key is not None else None))
         if options.cargo_lock_sha256 is not None and report.get("cargo_lock_sha256") != options.cargo_lock_sha256:
             raise ValueError("the packaged workspace Cargo.lock differs from the approved source")
+        if options.require_wasi_import_approval or (
+                qualified is not None and qualified["qualification"].get("required_wasi_import_approval") is True):
+            check_wasi_import_approval_bundles(report, options)
         required_abi = require_abi_versions(report, options.require_abi_version) if options.require_abi_version else []
         required_imports = (require_wasi_command_imports(report, options.required_wasi_command_imports)
                             if options.required_wasi_command_imports else [])
@@ -2807,6 +2829,8 @@ def main():
                 result["verified_abi_versions"] = required_abi
             if required_imports:
                 result["verified_wasi_command_imports"] = required_imports
+            if options.require_wasi_import_approval:
+                result["verified_wasi_import_approval"] = True
             if options.required_journal_filesystems:
                 result["verified_native_journal_filesystems"] = require_native_journal_filesystems(
                     qualified["native_device_io"], options.required_journal_filesystems
@@ -2898,6 +2922,9 @@ def main():
                     report["qualification"]["required_abi_versions"] = required_abi
                 if required_imports:
                     report["qualification"]["required_wasi_command_imports"] = required_imports
+                if options.require_wasi_import_approval:
+                    report["qualification"]["required_wasi_import_approval"] = True
+                    confirm_wasi_command_import_receipts(report)
                 if options.required_journal_filesystems:
                     report["qualification"]["required_native_journal_filesystems"] = options.required_journal_filesystems
                 if options.require_native_journal_retirement:

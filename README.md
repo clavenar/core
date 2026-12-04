@@ -793,6 +793,9 @@ digest into the execution profile and records it as `runtime_imports_sha256`.
 Compatible native releases and Hosted KVM record the same digest from
 their guest audits. Offline review checks each reported runtime approval
 against the command's measured import list.
+Use `--require-wasi-import-approval` to require runtime enforcement for
+both packaged scores and every supplied or retained command in a paired
+qualification. Signed review can require this evidence from the saved runs.
 Use `--wasi-imports-sha256` to approve the exact sorted JSON import list of
 the supplied command, including the output's trailing newline in the digest.
 Qualification checks the pin before executing that command. Offline review
