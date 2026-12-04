@@ -16,7 +16,8 @@ from test_qemu_guest_only import QemuShell
 from verify_native_bundle import verify_external_file_grant, verify_external_review
 from boot_bundle import (
     GOAL_CREATE_SUPPORT_FIELDS, NATIVE_READ_GRANT_ELF, PUBLICATION_PROGRAMS, WASM_LAUNCH_LIMIT_FIELDS, WASM_MODULE_LIMIT_FIELDS,
-    boot_bundle, command_boot_archive, load_publisher_key, verify_wasm_launch_limits, verify_wasm_module_limits,
+    boot_bundle, command_boot_archive, load_publisher_key, verify_wasi_command_imports,
+    verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from boot_images import snapshot
 from machine_artifact import EMPTY_TREE
@@ -598,6 +599,14 @@ def verify_sdk_programs(bundle, accel, sdk, programs, *, allow_abi_refusal=False
                             raise ValueError(f"the {bundle.arch} ABI probe lacks one Wasm launch limits measurement: {transcript[-4096:]!r}")
                         limits = dict(zip(WASM_LAUNCH_LIMIT_FIELDS, map(int, matches[0].split()[3:])))
                         evidence["wasm_launch_limits"] = verify_wasm_launch_limits(limits)
+                    if program.get("measures_wasi_command_imports"):
+                        imports = [match.groups() for line in lines if (match := re.search(
+                            rb"wasi command import ([0-9]{1,2}) ([a-z][a-z0-9_]{0,23})$", line))]
+                        if [int(index) for index, _ in imports] != list(range(len(imports))):
+                            raise ValueError(f"the {bundle.arch} ABI probe reported inconsistent WASI import indices")
+                        evidence["wasi_command_imports"] = verify_wasi_command_imports(
+                            [name.decode("ascii") for _, name in imports]
+                        )
                     if "goal_create_support" in program:
                         matches = [match.groups() for line in lines if (match := re.search(
                             rb"goal create support ([0-9]+) ([0-9]+) ([0-9]+)$", line))]

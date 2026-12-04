@@ -5,7 +5,7 @@ import json
 import re
 from struct import pack
 
-from boot_bundle import read_limited, validate_compatible_abi_versions
+from boot_bundle import read_limited, validate_compatible_abi_versions, verify_wasi_command_imports
 from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
@@ -71,6 +71,8 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
             or not PAIRED_CHECKS <= set(checks)):
         raise ValueError("the signed report lacks the paired QEMU and Linux qualification")
     confirm_signed_native_abi(report)
+    if "hosted_wasi_command_imports" in report:
+        verify_wasi_command_import_observation(report, verify_wasi_command_imports(report["hosted_wasi_command_imports"]))
     confirm_signed_retained_sdks(report)
     field = "retained_wasi"
     acceptance = report["acceptance"]
@@ -83,6 +85,12 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     return report
 
 
+def verify_wasi_command_import_observation(report, expected):
+    acceptance = report.get("acceptance")
+    if not isinstance(acceptance, dict) or acceptance.get("hosted_wasi_command_imports") != expected:
+        raise ValueError("the signed report lacks the approved Hosted WASI command imports")
+
+
 def confirm_native_abi_receipt(report, arch, accel, receipt):
     approved = report["native"][arch]
     boot = {"architecture": arch, "accelerator": accel, "kernel_sha256": approved["kernel_sha256"],
@@ -93,6 +101,10 @@ def confirm_native_abi_receipt(report, arch, accel, receipt):
                        "goal_create_support": approved.get("goal_create_support")}
     if not isinstance(receipt, dict) or any(receipt.get(field) != value for field, value in expected.items()):
         raise ValueError(f"the {arch} {accel} ABI probe evidence differs from the paired release")
+    if approved.get("measures_wasi_command_imports") is True:
+        imports = verify_wasi_command_imports(report.get("hosted_wasi_command_imports"))
+        if receipt.get("wasi_command_imports") != imports:
+            raise ValueError(f"the {arch} {accel} WASI command imports differ from the Hosted release")
     if "native_read_grant_sha256" in approved:
         reader = receipt.get("read_grant")
         expected_reader = {"sha256": approved["native_read_grant_sha256"], "read_bytes": 18, "reply_bytes": 18}
@@ -438,6 +450,8 @@ def verify_native_qualification(bundle, report):
             "initrd_sha256": bundle.initrd_sha256}
     if "publisher_key_sha256" in release:
         pins["publisher_key_sha256"] = release["publisher_key_sha256"]
+    if release.get("native_abi_probe", {}).get("measures_wasi_command_imports") is True:
+        pins["measures_wasi_command_imports"] = True
     native = report.get("native")
     candidate = native.get(bundle.arch) if isinstance(native, dict) else None
     if (any(report.get(field) != value for field, value in expected.items())

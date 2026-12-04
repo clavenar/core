@@ -761,6 +761,8 @@ With the previous Hosted bundle, this check preserves the published Wasm
 interpreter, module and launch capacity and every published WASI Preview 1
 command import. Deployment verification compares the Hosted worker's measured
 inventory with the signed build metadata when the package publishes one.
+When the Native packages advertise the query, the RV64 and AMD64 SDK probes
+measure the same inventory on each native execution profile.
 Offline review checks the same inventory and compares it with the approved
 previous package when continuity is required.
 Supply `--previous-qualification REPORT` and

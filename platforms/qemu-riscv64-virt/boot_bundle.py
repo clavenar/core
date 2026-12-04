@@ -200,6 +200,15 @@ def verify_wasm_launch_limits(limits):
     return limits
 
 
+def verify_wasi_command_imports(imports):
+    if (not isinstance(imports, list) or not 1 <= len(imports) <= 64
+            or any(not isinstance(name, str) or re.fullmatch(r"[a-z][a-z0-9_]{0,62}", name) is None
+                   for name in imports)
+            or imports != sorted(set(imports))):
+        raise ValueError("invalid WASI command import inventory")
+    return imports
+
+
 GOAL_CREATE_SUPPORT_FIELDS = ("layout_bitmap", "egress_bitmap", "maximum_request_bytes")
 
 
@@ -392,6 +401,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if type(capability) is not int or capability != 1 or "native_abi_probe" not in release:
             raise ValueError("invalid native Wasm launch limits probe capability")
         release["native_abi_probe"]["measures_wasm_launch_limits"] = True
+    if "native_wasi_command_imports_probe" in metadata:
+        capability = metadata["native_wasi_command_imports_probe"]
+        if type(capability) is not int or capability != 1 or "native_abi_probe" not in release:
+            raise ValueError("invalid native WASI command import probe capability")
+        release["native_abi_probe"]["measures_wasi_command_imports"] = True
     if NATIVE_SDK_ARCHIVE in sums or {"native_sdk_sha256", "native_sdk_rebuild_verified"} & metadata.keys():
         sdk = sums.get(NATIVE_SDK_ARCHIVE)
         rebuilt = metadata.get("native_sdk_rebuild_verified", False)

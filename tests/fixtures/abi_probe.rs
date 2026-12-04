@@ -134,16 +134,18 @@ pub extern "C" fn _start() -> ! {
     }
     clv::print(&line.bytes[..line.length]);
     let mut expected = clv_wasm::WASI_COMMAND_IMPORTS.iter().peekable();
-    clv::print(b"wasi command imports");
     for index in 0..MAX_WASI_COMMAND_IMPORTS {
         let Some(import) = running_command_import(index) else {
             break;
         };
         let _ = expected.next_if(|name| import.as_bytes() == name.as_bytes());
-        clv::print(b" ");
-        clv::print(import.as_bytes());
+        let name = core::str::from_utf8(import.as_bytes()).unwrap();
+        line.length = 0;
+        if writeln!(line, "wasi command import {index} {name}").is_err() {
+            clv::exit(14);
+        }
+        clv::print(&line.bytes[..line.length]);
     }
-    clv::print(b"\n");
     if expected.peek().is_some()
         || running_command_import(MAX_WASI_COMMAND_IMPORTS).is_some()
         || running_command_import(usize::MAX).is_some()

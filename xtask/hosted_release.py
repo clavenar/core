@@ -27,7 +27,7 @@ from release_archive import publish_bundle
 from release_qualification import (
     MAX_QUALIFICATION_BYTES, decode_signed_qualification, qualification_digest,
     qualified_qemu_digest, qualified_snapshot_digest, read_signed_qualification, stage_qualified_archive,
-    verify_native_qualification,
+    verify_native_qualification, verify_wasi_command_import_observation,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 from boot_bundle import (
@@ -35,7 +35,7 @@ from boot_bundle import (
     PORTABLE_STDIN_BYTES, RELEASE_SIGNATURE, boot_bundle,
     load_publisher_key, portable_fuel_limit, portable_launch_limits, portable_module_limit, portable_stdin_limit,
     read_approved_command, read_limited, native_bundle_directory, validate_compatible_abi_versions, verify_release_files,
-    verify_wasm_launch_limits, verify_wasm_module_limits,
+    verify_wasi_command_imports, verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from machine_goal import WASI_COMMAND_GOAL, wasi_command_steps
 from machine_record import sync_directory
@@ -119,24 +119,9 @@ def verify_interpreter_limits(limits):
     return limits
 
 
-def verify_wasi_command_imports(imports):
-    if (not isinstance(imports, list) or not 1 <= len(imports) <= 64
-            or any(not isinstance(name, str) or re.fullmatch(r"[a-z][a-z0-9_]{0,62}", name) is None
-                   for name in imports)
-            or imports != sorted(set(imports))):
-        raise ValueError("invalid Hosted WASI command import inventory")
-    return imports
-
-
 def measure_wasi_command_imports(worker):
     output = check_output([worker, "--wasi-command-imports"], timeout=5)
     return verify_wasi_command_imports(json.loads(output))
-
-
-def verify_wasi_command_import_observation(report, expected):
-    acceptance = report.get("acceptance")
-    if (not isinstance(acceptance, dict) or acceptance.get("hosted_wasi_command_imports") != expected):
-        raise ValueError("the signed report lacks the approved Hosted WASI command imports")
 
 
 def verify_bundle(directory, expected=None, *, publisher_key=None, qualification=None, withdrawals=None):

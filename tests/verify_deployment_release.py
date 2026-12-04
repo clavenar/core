@@ -38,7 +38,7 @@ from ssh_signatures import sign as sign_ssh
 sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import (
     LAUNCHER_DIRECTORY, hosted_bundle_directory, machine_profile, measure_wasi_command_imports, verify_bundle,
-    verify_interpreter_limits, verify_wasi_command_import_observation, wasm_profile,
+    verify_interpreter_limits, wasm_profile,
 )
 from native_release import release_signer
 from release_qualification import (
@@ -46,7 +46,7 @@ from release_qualification import (
     archive_approval, compare_native_device_io,
     confirm_native_abi_receipt, confirm_native_device_profile, confirm_retained_sdk_result, confirm_retained_wasi_results,
     qualification_bytes, qualification_digest, read_signed_qualification, require_native_journal_filesystems,
-    require_native_journal_retirement, verify_native_qualification,
+    require_native_journal_retirement, verify_native_qualification, verify_wasi_command_import_observation,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 
@@ -699,7 +699,10 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             if field in release:
                 identity[field] = release[field]
         if "native_abi_probe" in release:
-            identity["native_abi_probe_sha256"] = release["native_abi_probe"]["sha256"]
+            probe = release["native_abi_probe"]
+            identity["native_abi_probe_sha256"] = probe["sha256"]
+            if probe.get("measures_wasi_command_imports") is True:
+                identity["measures_wasi_command_imports"] = True
         if "native_read_grant" in release:
             identity["native_read_grant_sha256"] = release["native_read_grant"]["sha256"]
         if "publication_programs" in release:
@@ -721,6 +724,9 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         raise ValueError("the native releases have different sealed stdio inputs")
     if len({"native_abi_probe_sha256" in item for item in identities.values()}) != 1:
         raise ValueError("both native releases must publish their ABI probes together")
+    import_probes = {"measures_wasi_command_imports" in item for item in identities.values()}
+    if len(import_probes) != 1 or True in import_probes and "wasi_command_imports" not in build:
+        raise ValueError("the paired releases must publish a common WASI command import measurement")
     if identities["rv64"].get("goal_create_support") != identities["amd64"].get("goal_create_support"):
         raise ValueError("the native releases declare different goal creation support")
     if len({"native_read_grant_sha256" in item for item in identities.values()}) != 1:
