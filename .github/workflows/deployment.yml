@@ -528,7 +528,22 @@ jobs:
             --verify-qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
             > "$output/deployment.json"
 
+          if [[ "$REQUIRE_WASI_IMPORT_INSPECTION" == true ]]; then
+            qualification_pin=$(python3 -B -c 'import json,sys; print(json.load(sys.stdin)["qualification_report_sha256"])' \
+              < "$output/deployment.json")
+            systemd-run --user --pipe --wait --collect --working-directory="$GITHUB_WORKSPACE" \
+              -p Delegate=yes -p DelegateSubgroup=manager \
+              env PATH="$PATH" TMPDIR="$TMPDIR" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+              DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
+              python3 -Bu platforms/qemu-riscv64-virt/host_bridge.py snapshot \
+              --restore "$output/native-snapshots.tar.gz" --snapshot-profile amd64-kvm-usb \
+              --qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
+              --qualification-sha256 "$qualification_pin" --systemd-resources \
+              --export-wasi-result "$output/qualified-wasi-reply.bin" > "$output/qualified-wasi-restore.json"
+          fi
+
           python3 -B - "$output" <<'PY'
+          from hashlib import sha256
           import json
           import os
           from pathlib import Path
@@ -556,6 +571,14 @@ jobs:
               assert report["verified_wasi_import_inspection"] is True
               assert report["qualification"]["required_snapshot_wasi_import_inspection"] is True
               assert report["verified_snapshot_wasi_import_inspection"] is True
+              replay = json.loads((output / "qualified-wasi-restore.json").read_bytes())
+              expected = report["acceptance"]["native_snapshots"]["amd64-kvm-usb"]["snapshot"]
+              assert replay["snapshot_profile"] == "amd64-kvm-usb"
+              assert replay["offline_goal_recovered"] is True
+              assert replay["qualification_sha256"] == report["qualification_report_sha256"]
+              assert replay["wasi_import_inspection"] == expected["wasi_import_inspection"]
+              assert replay["wasi_reply"] == expected["wasi_reply"]
+              assert sha256((output / "qualified-wasi-reply.bin").read_bytes()).hexdigest() == replay["wasi_reply"]["result_sha256"]
           if filesystems := sorted(set(os.environ["REQUIRED_JOURNAL_FILESYSTEMS"].split())):
               assert report["qualification"]["required_native_journal_filesystems"] == filesystems
               observed = {sample["storage_filesystem"] for sample in report["native_device_io"]}

@@ -946,6 +946,8 @@ in every Virtual profile, including snapshots of the packaged model.
 Use `--require-snapshot-wasi-import-inspection` to also require the audit
 of a separate inspection before each snapshot. Offline review checks
 that the saved and restored receipts agree with the approved import list.
+The paired CI workflow also restores the signed AMD64 KVM USB profile
+through the operator's snapshot command and verifies the exported reply.
 Repeat `--snapshot-wasi-arg VALUE` to approve the arguments in their
 launch order. Signed offline review can require the same argument list.
 Use `--snapshot-wasi-fuel` and `--snapshot-wasi-reply-bytes` to qualify
