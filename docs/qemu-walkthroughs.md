@@ -1775,6 +1775,13 @@ vectors. Pack the weights followed by the vectors as little-endian `i16`
 values. With five vectors, supply the 2,047-unit goal allowance and decode
 the status and scores with `unpack("<Iiiiii", ...)`.
 
+With Core 0.11.3 or later, add `--cfg simd_model` to the source build to
+evaluate the same quantized model using standard integer SIMD instructions.
+The command imports only `fd_read`, `fd_write` and `proc_exit` from
+`wasi_snapshot_preview1`. Recompute the module SHA-256 after compiling.
+Use the default fuel for one vector or `"fuel":4096` in the goal
+specification for up to five.
+
 For a floating-point model, add `--cfg float_model` to the same `rustc`
 command. The compiled command accepts 32 or 64 `f32` weights followed by
 the same number of `f32` features. Pack them with

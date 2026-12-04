@@ -2,6 +2,7 @@
 //!
 //! The default build uses 64 little-endian i16 weights and up to five
 //! vectors of 64 i16 features each.
+//! The `simd_model` build evaluates the same inputs with WebAssembly integer SIMD.
 //! The `float_model` build accepts one or two vectors of 32 little-endian
 //! f32 values, or one vector of 64 values.
 //! Add `float_dot` to load the weights once per batch in the interpreter and
@@ -48,7 +49,7 @@ unsafe extern "C" {
 }
 
 #[link(wasm_import_module = "clavenar_math")]
-#[cfg(not(float_model))]
+#[cfg(all(not(float_model), not(simd_model)))]
 unsafe extern "C" {
     fn dot_i16_batch(
         weights: *const u8,
@@ -104,7 +105,13 @@ fn scores(input: &[u8], output: &mut [u8; OUTPUT_CAPACITY]) -> Option<usize> {
     if vectors.is_empty() || !remainder.is_empty() {
         return None;
     }
+    #[cfg(simd_model)]
+    for (features, score) in vectors.iter().zip(output.chunks_exact_mut(4)) {
+        let sum = simd_score(weights, features);
+        score.copy_from_slice(&sum.to_le_bytes());
+    }
     // Both slices contain complete vectors and the result fits the output buffer.
+    #[cfg(not(simd_model))]
     unsafe {
         dot_i16_batch(
             weights.as_ptr(),
@@ -115,6 +122,32 @@ fn scores(input: &[u8], output: &mut [u8; OUTPUT_CAPACITY]) -> Option<usize> {
         );
     }
     Some(vectors.len() * 4)
+}
+
+#[cfg(all(not(float_model), simd_model))]
+#[target_feature(enable = "simd128")]
+fn simd_score(weights: &[u8], features: &[u8]) -> i32 {
+    use core::arch::wasm32::{
+        i32x4_add, i32x4_dot_i16x8, i32x4_extract_lane, i32x4_splat, v128_load,
+    };
+
+    let mut total = i32x4_splat(0);
+    let weights = weights.as_chunks::<16>().0;
+    let features = features.as_chunks::<16>().0;
+    for (weights, features) in weights.iter().zip(features) {
+        // SAFETY: Each block contains 16 initialized bytes, and v128_load accepts unaligned addresses.
+        let (weights, features) = unsafe {
+            (
+                v128_load(weights.as_ptr().cast()),
+                v128_load(features.as_ptr().cast()),
+            )
+        };
+        total = i32x4_add(total, i32x4_dot_i16x8(weights, features));
+    }
+    i32x4_extract_lane::<0>(total)
+        .wrapping_add(i32x4_extract_lane::<1>(total))
+        .wrapping_add(i32x4_extract_lane::<2>(total))
+        .wrapping_add(i32x4_extract_lane::<3>(total))
 }
 
 #[cfg(all(float_model, not(float_dot)))]
