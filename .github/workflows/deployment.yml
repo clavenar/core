@@ -712,6 +712,11 @@ jobs:
               archive = report["acceptance"]["wasi_command"]
               assert archive["packaged_command"] is True and archive["input_format"] == "newc"
               assert archive["result_sha256"] == sha256(b"\0\0\0\0Hi OS!").hexdigest()
+              if os.environ["UNLEASHED_SD"] == "true":
+                  sd_archive = archive["rv64_unleashed_sd"]
+                  sd_sample = report["acceptance"]["simd_score"]["rv64_unleashed_sd"]
+                  assert sd_archive["input_format"] == "newc" and sd_archive["firmware"] == sd_sample["firmware"]
+                  assert sd_archive["qemu_sha256"] == sd_sample["qemu_sha256"]
               if not os.environ["SNAPSHOT_WASI_SAMPLE"]:
                   for item in report["acceptance"]["native_snapshots"].values():
                       assert item["restored"]["wasi_sample"]["input_format"] == "newc"

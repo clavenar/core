@@ -2004,8 +2004,9 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
              if options.rv64_uboot_firmware is not None else None)
     unleashed = None
     sd_qemu = getattr(options, "rv64_unleashed_qemu", None)
-    if packaged_sample == "simd_score" and sd_qemu is not None:
-        sd_bundle = approved_packaged_wasi(report, options, "rv64", code, data, native_publisher, sample=packaged_sample)
+    if sd_qemu is not None and (packaged_sample == "simd_score" or stock_command and preopened_files):
+        sd_bundle = approved_packaged_wasi(report, options, "rv64", code, data, native_publisher,
+                                           sample=packaged_sample, input_format=file_receipt.get("input_format"))
         unleashed = unleashed_sd_firmware(sd_bundle.identity)
         if unleashed is None or (options.require_reproducible and
                                  sd_bundle.identity["unleashed_sd"]["rebuild_verified"] is not True):
@@ -2309,6 +2310,7 @@ def verify_packaged_approved_command(report, options):
         "wasi_command": rv64 / command["name"],
         "module_sha256": command["sha256"],
         "wasi_stdin_file": rv64 / stdin["name"] if stdin else None,
+        "wasi_files": None,
         "stdin_sha256": stdin["sha256"] if stdin else None,
         "wasi_imports_sha256": command["imports_sha256"],
     }))
@@ -2323,6 +2325,7 @@ def verify_packaged_linear_score(report, options, *, name="linear_score", expect
         "wasi_command": assets / f"{name}.wasm",
         "module_sha256": model["module_sha256"],
         "wasi_stdin_file": assets / PORTABLE_SCORE_INPUTS[name],
+        "wasi_files": None,
         "stdin_sha256": model["input_sha256"],
         "wasi_result_sha256": sha256(expected).hexdigest(),
         "wasi_imports_sha256": None,
@@ -2543,7 +2546,7 @@ def verify_retained_wasi(report, options):
             module, stdin = options.retained_wasi_sources[abi]
             sample = argparse.Namespace(**(vars(options) | {
                 "wasi_command": module, "module_sha256": pins["module_sha256"],
-                "wasi_stdin_file": stdin, "stdin_sha256": pins["input_sha256"],
+                "wasi_stdin_file": stdin, "wasi_files": None, "stdin_sha256": pins["input_sha256"],
                 "wasi_result_sha256": RETAINED_WASI_RESULT_SHA256, "wasi_arg": [], "wasi_fuel": None,
                 "wasi_imports_sha256": None,
                 "wasi_uefi": None, "rv64_uboot_firmware": None,

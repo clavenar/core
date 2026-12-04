@@ -692,6 +692,17 @@ def confirm_stock_wasi_command(bundle, report):
                 or firmware.get("kernel_image_sha256") != volume["kernel_image_sha256"]):
             raise ValueError("the signed WASI command differs from the stock U-Boot volume")
         runs.append(uboot)
+    if bundle.arch == "rv64" and "rv64_unleashed_sd" in proof:
+        sd = proof["rv64_unleashed_sd"]
+        firmware = unleashed_sd_firmware(bundle.identity)
+        expected = {"architecture": "rv64", "accelerator": "tcg", "board": "sifive_u", "egress_policy": "offline",
+                    "firmware": firmware, "input_format": "newc", "input_sha256": inputs.get("sha256"),
+                    "input_bytes": inputs.get("bytes")}
+        if (input_format != "newc" or firmware is None or not isinstance(sd, dict)
+                or any(sd.get(field) != value for field, value in expected.items())
+                or type(sd.get("guest_cpu_ns")) is not int or sd["guest_cpu_ns"] <= 0):
+            raise ValueError("the signed WASI file archive differs from the stock Unleashed SD boot")
+        runs.append(sd)
     if bundle.arch == "amd64":
         kvm = proof.get("hosted_kvm")
         uefi = proof.get("amd64_uefi_media")
@@ -772,7 +783,14 @@ def qualified_unleashed_qemu_digest(report, bundle, *, require_reproducible=Fals
             or imports is not None and probe.get("measures_wasi_import_digest") is True
             and observed.get("inspected_imports_sha256") != imports):
         raise ValueError("the signed Unleashed SD boot differs from the WASI import approval")
-    return measured_digest(observed, "QEMU executable digest for the Unleashed SD boot", "qemu_sha256")
+    qemu = measured_digest(observed, "QEMU executable digest for the Unleashed SD boot", "qemu_sha256")
+    archive = report_value(report, "acceptance", "wasi_command", "rv64_unleashed_sd")
+    if archive is not None:
+        if (report_value(report, "acceptance", "wasi_command", "packaged_command") is not True
+                or report_value(archive, "qemu_sha256") != qemu):
+            raise ValueError("the signed WASI file archive uses a different Unleashed SD launch")
+        confirm_stock_wasi_command(bundle, report)
+    return qemu
 
 
 def qualified_snapshot_digest(report, profile, artifact, *fields):
