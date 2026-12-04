@@ -59,13 +59,14 @@ def build_rv64_image(elf):
     return image
 
 
-def build_uboot_media(directory, kernel, initrd, *, source_date, revision, sd_input=None, gem_loopback=False):
+def build_uboot_media(directory, kernel, initrd, *, source_date, revision, sd_input=None, gem_loopback=False,
+                      gem_network=False):
     volume = directory / RV64_BOOT_VOLUME
     environment = os.environ | {"SOURCE_DATE_EPOCH": str(source_date), "TZ": "UTC"}
     with TemporaryDirectory(prefix="uboot-volume-", dir=directory.parent) as scratch:
         work = Path(scratch)
         config = work / "extlinux.conf"
-        config.write_bytes(extlinux_config(gem_loopback))
+        config.write_bytes(extlinux_config(gem_loopback=gem_loopback, gem_network=gem_network))
         assets = [work / "clavenar.Image", work / "portable.cpio"]
         for asset, destination in zip((kernel, initrd), assets, strict=True):
             copyfile(asset, destination)

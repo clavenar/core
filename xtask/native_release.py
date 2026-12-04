@@ -150,7 +150,7 @@ def bundled_workers(directory, arch, organizer):
 def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_media=False, uboot_media=False,
            signer=None, approved_command=None, approved_input=None, approved_imports=None, archive=False,
            unleashed_firmware=None, unleashed_input=None, unleashed_gem_loopback=False, unleashed_tree=None,
-           unleashed_scratch=False, unleashed_writable_tree=False):
+           unleashed_scratch=False, unleashed_writable_tree=False, unleashed_gem_network=False):
     version = package_version("native/kernel/Cargo.toml")
     suffix = "-tls" if network is not None else ""
     label = "riscv64" if arch == "rv64" else arch
@@ -335,7 +335,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
             boot_image = elf.with_suffix(".Image")
             source_date = int(check_output(["git", "show", "-s", "--format=%ct", revision], cwd=ROOT))
             media_options = {"source_date": source_date, "revision": revision, "sd_input": unleashed_input,
-                             "gem_loopback": unleashed_gem_loopback}
+                             "gem_loopback": unleashed_gem_loopback, "gem_network": unleashed_gem_network}
             media = build_uboot_media(output, boot_image, initrd, **media_options)
             with media.open("rb") as source:
                 digest = file_digest(source, "sha256").hexdigest()
@@ -358,6 +358,8 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                     metadata["unleashed_tree_audit"] = 2
                 if unleashed_gem_loopback:
                     metadata["unleashed_gem_loopback"] = True
+                if unleashed_gem_network:
+                    metadata["unleashed_gem_network"] = True
                 if unleashed_input is not None:
                     metadata["unleashed_input"] = {"bytes": len(unleashed_input),
                                                     "sha256": sha256(unleashed_input).hexdigest()}
@@ -538,8 +540,11 @@ def main():
     parser.add_argument("--unleashed-tree-sha256", type=digest_argument, help="pin the Unleashed SD journal image")
     parser.add_argument("--unleashed-writable-tree", action="store_true",
                         help="include a writable extended journal on the HiFive Unleashed SD image")
-    parser.add_argument("--unleashed-gem-loopback", action="store_true",
-                        help="enable the HiFive Unleashed local Ethernet DMA check on SD boot")
+    gem_mode = parser.add_mutually_exclusive_group()
+    gem_mode.add_argument("--unleashed-gem-loopback", action="store_true",
+                          help="enable the HiFive Unleashed local Ethernet DMA check on SD boot")
+    gem_mode.add_argument("--unleashed-gem-network", action="store_true",
+                          help="start the HiFive Unleashed native Ethernet service on SD boot")
     parser.add_argument("--unleashed-sd-scratch", action="store_true",
                         help="include a blank HiFive Unleashed SD marker fixture")
     parser.add_argument("--wasi-command", type=Path, help="include a user-supplied WASI command module")
@@ -561,7 +566,8 @@ def main():
         if (args.publisher_key is None or args.bundle_dir is not None or args.signing_key is not None
                 or args.target_dir is not None or args.network_profile is not None
                 or args.uefi_media or args.uboot_media or args.verify_reproducible or args.archive
-                or args.unleashed_gem_loopback or args.unleashed_sd_scratch or args.unleashed_writable_tree
+                or args.unleashed_gem_loopback or args.unleashed_gem_network
+                or args.unleashed_sd_scratch or args.unleashed_writable_tree
                 or any(sd_inputs + sd_input + sd_tree)
                 or any(item is not None for item in (args.wasi_command, args.module_sha256, args.wasi_imports_sha256,
                                                     args.wasi_stdin_file, args.stdin_sha256))):
@@ -604,6 +610,8 @@ def main():
     unleashed_input = None
     if args.unleashed_gem_loopback and unleashed_firmware is None:
         parser.error("--unleashed-gem-loopback requires packaged HiFive Unleashed SD firmware")
+    if args.unleashed_gem_network and unleashed_firmware is None:
+        parser.error("--unleashed-gem-network requires packaged HiFive Unleashed SD firmware")
     if args.unleashed_sd_scratch and unleashed_firmware is None:
         parser.error("--unleashed-sd-scratch requires packaged HiFive Unleashed SD firmware")
     if args.unleashed_writable_tree and unleashed_firmware is None:
@@ -668,7 +676,8 @@ def main():
                            approved_imports=args.wasi_imports_sha256,
                            archive=args.archive, unleashed_firmware=unleashed_firmware, unleashed_input=unleashed_input,
                            unleashed_gem_loopback=args.unleashed_gem_loopback, unleashed_tree=unleashed_tree,
-                           unleashed_scratch=args.unleashed_sd_scratch, unleashed_writable_tree=args.unleashed_writable_tree)
+                           unleashed_scratch=args.unleashed_sd_scratch, unleashed_writable_tree=args.unleashed_writable_tree,
+                           unleashed_gem_network=args.unleashed_gem_network)
     print(image)
     if args.archive:
         print(image.with_name(image.name + ".tar.gz"))

@@ -1441,6 +1441,11 @@ timer polling when firmware supplies no usable interrupt. The
 emulated board passed Ethernet, ARP, ICMP, UDP and TCP checks on a
 private link.
 
+Core 0.11.63 lets the RV64 release builder pin that network configuration
+in a HiFive Unleashed SD bundle. Pass `--unleashed-gem-network` alongside
+the SPL and FIT options. Boot the emulated board with a private QEMU
+Ethernet backend to exchange frames with its network service.
+
 The standalone Goal Machine launcher can run the packaged RV64
 classifier on this board. Use an approved RV64 bundle and its checksum
 manifest digest.

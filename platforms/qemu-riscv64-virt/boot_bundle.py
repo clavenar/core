@@ -391,8 +391,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
     if uboot_media is not None:
         release["uboot_media"] = uboot_media
     gem_loopback = metadata.get("unleashed_gem_loopback", False)
+    gem_network = metadata.get("unleashed_gem_network", False)
     if "unleashed_gem_loopback" in metadata and (gem_loopback is not True or "unleashed_sd" not in metadata):
         raise ValueError("the HiFive Unleashed loopback setting requires packaged SD media")
+    if "unleashed_gem_network" in metadata and (gem_network is not True or "unleashed_sd" not in metadata or gem_loopback):
+        raise ValueError("the HiFive Unleashed network setting requires packaged SD media in network mode")
     if "unleashed_sd" in metadata or SD_IMAGE in sums or SD_SPL in sums:
         sd = metadata.get("unleashed_sd")
         rebuilt = metadata.get("unleashed_sd_rebuild_verified", False)
@@ -412,12 +415,14 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
             raise ValueError("the HiFive Unleashed SD image differs from its release metadata")
         if verify_files or publisher_key is not None:
             verify_unleashed_sd(directory / SD_IMAGE, sd)
-            if gem_loopback:
+            if gem_loopback or gem_network:
                 verify_uboot_payloads(directory / RV64_BOOT_VOLUME, sums[raw_image], sums["portable.cpio"],
-                                      gem_loopback=True)
+                                      gem_loopback=gem_loopback, gem_network=gem_network)
         release["unleashed_sd"] = sd | {"rebuild_verified": rebuilt}
         if gem_loopback:
             release["unleashed_gem_loopback"] = True
+        if gem_network:
+            release["unleashed_gem_network"] = True
     if "unleashed_tree_audit" in metadata:
         audit = metadata["unleashed_tree_audit"]
         if type(audit) is not int or audit not in (1, 2) or "tree" not in release.get("unleashed_sd", {}):
