@@ -43,7 +43,7 @@ struct Profile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Image {
-    file: PathBuf,
+    pub(crate) file: PathBuf,
     pub(crate) sha256: String,
 }
 

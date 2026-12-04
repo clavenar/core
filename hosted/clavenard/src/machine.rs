@@ -23,6 +23,7 @@ const KVM_GET_API_VERSION: libc::c_ulong = 0xae00;
 const KVM_API_VERSION: libc::c_int = 12;
 const MAX_PROFILE_BYTES: u64 = 4096;
 const MAX_MANIFEST_BYTES: u64 = 16384;
+const MAX_FIRECRACKER_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_QUALIFICATION_BYTES: u64 = 1024 * 1024;
 const MAX_WITHDRAWALS_BYTES: u64 = 128 * 1024;
 const MAX_WITHDRAWALS_SIGNATURE_BYTES: u64 = 2048;
@@ -59,6 +60,7 @@ pub struct MachinePlan {
     bundle_publisher_key: Option<String>,
     qemu_sha256: Option<String>,
     qemu_cpu_sha256: Option<String>,
+    firecracker: Option<Image>,
     qualification: Option<MachineQualification>,
     withdrawals: Option<MachineWithdrawals>,
     limits: ResourceLimits,
@@ -96,6 +98,8 @@ pub struct MachineInfo {
     pub profile: String,
     pub accelerator: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firecracker_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counts: Option<[u8; 2]>,
     pub bridge_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,6 +123,7 @@ pub struct MachineInfo {
 struct Build {
     kernel_version: String,
     target: String,
+    firecracker_pvh: Option<bool>,
     local_rank_model_sha256: String,
     portable_worker_sha256: String,
     #[serde(default = "legacy_module_limit")]
@@ -580,6 +585,20 @@ impl MachinePlan {
                 "expected AMD64 native release with a measured portable worker",
             ));
         }
+        if let Some(binary) = &self.firecracker {
+            if launcher.is_none()
+                || build.firecracker_pvh != Some(true)
+                || !binary.file.is_absolute()
+            {
+                return Err(invalid(
+                    "Firecracker requires a measured launcher, a PVH release and an absolute executable path",
+                ));
+            }
+            if self.qemu_sha256.is_some() || self.qemu_cpu_sha256.is_some() {
+                return Err(invalid("Firecracker and QEMU pins are mutually exclusive"));
+            }
+            binary.read_checked(MAX_FIRECRACKER_BYTES)?;
+        }
         if ![
             legacy_stdin_limit(),
             256,
@@ -746,6 +765,10 @@ impl MachinePlan {
             policy.update(b"\0qemu-cpu\0");
             policy.update(pin.as_bytes());
         }
+        if let Some(binary) = &self.firecracker {
+            policy.update(b"\0firecracker\0");
+            policy.update(binary.sha256.as_bytes());
+        }
         if let Some(approval) = &self.qualification {
             policy.update(b"\0qualification\0");
             policy.update(approval.report.sha256.as_bytes());
@@ -778,6 +801,10 @@ impl MachinePlan {
             info: MachineInfo {
                 profile: format!("amd64-kvm-{workload}-v{}", self.version),
                 accelerator: "kvm".into(),
+                firecracker_sha256: self
+                    .firecracker
+                    .as_ref()
+                    .map(|binary| binary.sha256.clone()),
                 counts: (!self.wasi_command).then_some(self.counts),
                 bridge_sha256: self.bridge_sha256.clone(),
                 launcher_manifest_sha256: self.launcher_manifest_sha256.clone(),
@@ -828,6 +855,8 @@ pub struct MachineReceipt {
     pub spec_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher_manifest_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firecracker_sha256: Option<String>,
     pub guest_cpu_ns: u64,
     pub output_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -859,6 +888,7 @@ impl MachineReceipt {
                 .launcher_manifest_sha256
                 .as_deref()
                 .is_none_or(digest_valid)
+            && self.firecracker_sha256.as_deref().is_none_or(digest_valid)
             && self.guest_cpu_ns > 0
             && valid_size
             && (self.input_format.is_none() || self.wasi_status.is_some())
@@ -885,6 +915,9 @@ struct NativeRecord {
     derived_initrd_sha256: Option<String>,
     qemu_sha256: Option<String>,
     qemu_cpu: Option<QemuCpu>,
+    vmm: Option<String>,
+    firecracker_request_sha256: Option<String>,
+    firecracker_sha256: Option<String>,
     qualification_report_sha256: Option<String>,
     release_withdrawals_sha256: Option<String>,
     release: NativeRelease,
@@ -1026,6 +1059,7 @@ impl Machine {
         } else {
             return Err(failure());
         };
+        let firecracker = self.info.firecracker_sha256.as_deref();
         if record.schema != 1
             || record.architecture != "amd64"
             || record.accelerator != "kvm"
@@ -1038,6 +1072,10 @@ impl Machine {
             || record.initrd_sha256 != initrd
             || release.manifest_sha256 != self.info.bundle_sha256
             || release.publisher_key_sha256 != self.info.publisher_key_sha256
+            || record.vmm.as_deref() != firecracker.map(|_| "firecracker")
+            || record.firecracker_sha256.as_deref() != firecracker
+            || record.firecracker_request_sha256.as_deref() != firecracker
+            || firecracker.is_some() && (record.qemu_sha256.is_some() || record.qemu_cpu.is_some())
             || self
                 .plan
                 .qemu_sha256
@@ -1150,6 +1188,7 @@ impl Machine {
             initrd_sha256: record.initrd_sha256,
             spec_sha256: goal.spec_sha256,
             launcher_manifest_sha256: self.info.launcher_manifest_sha256.clone(),
+            firecracker_sha256: record.firecracker_sha256,
             guest_cpu_ns: goal.cpu_ns,
             output_sha256: goal.result_sha256,
             wasi_status,
@@ -1266,6 +1305,13 @@ impl Machine {
         }
         if let Some(pin) = &self.plan.qemu_cpu_sha256 {
             command.arg("--qemu-cpu-sha256").arg(pin);
+        }
+        if let Some(binary) = &self.plan.firecracker {
+            command
+                .arg("--firecracker-executable")
+                .arg(&binary.file)
+                .arg("--firecracker-sha256")
+                .arg(&binary.sha256);
         }
         if self.plan.qualification.is_some() {
             let launcher = self

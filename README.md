@@ -1306,6 +1306,10 @@ Use `--qemu-sha256` when generating a profile that requires an approved
 QEMU executable. The launcher checks the digest and executes a private
 copy. The daemon includes the pin in its policy digest and checks the
 measured executable before accepting the result.
+For Firecracker, generate the profile with
+`--firecracker-executable FILE --firecracker-sha256 SHA256`.
+Hosted measures the binary before admission and records its digest with
+the guest's result.
 Add `--native-qualification REPORT --native-qualification-publisher-key PUBLIC_KEY`
 when generating a profile for an approved native release. The daemon pins a
 private copy of the report and checks the qualification digest in the
@@ -1315,6 +1319,9 @@ digest from the same report. It follows the existing QEMU pin checks.
 Use `--qemu-cpu-from-qualification` to also pin the approved AMD64 KVM
 CPU fingerprint. The daemon binds it to the execution policy and checks
 the measured CPU in the native machine record before accepting the result.
+With a signed report that measured Firecracker, use
+`--firecracker-executable FILE --firecracker-from-qualification` to select
+its executable digest.
 
 For a compressed AMD64 guest release, point `--native-bundle` at the
 `.tar.gz` and give `--native-store` a directory for the verified guest files.

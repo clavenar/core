@@ -23,9 +23,10 @@ from native_release import (
 )
 from bundle_archive import package_archive, unpack_release_archive
 from boot_images import digest_argument
+from firecracker_native import MAX_FIRECRACKER_BYTES
 from release_archive import publish_bundle
 from release_qualification import (
-    MAX_QUALIFICATION_BYTES, confirm_wasi_command_import_receipts, decode_signed_qualification, qualification_digest,
+    MAX_QUALIFICATION_BYTES, confirm_wasi_command_import_receipts, decode_signed_qualification, measured_digest, qualification_digest,
     qualified_qemu_digest, qualified_snapshot_digest, read_signed_qualification, stage_qualified_archive,
     verify_native_qualification, verify_wasi_command_import_observation,
 )
@@ -250,6 +251,10 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
             type(metadata["native_qemu_cpu_pin"]) is not int or metadata["native_qemu_cpu_pin"] != 1
             or metadata.get("native_qemu_pin") != 1):
         raise ValueError("invalid Hosted QEMU CPU pin capability")
+    if "native_firecracker" in metadata and (
+            type(metadata["native_firecracker"]) is not int or metadata["native_firecracker"] != 1
+            or "launcher_manifest_sha256" not in metadata or f"{LAUNCHER_DIRECTORY}/firecracker_native.py" not in admitted):
+        raise ValueError("invalid Hosted Firecracker capability")
     if "native_qualification" in metadata and (
             type(metadata["native_qualification"]) is not int or metadata["native_qualification"] != 1
             or "launcher_manifest_sha256" not in metadata):
@@ -418,6 +423,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "native_publisher_key": 1,
                 "native_qemu_pin": 1,
                 "native_qemu_cpu_pin": 1,
+                "native_firecracker": 1,
                 "native_qualification": 1,
                 "native_release_withdrawals": 1,
                 "native_wasi_command": 1,
@@ -887,7 +893,16 @@ def machine_qualification(path, publisher_key, *, expected_sha256=None):
 
 def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None, wasi_command=False, wasi_stdin=False,
                     wasi_files=False, wasi_goal=None, wasi_module=None, module_pin=None, qemu_pin=None, qemu_from_qualification=False,
-                    qemu_cpu_from_qualification=False, qualification=None, withdrawals=None):
+                    qemu_cpu_from_qualification=False, firecracker=None, firecracker_pin=None,
+                    firecracker_from_qualification=False, qualification=None, withdrawals=None):
+    if firecracker_from_qualification:
+        if qualification is None or firecracker_pin is not None:
+            raise ValueError("a signed Firecracker pin requires a native qualification and no explicit pin")
+        firecracker_pin = measured_digest(qualification[0], "Firecracker executable digest", "qualification", "firecracker_sha256")
+    if (firecracker is None) != (firecracker_pin is None):
+        raise ValueError("Firecracker profiles require --firecracker-executable and an explicit or signed executable digest")
+    if firecracker is not None and any((qemu_pin, qemu_from_qualification, qemu_cpu_from_qualification)):
+        raise ValueError("Firecracker and QEMU pins are mutually exclusive")
     bundle = bundle.resolve()
     receipt = verify_bundle(bundle, expected, withdrawals=withdrawals)
     launcher = bundle / LAUNCHER_DIRECTORY / "host_bridge.py"
@@ -992,6 +1007,13 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
         if re.fullmatch(r"[a-f0-9]{64}", qemu_pin) is None:
             raise ValueError("the QEMU pin must be a lowercase SHA-256 digest")
         profile["qemu_sha256"] = qemu_pin
+    if firecracker is not None:
+        if receipt["build"].get("native_firecracker") != 1 or release.identity.get("firecracker_pvh") is not True:
+            raise ValueError("Firecracker requires compatible Hosted and AMD64 PVH releases")
+        firecracker = firecracker.resolve()
+        if sha256(read_limited(firecracker, MAX_FIRECRACKER_BYTES)).hexdigest() != firecracker_pin:
+            raise ValueError("the Firecracker executable differs from its approved SHA-256")
+        profile["firecracker"] = {"file": str(firecracker), "sha256": firecracker_pin}
     if wasi_command:
         profile.update(version=4, wasi_command=True)
     if wasi_stdin:
@@ -1066,7 +1088,8 @@ def run_release_command(args):
             raise ValueError("--require-archive-digest requires --qualification with --install or --verify")
     if args.machine_profile is None and any(
             value is not None for value in (args.native_bundle, args.native_sha256, args.native_publisher_key,
-                                            args.native_store, args.qemu_sha256, args.native_qualification,
+                                            args.native_store, args.qemu_sha256, args.firecracker_executable,
+                                            args.firecracker_sha256, args.native_qualification,
                                             args.native_qualification_publisher_key, args.native_qualification_sha256)):
         raise ValueError("native release options require --machine-profile")
     if (args.native_qualification is None) != (args.native_qualification_publisher_key is None):
@@ -1077,6 +1100,8 @@ def run_release_command(args):
         raise ValueError("--qemu-from-qualification requires --machine-profile and --native-qualification")
     if args.qemu_cpu_from_qualification and (args.machine_profile is None or args.native_qualification is None):
         raise ValueError("--qemu-cpu-from-qualification requires --machine-profile and --native-qualification")
+    if args.firecracker_from_qualification and (args.machine_profile is None or args.native_qualification is None):
+        raise ValueError("--firecracker-from-qualification requires --machine-profile and --native-qualification")
     packaged_command = args.packaged_wasi_command or args.wasi_sample is not None
     if packaged_command and args.machine_profile is None:
         raise ValueError("packaged WASI commands and samples require --machine-profile")
@@ -1155,6 +1180,8 @@ def run_release_command(args):
                     "wasi_goal": wasi_goal, "wasi_module": args.wasi_command, "module_pin": args.module_sha256,
                     "qemu_pin": args.qemu_sha256, "qemu_from_qualification": args.qemu_from_qualification,
                     "qemu_cpu_from_qualification": args.qemu_cpu_from_qualification,
+                    "firecracker": args.firecracker_executable, "firecracker_pin": args.firecracker_sha256,
+                    "firecracker_from_qualification": args.firecracker_from_qualification,
                     "qualification": native_qualification, "withdrawals": withdrawals}
         if args.native_store is not None:
             return archived_machine_profile(args.machine_profile, pin, args.native_bundle, args.native_sha256,
@@ -1225,11 +1252,16 @@ def main():
     parser.add_argument("--native-store", type=Path, help="retain a verified native guest archive for the machine profile")
     parser.add_argument("--native-sha256")
     parser.add_argument("--native-publisher-key", type=Path, help="trusted publisher key for a native bundle")
-    qemu_options = parser.add_mutually_exclusive_group()
-    qemu_options.add_argument("--qemu-sha256", help="pin the QEMU executable used by a Hosted Goal Machine")
-    qemu_options.add_argument("--qemu-from-qualification", action="store_true", help="use the signed Hosted KVM QEMU digest")
-    qemu_options.add_argument("--qemu-cpu-from-qualification", action="store_true",
-                              help="use the signed QEMU executable and AMD64 KVM CPU measurements")
+    runtime_options = parser.add_mutually_exclusive_group()
+    runtime_options.add_argument("--qemu-sha256", help="pin the QEMU executable used by a Hosted Goal Machine")
+    runtime_options.add_argument("--qemu-from-qualification", action="store_true", help="use the signed Hosted KVM QEMU digest")
+    runtime_options.add_argument("--qemu-cpu-from-qualification", action="store_true",
+                                 help="use the signed QEMU executable and AMD64 KVM CPU measurements")
+    runtime_options.add_argument("--firecracker-sha256", type=digest_argument,
+                                 help="pin the Firecracker executable used by a Hosted Goal Machine")
+    runtime_options.add_argument("--firecracker-from-qualification", action="store_true",
+                                 help="use the signed Firecracker executable digest")
+    parser.add_argument("--firecracker-executable", type=Path, help="select the Firecracker binary for the Hosted Goal Machine")
     parser.add_argument("--native-qualification", type=Path, help="require a signed report for the native guest release")
     parser.add_argument("--native-qualification-publisher-key", type=Path, help="approved Ed25519 key for the native deployment report")
     parser.add_argument("--native-qualification-sha256", type=digest_argument, help="pin the reviewed native qualification report")
