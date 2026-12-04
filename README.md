@@ -1645,6 +1645,8 @@ Floating-point SIMD lanes support ordered comparisons, arithmetic, min
 and max, rounding and square root with the scalar interpreter's rules
 for NaNs and signed zero. Native workers check CPU support before
 running SIMD addition, subtraction, multiplication or division.
+On AMD64, SSE2 runs those four operations on packed `f32x4` and `f64x2`
+lanes while preserving the rounding and per-lane fuel rules.
 Floating-point lane conversions use the scalar promotion, demotion and
 saturating integer conversion rules. The `_zero` conversions clear
 unused result lanes.

@@ -71,14 +71,19 @@ impl Lanes {
     ) -> Result<(), Error> {
         let lanes = VECTOR_BYTES as u8 / self.width;
         execution.fuel.charge(usize::from(lanes))?;
-        let bits = u32::from(self.width) * 8;
-        let mask = (1_i128 << bits) - 1;
-        let sign = (1_u64 << (bits - 1)) as i64;
         let binary = self.operation.binary();
         *depth -= usize::from(binary);
         let left = *depth - 1;
         let first = operands[left];
         let second = if binary { operands[*depth] } else { 0 };
+        #[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")))]
+        if let Operation::Binary(opcode @ (0x92..=0x95 | 0xa0..=0xa3)) = self.operation {
+            operands[left] = packed_arithmetic(opcode, first, second);
+            return Ok(());
+        }
+        let bits = u32::from(self.width) * 8;
+        let mask = (1_i128 << bits) - 1;
+        let sign = (1_u64 << (bits - 1)) as i64;
         let mut result = 0;
         for lane in 0..lanes {
             let a = lane_value(first, self.width, lane, true) as i64;
@@ -104,6 +109,114 @@ impl Lanes {
         Ok(())
     }
 }
+
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")))]
+fn packed_arithmetic(opcode: u8, left: i128, right: i128) -> i128 {
+    let operation = u32::from(if opcode < 0xa0 {
+        opcode - 0x92
+    } else {
+        opcode - 0xa0 + 4
+    });
+    let left = left.to_le_bytes();
+    let right = right.to_le_bytes();
+    let mut result = [0; VECTOR_BYTES];
+    // SAFETY: Each pointer covers one vector. The decoded opcode selects an
+    // operation from 0 through 7 and AMD64 supplies SSE2.
+    unsafe {
+        clavenar_wasm_packed_float(
+            operation,
+            left.as_ptr(),
+            right.as_ptr(),
+            result.as_mut_ptr(),
+        );
+    }
+    i128::from_le_bytes(result)
+}
+
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")))]
+unsafe extern "C" {
+    fn clavenar_wasm_packed_float(
+        operation: u32,
+        left: *const u8,
+        right: *const u8,
+        result: *mut u8,
+    );
+}
+
+// Match the scalar arithmetic's rounding, subnormal handling and canonical NaNs.
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")))]
+core::arch::global_asm!(
+    r#"
+    .pushsection .text.clavenar_wasm_packed_float, "ax", @progbits
+    .global clavenar_wasm_packed_float
+    .hidden clavenar_wasm_packed_float
+    .type clavenar_wasm_packed_float, @function
+clavenar_wasm_packed_float:
+    sub rsp, 16
+    stmxcsr [rsp]
+    mov dword ptr [rsp + 4], 0x1f80
+    ldmxcsr [rsp + 4]
+    movdqu xmm0, [rsi]
+    movdqu xmm1, [rdx]
+    cmp edi, 4
+    jae 5f
+    test edi, edi
+    jz 1f
+    cmp edi, 1
+    je 2f
+    cmp edi, 2
+    je 3f
+    divps xmm0, xmm1
+    jmp 4f
+1:
+    addps xmm0, xmm1
+    jmp 4f
+2:
+    subps xmm0, xmm1
+    jmp 4f
+3:
+    mulps xmm0, xmm1
+4:
+    movaps xmm2, xmm0
+    cmpunordps xmm2, xmm0
+    mov eax, 0x7fc00000
+    movd xmm1, eax
+    pshufd xmm1, xmm1, 0
+    jmp 9f
+5:
+    je 6f
+    cmp edi, 5
+    je 7f
+    cmp edi, 6
+    je 8f
+    divpd xmm0, xmm1
+    jmp 0f
+6:
+    addpd xmm0, xmm1
+    jmp 0f
+7:
+    subpd xmm0, xmm1
+    jmp 0f
+8:
+    mulpd xmm0, xmm1
+0:
+    movapd xmm2, xmm0
+    cmpunordpd xmm2, xmm0
+    movabs rax, 0x7ff8000000000000
+    movq xmm1, rax
+    punpcklqdq xmm1, xmm1
+9:
+    pand xmm1, xmm2
+    pandn xmm2, xmm0
+    por xmm2, xmm1
+    movdqu [rcx], xmm2
+    ldmxcsr [rsp]
+    add rsp, 16
+    ret
+    .size clavenar_wasm_packed_float, . - clavenar_wasm_packed_float
+    .popsection
+"#
+);
 
 impl Operation {
     fn binary(self) -> bool {
@@ -180,5 +293,57 @@ impl Conversion {
         }
         *top = result;
         Ok(())
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64", target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_arithmetic_matches_scalar_with_a_nondefault_control_word() {
+        let cases = [
+            (
+                4,
+                0x92,
+                0x7f80_0001_0000_0001_8000_0000_3fc0_0000u128,
+                0x3f80_0000_3f00_0000_0000_0000_3fa0_0000u128,
+            ),
+            (
+                8,
+                0xa0,
+                0xfff0_0000_0000_0001_0000_0000_0000_0001,
+                0x3ff0_0000_0000_0000_3ff8_0000_0000_0000,
+            ),
+        ];
+        let mut original = 0u32;
+        let mut after = 0u32;
+        let caller_mode = 0x0000_ffa0u32;
+        // SAFETY: Each memory operand is a u32. All set bits in caller_mode
+        // are defined MXCSR flags, masks, rounding or flush control bits.
+        unsafe {
+            core::arch::asm!("stmxcsr [{address}]", address = in(reg) &mut original, options(nostack));
+            core::arch::asm!("ldmxcsr [{address}]", address = in(reg) &caller_mode, options(nostack));
+        }
+        let mut matches = true;
+        for (width, first, left, right) in cases {
+            for opcode in first..first + 4 {
+                let packed = packed_arithmetic(opcode, left as i128, right as i128);
+                for lane in 0..VECTOR_BYTES as u8 / width {
+                    let a = lane_value(left as i128, width, lane, true) as i64;
+                    let b = lane_value(right as i128, width, lane, true) as i64;
+                    matches &=
+                        lane_value(packed, width, lane, true) as i64 == float::binary(opcode, a, b);
+                }
+            }
+        }
+        // SAFETY: Read the retained caller mode and restore the original state
+        // before any assertion can unwind.
+        unsafe {
+            core::arch::asm!("stmxcsr [{address}]", address = in(reg) &mut after, options(nostack));
+            core::arch::asm!("ldmxcsr [{address}]", address = in(reg) &original, options(nostack));
+        }
+        assert!(matches);
+        assert_eq!(after, caller_mode);
     }
 }
