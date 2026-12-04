@@ -39,6 +39,10 @@ on:
         description: Save and restore AMD64 TCG and KVM microVMs with measured qboot
         default: false
         type: boolean
+      firecracker:
+        description: Qualify offline AMD64 workloads and durable recovery on Firecracker
+        default: false
+        type: boolean
       rv64_vector_bits:
         description: RV64 vector register width for WASI execution and Virtual snapshot recovery
         type: choice
@@ -72,7 +76,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.uefi_replay_run || inputs.previous_deployment_run || inputs.previous_revision || 'parent' }}-${{ inputs.rv64_vector_bits || 'scalar' }}-${{ inputs.unleashed_sd && 'unleashed' || 'reference' }}-${{ inputs.wasi_file_archive && 'file-archive' || 'default-wasi' }}-${{ inputs.microvm_snapshots && 'microvm' || 'default-vm' }}
+  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.uefi_replay_run || inputs.previous_deployment_run || inputs.previous_revision || 'parent' }}-${{ inputs.rv64_vector_bits || 'scalar' }}-${{ inputs.unleashed_sd && 'unleashed' || 'reference' }}-${{ inputs.wasi_file_archive && 'file-archive' || 'default-wasi' }}-${{ inputs.microvm_snapshots && 'microvm' || 'default-vm' }}-${{ inputs.firecracker && 'firecracker' || 'qemu' }}
   cancel-in-progress: true
 
 jobs:
@@ -267,7 +271,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bubblewrap dnsmasq-base grub-common grub-efi-amd64-bin iproute2 mtools opensbi \
+            bubblewrap curl dnsmasq-base grub-common grub-efi-amd64-bin iproute2 mtools opensbi \
             ovmf-generic qemu-system-riscv qemu-system-x86 u-boot-qemu xorriso
           sudo usermod -aG kvm "$(id -un)"
           sudo udevadm settle
@@ -314,6 +318,22 @@ jobs:
             exit 1
           fi
           grep '"enabled": true' "$qmp"
+      - name: Fetch and verify the Firecracker executable
+        if: ${{ inputs.firecracker }}
+        run: |
+          version=v1.18.0
+          file="firecracker-$version-x86_64"
+          archive="$RUNNER_TEMP/$file.tgz"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+            "https://github.com/firecracker-microvm/firecracker/releases/download/$version/$file.tgz" \
+            --output "$archive"
+          printf '%s  %s\n' 1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca6623cd "$archive" \
+            | sha256sum --check
+          executable="$RUNNER_TEMP/firecracker"
+          tar -xOzf "$archive" "release-$version-x86_64/$file" > "$executable"
+          printf '%s  %s\n' b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba "$executable" \
+            | sha256sum --check
+          chmod 0700 "$executable"
       - name: Prepare the TAP fixture certificate and guest network profile
         run: |
           umask 077
@@ -357,6 +377,7 @@ jobs:
           SNAPSHOT_WASI_SAMPLE: ${{ inputs.snapshot_wasi_sample }}
           WASI_FILE_ARCHIVE: ${{ inputs.wasi_file_archive }}
           MICROVM_SNAPSHOTS: ${{ inputs.microvm_snapshots }}
+          FIRECRACKER: ${{ inputs.firecracker }}
           RV64_VECTOR_BITS: ${{ inputs.rv64_vector_bits }}
           UNLEASHED_SD: ${{ inputs.unleashed_sd }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
@@ -579,6 +600,12 @@ jobs:
             sd_live=(--rv64-unleashed-qemu "$sd_qemu")
             releases+=(--rv64-unleashed-qemu-sha256 "$(pin "$sd_qemu")")
           fi
+          firecracker_live=()
+          if [[ "$FIRECRACKER" == true ]]; then
+            firecracker="$RUNNER_TEMP/firecracker"
+            firecracker_live=(--firecracker-executable "$firecracker")
+            releases+=(--firecracker-sha256 "$(pin "$firecracker")")
+          fi
           receipts=()
           for profile in rv64-tcg amd64-tcg amd64-kvm; do
             mapfile -t attempts < <(find "$RUNNER_TEMP/native-evidence" -mindepth 1 -maxdepth 1 \
@@ -649,7 +676,7 @@ jobs:
             env PATH="$PATH" TMPDIR="$TMPDIR" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" CARGO_NET_OFFLINE=true \
             DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
             python3 -Bu tests/verify_deployment_release.py --qualify-paired --require-native-coverage-host \
-            "${releases[@]}" "${receipts[@]}" "${snapshots[@]}" "${sd_live[@]}" "${snapshot_live[@]}" \
+            "${releases[@]}" "${receipts[@]}" "${snapshots[@]}" "${sd_live[@]}" "${snapshot_live[@]}" "${firecracker_live[@]}" \
             --bubblewrap /usr/bin/bwrap --native-tap clvtest0 --uefi-code "$code" --uefi-vars "$vars" \
             --rv64-opensbi-firmware "$opensbi" --rv64-uboot-firmware "$uboot" \
             --sign-qualification "$qualifier" > "$output/deployment-signed.json"
@@ -712,6 +739,38 @@ jobs:
                 --tree-from-machine "$microvm_tree" --tree-sha256 "$tree_pin"
               cp "$machine/machine.json" "$output/qualified-microvm-$accel.json"
             done
+          fi
+
+          if [[ "$FIRECRACKER" == true ]]; then
+            firecracker_goal="$RUNNER_TEMP/firecracker-goal.json"
+            python3 -B - "$output/deployment.json" "$firecracker_goal" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          acceptance = json.loads(Path(sys.argv[1]).read_bytes())["acceptance"]
+          name = "wasi_command" if os.environ["WASI_FILE_ARCHIVE"] == "true" else "simd_score"
+          sample = acceptance[name]
+          spec = {"schema": 1, "definition": "wasi-command",
+                  "expected_imports_sha256": sample["runtime_imports_sha256"],
+                  "expected_result_sha256": sample["result_sha256"]}
+          if "packaged_sample" in sample:
+              spec["packaged_sample"] = sample["packaged_sample"]
+          if "fuel_limit" in sample:
+              spec["fuel"] = sample["fuel_limit"]
+          Path(sys.argv[2]).write_text(json.dumps(spec, sort_keys=True), encoding="ascii")
+          PY
+            machine="$RUNNER_TEMP/qualified-firecracker"
+            "${delegated[@]}" python3 -Bu platforms/qemu-riscv64-virt/host_bridge.py \
+              --arch amd64 --accel kvm --standalone --systemd-resources \
+              --bundle "${current[1]}.tar.gz" --bundle-publisher-key "$output/publisher.pub" \
+              --qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
+              --qualification-sha256 "$qualification_pin" --require-archive-digest \
+              --firecracker-executable "$firecracker" --firecracker-from-qualification \
+              --lease-ms 12000 --machine-dir "$machine" --goal-spec "$firecracker_goal" \
+              --goal-sha256 "$(pin "$firecracker_goal")" --wasi-result > "$output/qualified-firecracker-reply.bin"
+            cp "$machine/machine.json" "$output/qualified-firecracker.json"
           fi
 
           python3 -B - "$output" "$snapshot_profile" <<'PY'
@@ -819,6 +878,23 @@ jobs:
                   assert fresh["input_tree"]["sha256"] == tree and fresh["storage"]["state"] == "unchanged"
                   assert fresh["storage"]["medium"] == "virtio-mmio"
                   assert fresh["cgroup"]["state"] == "released" and fresh["resource_usage"]["cpu_usec"] > 0
+          if os.environ["FIRECRACKER"] == "true":
+              acceptance = report["acceptance"]
+              name = "wasi_command" if os.environ["WASI_FILE_ARCHIVE"] == "true" else "simd_score"
+              sample = acceptance[name]
+              executable = report["qualification"]["firecracker_sha256"]
+              assert acceptance["firecracker_publication"]["published"]["firecracker_sha256"] == executable
+              fresh = json.loads((output / "qualified-firecracker.json").read_bytes())
+              reply = (output / "qualified-firecracker-reply.bin").read_bytes()
+              assert fresh["state"] == "finished" and fresh["readiness"] == "guest-shell"
+              assert fresh["vmm"] == "firecracker" and fresh["firecracker_sha256"] == executable
+              assert fresh["architecture"] == "amd64" and fresh["accelerator"] == "kvm"
+              assert fresh["qualification_report_sha256"] == report["qualification_report_sha256"]
+              assert fresh["qualified_archive"] == report["release_archives"]["amd64"]
+              assert fresh["goal"]["input_sha256"] == sample["input_sha256"]
+              assert fresh["goal"]["inspected_imports_sha256"] == sample["runtime_imports_sha256"]
+              assert sha256(reply).hexdigest() == sample["result_sha256"]
+              assert fresh["cgroup"]["state"] == "released" and fresh["resource_usage"]["cpu_usec"] > 0
           assert set(report["acceptance"]["native_snapshots"]) == expected_snapshots
           assert report["qualification"]["profile"] == "paired-qemu-linux"
           assert len(report["acceptance"]["native_upgrade"]) == 4
@@ -834,6 +910,7 @@ jobs:
             ${{ runner.temp }}/deployment/*.json
             ${{ runner.temp }}/deployment/*.log
             ${{ runner.temp }}/deployment/qualified-wasi-reply.bin
+            ${{ runner.temp }}/deployment/qualified-firecracker-reply.bin
             ${{ runner.temp }}/deployment/microvm-tree.img
             ${{ runner.temp }}/deployment/native-coverage/
             ${{ runner.temp }}/deployment/publisher.pub

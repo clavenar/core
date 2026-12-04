@@ -703,6 +703,9 @@ It also retains the approved journal produced by a reviewed publication and
 verifies that fresh Firecracker and QEMU KVM guests recover the same bytes
 through read-only disks.
 Pass `--firecracker-sha256 SHA256` for offline review of that approval.
+Set `firecracker=true` in the Ubuntu paired deployment workflow to verify
+the pinned Firecracker release and retain the result of a fresh launch
+using the signed AMD64 archive and qualification.
 To qualify the packaged Hosted KVM path and its restored output, add
 `--hosted-kvm` and prefix the verifier command with
 `systemd-run --user --wait --pipe --collect --same-dir -p Delegate=yes -p DelegateSubgroup=manager`.
