@@ -5,7 +5,7 @@ use crate::arch::riscv64::{
     unleashed_ethernet_controller, unleashed_sd_controller, vector,
 };
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES, NO_EXTERNAL_FILES};
-use crate::boot_storage::{SdTree, Storage};
+use crate::boot_storage::{SdTree, Storage, probe_sd_scratch};
 use crate::console::{write_hex, write_hex_bytes};
 use crate::drivers::virtio::console::{Console, probe_bridge};
 use crate::drivers::virtio::{net, rng};
@@ -225,7 +225,7 @@ unsafe fn measure_ethernet_loopback(base: usize) {
 }
 
 fn read_sd_boot_data(
-    card: spi_sd::Card,
+    mut card: spi_sd::Card,
     assets: &mut InitrdAssets,
     recover_tree: bool,
 ) -> Option<SdTree> {
@@ -280,11 +280,17 @@ fn read_sd_boot_data(
         Ok(None) => {}
         Err(_) => uart::write(b"spi sd input rejected\r\n"),
     }
-    if recover_tree {
-        SdTree::read(partitions.tree_journal?, read)
+    let tree = if recover_tree {
+        partitions
+            .tree_journal
+            .and_then(|part| SdTree::read(part, read))
     } else {
         None
+    };
+    if let Some(scratch) = partitions.scratch {
+        probe_sd_scratch(&mut card, scratch);
     }
+    tree
 }
 
 fn load_user_program<'a>(

@@ -7,6 +7,8 @@ use crate::scheduler::Scheduler;
 #[cfg(target_arch = "riscv64")]
 use crate::console::write_hex_bytes;
 #[cfg(target_arch = "riscv64")]
+use crate::drivers::spi_sd;
+#[cfg(target_arch = "riscv64")]
 use clavenar_kernel_portable::gpt::Partition;
 #[cfg(target_arch = "riscv64")]
 use clv_abi::agent::SHA256_BYTES;
@@ -51,6 +53,29 @@ impl Storage {
             uart::write(b"User initramfs assets conflict with the recovered /initrd path\r\n");
         }
     }
+}
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) fn probe_sd_scratch(card: &mut spi_sd::Card, partition: Partition) {
+    let result = (|| -> Result<&'static [u8], spi_sd::Error> {
+        let first = u32::try_from(partition.start).map_err(|_| spi_sd::Error::Address)?;
+        if partition.sectors != 2 || card.read_sector(first)? != block::DEMO_HEADER {
+            return Ok(b"spi sd scratch layout rejected\r\n");
+        }
+        let marker = first.checked_add(1).ok_or(spi_sd::Error::Address)?;
+        match card.read_sector(marker)? {
+            block::DEMO_MARKER => Ok(b"spi sd scratch marker recovered\r\n"),
+            blank if blank.iter().all(|&byte| byte == 0) => {
+                card.write_sector(marker, &block::DEMO_MARKER)?;
+                Ok(b"spi sd scratch marker written and verified\r\n")
+            }
+            _ => Ok(b"spi sd scratch marker slot occupied\r\n"),
+        }
+    })();
+    uart::write(match result {
+        Ok(message) => message,
+        Err(error) => error.diagnostic(),
+    });
 }
 
 #[cfg(target_arch = "riscv64")]

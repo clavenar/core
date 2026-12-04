@@ -1,4 +1,4 @@
-//! Read-only SD access over the HiFive Unleashed's SiFive SPI controller.
+//! SD sector access over the HiFive Unleashed's SiFive SPI controller.
 
 use core::ptr::without_provenance_mut;
 
@@ -18,25 +18,31 @@ const CS_OFF: u32 = 3;
 const FIFO_NOT_READY: u32 = 1 << 31;
 const INIT_NS: u64 = 1_500_000_000;
 const READ_NS: u64 = 1_000_000_000;
+const WRITE_NS: u64 = 1_000_000_000;
 const SECTOR_BYTES: usize = 512;
 const DUMMY: u8 = 0xff;
 const IDLE: u8 = 1;
 const HIGH_CAPACITY: u32 = 1 << 30;
+const CSD_WRITE_PROTECT: u8 = 0x30;
 
 pub(crate) enum Error {
     Timeout,
     Response,
     Address,
     Checksum,
+    WriteProtected,
+    ReadBack,
 }
 
 impl Error {
     pub(crate) fn diagnostic(&self) -> &'static [u8] {
         match self {
             Self::Timeout => b"spi sd timed out\r\n",
-            Self::Response => b"spi sd card rejected a read or initialization command\r\n",
+            Self::Response => b"spi sd card rejected the command or data\r\n",
             Self::Address => b"spi sd sector is out of range\r\n",
             Self::Checksum => b"spi sd sector checksum mismatch\r\n",
+            Self::WriteProtected => b"spi sd card is write-protected\r\n",
+            Self::ReadBack => b"spi sd written sector does not match readback\r\n",
         }
     }
 }
@@ -143,6 +149,7 @@ pub(crate) struct Card {
     spi: Spi,
     block_addressing: bool,
     sectors: u64,
+    write_protected: bool,
 }
 
 impl Card {
@@ -209,6 +216,7 @@ impl Card {
             spi,
             block_addressing,
             sectors,
+            write_protected: csd[14] & CSD_WRITE_PROTECT != 0,
         })
     }
 
@@ -217,18 +225,80 @@ impl Card {
     }
 
     pub(crate) fn read_sector(&self, sector: u32) -> Result<[u8; SECTOR_BYTES], Error> {
+        let address = self.address(sector)?;
+        let deadline = monotonic_nanos().saturating_add(READ_NS);
+        self.spi.read_data(17, address, deadline)
+    }
+
+    pub(crate) fn write_sector(
+        &mut self,
+        sector: u32,
+        data: &[u8; SECTOR_BYTES],
+    ) -> Result<(), Error> {
+        if self.write_protected {
+            return Err(Error::WriteProtected);
+        }
+        let address = self.address(sector)?;
+        let deadline = monotonic_nanos().saturating_add(WRITE_NS);
+        self.spi.selected(deadline, || {
+            if self.spi.command(59, 1, deadline)? != 0 {
+                return Err(Error::Response);
+            }
+            Ok(())
+        })?;
+        self.spi.selected(deadline, || {
+            if self.spi.command(24, address, deadline)? != 0 {
+                return Err(Error::Response);
+            }
+            // Give the card the write gap before sending the single-block token.
+            self.spi.exchange(DUMMY, deadline)?;
+            self.spi.exchange(0xfe, deadline)?;
+            for byte in data.iter().copied().chain(data_crc(data).to_be_bytes()) {
+                self.spi.exchange(byte, deadline)?;
+            }
+            loop {
+                let response = self.spi.exchange(DUMMY, deadline)?;
+                if response == DUMMY {
+                    continue;
+                }
+                match response & 0x1f {
+                    0x05 => break,
+                    0x0b => return Err(Error::Checksum),
+                    _ => return Err(Error::Response),
+                }
+            }
+            // The card holds the SPI data line low while it programs the block.
+            while self.spi.exchange(DUMMY, deadline)? != DUMMY {}
+            Ok(())
+        })?;
+        self.spi.selected(deadline, || {
+            let first = self.spi.command(13, 0, deadline)?;
+            let second = self.spi.exchange(DUMMY, deadline)?;
+            if second & 0x20 != 0 {
+                return Err(Error::WriteProtected);
+            }
+            if first != 0 || second != 0 {
+                return Err(Error::Response);
+            }
+            Ok(())
+        })?;
+        if self.read_sector(sector)? != *data {
+            return Err(Error::ReadBack);
+        }
+        Ok(())
+    }
+
+    fn address(&self, sector: u32) -> Result<u32, Error> {
         if u64::from(sector) >= self.sectors {
             return Err(Error::Address);
         }
-        let address = if self.block_addressing {
-            sector
+        if self.block_addressing {
+            Ok(sector)
         } else {
             sector
                 .checked_mul(SECTOR_BYTES as u32)
-                .ok_or(Error::Address)?
-        };
-        let deadline = monotonic_nanos().saturating_add(READ_NS);
-        self.spi.read_data(17, address, deadline)
+                .ok_or(Error::Address)
+        }
     }
 }
 

@@ -1499,6 +1499,13 @@ damaged. This path has been tested on the emulated board.
 [FU540 SPI registers](https://pdos.csail.mit.edu/6.1810/2024/readings/FU540-C000-v1.0.pdf#page=103) ·
 [SD physical layer specification](https://www.sdcard.org/cms/wp-content/themes/sdcard-org/dl.php?f=Part1_Physical_Layer_Simplified_Specification_Ver7.10.pdf#page=39)
 
+Core 0.11.48 can write and recover a marker in a dedicated two-sector
+`clavenar-scratch` partition with type `a14f32d9-b9ff-5033-9c46-eec529ffbf02`.
+The first sector must contain `CLVDEMO1` followed by zeroes. The kernel
+writes `CLVSAVE1` followed by zeroes to a blank second sector, checks
+the card status and reads back the full sector. A later boot reports
+`spi sd scratch marker recovered` when it reads the same marker.
+
 Add `--unleashed-gem-loopback` to the SD bundle build to enable the local
 Ethernet DMA check after firmware boot. The signed bundle records the
 setting, and the verifier uses Mtools to check the Extlinux argument. The

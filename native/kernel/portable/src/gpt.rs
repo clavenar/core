@@ -10,8 +10,12 @@ const EFI_SYSTEM_PARTITION: [u8; 16] = [
 const TREE_JOURNAL_PARTITION: [u8; 16] = [
     0x2e, 0x1a, 0x9b, 0xb9, 0x7e, 0xa0, 0x1c, 0x5d, 0xb6, 0xf1, 0xb4, 0x45, 0x48, 0x1d, 0x08, 0x4f,
 ];
+const SCRATCH_PARTITION: [u8; 16] = [
+    0xd9, 0x32, 0x4f, 0xa1, 0xff, 0xb9, 0x33, 0x50, 0x9c, 0x46, 0xee, 0xc5, 0x29, 0xff, 0xbf, 0x02,
+];
 const CLAVENAR_NAME: &[u8] = b"c\0l\0a\0v\0e\0n\0a\0r\0";
 const TREE_JOURNAL_NAME: &[u8] = b"c\0l\0a\0v\0e\0n\0a\0r\0-\0t\0r\0e\0e\0";
+const SCRATCH_NAME: &[u8] = b"c\0l\0a\0v\0e\0n\0a\0r\0-\0s\0c\0r\0a\0t\0c\0h\0";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -31,6 +35,7 @@ pub struct Partition {
 pub struct ClavenarPartitions {
     pub boot: Option<Partition>,
     pub tree_journal: Option<Partition>,
+    pub scratch: Option<Partition>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -86,7 +91,7 @@ impl Header {
     }
 }
 
-/// Return the bootable Clavenar ESP and optional tree journal after checking both GPTs.
+/// Return the Clavenar ESP and optional tree and scratch partitions after checking both GPTs.
 /// An image occupies the sectors covered by its protective MBR, even on a larger card.
 pub fn clavenar_partitions(
     sectors: u64,
@@ -148,12 +153,18 @@ pub fn clavenar_partitions(
             spans[used] = (first, last);
             used += 1;
 
-            let bootable = wide(entry, 48) & 4 != 0;
+            let attributes = wide(entry, 48);
+            let bootable = attributes & 4 != 0;
             let selected =
                 if bootable && entry[..16] == EFI_SYSTEM_PARTITION && named(entry, CLAVENAR_NAME) {
                     Some(&mut partitions.boot)
                 } else if entry[..16] == TREE_JOURNAL_PARTITION && named(entry, TREE_JOURNAL_NAME) {
                     Some(&mut partitions.tree_journal)
+                } else if attributes == 0
+                    && entry[..16] == SCRATCH_PARTITION
+                    && named(entry, SCRATCH_NAME)
+                {
+                    Some(&mut partitions.scratch)
                 } else {
                     None
                 };
