@@ -31,7 +31,8 @@ from machine_goal import (
     wasi_command_options,
 )
 from machine_record import read_status, sync_directory
-from qemu_native import verification_host
+from qemu_monitor import approved_qemu_cpu
+from qemu_native import RV64_VECTOR_WIDTHS, verification_host
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, sign as sign_ssh, valid_public_key, verify as verify_ssh
 
 MAX_PLAN_BYTES = 8192
@@ -50,6 +51,7 @@ MACHINE_ID = re.compile(r"[a-f0-9]{32}")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 BUNDLE_BOOT_PINS = {"kernel_sha256", "initrd_sha256"}
 WORKER_BOOT_PINS = {"qemu_sha256", "opensbi_sha256"}
+CPU_BOOT_PINS = {"qemu_cpu_sha256", "rv64_vector_bits"}
 UBOOT_BOOT_PINS = {"uboot_volume_sha256": "image_sha256", "uboot_code_sha256": "code_sha256",
                    "uboot_kernel_image_sha256": "kernel_image_sha256"}
 UEFI_BOOT_PINS = {"uefi_image_sha256": "image_sha256", "uefi_code_sha256": "code_sha256",
@@ -57,7 +59,7 @@ UEFI_BOOT_PINS = {"uefi_image_sha256": "image_sha256", "uefi_code_sha256": "code
 FIRMWARE_BOOT_PINS = UBOOT_BOOT_PINS.keys() | UEFI_BOOT_PINS.keys()
 FIRMWARE_RUNTIME_PINS = {"uboot_code_sha256", "uefi_code_sha256", "uefi_vars_sha256"}
 FIRMWARE_MEDIA_PINS = FIRMWARE_BOOT_PINS - FIRMWARE_RUNTIME_PINS - {"uefi_medium"}
-OPTIONAL_BOOT_PINS = WORKER_BOOT_PINS | FIRMWARE_BOOT_PINS
+OPTIONAL_BOOT_PINS = WORKER_BOOT_PINS | CPU_BOOT_PINS | FIRMWARE_BOOT_PINS
 UEFI_MEDIA = ("optical", "usb")
 RETRYABLE_TRIAL_STATES = {"cancelled", "expired", "failed", "interrupted"}
 
@@ -82,7 +84,7 @@ class Trial:
     accel: str
     counts: tuple[int, int] | None
     bundle_sha256: str
-    boot: dict[str, str] | None = None
+    boot: dict[str, str | int] | None = None
     executor: str | None = None
     board: str | None = None
 
@@ -108,7 +110,7 @@ class Trial:
 
     @classmethod
     def from_json(cls, value, *, rank_counts=True, pinned_boot=False, named_executor=False, board_allowed=True,
-                  derived_initrd=False, firmware_allowed=False):
+                  derived_initrd=False, firmware_allowed=False, cpu_allowed=False):
         if not isinstance(value, dict):
             raise ValueError("expected a rank trial object")
         fields = {"name", "arch", "accel", "bundle_sha256"}
@@ -139,10 +141,18 @@ class Trial:
         boot = value.get("boot")
         required_boot = BUNDLE_BOOT_PINS | ({"derived_initrd_sha256"} if derived_initrd else set())
         if pinned_boot and (not isinstance(boot, dict) or set(boot) - OPTIONAL_BOOT_PINS != required_boot
-                            or not all(valid_digest(pin) for key, pin in boot.items() if key != "uefi_medium")):
+                            or not all(valid_digest(pin) for key, pin in boot.items()
+                                       if key not in ("uefi_medium", "rv64_vector_bits"))):
             raise ValueError("a measured trial requires kernel and initrd SHA-256 pins")
         if pinned_boot and "opensbi_sha256" in boot and arch != "rv64":
             raise ValueError("an OpenSBI pin requires an RV64 trial")
+        if pinned_boot and boot.keys() & CPU_BOOT_PINS:
+            if not cpu_allowed or board is not None or not {"qemu_sha256", "qemu_cpu_sha256"} <= boot.keys():
+                raise ValueError("a trial CPU pin requires a signed reference trial with pinned QEMU")
+            if "rv64_vector_bits" in boot:
+                width = boot["rv64_vector_bits"]
+                if arch != "rv64" or type(width) is not int or width not in RV64_VECTOR_WIDTHS:
+                    raise ValueError("a trial vector width requires a supported RV64 virt CPU")
         if pinned_boot and (pins := boot.keys() & UBOOT_BOOT_PINS.keys()):
             if pins != UBOOT_BOOT_PINS.keys() or not firmware_allowed or arch != "rv64" or board is not None:
                 raise ValueError("all U-Boot pins require an RV64 trial with a packaged WASI command")
@@ -257,7 +267,7 @@ def parse_plan(data):
         raise ValueError("the rank plan module SHA-256 must be lowercase hexadecimal")
     trials = [Trial.from_json(item, rank_counts=not (file_input or wasm_command), pinned_boot=measured,
                               named_executor=named, board_allowed=not file_input, derived_initrd=external,
-                              firmware_allowed=version == 6)
+                              firmware_allowed=version == 6, cpu_allowed=version >= 5)
               for item in value["trials"]]
     if len({trial.name for trial in trials}) != len(trials):
         raise ValueError("rank trial names must be distinct")
@@ -390,6 +400,11 @@ def measure(trial, bundle, module, directory, resources, boot, source, firmware)
         command.extend(["--board", trial.board])
     if trial.qemu_sha256 is not None:
         command.extend(["--qemu-sha256", trial.qemu_sha256])
+    planned_cpu = trial.boot or {}
+    if "qemu_cpu_sha256" in planned_cpu:
+        command.extend(["--qemu-cpu-sha256", planned_cpu["qemu_cpu_sha256"]])
+    if "rv64_vector_bits" in planned_cpu:
+        command.extend(["--rv64-vector-bits", str(planned_cpu["rv64_vector_bits"])])
     if trial.opensbi_sha256 is not None:
         command.extend(["--opensbi-firmware", firmware["opensbi"], "--opensbi-sha256", trial.opensbi_sha256])
     if trial.uboot is not None:
@@ -540,6 +555,17 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
         request = name.removesuffix("_sha256") + "_request_sha256"
         if (receipt.get(request), receipt.get(name)) != (pin, pin):
             raise ValueError(f"rank trial {trial.name} differs from the admitted {name} measurement")
+    cpu_pins = {name: pin for name, pin in (trial.boot or {}).items() if name in CPU_BOOT_PINS}
+    if cpu_pins:
+        cpu = approved_qemu_cpu(receipt.get("qemu_cpu"), trial.arch)
+        cpu_pin, width = cpu_pins["qemu_cpu_sha256"], cpu_pins.get("rv64_vector_bits")
+        if ((receipt.get("qemu_cpu_request_sha256"), cpu["sha256"]) != (cpu_pin, cpu_pin)
+                or receipt.get("rv64_vector_bits") != width or cpu.get("rv64_vector_bits") != width
+                or (width is not None and type(receipt["rv64_vector_bits"]) is not int)):
+            raise ValueError(f"rank trial {trial.name} differs from the approved CPU configuration")
+        runtime.update(cpu_pins)
+    elif "qemu_cpu" in receipt or "rv64_vector_bits" in receipt:
+        raise ValueError(f"rank trial {trial.name} recorded a CPU outside its approval")
     uefi = trial.uefi
     firmware = trial.uboot or uefi
     measured_firmware = firmware
@@ -615,7 +641,7 @@ def repeated_measurements(entries):
     for entry in entries:
         platform = (entry["architecture"], entry["accelerator"])
         medium = entry.get("uefi_medium", "uboot-extlinux" if "uboot_code_sha256" in entry else "direct-elf")
-        pins = (WORKER_BOOT_PINS | FIRMWARE_RUNTIME_PINS) & entry.keys()
+        pins = (WORKER_BOOT_PINS | CPU_BOOT_PINS | FIRMWARE_RUNTIME_PINS) & entry.keys()
         runtime = tuple((name, entry[name]) for name in sorted(pins))
         boot = (*platform, medium)
         platforms.setdefault((*boot, runtime), []).append(entry)
@@ -637,7 +663,7 @@ def repeated_measurements(entries):
         if len(variants) > 1:
             result["runtime_pins"] = {
                 name: pin for name, pin in runtime
-                if name in WORKER_BOOT_PINS or any((name, pin) not in variant for variant in variants)
+                if name in WORKER_BOOT_PINS | CPU_BOOT_PINS or any((name, pin) not in variant for variant in variants)
             }
         results.append(result)
     return results
@@ -953,6 +979,9 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
         verify_trial_evidence(receipt, trial.boot, boots.get(trial.arch))
         if receipt.keys() & FIRMWARE_BOOT_PINS != (trial.boot or {}).keys() & FIRMWARE_BOOT_PINS:
             raise ValueError("the rank report contains unplanned firmware measurements")
+        if (receipt.keys() & CPU_BOOT_PINS != (trial.boot or {}).keys() & CPU_BOOT_PINS
+                or ("rv64_vector_bits" in receipt and type(receipt["rv64_vector_bits"]) is not int)):
+            raise ValueError("the rank report contains unplanned CPU measurements")
         if trial.uefi is not None and not valid_digest(receipt.get("efi_loader_sha256")):
             raise ValueError("the UEFI trial is missing its EFI loader measurement")
         if command is not None:

@@ -402,6 +402,12 @@ approved report.
 
 ### Compare a packaged WASI command in signed shards
 
+A signed trial can pin `qemu_cpu_sha256` in its `boot` object together
+with `qemu_sha256`. For RV64 `virt`, set `rv64_vector_bits` to 128 or
+256 to run with V enabled. Use each CPU's measured digest for the
+corresponding trial. Offline review checks the same pins in the signed
+machine records and reports CPU configurations separately in repeat measurements.
+
 Use plan version 6 with native bundles containing the same approved WASI
 command. Keep the module digest, executor keys, trial boot pins and
 delegated resources from version 5. Replace the top-level `input` field
