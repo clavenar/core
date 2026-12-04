@@ -27,6 +27,7 @@ from boot_bundle import (
     boot_bundle, load_publisher_key,
     portable_fuel_limit,
     native_bundle_directory, portable_launch_limits, read_approved_command, read_approved_stdin, read_limited,
+    resolve_wasi_import_approval, supports_wasi_import_approval,
     validate_compatible_abi_versions, verify_wasi_command_imports, verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES, package_archive
@@ -585,11 +586,11 @@ def verify_snapshot_resource_receipts(snapshots, *, required=False):
 
 def check_wasi_import_approval_bundles(report, options):
     build = verify_bundle(options.hosted_bundle, report["hosted_manifest_sha256"])["build"]
-    if build.get("wasi_command_import_approval") != 1 or build.get("native_wasi_import_approval") != 1:
+    if build.get("wasi_command_import_approval") != 1 or build.get("native_wasi_import_approval") not in (1, 2):
         raise ValueError("the packaged Hosted sandbox and Goal Machine must support WASI import approval")
     for arch, bundle in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle)):
         release = boot_bundle(bundle, report["native"][arch]["manifest_sha256"])
-        if release.identity.get("wasi_command_import_approval") != 1:
+        if not supports_wasi_import_approval(release.identity):
             raise ValueError(f"the packaged {arch} worker must support WASI import approval")
 
 
@@ -1787,15 +1788,24 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
         imports = (inspect_wasi_command(runtime / "imports", daemon, profile, report)
                    if can_inspect_imports else None)
         runtime_imports_pin = None
+        native_imports_pin = None
         kvm_supports_imports = False
         if imports is not None:
             measured_imports_pin = imports["reply_sha256"]
             if import_pin is not None and import_pin != measured_imports_pin:
                 raise ValueError("the supplied WASI command imports differ from their approved digest")
             build = verify_bundle(hosted, options.manifest_sha256, publisher_key=publisher)["build"]
-            kvm_supports_imports = build.get("native_wasi_import_approval") == 1
+            kvm_supports_imports = build.get("native_wasi_import_approval") in (1, 2)
             if build.get("wasi_command_import_approval") == 1:
                 runtime_imports_pin = measured_imports_pin
+                releases = [
+                    boot_bundle(bundle, report["native"][arch]["manifest_sha256"], publisher_key=native_publisher)
+                    for arch, bundle in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle))
+                ]
+                if all(supports_wasi_import_approval(release.identity) for release in releases):
+                    for release in releases:
+                        resolve_wasi_import_approval(release.identity, options.module_sha256, runtime_imports_pin)
+                    native_imports_pin = runtime_imports_pin
                 profile = wasm_profile(*profile_args, command_imports_pin=runtime_imports_pin, **profile_options)
         summary, output = run_hosted_wasi(runtime / "hosted", daemon, "--sandbox", profile,
                                           options.module_sha256, data, options.stdin_sha256)
@@ -1812,15 +1822,8 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
         fuel = wasi_goal.get("fuel", PORTABLE_DEFAULT_FUEL)
         spec = runtime / "goal.json"
         native_goal = {"schema": 1, "definition": "wasi-command", **wasi_goal}
-        native_imports_pin = None
-        if runtime_imports_pin is not None:
-            releases = (
-                boot_bundle(bundle, report["native"][arch]["manifest_sha256"], publisher_key=native_publisher)
-                for arch, bundle in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle))
-            )
-            if all(release.identity.get("wasi_command_import_approval") == 1 for release in releases):
-                native_imports_pin = runtime_imports_pin
-                native_goal["expected_imports_sha256"] = native_imports_pin
+        if native_imports_pin is not None:
+            native_goal["expected_imports_sha256"] = native_imports_pin
         if packaged_sample is not None:
             native_goal["packaged_sample"] = packaged_sample
         spec_bytes = json.dumps(native_goal, sort_keys=True).encode("ascii")

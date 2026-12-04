@@ -127,6 +127,7 @@ struct Build {
     wasi_command_import_approval: Option<u8>,
     approved_wasi_command: Option<String>,
     approved_wasi_command_sha256: Option<String>,
+    approved_wasi_command_imports_sha256: Option<String>,
     approved_wasi_input: Option<String>,
     approved_wasi_input_sha256: Option<String>,
 }
@@ -311,6 +312,7 @@ struct MeasuredWasiCommand {
     bytes: usize,
     worker_sha256: String,
     input: Option<MeasuredInput>,
+    imports_sha256: Option<String>,
 }
 
 impl MeasuredWasiCommand {
@@ -339,6 +341,7 @@ impl MeasuredWasiCommand {
             sha256: (*module_pin).into(),
             bytes: code.len(),
             worker_sha256: build.portable_worker_sha256.clone(),
+            imports_sha256: None,
             input: Some(MeasuredInput {
                 sha256: (*input_pin).into(),
                 bytes: data.len(),
@@ -386,6 +389,7 @@ impl MeasuredWasiCommand {
             bytes: code.len(),
             worker_sha256: build.portable_worker_sha256.clone(),
             input,
+            imports_sha256: None,
         })
     }
 }
@@ -553,15 +557,24 @@ impl MachinePlan {
         if build.wasi_hex_arguments.is_some_and(|version| version != 1) {
             return Err(invalid("unrecognized native hex WASI argument capability"));
         }
-        if build
-            .wasi_command_import_approval
-            .is_some_and(|version| version != 1)
-            || (self
-                .wasi_goal
-                .as_ref()
-                .is_some_and(|spec| spec.expected_imports_sha256.is_some())
-                && build.wasi_command_import_approval != Some(1))
+        let packaged_imports = build.approved_wasi_command_imports_sha256.as_deref();
+        if !matches!(build.wasi_command_import_approval, None | Some(1 | 2))
+            || (build.wasi_command_import_approval == Some(2)) != packaged_imports.is_some()
+            || packaged_imports.is_some_and(|pin| {
+                !digest_valid(pin)
+                    || build.approved_wasi_command.as_deref() != Some("approved-command.wasm")
+                    || build.approved_wasi_command_sha256.is_none()
+                    || sums.get("approved-command.wasm").copied()
+                        != build.approved_wasi_command_sha256.as_deref()
+            })
         {
+            return Err(invalid("invalid native WASI import approval capability"));
+        }
+        let requested_imports = self
+            .wasi_goal
+            .as_ref()
+            .and_then(|spec| spec.expected_imports_sha256.as_deref());
+        if requested_imports.is_some() && build.wasi_command_import_approval.is_none() {
             return Err(invalid(
                 "the native release does not support a WASI import approval",
             ));
@@ -574,7 +587,7 @@ impl MachinePlan {
                 "WASI execution requires a measured standalone portable worker",
             ));
         }
-        let (wasi, wasi_module) = if let Some(module) = &self.wasi_module {
+        let (mut wasi, wasi_module) = if let Some(module) = &self.wasi_module {
             let code = module.read_checked(build.portable_module_max_bytes as u64)?;
             if !code.starts_with(b"\0asm\x01\0\0\0") {
                 return Err(invalid(
@@ -587,6 +600,7 @@ impl MachinePlan {
                     bytes: code.len(),
                     worker_sha256: build.portable_worker_sha256.clone(),
                     input: None,
+                    imports_sha256: None,
                 }),
                 Some(code),
             )
@@ -608,6 +622,17 @@ impl MachinePlan {
                 None,
             )
         };
+        if let Some(command) = &mut wasi
+            && let Some(pin) = packaged_imports
+            && Some(command.sha256.as_str()) == build.approved_wasi_command_sha256.as_deref()
+        {
+            if requested_imports.is_some_and(|expected| expected != pin) {
+                return Err(invalid(
+                    "the WASI import approval differs from the signed release",
+                ));
+            }
+            command.imports_sha256 = Some(pin.into());
+        }
         let wasi_spec = self
             .wasi_goal
             .as_ref()
@@ -979,7 +1004,10 @@ impl Machine {
             };
             let sample = self.plan.packaged_sample();
             let limits = self.plan.wasi_goal.as_ref();
-            let imports_pin = limits.and_then(|spec| spec.expected_imports_sha256.as_deref());
+            let imports_pin = command
+                .imports_sha256
+                .as_deref()
+                .or_else(|| limits.and_then(|spec| spec.expected_imports_sha256.as_deref()));
             let approved = if self.plan.wasi_module.is_some() || sample.is_some() {
                 release
                     .portable_worker

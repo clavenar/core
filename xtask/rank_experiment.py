@@ -20,7 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = ROOT / "platforms/qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
 
-from boot_bundle import PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, boot_bundle, command_boot_archive, portable_fuel_limit
+from boot_bundle import (
+    PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, boot_bundle, command_boot_archive, portable_fuel_limit,
+    resolve_wasi_import_approval,
+)
 from host_json import decode_json
 from machine_artifact import approved_tree_seed, export_wasi_result, install_verified
 from machine_goal import (
@@ -310,9 +313,6 @@ def approve(trials, bundles, source=None):
                 wasi_command_options(decode_json(source["spec"]),
                                      hex_arguments=native.identity.get("wasi_hex_arguments") == 1,
                                      fuel_limit=portable_fuel_limit(native.identity))
-                if ("expected_imports_sha256" in command
-                        and native.identity.get("wasi_command_import_approval") != 1):
-                    raise ValueError(f"{native.arch} release does not support a WASI import approval")
             if source is not None and source["external"]:
                 if "portable_worker" not in native.identity:
                     raise ValueError(f"{native.arch} release lacks the standalone portable worker")
@@ -335,6 +335,10 @@ def approve(trials, bundles, source=None):
                 if command is not None and not matches_wasi_input(command, model):
                     raise ValueError(f"{native.arch} release does not provide the approved sealed WASI input")
                 pin = model["sha256"]
+            if command is not None:
+                requested = command.get("expected_imports_sha256")
+                if resolve_wasi_import_approval(native.identity, pin, requested) != requested:
+                    raise ValueError("the signed plan must include the release's WASI import approval")
             checked[native.arch] = native.identity | {"kernel_sha256": native.kernel_sha256,
                                                      "initrd_sha256": native.initrd_sha256}
             modules.add(pin)

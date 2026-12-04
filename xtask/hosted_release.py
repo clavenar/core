@@ -34,7 +34,8 @@ from boot_bundle import (
     APPROVED_WASI_COMMAND, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
     PORTABLE_STDIN_BYTES, RELEASE_SIGNATURE, boot_bundle,
     load_publisher_key, portable_fuel_limit, portable_launch_limits, portable_module_limit, portable_stdin_limit,
-    read_approved_command, read_limited, native_bundle_directory, validate_compatible_abi_versions, verify_release_files,
+    read_approved_command, read_limited, native_bundle_directory, resolve_wasi_import_approval,
+    validate_compatible_abi_versions, verify_release_files,
     verify_wasi_command_imports, verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from machine_goal import WASI_COMMAND_GOAL, wasi_command_steps
@@ -292,7 +293,7 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
             or metadata.get("wasi_command_import_probe") != 1):
         raise ValueError("invalid Hosted WASI command import approval capability")
     if "native_wasi_import_approval" in metadata and (
-            type(metadata["native_wasi_import_approval"]) is not int or metadata["native_wasi_import_approval"] != 1
+            type(metadata["native_wasi_import_approval"]) is not int or metadata["native_wasi_import_approval"] not in (1, 2)
             or metadata.get("native_wasi_goal") != 2):
         raise ValueError("invalid Hosted native WASI import approval capability")
     if "portable_launch_limits_probe" in metadata and (
@@ -414,7 +415,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "native_wasi_command": 1,
                 "native_wasi_stdin": 1,
                 "native_wasi_goal": 2,
-                "native_wasi_import_approval": 1,
+                "native_wasi_import_approval": 2,
                 "native_wasi_sample": 1,
                 "native_wasi_module": 1}
     if launch_limits != portable_launch_limits(metadata):
@@ -721,7 +722,7 @@ def verify_hosted_qualification(release, report, *, worker_sha256):
     build = release["build"]
     qualification = report.get("qualification")
     if (isinstance(qualification, dict) and qualification.get("required_wasi_import_approval") is True
-            and (build.get("wasi_command_import_approval") != 1 or build.get("native_wasi_import_approval") != 1)):
+            and (build.get("wasi_command_import_approval") != 1 or build.get("native_wasi_import_approval") not in (1, 2))):
         raise ValueError("the approved Hosted release lacks required WASI import approval")
     approved = {"hosted_manifest_sha256": release["manifest_sha256"], "revision": build["git_revision"],
                 "core_version": build["core_kernel_version"], "hosted_version": build["hosted_version"],
@@ -873,6 +874,9 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
         raise ValueError("the packaged Goal Machine does not support publisher verification")
     native = native.resolve()
     release = boot_bundle(native, native_pin, publisher_key=publisher_key)
+    if (release.identity.get("wasi_command_import_approval") == 2
+            and receipt["build"].get("native_wasi_import_approval") != 2):
+        raise ValueError("the packaged Goal Machine cannot enforce the native release's WASI import approval")
     command_release = release.identity
     sample_selected = "packaged_sample" in (wasi_goal or {})
     if sample_selected:
@@ -891,6 +895,8 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
         code = read_approved_command(wasi_module, module_pin, limit=limit)
         command = {"name": f"{APPROVED_WASI_COMMAND}.wasm", "sha256": module_pin,
                    "bytes": len(code), "worker_sha256": release.identity["portable_worker"]["sha256"]}
+        if imports_pin := resolve_wasi_import_approval(release.identity, module_pin):
+            command["imports_sha256"] = imports_pin
         command_release = release.identity | {"approved_wasi_command": command}
         wasi_command = True
     if wasi_command:
@@ -906,7 +912,7 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
                 raise ValueError("the packaged Goal Machine does not support custom WASI arguments and limits")
             if "expected_result_sha256" in wasi_goal and capability != 2:
                 raise ValueError("the packaged Goal Machine cannot pin a WASI reply")
-            if "expected_imports_sha256" in wasi_goal and receipt["build"].get("native_wasi_import_approval") != 1:
+            if "expected_imports_sha256" in wasi_goal and receipt["build"].get("native_wasi_import_approval") not in (1, 2):
                 raise ValueError("the packaged Goal Machine cannot pin WASI imports")
             fuel_limit = min(portable_fuel_limit(receipt["build"]), portable_fuel_limit(command_release))
             wasi_command_steps({"schema": 1, "definition": WASI_COMMAND_GOAL, **wasi_goal},

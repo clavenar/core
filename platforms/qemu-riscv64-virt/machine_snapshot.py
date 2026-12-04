@@ -21,7 +21,7 @@ from qemu_monitor import approved_qemu_cpu, qemu_cpu_measurement, qmp_session
 from boot_bundle import (
     APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, NATIVE_RELEASE_MAX_FILE_BYTES,
     PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES,
-    boot_bundle, load_publisher_key, native_bundle_directory, portable_fuel_limit,
+    boot_bundle, load_publisher_key, native_bundle_directory, portable_fuel_limit, resolve_wasi_import_approval,
 )
 from boot_images import digest_argument, snapshot as copy_boot_input
 from bundle_archive import package_archive, unpack_release_archive
@@ -93,9 +93,7 @@ def packaged_snapshot_sample(release, name, *, result_pin=None, arguments=(), fu
         sample["arguments"] = list(arguments)
     if reply_bytes is not None:
         sample["reply_limit"] = reply_bytes
-    if imports_pin is not None:
-        if release.identity.get("wasi_command_import_approval") != 1:
-            raise ValueError("The native release does not support a WASI import approval")
+    if imports_pin := resolve_wasi_import_approval(release.identity, command["sha256"], imports_pin):
         sample["imports_sha256"] = imports_pin
     return sample
 

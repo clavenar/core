@@ -10,7 +10,7 @@ import stat
 
 from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
-    portable_fuel_limit, read_limited,
+    portable_fuel_limit, read_limited, resolve_wasi_import_approval,
 )
 from host_json import decode_json
 
@@ -741,9 +741,7 @@ def wasi_command_steps(spec, release):
         measurement["expected_result_sha256"] = spec["expected_result_sha256"]
     import_audit = b""
     import_check = ()
-    if imports_pin := spec.get("expected_imports_sha256"):
-        if release.get("wasi_command_import_approval") != 1:
-            raise ValueError("the native release does not support a WASI import approval")
+    if imports_pin := resolve_wasi_import_approval(release, pin, spec.get("expected_imports_sha256")):
         measurement["expected_imports_sha256"] = imports_pin
         options.append(f" --wasi-imports-sha256 {imports_pin}")
         import_audit = rb" expected_imports_sha256=(?P<imports_sha256>[0-9a-f]{64}) imports=matched"

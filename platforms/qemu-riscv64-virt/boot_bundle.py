@@ -284,6 +284,21 @@ def read_approved_stdin(path, expected, *, limit=PORTABLE_STDIN_BYTES):
     return data
 
 
+def supports_wasi_import_approval(release):
+    return release.get("wasi_command_import_approval") in (1, 2)
+
+
+def resolve_wasi_import_approval(release, module_sha256, requested=None):
+    packaged = release.get("approved_wasi_command", {})
+    required = packaged.get("imports_sha256") if packaged.get("sha256") == module_sha256 else None
+    if required is not None and requested not in (None, required):
+        raise ValueError("the WASI import approval differs from the signed release")
+    approval = required if required is not None else requested
+    if approval is not None and not supports_wasi_import_approval(release):
+        raise ValueError("the native release does not support a WASI import approval")
+    return approval
+
+
 def command_boot_archive(bundle, module_path, module_pin, input_path, input_pin):
     worker = bundle.identity.get("portable_worker")
     if worker is None:
@@ -299,6 +314,8 @@ def command_boot_archive(bundle, module_path, module_pin, input_path, input_pin)
         raise ValueError("the portable worker differs from its approved release")
     name = f"{APPROVED_WASI_COMMAND}.wasm"
     command = {"name": name, "sha256": module_pin, "bytes": len(code), "worker_sha256": worker["sha256"]}
+    if imports_pin := resolve_wasi_import_approval(bundle.identity, module_pin):
+        command["imports_sha256"] = imports_pin
     files = [(b"external.elf", executable), (f"wasm/{name}".encode("ascii"), code)]
     if input_path is not None:
         data = read_approved_stdin(input_path, input_pin, limit=portable_stdin_limit(bundle.metadata))
@@ -502,7 +519,7 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         release["portable_worker"] = {"name": PORTABLE_WORKER_ELF, "sha256": worker}
     if "wasi_command_import_approval" in metadata:
         approval = metadata["wasi_command_import_approval"]
-        if type(approval) is not int or approval != 1 or "portable_worker" not in release:
+        if type(approval) is not int or approval not in (1, 2) or "portable_worker" not in release:
             raise ValueError("invalid native WASI command import approval capability")
         release["wasi_command_import_approval"] = approval
     for identifier in ("text_bytes", "text_words"):
@@ -527,6 +544,13 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
             sdk[rebuild_field] = True
     command = portable_module(directory, metadata, sums, APPROVED_WASI_COMMAND, module_limit,
                               field="approved_wasi_command")
+    imports_field = "approved_wasi_command_imports_sha256"
+    if release.get("wasi_command_import_approval") == 2 or imports_field in metadata:
+        imports_pin = metadata.get(imports_field)
+        if (release.get("wasi_command_import_approval") != 2 or command is None
+                or not isinstance(imports_pin, str) or re.fullmatch(r"[0-9a-f]{64}", imports_pin) is None):
+            raise ValueError("invalid packaged WASI command import approval")
+        command["imports_sha256"] = imports_pin
     if (APPROVED_WASI_INPUT in sums or "approved_wasi_input" in metadata
             or "approved_wasi_input_sha256" in metadata):
         if command is None:

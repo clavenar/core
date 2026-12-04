@@ -1495,6 +1495,10 @@ up to 8 KiB. Each evaluation can use up to 8 KiB of live linear memory,
 allocated in 32-byte chunks across the 2 MiB logical address space.
 The packager retains the pinned bytes as
 `approved-command.wasm` and installs them under `/initrd` in the boot archive.
+Pass `--wasi-imports-sha256 SHA256` to bind an import approval to that
+module in the release manifest. Managed Native launches, Hosted KVM and
+Virtual snapshots inherit the approval. A signed trial plan for the
+module must include that same digest.
 `BOOT.txt` gives the offline goal commands with the worker and module pins
 filled in. Append `--wasi-arg` for a literal command argument or
 `--wasi-arg-hex` for exact argument bytes. Add
