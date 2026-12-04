@@ -2372,7 +2372,11 @@ call. Both report `redirect denied` with no follow-up traffic.
 [HTTP redirection](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4)
 One deadline covers DNS resolution, TCP, TLS, the HTTP exchange and
 shutdown. The peer's `https_timeout_ms` starts at admission and defaults
-to five seconds. An earlier goal deadline takes precedence.
+to five seconds. An earlier goal deadline takes precedence. After receiving
+a complete authenticated response, `netd` spends at most 250 ms and at most
+half the remaining request time on shutdown. The `tls-smoke` fixture
+acknowledges the guest's FIN, withholds the peer FIN and verifies that the
+agent still receives the complete reply with its expected charges.
 [WebPKI name verification](https://docs.rs/rustls-webpki/latest/webpki/struct.EndEntityCert.html#method.verify_is_valid_for_subject_name)
 
 Run this command at the Linux prompt in `core` with OpenSSL 3 and Python 3

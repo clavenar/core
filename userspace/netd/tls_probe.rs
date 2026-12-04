@@ -3,6 +3,7 @@ mod sse;
 
 use clv::mcp::{FRAME_BYTES, Frame};
 use clv::net::{self, HTTPS_PROBE_BODY, HttpsRequest, HttpsStatus, MESSAGE_MAX_BYTES};
+use core::cell::Cell;
 use core::fmt::Write as _;
 use core::time::Duration;
 use embedded_io::{ErrorKind, ErrorType, Read, Write};
@@ -20,7 +21,7 @@ use rustls_pki_types::{
 use sha2::{Digest, Sha256};
 use smoltcp::iface::SocketHandle;
 use smoltcp::socket::{dns, tcp};
-use smoltcp::time::Instant;
+use smoltcp::time::{Duration as NetworkDuration, Instant};
 use smoltcp::wire::{
     DnsQueryType, EthernetFrame, EthernetProtocol, IpAddress, IpEndpoint, IpProtocol, Ipv4Address,
     Ipv4Packet, UdpPacket,
@@ -36,6 +37,7 @@ use crate::profile::{HttpsEndpoint, RESOLVER, https_endpoint};
 const CERTIFICATE_BYTES: usize = 3072;
 const READ_RECORD_BYTES: usize = (1 << 14) + 256; // Maximum TLS 1.3 ciphertext payload.
 const WRITE_RECORD_BYTES: usize = 2048;
+const MAX_REPLY_SHUTDOWN: NetworkDuration = NetworkDuration::from_millis(250);
 
 struct RecordBuffers<'a> {
     receive: &'a mut [u8],
@@ -341,10 +343,12 @@ impl HttpsConnection<'_, '_> {
             .connect(self.network.interface.context(), self.peer, port)
             .map_err(|_| TlsError::ConnectionClosed)?;
 
+        let bound_shutdown = Cell::new(false);
         let mut stream = TcpStream {
             network: self.network,
             handle: self.handle,
             deadline: self.deadline,
+            bound_shutdown: &bound_shutdown,
         };
         while stream.socket().state() == tcp::State::SynSent {
             stream.wait().map_err(TlsError::Io)?;
@@ -419,6 +423,7 @@ impl HttpsConnection<'_, '_> {
             return Err(Failure::UnexpectedBody);
         }
 
+        bound_shutdown.set(result.is_ok());
         let shutdown = finish_connection(tls);
         // Framing and authentication settle a complete response before the
         // peer closes TCP. A lost close notification cannot truncate it.
@@ -701,6 +706,7 @@ struct TcpStream<'a, 's> {
     network: &'a mut Network<'s>,
     handle: SocketHandle,
     deadline: Instant,
+    bound_shutdown: &'a Cell<bool>,
 }
 
 impl<'s> TcpStream<'_, 's> {
@@ -709,6 +715,13 @@ impl<'s> TcpStream<'_, 's> {
     }
 
     fn wait(&mut self) -> Result<(), ErrorKind> {
+        if self.bound_shutdown.replace(false) {
+            // Leave time to return the authenticated reply even if the peer stalls at close.
+            let now = self.network.timestamp();
+            if now < self.deadline {
+                self.deadline = now + ((self.deadline - now) / 2).min(MAX_REPLY_SHUTDOWN);
+            }
+        }
         self.network.flush();
         self.network
             .receive(Some(self.deadline))

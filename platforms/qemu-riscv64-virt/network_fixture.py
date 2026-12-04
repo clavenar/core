@@ -1014,7 +1014,7 @@ class TlsPeer:
         self.request = bytearray()
         self.authenticated = self.close_notify = self.responded = False
 
-    def exchange(self, guest, log, respond, *, terminal=None, cancel_on_fin=False):
+    def exchange(self, guest, log, respond, *, terminal=None, cancel_on_fin=False, withhold_peer_fin=False):
         deadline = monotonic() + 7
         retry_interval = 0.25
         retry_at = deadline
@@ -1054,14 +1054,15 @@ class TlsPeer:
                     self.guest_next = (self.guest_next + received) & 0xffffffff
                     self.guest_received += received
                     if not (finished and cancel_on_fin):
-                        self.send(self.server_next, self.guest_next, tcp_ack | (tcp_fin if finished else 0))
-                        self.server_next += int(finished)
+                        peer_fin = finished and not withhold_peer_fin
+                        self.send(self.server_next, self.guest_next, tcp_ack | (tcp_fin if peer_fin else 0))
+                        self.server_next += int(peer_fin)
                 if data:
                     self.consume(data, respond)
                 if finished:
                     if cancel_on_fin:
                         cancel_https_goal(guest, log)
-                    else:
+                    elif not withhold_peer_fin:
                         ack = (self.guest_next, self.server_next, tcp_ack, b"")
                         if self.receive() != ack:
                             raise RuntimeError("Expected the guest's final TCP ACK")
@@ -1114,7 +1115,8 @@ class TlsPeer:
 
 
 def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https, cached=False,
-                   tx_limit=None, on_stop=None, before_dns_answer=None, alpn=False, reply_limit=None):
+                   tx_limit=None, on_stop=None, before_dns_answer=None, alpn=False, reply_limit=None,
+                   withhold_peer_fin=False):
     fault = b"AMD64 user fault vector=6 " if arch == "amd64" else b" fault scause=0x0000000000000003"
     fault_body = b"Clavenar netd restart test\n"
     restarted = b"netd restarted\r\n"
@@ -1235,8 +1237,9 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     if alpn:
         context.set_alpn_protocols(["h2", "http/1.1"])
     peer = TlsPeer(host, context, profile)
-    peer.exchange(guest, log, respond, terminal=None if case == "complete" else expected)
-    wait_for_serial(guest, expected, log=log)
+    peer.exchange(guest, log, respond, terminal=None if case == "complete" else expected,
+                  withhold_peer_fin=withhold_peer_fin)
+    wait_for_serial(guest, expected, timeout=2 if withhold_peer_fin else 5, log=log)
 
     authenticated = case != "rejected"
     if peer.authenticated != authenticated or (authenticated and peer.server.version() != "TLSv1.3"):
@@ -3231,9 +3234,11 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             boot(image, extra_args=system_rng + rtc(now) + disk, verify=verify_policy_and_peer)
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_tls_peer, credentials=wrong_name, case="rejected"))
+            boot(image, extra_args=system_rng + rtc(now),
+                 verify=partial(check_tls_peer, credentials=valid, case="complete", withhold_peer_fin=True))
             verified(
                 "tls_authenticated_get_and_wrong_name",
-                "Host verified native DNS, an authenticated HTTPS response and a rejected peer name",
+                "Host verified native DNS, a rejected peer name and an authenticated HTTPS response without peer FIN",
             )
             return
 
