@@ -1160,6 +1160,9 @@ def run_command(parser, lease_options, args, boot_sources):
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         goal.require_gem_loopback = sd_firmware is not None and release.get("unleashed_gem_loopback", False)
+        if sd_firmware is not None:
+            goal.sd_tree = release["unleashed_sd"].get("tree")
+            goal.sd_tree_audit = release.get("unleashed_tree_audit") == 1
         definition = goal.receipt["definition"]
         if args.wasi_result and definition != WASI_COMMAND_GOAL:
             parser.error("--wasi-result requires a wasi-command goal")

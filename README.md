@@ -1523,6 +1523,9 @@ image, generation, checksum, revision and publication digest in the bundle.
 The kernel checks both slots and reports the recovered generation and
 checksum. The restored files are available in RamFS and the SD journal
 remains read-only. A separately attached VirtIO tree journal takes precedence.
+From Core 0.11.45, managed SD launches also require the boot report to
+match the signed journal digest, revision and publication digest before
+starting the goal. The machine record retains these values in `goal.sd_tree`.
 
 With Mtools available, the managed launcher can boot an approved SD bundle
 under a lease. Its receipt includes the SD image, SPL and FIT digests.

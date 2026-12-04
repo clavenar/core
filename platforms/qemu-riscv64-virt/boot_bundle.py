@@ -414,6 +414,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         release["unleashed_sd"] = sd | {"rebuild_verified": rebuilt}
         if gem_loopback:
             release["unleashed_gem_loopback"] = True
+    if "unleashed_tree_audit" in metadata:
+        audit = metadata["unleashed_tree_audit"]
+        if type(audit) is not int or audit != 1 or "tree" not in release.get("unleashed_sd", {}):
+            raise ValueError("the Unleashed tree audit requires a measured SD journal")
+        release["unleashed_tree_audit"] = audit
     if "unleashed_input" in metadata:
         boot_input = metadata["unleashed_input"]
         if ("unleashed_sd" not in release or not isinstance(boot_input, dict)

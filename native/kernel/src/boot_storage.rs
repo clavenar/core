@@ -5,7 +5,13 @@ use crate::fs::ramfs::{InitrdAssets, RamFs, RenameJournalFormat, SavedFiles};
 use crate::scheduler::Scheduler;
 
 #[cfg(target_arch = "riscv64")]
+use crate::console::write_hex_bytes;
+#[cfg(target_arch = "riscv64")]
 use clavenar_kernel_portable::gpt::Partition;
+#[cfg(target_arch = "riscv64")]
+use clv_abi::agent::SHA256_BYTES;
+#[cfg(target_arch = "riscv64")]
+use sha2::{Digest, Sha256};
 
 pub(crate) struct Storage([Option<block::JournalDevice>; block::JOURNAL_TYPES]);
 
@@ -51,6 +57,7 @@ impl Storage {
 pub(crate) struct SdTree {
     files: SavedFiles,
     record: block::JournalRecord,
+    digest: Option<[u8; SHA256_BYTES]>,
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -60,9 +67,17 @@ impl SdTree {
         mut read: impl FnMut(u64) -> Option<[u8; 512]>,
     ) -> Option<Self> {
         let format = RenameJournalFormat::ExtendedTree;
+        let mut digest = Sha256::new();
+        let mut measured_sectors = 0;
         let recovered = match block::read_extended_tree(
             partition.sectors,
-            |offset| read(partition.start + offset),
+            |offset| {
+                let sector = read(partition.start + offset)?;
+                // Recovery reads the header followed by both slots in sector order.
+                digest.update(sector);
+                measured_sectors += 1;
+                Some(sector)
+            },
             |payload| SavedFiles::decode(payload, format),
         ) {
             Ok(recovered) => recovered,
@@ -87,17 +102,35 @@ impl SdTree {
         if recovered.degraded {
             uart::write(b"spi sd tree journal recovered a surviving slot\r\n");
         }
-        Some(Self { files, record })
+        Some(Self {
+            files,
+            record,
+            digest: (measured_sectors == partition.sectors).then(|| digest.finalize().into()),
+        })
     }
 
     pub(crate) fn install(self, fs: &mut RamFs) {
         let format = RenameJournalFormat::ExtendedTree;
         fs.set_durable_format(format);
         fs.restore_durable_files(self.files, format);
+        let (batch, revision) = fs
+            .durable_batch()
+            .expect("extended tree records its publication");
+        let revision = revision.expect("extended tree records its revision");
         uart::write(b"spi sd tree recovered generation=");
         write_hex(self.record.generation as usize);
         uart::write(b" checksum=");
         write_hex(self.record.checksum as usize);
+        uart::write(b" revision=");
+        write_hex(revision.get() as usize);
+        uart::write(b" batch_sha256=");
+        write_hex_bytes(batch);
+        uart::write(b" sha256=");
+        if let Some(digest) = self.digest {
+            write_hex_bytes(&digest);
+        } else {
+            uart::write(b"unreadable");
+        }
         uart::write(b"\r\n");
     }
 }

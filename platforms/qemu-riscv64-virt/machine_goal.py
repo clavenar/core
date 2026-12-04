@@ -47,6 +47,17 @@ def unleashed_gem_loopback(response):
     raise ValueError("the guest did not confirm the admitted Unleashed Ethernet loopback")
 
 
+def confirm_unleashed_tree(response, tree, audit):
+    observed = [line for line in response.splitlines() if line.startswith(b"spi sd tree recovered ")]
+    expected = f"spi sd tree recovered generation=0x{tree['generation']:016x} checksum=0x00000000{tree['checksum']}"
+    if audit:
+        expected += (f" revision=0x{tree['revision']:016x} batch_sha256={tree['batch_sha256']}"
+                     f" sha256={tree['sha256']}")
+    if observed != [expected.encode("ascii")]:
+        raise ValueError("the recovered Unleashed tree differs from the admitted SD journal")
+    return tree if audit else {key: tree[key] for key in ("generation", "checksum")}
+
+
 def unconfirmed_publication(response):
     outcome = rb"(?m)^(?:\x1b\[33m)?durable commit outcome unknown(?:\x1b\[0m)?\r?$"
     if re.search(outcome, response) is None:
@@ -918,6 +929,8 @@ class MachineGoal:
         self.wasi_reply = None
         self.wasi_import_digest = None
         self.require_gem_loopback = False
+        self.sd_tree = None
+        self.sd_tree_audit = False
         self.publication_attempt = None
         self.publication_status_requested = False
         if spec["definition"] == "publish-note":
@@ -1085,6 +1098,12 @@ class MachineGoal:
                 self.receipt["gem_loopback"] = unleashed_gem_loopback(response)
             except ValueError:
                 self.receipt["failure"] = "gem-loopback-unconfirmed"
+                raise
+        if self.index == 0 and self.sd_tree is not None:
+            try:
+                self.receipt["sd_tree"] = confirm_unleashed_tree(response, self.sd_tree, self.sd_tree_audit)
+            except ValueError:
+                self.receipt["failure"] = "sd-tree-unconfirmed"
                 raise
         if (self.receipt["definition"] == NATIVE_CHECKPOINT_GOAL and pattern == LAUNCHED
                 and b"agent native MCP checkpoint saved (pending)" not in response.splitlines()):
