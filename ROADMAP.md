@@ -643,6 +643,12 @@ executed an authenticated MCP search through GEM on Linux TAP. Offline
 review verified six signed release archives, eight Virtual restores and
 the SD journal and network receipts. [Ubuntu paired deployment](https://github.com/clavenar/core/actions/runs/47349922399)
 
+The Core 0.11.112 Ubuntu run verified the signed file command and its
+import inspection on eleven Virtual recovery profiles, including two
+QEMU microVM profiles and Firecracker. Core 0.11.121 ran the original RV64
+and AMD64 archives on separate GitHub-hosted runners and reconstructed the
+same WASI reply from their signed shards. [Paired recovery](https://github.com/clavenar/core/actions/runs/47391906262) · [Distributed verification](https://github.com/clavenar/core/actions/runs/47402036369)
+
 | Deployment | Reference path | Operations covered |
 | --- | --- | --- |
 | Native RV64 | QEMU `virt` with TCG and OpenSBI | Direct ELF boot, U-Boot media, native policy and network checks, journal recovery. |

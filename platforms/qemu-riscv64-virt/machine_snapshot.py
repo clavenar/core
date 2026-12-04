@@ -82,6 +82,7 @@ WASI_SNAPSHOT_RESULTS = {
     "linear_score": pack("<Ii", 0, 159),
     "float_score": pack("<If", 0, 22.0),
     "simd_score": pack("<Ii", 0, 159),
+    "network_score": pack("<Iiii", 0, 163, -5, 111),
 }
 
 

@@ -17,7 +17,8 @@ from tempfile import TemporaryDirectory
 
 from test_clavenard import ROOT
 from machine_snapshot import (
-    FIRECRACKER_SNAPSHOT_VERSION, approved_qemu_cpu, approved_qemu_libraries, measure_snapshot_archive, packaged_snapshot_sample,
+    FIRECRACKER_SNAPSHOT_VERSION, WASI_SNAPSHOT_RESULTS, approved_qemu_cpu, approved_qemu_libraries,
+    measure_snapshot_archive, packaged_snapshot_sample,
     required_snapshot_model, saved_native_snapshot, snapshot_import_required, snapshot_resource_receipt,
     verify_snapshot_collection, verify_snapshot_sample,
     verify_snapshot_wasi_inspection, verify_snapshot_wasi_reply,
@@ -2858,11 +2859,13 @@ def run_acceptance(report, options, snapshot_directory=None):
         acceptance["unleashed_publication"] = publication
     if sd_qemu is not None and (network := qualify_unleashed_network(report, options)) is not None:
         acceptance["unleashed_network"] = network
-    if options.qualify_paired and "float_score" in report:
+    extended_samples = [name for name in ("float_score", "network_score") if name in report]
+    if options.qualify_paired and extended_samples:
         fuel_limit = portable_fuel_limit(verify_bundle(hosted, options.manifest_sha256)["build"])
-        acceptance["float_score"] = verify_packaged_linear_score(
-            report, options, name="float_score", expected=pack("<If", 0, 22.0), fuel=fuel_limit
-        )
+        for name in extended_samples:
+            acceptance[name] = verify_packaged_linear_score(
+                report, options, name=name, expected=WASI_SNAPSHOT_RESULTS[name], fuel=fuel_limit
+            )
     if getattr(options, "firecracker_executable", None) is not None:
         launches = firecracker_comparison_launches(report, options)
         acceptance["firecracker_publication"] = qualify_firecracker_publication(launches)

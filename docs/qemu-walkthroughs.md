@@ -1964,11 +1964,17 @@ Core 0.11.122 supports signed 8-bit hidden weights with
 `--cfg compact_network` on the integer build. Use the `CLVQNN02` tag and
 pack each of the four hidden rows as 64 signed bytes. Keep the 16-bit
 features and class weights and the 32-bit biases. The sealed stdin
-packet is 444 bytes, or use a
-316-byte model file with the same separate feature file. The command
+packet is 444 bytes. With `network_files`, use a 316-byte model file and
+the same separate feature file. The command
 widens each hidden row through `clavenar_math.dot_i16_i8_batch` and
 preserves the output order, arithmetic and fuel charge of the 16-bit
 batch import for equivalent inputs. Use `"fuel":8191` for the file build.
+
+Core 0.11.123 bundles the compact model as `network_score`. Select it in
+the Native goal specification with `"packaged_sample":"network_score"`
+and `"fuel":4096`. For a Hosted KVM profile, pass
+`--wasi-sample network_score --wasi-fuel 4096`. The packaged input returns
+the class scores `163`, `-5` and `111` after the four-byte success status.
 
 For a floating-point model, add `--cfg float_model` to the same `rustc`
 command. The compiled command accepts 32 or 64 `f32` weights followed by

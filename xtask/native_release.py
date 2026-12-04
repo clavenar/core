@@ -109,6 +109,15 @@ def write_score_input(directory, name):
         weights = [0.75, -1.25, 2.0, 0.5] * 16
         features = [0.5, -0.5, 0.25, -0.25] * 16
         data = pack("<128f", *weights, *features)
+    elif name == "network_score":
+        features = [256, -256, 512, -512] * 16
+        hidden_rows = ([1, 0, 1, 0], [0, 1, 0, 1], [0, 0, 2, 0], [-2, 0, 0, -1])
+        hidden_weights = [weight for row in hidden_rows for weight in row * 16]
+        hidden_biases = (0, 256, 2048, 4096)
+        class_weights = (2, -1, 1, 0, 1, 2, -1, 1, 0, 0, 1, 2)
+        class_biases = (-5, 3, 7)
+        data = pack("<8s64h256b4i12h3i", b"CLVQNN02", *features, *hidden_weights, *hidden_biases,
+                    *class_weights, *class_biases)
     else:
         weights = [n % 7 - 3 for n in range(64)]
         features = [n - 32 for n in range(64)]

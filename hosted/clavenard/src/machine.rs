@@ -238,6 +238,7 @@ enum WasiSample {
     LinearScore,
     FloatScore,
     SimdScore,
+    NetworkScore,
 }
 
 impl WasiSample {
@@ -246,6 +247,7 @@ impl WasiSample {
             Self::LinearScore => ("linear_score.wasm", "linear_score.bin"),
             Self::FloatScore => ("float_score.wasm", "float_score.bin"),
             Self::SimdScore => ("simd_score.wasm", "simd_score.bin"),
+            Self::NetworkScore => ("network_score.wasm", "network_score.bin"),
         }
     }
 }

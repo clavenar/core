@@ -26,7 +26,7 @@ pub(crate) const INITRD_FILE_MAX_BYTES: usize =
         clv_abi::wasm::MAX_STDIN_BYTES + 1
     };
 // Stock bundle assets, an optional WASI command and its sealed input, and one SD input.
-pub(crate) const INITRD_FILE_COUNT: usize = 16;
+pub(crate) const INITRD_FILE_COUNT: usize = 18;
 
 pub(crate) struct InitrdAssets([Option<InitrdFile>; INITRD_FILE_COUNT]);
 

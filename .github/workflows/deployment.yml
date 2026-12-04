@@ -28,7 +28,7 @@ on:
         default: false
         type: boolean
       snapshot_wasi_sample:
-        description: Packaged scoring sample for Virtual snapshots (linear_score, float_score or simd_score)
+        description: Packaged scoring sample for Virtual snapshots (linear_score, float_score, simd_score or network_score)
         required: false
         type: string
       wasi_file_archive:

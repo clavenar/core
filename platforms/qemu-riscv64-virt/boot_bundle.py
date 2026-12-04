@@ -35,6 +35,7 @@ PORTABLE_SCORE_INPUTS = {
     "linear_score": LINEAR_SCORE_INPUT,
     "float_score": "float_score.bin",
     "simd_score": "simd_score.bin",
+    "network_score": "network_score.bin",
 }
 APPROVED_WASI_COMMAND = "approved-command"
 APPROVED_WASI_INPUT = "approved-input.bin"
