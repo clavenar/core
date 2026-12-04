@@ -409,6 +409,10 @@ with `command`. It requires `expected_result_sha256` for the four-byte
 WASI status followed by stdout. You can also supply `arguments`, `fuel`
 and `reply_bytes`. If the bundles include sealed stdin, put its `sha256`
 and `bytes` in `command.input`.
+Use `command.expected_imports_sha256` to approve the exact sorted JSON
+import list with its trailing newline. Executors check that their release
+supports import approval before boot. The coordinator compares the
+confirmed guest digest with the signed plan when it reviews the shards.
 
 To run a sample already in both boot archives, set
 `command.packaged_sample` to `linear_score` or `float_score` and pin

@@ -310,6 +310,9 @@ def approve(trials, bundles, source=None):
                 wasi_command_options(decode_json(source["spec"]),
                                      hex_arguments=native.identity.get("wasi_hex_arguments") == 1,
                                      fuel_limit=portable_fuel_limit(native.identity))
+                if ("expected_imports_sha256" in command
+                        and native.identity.get("wasi_command_import_approval") != 1):
+                    raise ValueError(f"{native.arch} release does not support a WASI import approval")
             if source is not None and source["external"]:
                 if "portable_worker" not in native.identity:
                     raise ValueError(f"{native.arch} release lacks the standalone portable worker")
@@ -476,6 +479,7 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
         stdin = command.get("input", {})
         if (not approved or goal["spec_sha256"] != source["spec_sha256"] or goal.get("fuel_limit") != fuel
                 or goal.get("packaged_sample") != command.get("packaged_sample")
+                or goal.get("imports_sha256") != command.get("expected_imports_sha256")
                 or expected is not None and goal["result_sha256"] != expected
                 or goal.get("expected_result_sha256") != expected or goal["worker_sha256"] != worker
                 or goal.get("input_sha256") != stdin.get("sha256")
