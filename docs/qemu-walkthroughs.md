@@ -456,8 +456,11 @@ with `--unleashed-spl` and `--unleashed-fit`. Keep `"board": "sifive_u"` on
 the trial and set `unleashed_sd_sha256`, `unleashed_spl_sha256`,
 `unleashed_fit_sha256` and `unleashed_kernel_image_sha256` in its `boot`
 object. Read the first three digests from `unleashed_sd` in the bundle
-manifest and the kernel Image digest from `uboot_media`. Pin the QEMU
-executable for each executor. The packaged SD trial gets its firmware from
+manifest and the kernel Image digest from `uboot_media`. If `unleashed_sd`
+in the release declares `tcg_thread: single`, include
+`"unleashed_tcg_thread": "single"` in the trial's `boot` object. The
+firmware receipt confirms the same setting. Pin the QEMU executable for
+each executor. The packaged SD trial gets its firmware from
 the bundle. An executor can compare it with a VirtIO U-Boot trial using the
 same release and QEMU, and pass external OpenSBI and U-Boot only for that
 VirtIO trial. The offline report identifies the full chain as `unleashed-sd`.

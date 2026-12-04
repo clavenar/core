@@ -32,7 +32,7 @@ from machine_goal import (
 )
 from machine_record import read_status, sync_directory
 from qemu_monitor import approved_qemu_cpu
-from qemu_native import RV64_VECTOR_WIDTHS, verification_host
+from qemu_native import RV64_VECTOR_WIDTHS, UNLEASHED_SD_TCG_THREAD, verification_host
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, sign as sign_ssh, valid_public_key, verify as verify_ssh
 from unleashed_sd import boot_firmware as unleashed_sd_firmware, valid_gem_loopback
 
@@ -59,7 +59,8 @@ UEFI_BOOT_PINS = {"uefi_image_sha256": "image_sha256", "uefi_code_sha256": "code
                   "uefi_vars_sha256": "variables_sha256", "uefi_medium": "medium"}
 UNLEASHED_SD_BOOT_PINS = {"unleashed_sd_sha256": "image_sha256", "unleashed_spl_sha256": "code_sha256",
                           "unleashed_fit_sha256": "fit_sha256", "unleashed_kernel_image_sha256": "kernel_image_sha256"}
-FIRMWARE_BOOT_PINS = UBOOT_BOOT_PINS.keys() | UEFI_BOOT_PINS.keys() | UNLEASHED_SD_BOOT_PINS.keys()
+UNLEASHED_TCG_PIN = "unleashed_tcg_thread"
+FIRMWARE_BOOT_PINS = UBOOT_BOOT_PINS.keys() | UEFI_BOOT_PINS.keys() | UNLEASHED_SD_BOOT_PINS.keys() | {UNLEASHED_TCG_PIN}
 FIRMWARE_RUNTIME_PINS = {"uboot_code_sha256", "uefi_code_sha256", "uefi_vars_sha256"}
 FIRMWARE_MEDIA_PINS = FIRMWARE_BOOT_PINS - FIRMWARE_RUNTIME_PINS - {"uefi_medium"}
 OPTIONAL_BOOT_PINS = (WORKER_BOOT_PINS | CPU_BOOT_PINS | FIRMWARE_BOOT_PINS
@@ -118,7 +119,10 @@ class Trial:
     def unleashed_sd(self):
         if self.boot is None or "unleashed_sd_sha256" not in self.boot:
             return None
-        return {"medium": "unleashed-sd", **{field: self.boot[pin] for pin, field in UNLEASHED_SD_BOOT_PINS.items()}}
+        firmware = {"medium": "unleashed-sd", **{field: self.boot[pin] for pin, field in UNLEASHED_SD_BOOT_PINS.items()}}
+        if UNLEASHED_TCG_PIN in self.boot:
+            firmware["tcg_thread"] = self.boot[UNLEASHED_TCG_PIN]
+        return firmware
 
     @property
     def uefi(self):
@@ -160,7 +164,7 @@ class Trial:
         required_boot = BUNDLE_BOOT_PINS | ({"derived_initrd_sha256"} if derived_initrd else set())
         if pinned_boot and (not isinstance(boot, dict) or set(boot) - OPTIONAL_BOOT_PINS != required_boot
                             or not all(valid_digest(pin) for key, pin in boot.items()
-                                       if key not in ("uefi_medium", "rv64_vector_bits", "unleashed_gem_loopback"))):
+                                       if key not in ("uefi_medium", "rv64_vector_bits", "unleashed_gem_loopback", UNLEASHED_TCG_PIN))):
             raise ValueError("a measured trial requires kernel and initrd SHA-256 pins")
         if pinned_boot and "opensbi_sha256" in boot and arch != "rv64":
             raise ValueError("an OpenSBI pin requires an RV64 trial")
@@ -184,6 +188,9 @@ class Trial:
                 raise ValueError("all SD pins require a packaged Unleashed WASI trial with pinned QEMU and bundled firmware")
         if pinned_boot and "unleashed_input_sha256" in boot and "unleashed_sd_sha256" not in boot:
             raise ValueError("a trial SD input requires the full packaged Unleashed boot path")
+        if pinned_boot and UNLEASHED_TCG_PIN in boot and (
+                "unleashed_sd_sha256" not in boot or boot[UNLEASHED_TCG_PIN] != UNLEASHED_SD_TCG_THREAD):
+            raise ValueError("Unleashed single-threaded TCG requires the full packaged SD boot path")
         if pinned_boot and "unleashed_gem_loopback" in boot and (
                 boot["unleashed_gem_loopback"] is not True or "unleashed_sd_sha256" not in boot):
             raise ValueError("a trial Ethernet loopback requires the full packaged Unleashed boot path")
