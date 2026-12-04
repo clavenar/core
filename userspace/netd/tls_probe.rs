@@ -131,8 +131,8 @@ fn report(
                 }
                 HttpsRequest::Probe => b"netd HTTPS probe complete\r\n",
                 HttpsRequest::McpInit => b"netd MCP initialized\r\n",
-                HttpsRequest::McpList => b"netd MCP discovered text.search\r\n",
-                HttpsRequest::McpCall => b"netd MCP called text.search\r\n",
+                HttpsRequest::McpList => b"netd MCP discovery complete\r\n",
+                HttpsRequest::McpCall => b"netd MCP call complete\r\n",
             },
         ),
         Err(Failure::EntropyUnavailable) => (
@@ -266,7 +266,7 @@ fn exchange(
             Ok(body.len())
         }
         HttpsRequest::McpInit => mcp::initialize(&mut https, &mut response).map(|_| 0),
-        HttpsRequest::McpList => mcp::discover(&mut https, &mut response).map(|_| 0),
+        HttpsRequest::McpList => mcp::discover(&mut https, &mut response, output),
         HttpsRequest::McpCall => mcp::call_search(&mut https, &mut response, output),
     })();
     if !token.is_empty() {

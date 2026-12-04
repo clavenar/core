@@ -103,6 +103,11 @@ eight peers. The original four selectors remain stable. The QEMU check
 calls all eight peers, verifies the eighth peer's DNS and CA pins, and
 recovers its completed checkpoint with no network traffic.
 
+Each peer can name one approved remote MCP tool using the bounded
+single-string search contract. QEMU verifies the exact invocation on
+both wire revisions and rejects missing, duplicate and mismatched
+descriptors before a call.
+
 A settled native MCP result can be backed up, restored, and inspected
 after revoking its producer. RV64 and AMD64 verify successful replies
 and both typed failures. Inspection attaches a read-only journal to an

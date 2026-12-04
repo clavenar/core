@@ -677,17 +677,23 @@ five seconds.
 | Operation in `a0` | Caller and arguments | Result |
 | --- | --- | --- |
 | 3 submit | Live goal agent, operation selector in `a1` (0 for GET, 1 for MCP initialization, 2 for MCP tool discovery, 3 for MCP tool call) | Request ID in `a0`, or -1 with the denial, timeout or availability status in `a1` |
-| 4 collect result | Submitting agent, request ID in `a1`, flags in `a4` (bit 0 waits, bit 1 requests the HTTPS GET body). For GET body or MCP call text, writable user destination in `a2` and capacity in `a3`. | Final status in `a0` and copied length in `a1` when returning text. A pending poll returns 0. An invalid mode, request or result buffer returns -1. |
+| 4 collect result | Submitting agent, request ID in `a1`, flags in `a4` (bit 0 waits, bit 1 requests GET or MCP discovery text). For a text result, writable user destination in `a2` and capacity in `a3`. | Final status in `a0` and copied length in `a1` when returning text. A pending poll returns 0. An invalid mode, request or result buffer returns -1. |
 | 5 take | `netd`, with optional stack destination in `a1` and capacity 128 in `a2` for the one-use bearer token | 0 while idle, or request ID in `a0`, packed peer and IPv4 in `a1`, absolute deadline in nanoseconds in `a2` and operation selector in `a3` |
-| 6 complete | `netd`, request ID in `a1` and service status in `a2`. For a successful GET or MCP call, user source in `a3` and length in `a4`. | 0 with the recorded final status in `a1`, or -1 for an invalid status, result buffer or stale request |
+| 6 complete | `netd`, request ID in `a1` and service status in `a2`. For a successful GET, MCP discovery with a configured name or MCP call, user source in `a3` and length in `a4`. | 0 with the recorded final status in `a1`, or -1 for an invalid status, result buffer or stale request |
 | 8 set MCP token | Boot shell, ready goal handle in `a1`, user source in `a2` and token length in `a3` | 0 on success or -1 for an invalid token, caller or goal |
 
 The HTTPS probe supplies the verified GET body to requesting callers.
-The body must match the peer's configured `https_body` exactly.
+The body must match the configured `https_body` or pass the peer's
+bounded plain-text response policy.
 Native HTTP requests select identity content encoding. A successful
 response may omit `Content-Encoding` or send a single `identity` value.
 The existing GET modes 0 and 1 still collect status alone. The boot
 agent queues the text as an ordinary reply under the goal reply budget.
+
+A peer with a non-default `mcp_tool` supplies its approved name and a
+trailing newline on successful discovery. The default `text.search`
+profile supplies status alone. The boot agent sends either name through
+its ordinary reply budget.
 
 Operation 8 requires an MCP grant and an egress-enabled goal. The token can
 contain up to 128 ASCII bearer-token bytes. A successful MCP submission

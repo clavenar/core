@@ -2304,7 +2304,7 @@ python3 platforms/qemu-riscv64-virt/network_fixture.py
 | --- | --- |
 | Default | The guest answers ARP and IPv4 pings, echoes UDP on port `49152`, and echoes a TCP stream on port `49153`. [Ethernet and IP walkthrough](docs/qemu-walkthroughs.md#exchange-an-ethernet-frame-over-virtio-net) |
 | `http-probe` | The guest sends `GET /probe` to the fixed diagnostic peer at `192.0.2.1:8080` and checks the HTTP response. [HTTP walkthrough](docs/qemu-walkthroughs.md#fetch-an-http-response-over-native-tcp) |
-| `tls-probe` | A goal can grant a verified HTTPS GET, MCP initialization, tool discovery, or a `text.search` call through `netd`. The fixtures use OpenSSL 3 and Python with TLS 1.3 support. [HTTPS GET](docs/qemu-walkthroughs.md#fetch-an-https-response-over-native-tcp) · [MCP initialization](docs/qemu-walkthroughs.md#initialize-mcp-over-native-https) · [MCP tool discovery](docs/qemu-walkthroughs.md#discover-the-mcp-search-tool-over-native-https) · [MCP tool call](docs/qemu-walkthroughs.md#call-the-mcp-search-tool-over-native-https) |
+| `tls-probe` | A goal can grant a verified HTTPS GET, MCP initialization, tool discovery, or one call to the peer's approved tool through `netd`. The fixtures use OpenSSL 3 and Python with TLS 1.3 support. [HTTPS GET](docs/qemu-walkthroughs.md#fetch-an-https-response-over-native-tcp) · [MCP initialization](docs/qemu-walkthroughs.md#initialize-mcp-over-native-https) · [MCP tool discovery](docs/qemu-walkthroughs.md#discover-the-mcp-search-tool-over-native-https) · [MCP tool call](docs/qemu-walkthroughs.md#call-the-mcp-search-tool-over-native-https) |
 
 The Ethernet fixture checks that VirtIO interrupts wake `netd` while the
 shell waits in `event`. On the silent link between replies, the hart parks
@@ -2425,20 +2425,23 @@ returned bytes.
 Set `mcp_version = "2026-07-28"` in a peer section to select
 per-request MCP. The default is `2025-11-25`. With the newer revision,
 `mcp-init` checks `server/discover`, and `mcp-list` and `mcp-call` send
-their version and capabilities in each request. Calls still use the
-pinned `text.search` schema and accept a completed single-line result.
+their version and capabilities in each request.
 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
 
-Set `mcp_pattern` in a peer section to pin the string passed to
-`text.search`. The default is `Hello`. The value takes 1–64 printable
-ASCII bytes with no leading or trailing spaces. A declared
-`Mcp-Param-*` header carries the same value as the JSON argument.
+Set `mcp_tool` in a peer section to pin the name of its approved read-only
+tool. The default is `text.search`. A name can contain 1–63 ASCII letters,
+digits, periods, underscores or hyphens. Discovery requires one matching
+descriptor whose only argument is the required string `pattern`. The
+`mcp-list` reply gives the approved name. Set `mcp_pattern` to pin the
+argument. The default is `Hello`. The value takes 1–64 printable ASCII
+bytes with no leading or trailing spaces. A declared `Mcp-Param-*` header
+carries the same value as the JSON argument.
 Use `mcp_catalog_pages` to set the peer's discovery limit from one to
 three pages. The default is three. A cursor on the last allowed page
 ends the operation with a catalog page limit result.
 
 Set `mcp_result_max_bytes` from 1 to 64 to limit the decoded UTF-8 text
-from an approved `text.search` call. Both MCP revisions use the same
+from an approved tool call. Both MCP revisions use the same
 limit. Its default is 64 bytes. A larger result returns an invalid
 response status and the goal's reply allowance applies to accepted text.
 

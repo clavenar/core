@@ -278,7 +278,7 @@ impl Scheduler {
     pub(crate) fn poll_https(
         &mut self,
         request: usize,
-        include_probe_body: bool,
+        include_body: bool,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, Option<usize>)> {
         let exchange = self.https.exchange.as_ref()?;
@@ -306,7 +306,8 @@ impl Scheduler {
         };
         let copied = if status == HttpsStatus::Complete
             && (exchange.kind == HttpsRequest::McpCall
-                || include_probe_body && exchange.kind == HttpsRequest::Probe)
+                || include_body && exchange.kind == HttpsRequest::Probe
+                || include_body && exchange.kind == HttpsRequest::McpList && length != 0)
         {
             if !copy(&exchange.result[..length]) {
                 return None;
@@ -542,8 +543,10 @@ impl Scheduler {
             _ => return None,
         };
         let length = if status == HttpsStatus::Complete
-            && matches!(exchange.kind, HttpsRequest::Probe | HttpsRequest::McpCall)
-        {
+            && matches!(
+                exchange.kind,
+                HttpsRequest::Probe | HttpsRequest::McpList | HttpsRequest::McpCall
+            ) {
             let result = exchange.result.get_mut(..length)?;
             if !copy(result) {
                 return None;

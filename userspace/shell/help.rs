@@ -95,7 +95,7 @@ entries! {
         "  --allow-https-probe" => "Authorize one GET to the native HTTPS fixture",
         "  --allow-mcp-init" => "Authorize one native MCP initialization",
         "  --allow-mcp-list" => "Authorize one native MCP tool discovery",
-        "  --allow-mcp-call" => "Authorize one native MCP text.search call",
+        "  --allow-mcp-call" => "Authorize one call to the peer's approved MCP tool",
         "  --https-peer PEER" => "Select primary (default), secondary, tertiary, quaternary or peer5 through peer8",
         "  --https-tx-bytes N" => "Limit Ethernet bytes sent for all HTTPS grants on this goal",
         "  --https-rx-bytes N" => "Limit Ethernet bytes delivered for all HTTPS grants on this goal",

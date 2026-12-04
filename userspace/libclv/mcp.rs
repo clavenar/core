@@ -12,7 +12,7 @@ pub use json::Value;
 use crate::pipe;
 
 pub const VERSION: &str = "2025-11-25";
-pub const SEARCH_TOOL: &str = "text.search";
+pub const SEARCH_TOOL: &str = clv_abi::net::MCP_SEARCH_TOOL;
 pub const INITIALIZED_NOTIFICATION: &str =
     r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
 pub const LIST_TOOLS_REQUEST: &str =
@@ -133,8 +133,12 @@ impl<'a> Frame<'a> {
     }
 
     pub fn search_request(&mut self, pattern: &str) -> fmt::Result {
+        self.named_search_request(SEARCH_TOOL, pattern)
+    }
+
+    pub fn named_search_request(&mut self, name: &str, pattern: &str) -> fmt::Result {
         self.write_str(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"#)?;
-        self.string(SEARCH_TOOL)?;
+        self.string(name)?;
         self.write_str(r#","arguments":{"pattern":"#)?;
         self.string(pattern)?;
         self.write_str("}}}")
@@ -357,6 +361,15 @@ pub struct SearchPage<'a> {
 
 /// Checks a page for the pinned HTTPS tool and preserves its opaque continuation.
 pub fn validate_search_page(list: Value<'_>, allow_pattern_header: bool) -> Option<SearchPage<'_>> {
+    validate_named_search_page(list, SEARCH_TOOL, allow_pattern_header)
+}
+
+/// Checks a page for the build-approved tool with the required string pattern.
+pub fn validate_named_search_page<'a>(
+    list: Value<'a>,
+    pinned_name: &str,
+    allow_pattern_header: bool,
+) -> Option<SearchPage<'a>> {
     let [tools, next_cursor] = list.fields([b"tools", b"nextCursor"])?;
     if next_cursor.is_some_and(|cursor| !cursor.is_string()) {
         return None;
@@ -366,7 +379,7 @@ pub fn validate_search_page(list: Value<'_>, allow_pattern_header: bool) -> Opti
         let [name, schema] = tool.fields([b"name", b"inputSchema"])?;
         let name = name.filter(|name| name.is_string())?;
         let schema = schema.filter(|schema| schema.is_object())?;
-        if name.string_is(SEARCH_TOOL.as_bytes()) && selected.replace(schema).is_some() {
+        if name.string_is(pinned_name.as_bytes()) && selected.replace(schema).is_some() {
             return None;
         }
         Some(())

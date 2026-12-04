@@ -212,8 +212,18 @@ fn initialize_once(
 pub(super) fn discover(
     https: &mut HttpsConnection<'_, '_>,
     response: &mut [u8; RESPONSE_BYTES],
-) -> Result<(), Failure> {
-    prepare_search(https, response).map(|_| ())
+    output: &mut [u8; MESSAGE_MAX_BYTES],
+) -> Result<usize, Failure> {
+    prepare_search(https, response)?;
+    let name = https.endpoint.mcp_tool.as_bytes();
+    if name == mcp::SEARCH_TOOL.as_bytes() {
+        // The default profile keeps the original status-only discovery reply.
+        return Ok(0);
+    }
+    let (text, rest) = output.split_at_mut(name.len());
+    text.copy_from_slice(name);
+    rest[0] = b'\n';
+    Ok(name.len() + 1)
 }
 
 fn prepare_search(
@@ -248,7 +258,8 @@ fn find_search(
     for (index, &(_, response_id)) in pages.iter().enumerate() {
         let result = https.post(Method::List, request, session.as_ref(), response)?;
         let list = result.result(response_id, version, Method::List)?;
-        let page = mcp::validate_search_page(list, per_request).ok_or(Failure::InvalidResponse)?;
+        let page = mcp::validate_named_search_page(list, https.endpoint.mcp_tool, per_request)
+            .ok_or(Failure::InvalidResponse)?;
         if page.contains_search {
             if found {
                 return Err(Failure::InvalidResponse);
@@ -297,20 +308,21 @@ pub(super) fn call_search(
 ) -> Result<usize, Failure> {
     let search = prepare_search(https, response)?;
     let version = https.endpoint.mcp_version;
+    let tool = https.endpoint.mcp_tool;
     let pattern = https.endpoint.mcp_pattern;
     let method = Method::Search(search.pattern_header.as_ref().map(PatternHeader::as_str));
     let mut buffer = [0; FRAME_BYTES];
     let request = if version == McpVersion::PerRequest {
         let mut frame = method.per_request(&mut buffer, 3)?;
         frame.write_str(r#","name":"#)?;
-        frame.string(mcp::SEARCH_TOOL)?;
+        frame.string(tool)?;
         frame.write_str(r#","arguments":{"pattern":"#)?;
         frame.string(pattern)?;
         frame.write_str("}}}")?;
         frame
     } else {
         let mut frame = Frame::new(&mut buffer);
-        frame.search_request(pattern)?;
+        frame.named_search_request(tool, pattern)?;
         frame
     };
     let result = https.post(
@@ -364,7 +376,7 @@ impl HttpsConnection<'_, '_> {
                     method.name()
                 )?;
                 if let Method::Search(pattern_header) = method {
-                    write!(header, "Mcp-Name: {}\r\n", mcp::SEARCH_TOOL)?;
+                    write!(header, "Mcp-Name: {}\r\n", self.endpoint.mcp_tool)?;
                     if let Some(name) = pattern_header {
                         let pattern = self.endpoint.mcp_pattern;
                         write!(header, "Mcp-Param-{name}: {pattern}\r\n")?;

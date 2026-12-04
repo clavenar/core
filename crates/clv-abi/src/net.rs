@@ -27,7 +27,7 @@ pub const SUBMIT_HTTPS_PROBE: usize = 3;
 pub const POLL_HTTPS_PROBE: usize = 4;
 /// Flag in a4 of POLL_HTTPS_PROBE to wait for the terminal result.
 pub const HTTPS_RESULT_WAIT: usize = 1;
-/// Flag in a4 of POLL_HTTPS_PROBE to collect the verified GET body.
+/// Flag in a4 of POLL_HTTPS_PROBE to collect GET or MCP discovery text.
 pub const HTTPS_RESULT_BODY: usize = 2;
 pub const TAKE_HTTPS_PROBE: usize = 5;
 pub const COMPLETE_HTTPS_PROBE: usize = 6;
@@ -36,10 +36,13 @@ pub const ACK_NETD_READY: usize = 7;
 pub const SET_MCP_TOKEN: usize = 8;
 pub const MCP_TOKEN_BYTES: usize = 128;
 pub const MAX_MCP_CATALOG_PAGES: usize = 3;
+/// Reserve one reply byte for the newline after a discovered tool name.
+pub const MAX_MCP_TOOL_NAME_BYTES: usize = MESSAGE_MAX_BYTES - 1;
 pub const HTTPS_PROBE_IPV4: [u8; 4] = [192, 0, 2, 3];
 pub const HTTPS_PROBE_TIMEOUT_NS: u64 = 5_000_000_000;
 pub const HTTPS_PROBE_BODY: &[u8] = b"Hello from native HTTPS\n";
 pub const MCP_INIT_REPLY: &[u8] = b"MCP initialized\n";
+pub const MCP_SEARCH_TOOL: &str = "text.search";
 pub const MCP_LIST_REPLY: &[u8] = b"text.search\n";
 
 pub struct McpToken([u8; MCP_TOKEN_BYTES]);

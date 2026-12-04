@@ -28,6 +28,7 @@ pub(crate) struct HttpsEndpoint {
     pub https_path: &'static str,
     pub https_response: GetResponse,
     pub mcp_path: &'static str,
+    pub mcp_tool: &'static str,
     pub mcp_pattern: &'static str,
     pub mcp_catalog_pages: usize,
     pub mcp_version: McpVersion,
@@ -55,9 +56,20 @@ macro_rules! mcp_result_bytes {
 }
 
 #[cfg(feature = "tls-probe")]
+macro_rules! mcp_tool_name {
+    () => {
+        clv::mcp::SEARCH_TOOL
+    };
+    ($name:literal) => {
+        $name
+    };
+}
+
+#[cfg(feature = "tls-probe")]
 macro_rules! https_endpoint {
     ($hostname:literal, $port:literal, $ca:expr, ($https_path:literal, $($https_response:tt)+),
-     $mcp_path:literal, $pattern:expr, $pages:expr, $mcp_version:ident, $pins:expr $(, $result_bytes:literal)?) => {
+     $mcp_path:literal, $pattern:expr, $pages:expr, $mcp_version:ident, $pins:expr
+     $(, $result_bytes:literal)? $(; tool($tool:literal))?) => {
         HttpsEndpoint {
             hostname: $hostname,
             port: $port,
@@ -66,6 +78,7 @@ macro_rules! https_endpoint {
             https_path: $https_path,
             https_response: get_response!($($https_response)+),
             mcp_path: $mcp_path,
+            mcp_tool: mcp_tool_name!($($tool)?),
             mcp_pattern: match $pattern {
                 Some(pattern) => pattern,
                 None => "Hello",

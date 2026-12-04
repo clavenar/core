@@ -2,6 +2,7 @@ use clv_abi::MESSAGE_MAX_BYTES;
 use clv_abi::agent::SHA256_BYTES;
 use clv_abi::net::{
     HTTPS_PROBE_BODY, HTTPS_PROBE_IPV4, HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, MAX_MCP_CATALOG_PAGES,
+    MAX_MCP_TOOL_NAME_BYTES, MCP_SEARCH_TOOL,
 };
 use rustls_pki_types::{CertificateDer, DnsName};
 use serde::Deserialize;
@@ -89,6 +90,7 @@ struct Peer {
     https_body: Option<String>,
     https_response_max_bytes: Option<usize>,
     mcp_path: Option<String>,
+    mcp_tool: Option<String>,
     mcp_pattern: Option<String>,
     mcp_catalog_pages: Option<usize>,
     mcp_result_max_bytes: Option<usize>,
@@ -238,6 +240,15 @@ impl Peer {
                 "network profile {field} needs a GET response limit of 1–{MESSAGE_MAX_BYTES} bytes and an unset https_body"
             );
         }
+        if let Some(name) = &self.mcp_tool {
+            assert!(
+                (1..=MAX_MCP_TOOL_NAME_BYTES).contains(&name.len())
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)),
+                "network profile {field}.mcp_tool must be 1–{MAX_MCP_TOOL_NAME_BYTES} ASCII letters, digits, periods, underscores or hyphens"
+            );
+        }
         if let Some(pattern) = &self.mcp_pattern {
             assert!(
                 (1..=MCP_PATTERN_MAX_BYTES).contains(&pattern.len())
@@ -271,6 +282,11 @@ impl Peer {
             |limit| format!("text({limit})"),
         );
         let mcp_path = self.mcp_path.as_deref().unwrap_or("/mcp");
+        let mcp_tool = self
+            .mcp_tool
+            .as_deref()
+            .filter(|name| *name != MCP_SEARCH_TOOL)
+            .map_or_else(String::new, |name| format!("; tool({name:?})"));
         let pattern = self.mcp_pattern.as_deref();
         let pages = self.mcp_catalog_pages.unwrap_or(MAX_MCP_CATALOG_PAGES);
         let mcp_result = self
@@ -304,7 +320,7 @@ impl Peer {
             "network profile {field}.leaf_sha256 fingerprints must differ"
         );
         format!(
-            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_response}), {mcp_path:?}, {pattern:?}, {pages}, {:?}, &{pins:?}{mcp_result})",
+            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_response}), {mcp_path:?}, {pattern:?}, {pages}, {:?}, &{pins:?}{mcp_result}{mcp_tool})",
             self.hostname, self.port, self.mcp_version,
         )
     }

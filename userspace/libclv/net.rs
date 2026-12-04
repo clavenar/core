@@ -78,7 +78,7 @@ pub fn submit_https(kind: HttpsRequest) -> Result<PendingHttps, HttpsStatus> {
 impl PendingHttps {
     /// Wait for the exchange to finish and collect any verified text.
     pub fn wait(self, output: &mut [u8]) -> Result<&[u8], HttpsStatus> {
-        let mode = if self.kind == HttpsRequest::Probe {
+        let mode = if matches!(self.kind, HttpsRequest::Probe | HttpsRequest::McpList) {
             HTTPS_RESULT_WAIT | HTTPS_RESULT_BODY
         } else {
             HTTPS_RESULT_WAIT
@@ -93,7 +93,10 @@ impl PendingHttps {
         );
         match HttpsStatus::from_raw(status).unwrap_or(HttpsStatus::Unavailable) {
             HttpsStatus::Complete
-                if matches!(self.kind, HttpsRequest::Probe | HttpsRequest::McpCall) =>
+                if matches!(
+                    self.kind,
+                    HttpsRequest::Probe | HttpsRequest::McpList | HttpsRequest::McpCall
+                ) =>
             {
                 output.get(..length).ok_or(HttpsStatus::InvalidResponse)
             }
@@ -105,27 +108,23 @@ impl PendingHttps {
 
 /// Runs a native network launch request and forwards its typed result to the owner.
 pub fn reply_to_https_request(request: RequestKind) -> Option<usize> {
-    let (operation, fixed_reply, failure) = match request {
-        RequestKind::HttpsProbe => (HttpsRequest::Probe, None, ReplyKind::HttpsFailed),
-        RequestKind::McpInit => (
-            HttpsRequest::McpInit,
-            Some(MCP_INIT_REPLY),
-            ReplyKind::McpInitFailed,
-        ),
-        RequestKind::McpList => (
-            HttpsRequest::McpList,
-            Some(MCP_LIST_REPLY),
-            ReplyKind::McpListFailed,
-        ),
-        RequestKind::McpCall => (HttpsRequest::McpCall, None, ReplyKind::McpCallFailed),
+    let (operation, failure) = match request {
+        RequestKind::HttpsProbe => (HttpsRequest::Probe, ReplyKind::HttpsFailed),
+        RequestKind::McpInit => (HttpsRequest::McpInit, ReplyKind::McpInitFailed),
+        RequestKind::McpList => (HttpsRequest::McpList, ReplyKind::McpListFailed),
+        RequestKind::McpCall => (HttpsRequest::McpCall, ReplyKind::McpCallFailed),
         _ => return None,
     };
     let mut buffer = [0; MESSAGE_MAX_BYTES];
     Some(match request_https(operation, &mut buffer) {
-        Ok(text) => usize::from(!super::send_reply(
-            ReplyKind::Matches,
-            fixed_reply.unwrap_or(text),
-        )),
+        Ok(text) => {
+            let reply = match operation {
+                HttpsRequest::McpInit => MCP_INIT_REPLY,
+                HttpsRequest::McpList if text.is_empty() => MCP_LIST_REPLY,
+                _ => text,
+            };
+            usize::from(!super::send_reply(ReplyKind::Matches, reply))
+        }
         Err(status) => {
             super::send_reply(failure, &[status as u8]);
             1
