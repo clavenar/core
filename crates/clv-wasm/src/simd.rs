@@ -8,6 +8,13 @@ mod integer;
 const VECTOR_BYTES: usize = 16;
 pub(super) const CONST: u32 = 0x0c;
 
+#[cfg(any(
+    all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")),
+    all(target_arch = "riscv64", target_os = "none"),
+))]
+#[repr(align(16))]
+struct AlignedVector([u8; VECTOR_BYTES]);
+
 #[derive(Clone, Copy)]
 pub(super) enum Load {
     Full,
@@ -517,9 +524,6 @@ fn dot_i16(left: i128, right: i128) -> i128 {
 
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 unsafe fn dot_i16_rvv(left: i128, right: i128) -> i128 {
-    #[repr(align(16))]
-    struct AlignedVector([u8; VECTOR_BYTES]);
-
     let left = AlignedVector(left.to_le_bytes());
     let right = AlignedVector(right.to_le_bytes());
     let mut result = AlignedVector([0; VECTOR_BYTES]);

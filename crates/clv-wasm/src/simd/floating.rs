@@ -76,10 +76,20 @@ impl Lanes {
         let left = *depth - 1;
         let first = operands[left];
         let second = if binary { operands[*depth] } else { 0 };
-        #[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")))]
+        #[cfg(any(
+            all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")),
+            all(target_arch = "riscv64", target_os = "none"),
+        ))]
         if let Operation::Binary(opcode @ (0x92..=0x95 | 0xa0..=0xa3)) = self.operation {
-            operands[left] = packed_arithmetic(opcode, first, second);
-            return Ok(());
+            #[cfg(target_arch = "x86_64")]
+            let supported = true;
+            #[cfg(target_arch = "riscv64")]
+            let supported = execution.riscv_vector;
+            if supported {
+                // SAFETY: AMD64 supplies SSE2. The RV64 caller confirmed V, F and D state.
+                operands[left] = unsafe { packed_arithmetic(opcode, first, second) };
+                return Ok(());
+            }
         }
         let bits = u32::from(self.width) * 8;
         let mask = (1_i128 << bits) - 1;
@@ -110,30 +120,38 @@ impl Lanes {
     }
 }
 
-#[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")))]
-fn packed_arithmetic(opcode: u8, left: i128, right: i128) -> i128 {
+#[cfg(any(
+    all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")),
+    all(target_arch = "riscv64", target_os = "none"),
+))]
+unsafe fn packed_arithmetic(opcode: u8, left: i128, right: i128) -> i128 {
     let operation = u32::from(if opcode < 0xa0 {
         opcode - 0x92
     } else {
         opcode - 0xa0 + 4
     });
-    let left = left.to_le_bytes();
-    let right = right.to_le_bytes();
-    let mut result = [0; VECTOR_BYTES];
-    // SAFETY: Each pointer covers one vector. The decoded opcode selects an
-    // operation from 0 through 7 and AMD64 supplies SSE2.
+    use super::AlignedVector;
+
+    let left = AlignedVector(left.to_le_bytes());
+    let right = AlignedVector(right.to_le_bytes());
+    let mut result = AlignedVector([0; VECTOR_BYTES]);
+    // SAFETY: Each pointer covers one aligned vector. The caller selected a
+    // supported backend and the decoded opcode maps to an operation from 0 through 7.
     unsafe {
         clavenar_wasm_packed_float(
             operation,
-            left.as_ptr(),
-            right.as_ptr(),
-            result.as_mut_ptr(),
+            left.0.as_ptr(),
+            right.0.as_ptr(),
+            result.0.as_mut_ptr(),
         );
     }
-    i128::from_le_bytes(result)
+    i128::from_le_bytes(result.0)
 }
 
-#[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")))]
+#[cfg(any(
+    all(target_arch = "x86_64", any(target_os = "linux", target_os = "none")),
+    all(target_arch = "riscv64", target_os = "none"),
+))]
 unsafe extern "C" {
     fn clavenar_wasm_packed_float(
         operation: u32,
@@ -214,6 +232,61 @@ clavenar_wasm_packed_float:
     add rsp, 16
     ret
     .size clavenar_wasm_packed_float, . - clavenar_wasm_packed_float
+    .popsection
+"#
+);
+
+// Vector FP uses frm dynamically. Standard V produces the canonical NaN for these operations.
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+core::arch::global_asm!(
+    r#"
+    .pushsection .text.clavenar_wasm_packed_float, "ax", @progbits
+    .option push
+    .option arch, +v
+    .global clavenar_wasm_packed_float
+    .hidden clavenar_wasm_packed_float
+    .type clavenar_wasm_packed_float, @function
+clavenar_wasm_packed_float:
+    frcsr t0
+    csrwi frm, 0
+    andi t1, a0, 4
+    bnez t1, 2f
+    vsetivli zero, 4, e32, m1, ta, ma
+    vle32.v v0, (a1)
+    vle32.v v1, (a2)
+    j 3f
+2:
+    vsetivli zero, 2, e64, m1, ta, ma
+    vle64.v v0, (a1)
+    vle64.v v1, (a2)
+3:
+    andi a0, a0, 3
+    beqz a0, 4f
+    li t2, 1
+    beq a0, t2, 5f
+    li t2, 2
+    beq a0, t2, 6f
+    vfdiv.vv v0, v0, v1
+    j 7f
+4:
+    vfadd.vv v0, v0, v1
+    j 7f
+5:
+    vfsub.vv v0, v0, v1
+    j 7f
+6:
+    vfmul.vv v0, v0, v1
+7:
+    bnez t1, 8f
+    vse32.v v0, (a3)
+    j 9f
+8:
+    vse64.v v0, (a3)
+9:
+    fscsr t0
+    ret
+    .size clavenar_wasm_packed_float, . - clavenar_wasm_packed_float
+    .option pop
     .popsection
 "#
 );
@@ -328,7 +401,8 @@ mod tests {
         let mut matches = true;
         for (width, first, left, right) in cases {
             for opcode in first..first + 4 {
-                let packed = packed_arithmetic(opcode, left as i128, right as i128);
+                // SAFETY: The x86-64 Linux test runner has SSE2.
+                let packed = unsafe { packed_arithmetic(opcode, left as i128, right as i128) };
                 for lane in 0..VECTOR_BYTES as u8 / width {
                     let a = lane_value(left as i128, width, lane, true) as i64;
                     let b = lane_value(right as i128, width, lane, true) as i64;

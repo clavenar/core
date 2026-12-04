@@ -496,11 +496,12 @@ impl Module {
         self.requires_float_arithmetic
     }
 
-    /// Selects the native RV64 vector backend for signed integer dot products.
+    /// Selects the native RV64 vector backend for signed dot products and floating-point arithmetic.
     ///
     /// # Safety
-    /// The OS must enable and preserve V state with 128-bit or 256-bit registers
-    /// on the hart that will execute this module.
+    /// The OS must enable and preserve standard V state with 128-bit or 256-bit
+    /// registers on the hart that will execute this module. Floating-point
+    /// arithmetic also requires enabled and preserved F and D state.
     #[cfg(all(target_arch = "riscv64", target_os = "none"))]
     pub unsafe fn enable_riscv_vector(&mut self) {
         self.riscv_vector = true;
