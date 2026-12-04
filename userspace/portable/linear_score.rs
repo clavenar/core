@@ -31,10 +31,12 @@ const BASE_INPUT_BYTES: usize = 256;
 const WIDE_FLOAT_INPUT_BYTES: usize = 2 * BASE_INPUT_BYTES;
 #[cfg(not(network_files))]
 const LARGE_FLOAT_BATCH_BYTES: usize = 5 * (BASE_INPUT_BYTES / 2);
+#[cfg(not(network_files))]
 const FLOAT_BATCHED: bool = cfg!(any(float_dot, float_simd));
 #[cfg(all(float_model, not(network_files)))]
 const FLOAT_BATCH_INPUT_BYTES: usize = 3 * (BASE_INPUT_BYTES / 2);
 const QUANTIZED_VECTOR_BYTES: usize = 64 * size_of::<i16>();
+#[cfg(not(network_files))]
 const MAX_QUANTIZED_VECTORS: usize = 5;
 #[cfg(not(network_files))]
 const INPUT_CAPACITY: usize = if cfg!(float_model) {
@@ -46,6 +48,9 @@ const INPUT_CAPACITY: usize = if cfg!(float_model) {
 } else {
     (1 + MAX_QUANTIZED_VECTORS) * QUANTIZED_VECTOR_BYTES
 };
+#[cfg(network_files)]
+const OUTPUT_CAPACITY: usize = quantized_network::FILE_OUTPUT_BYTES;
+#[cfg(not(network_files))]
 const OUTPUT_CAPACITY: usize = if cfg!(float_model) {
     if FLOAT_BATCHED { 16 } else { 8 }
 } else {

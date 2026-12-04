@@ -1931,6 +1931,11 @@ features. Supply the archive with `--wasi-files`, pin its digest with
 `--stdin-sha256` and set `"fuel":8191` in the goal specification. The
 output uses the same class order and reply format.
 
+Core 0.11.117 also accepts two consecutive 64-value feature vectors in
+`features.bin`. It reads both against the same model and emits three
+scores per vector in input order. Decode the two-vector reply with
+`unpack("<Iiiiiii", ...)`.
+
 For a floating-point model, add `--cfg float_model` to the same `rustc`
 command. The compiled command accepts 32 or 64 `f32` weights followed by
 the same number of `f32` features. Pack them with

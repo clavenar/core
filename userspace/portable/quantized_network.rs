@@ -5,16 +5,29 @@ use super::{OUTPUT_CAPACITY, QUANTIZED_VECTOR_BYTES, dot_rows};
 const TAG: &[u8; 8] = b"CLVQNN01";
 const HIDDEN_UNITS: usize = 4;
 const CLASSES: usize = 3;
-pub(super) const INPUT_BYTES: usize = TAG.len()
-    + (1 + HIDDEN_UNITS) * QUANTIZED_VECTOR_BYTES
+const SCORE_BYTES: usize = CLASSES * size_of::<i32>();
+const MODEL_BYTES: usize = TAG.len()
+    + HIDDEN_UNITS * QUANTIZED_VECTOR_BYTES
     + (HIDDEN_UNITS + CLASSES) * size_of::<i32>()
     + CLASSES * HIDDEN_UNITS * size_of::<i16>();
+#[cfg(not(network_files))]
+pub(super) const INPUT_BYTES: usize = MODEL_BYTES + QUANTIZED_VECTOR_BYTES;
+#[cfg(network_files)]
+const FILE_VECTORS: usize = 2;
+#[cfg(network_files)]
+pub(super) const FILE_OUTPUT_BYTES: usize = FILE_VECTORS * SCORE_BYTES;
 
+#[cfg(not(network_files))]
 pub(super) fn scores(input: &[u8], output: &mut [u8; OUTPUT_CAPACITY]) -> Option<usize> {
     if input.len() != INPUT_BYTES {
         return None;
     }
     let (features, model) = input.strip_prefix(TAG)?.split_at(QUANTIZED_VECTOR_BYTES);
+    classify(features, model, output);
+    Some(SCORE_BYTES)
+}
+
+fn classify(features: &[u8], model: &[u8], output: &mut [u8]) {
     let (weights, model) = model.split_at(HIDDEN_UNITS * QUANTIZED_VECTOR_BYTES);
     let (biases, model) = model.split_at(HIDDEN_UNITS * size_of::<i32>());
     let (class_weights, class_biases) = model.split_at(CLASSES * HIDDEN_UNITS * size_of::<i16>());
@@ -51,7 +64,6 @@ pub(super) fn scores(input: &[u8], output: &mut [u8; OUTPUT_CAPACITY]) -> Option
         );
         result.copy_from_slice(&score.to_le_bytes());
     }
-    Some(CLASSES * size_of::<i32>())
 }
 
 #[cfg(network_files)]
@@ -72,16 +84,29 @@ unsafe extern "C" {
 
 #[cfg(network_files)]
 pub(super) fn scores_from_files(output: &mut [u8; OUTPUT_CAPACITY]) -> Option<usize> {
-    let mut input = [0; INPUT_BYTES];
-    let (tag, body) = input.split_at_mut(TAG.len());
-    let (features, model) = body.split_at_mut(QUANTIZED_VECTOR_BYTES);
-    read_file(b"model.bin", tag, model)?;
-    read_file(b"features.bin", features, &mut [])?;
-    scores(&input, output)
+    // The spare byte detects a model with trailing data.
+    let mut model = [0; MODEL_BYTES + 1];
+    if read(open_file(b"model.bin")?, &mut model)? != MODEL_BYTES {
+        return None;
+    }
+    let model = model[..MODEL_BYTES].strip_prefix(TAG)?;
+
+    let fd = open_file(b"features.bin")?;
+    let mut features = [0; QUANTIZED_VECTOR_BYTES];
+    let mut written = 0;
+    for result in output.chunks_exact_mut(SCORE_BYTES) {
+        match read(fd, &mut features)? {
+            0 => return (written != 0).then_some(written),
+            QUANTIZED_VECTOR_BYTES => classify(&features, model, result),
+            _ => return None,
+        }
+        written += SCORE_BYTES;
+    }
+    (read(fd, &mut [0])? == 0).then_some(written)
 }
 
 #[cfg(network_files)]
-fn read_file(name: &[u8], first: &mut [u8], second: &mut [u8]) -> Option<()> {
+fn open_file(name: &[u8]) -> Option<u32> {
     const PREOPEN: u32 = 3;
     const FD_READ: u64 = 1 << 1;
     let mut fd = 0;
@@ -99,27 +124,17 @@ fn read_file(name: &[u8], first: &mut [u8], second: &mut [u8]) -> Option<()> {
             &mut fd,
         )
     };
-    if status != 0 {
-        return None;
-    }
-    let mut extra = [0];
-    let buffers = [
-        Iovec {
-            base: first.as_mut_ptr(),
-            length: first.len(),
-        },
-        Iovec {
-            base: second.as_mut_ptr(),
-            length: second.len(),
-        },
-        // Read one extra byte to reject a file with trailing data.
-        Iovec {
-            base: extra.as_mut_ptr(),
-            length: extra.len(),
-        },
-    ];
+    (status == 0).then_some(fd)
+}
+
+#[cfg(network_files)]
+fn read(fd: u32, buffer: &mut [u8]) -> Option<usize> {
+    let iovec = Iovec {
+        base: buffer.as_mut_ptr(),
+        length: buffer.len(),
+    };
     let mut read = 0;
-    // SAFETY: Every buffer and the byte count destination remain valid for fd_read.
-    let status = unsafe { fd_read(fd, buffers.as_ptr(), buffers.len(), &mut read) };
-    (status == 0 && read == first.len() + second.len()).then_some(())
+    // SAFETY: The buffer and byte count destination remain valid for fd_read.
+    let status = unsafe { fd_read(fd, &iovec, 1, &mut read) };
+    (status == 0 && read <= buffer.len()).then_some(read)
 }
