@@ -5,7 +5,7 @@ use crate::arch::riscv64::{
     unleashed_ethernet_controller, unleashed_sd_controller, vector,
 };
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES, NO_EXTERNAL_FILES};
-use crate::boot_storage::{SdTree, Storage, probe_sd_scratch};
+use crate::boot_storage::{SdBootTree, SdTree, Storage, probe_sd_scratch};
 use crate::console::{write_hex, write_hex_bytes};
 use crate::drivers::virtio::console::{Console, probe_bridge};
 use crate::drivers::virtio::{net, rng};
@@ -165,7 +165,8 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
         .into_iter()
         .chain(plic::mmio_pages())
         .chain(transports.into_iter().flatten())
-        .chain(journals.bases());
+        .chain(journals.bases())
+        .chain(sd_tree.as_ref().and_then(SdBootTree::mmio_window));
     let mappings = sv39::BootMappings::new(&mut frames, pages, windows)
         .expect("could not build supervisor mappings");
     let tasks = core::array::from_fn(|task| {
@@ -228,7 +229,7 @@ fn read_sd_boot_data(
     mut card: spi_sd::Card,
     assets: &mut InitrdAssets,
     recover_tree: bool,
-) -> Option<SdTree> {
+) -> Option<SdBootTree> {
     uart::write(b"spi sd sectors=");
     write_hex(card.sectors() as usize);
     uart::write(b"\r\n");
@@ -290,7 +291,10 @@ fn read_sd_boot_data(
     if let Some(scratch) = partitions.scratch {
         probe_sd_scratch(&mut card, scratch);
     }
-    tree
+    if recover_tree && let Some(partition) = partitions.writable_tree {
+        return SdBootTree::open_writable(card, partition);
+    }
+    tree.map(SdBootTree::ReadOnly)
 }
 
 fn load_user_program<'a>(

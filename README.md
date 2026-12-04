@@ -1534,6 +1534,13 @@ it checks the guest confirmation and verifies that the copy differs from
 the signed image only in the marker sector. The machine record saves the
 result and the changed image digest under `goal.sd_scratch`.
 
+Core 0.11.54 can publish a reviewed RamFS change directly to an SD tree
+journal. The writable layout uses a seventeen-sector `clavenar-tree-rw`
+partition with type `596f17f4-8413-5f8a-b080-3cb0da17df69` and the
+extended journal format. Use `goal status --durable` to check the current
+generation and write state. The scheduler checks card progress on timer
+wakeups while the shell waits for the commit.
+
 Add `--unleashed-gem-loopback` to the SD bundle build to enable the local
 Ethernet DMA check after firmware boot. The signed bundle records the
 setting, and the verifier uses Mtools to check the Extlinux argument. The

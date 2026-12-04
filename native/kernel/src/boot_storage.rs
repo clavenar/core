@@ -79,6 +79,64 @@ pub(crate) fn probe_sd_scratch(card: &mut spi_sd::Card, partition: Partition) {
 }
 
 #[cfg(target_arch = "riscv64")]
+pub(crate) enum SdBootTree {
+    ReadOnly(SdTree),
+    Writable {
+        disk: block::JournalDisk,
+        saved: Option<SavedFiles>,
+        previous: Option<SavedFiles>,
+    },
+}
+
+#[cfg(target_arch = "riscv64")]
+impl SdBootTree {
+    pub(crate) fn open_writable(card: spi_sd::Card, partition: Partition) -> Option<Self> {
+        let load = block::JournalDisk::open_sd_tree(card, partition, |payload| {
+            SavedFiles::decode(payload, RenameJournalFormat::ExtendedTree)
+        });
+        match load {
+            Ok((disk, saved, previous)) => Some(Self::Writable {
+                disk,
+                saved,
+                previous,
+            }),
+            Err(error) => {
+                uart::write(match error {
+                    block::JournalLoadError::TooSmall => {
+                        b"spi sd writable tree requires seventeen sectors\r\n"
+                    }
+                    block::JournalLoadError::InvalidSlots => {
+                        b"spi sd writable tree invalid header or slots\r\n"
+                    }
+                    block::JournalLoadError::Io(_) => b"spi sd writable tree read failed\r\n",
+                });
+                None
+            }
+        }
+    }
+
+    pub(crate) fn mmio_window(&self) -> Option<usize> {
+        match self {
+            Self::ReadOnly(_) => None,
+            Self::Writable { disk, .. } => disk.sd_base(),
+        }
+    }
+
+    pub(crate) fn install(self, scheduler: &mut Scheduler, fs: &mut RamFs) {
+        match self {
+            Self::ReadOnly(tree) => tree.install(scheduler, fs),
+            Self::Writable {
+                disk,
+                saved,
+                previous,
+            } => {
+                scheduler.attach_durable_disk(install_durable_journal(disk, saved, previous, fs));
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
 pub(crate) struct SdTree {
     files: SavedFiles,
     record: block::JournalRecord,
@@ -171,7 +229,7 @@ fn inconsistent_revisions(saved: Option<&SavedFiles>, previous: Option<&SavedFil
 fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<block::JournalDisk> {
     use block::JournalLoadError;
     let format = disk.rename_format()?;
-    let (mut journal, saved, previous) = match disk
+    let (journal, saved, previous) = match disk
         .open_journal(|payload| SavedFiles::decode(payload, format))
     {
         Ok(recovered) => recovered,
@@ -201,6 +259,16 @@ fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<bl
             return None;
         }
     };
+    install_durable_journal(journal, saved, previous, fs)
+}
+
+fn install_durable_journal(
+    mut journal: block::JournalDisk,
+    saved: Option<SavedFiles>,
+    previous: Option<SavedFiles>,
+    fs: &mut RamFs,
+) -> Option<block::JournalDisk> {
+    let format = journal.rename_format()?;
     if inconsistent_revisions(saved.as_ref(), previous.as_ref()) {
         uart::write(b"durable rename journal inconsistent revisions\r\n");
         journal.reject_recovery();

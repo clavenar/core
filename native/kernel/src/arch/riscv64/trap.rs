@@ -360,7 +360,7 @@ fn service_interrupts(
         let source = plic::claim();
         let journal = scheduler
             .journal_disks()
-            .find(|disk| disk.interrupt_source() == source);
+            .find(|disk| disk.interrupt_source() == Some(source));
         match (
             source,
             &network.nic,

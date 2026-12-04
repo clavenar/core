@@ -1,5 +1,7 @@
 use super::control::Control;
 mod journal;
+#[cfg(target_arch = "riscv64")]
+mod sd_target;
 
 use super::Device;
 use super::queue::{DEVICE_WRITES, Descriptor, NEXT, Ring, RingMemory};
@@ -12,8 +14,10 @@ use clv_abi::goal::{
 use core::num::NonZeroU64;
 use core::task::Poll;
 
-use journal::{Append, Format, Journal, RecoveryMode};
+use journal::{Append, AppendTarget, Format, Journal, RecoveryMode};
 pub(crate) use journal::{JournalLoadError, JournalProbe, JournalRecord, JournalUpdate};
+#[cfg(target_arch = "riscv64")]
+use sd_target::SdTarget;
 
 const BLOCK_DEVICE: u32 = 2;
 const BLOCK_READ_ONLY: u32 = 1 << 5;
@@ -25,6 +29,8 @@ const IO_TIMEOUT_NS: u64 = 500_000_000;
 const RENAME_JOURNAL_TIMEOUT_NS: u64 = 2_000_000_000;
 // Even one checkpoint sector needs time for a write and a flush.
 const JOURNAL_POLL_INTERVAL_NS: u64 = 175_000_000;
+#[cfg(target_arch = "riscv64")]
+const SD_POLL_INTERVAL_NS: u64 = 1_000_000;
 const SECTOR_BYTES: usize = 512;
 const READ: u32 = 0;
 const WRITE: u32 = 1;
@@ -271,15 +277,11 @@ impl JournalDevice {
                 }
             };
         Ok((
-            JournalDisk {
-                block: self.block,
-                kind: self.kind,
+            JournalDisk::new(
+                JournalTarget::Virtio(JournalWriter::new(self.block)),
+                self.kind,
                 journal,
-                append: None,
-                next_poll_ns: 0,
-                retirement: None,
-                revision_exhausted: false,
-            },
+            ),
             recovered,
             previous,
         ))
@@ -296,23 +298,10 @@ pub(crate) struct ReadOnlyTree<T> {
 #[cfg(target_arch = "riscv64")]
 pub(crate) fn read_extended_tree<T>(
     sectors: u64,
-    mut read: impl FnMut(u64) -> Option<Sector>,
+    read: impl FnMut(u64) -> Option<Sector>,
     decode: impl Fn(&[u8]) -> Option<T>,
 ) -> Result<ReadOnlyTree<T>, JournalLoadError> {
-    if sectors != 17 {
-        return Err(JournalLoadError::TooSmall);
-    }
-    let mut read = |sector| read(sector).ok_or(ProbeError::Read);
-    if read(0).map_err(JournalLoadError::Io)? != DURABLE_EXTENDED_TREE_HEADER {
-        return Err(JournalLoadError::InvalidSlots);
-    }
-    let (journal, latest, previous) = Journal::load_from(
-        sectors,
-        read,
-        Format::EightSectors,
-        RecoveryMode::Rename,
-        decode,
-    )?;
+    let (journal, latest, previous) = load_extended_tree(sectors, read, decode)?;
     Ok(ReadOnlyTree {
         latest: journal.latest.zip(latest),
         previous,
@@ -320,12 +309,69 @@ pub(crate) fn read_extended_tree<T>(
     })
 }
 
+#[cfg(target_arch = "riscv64")]
+fn load_extended_tree<T>(
+    sectors: u64,
+    mut read: impl FnMut(u64) -> Option<Sector>,
+    decode: impl Fn(&[u8]) -> Option<T>,
+) -> Result<(Journal, Option<T>, Option<T>), JournalLoadError> {
+    if sectors != 17 {
+        return Err(JournalLoadError::TooSmall);
+    }
+    let mut read = |sector| read(sector).ok_or(ProbeError::Read);
+    if read(0).map_err(JournalLoadError::Io)? != DURABLE_EXTENDED_TREE_HEADER {
+        return Err(JournalLoadError::InvalidSlots);
+    }
+    Journal::load_from(
+        sectors,
+        read,
+        Format::EightSectors,
+        RecoveryMode::Rename,
+        decode,
+    )
+}
+
+struct JournalWriter<T: AppendTarget> {
+    target: T,
+    append: Option<Append<T::Transfer>>,
+}
+
+impl<T: AppendTarget> JournalWriter<T> {
+    fn new(target: T) -> Self {
+        Self {
+            target,
+            append: None,
+        }
+    }
+
+    fn begin(&mut self, journal: &Journal, payload: &[u8]) -> Result<(), JournalUpdate> {
+        self.append = Some(journal.begin_append(&mut self.target, payload)?);
+        Ok(())
+    }
+
+    fn poll(&mut self, journal: &mut Journal) -> Poll<JournalUpdate> {
+        let Some(append) = &mut self.append else {
+            return Poll::Pending;
+        };
+        let outcome = journal.poll_append(&mut self.target, append);
+        if outcome.is_ready() {
+            self.append = None;
+        }
+        outcome
+    }
+}
+
+enum JournalTarget {
+    Virtio(JournalWriter<Block>),
+    #[cfg(target_arch = "riscv64")]
+    Sd(JournalWriter<SdTarget>),
+}
+
 pub(crate) struct JournalDisk {
-    block: Block,
+    target: JournalTarget,
     kind: JournalKind,
     journal: Journal,
-    append: Option<Append<Transfer>>,
-    next_poll_ns: u64,
+    next_poll_ns: Option<u64>,
     retirement: Option<Retirement>,
     revision_exhausted: bool,
 }
@@ -347,8 +393,53 @@ pub(crate) enum JournalSaveError {
 }
 
 impl JournalDisk {
+    fn new(target: JournalTarget, kind: JournalKind, journal: Journal) -> Self {
+        Self {
+            target,
+            kind,
+            journal,
+            next_poll_ns: None,
+            retirement: None,
+            revision_exhausted: false,
+        }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) fn open_sd_tree<T>(
+        card: crate::drivers::spi_sd::Card,
+        partition: clavenar_kernel_portable::gpt::Partition,
+        decode: impl Fn(&[u8]) -> Option<T>,
+    ) -> Result<(Self, Option<T>, Option<T>), JournalLoadError> {
+        let target = SdTarget::new(card, partition);
+        let (journal, saved, previous) = load_extended_tree(
+            target.sectors(),
+            |sector| target.read_sector(sector),
+            decode,
+        )?;
+        let kind = JournalKind::Renames(RenameJournalFormat::ExtendedTree);
+        Ok((
+            Self::new(JournalTarget::Sd(JournalWriter::new(target)), kind, journal),
+            saved,
+            previous,
+        ))
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) fn sd_base(&self) -> Option<usize> {
+        match &self.target {
+            JournalTarget::Virtio(_) => None,
+            JournalTarget::Sd(writer) => Some(writer.target.base()),
+        }
+    }
+
     pub(crate) fn reject_recovery(self) {
-        self.block.device.reset(self.block.deadline);
+        match self.target {
+            JournalTarget::Virtio(writer) => {
+                writer.target.device.reset(writer.target.deadline);
+            }
+            #[cfg(target_arch = "riscv64")]
+            JournalTarget::Sd(_) => {}
+        }
     }
 
     pub(crate) fn is_writable(&self) -> bool {
@@ -374,7 +465,12 @@ impl JournalDisk {
         {
             return JournalWriteState::GenerationExhausted;
         }
-        match self.block.write_restriction() {
+        let restriction = match &self.target {
+            JournalTarget::Virtio(writer) => writer.target.write_restriction(),
+            #[cfg(target_arch = "riscv64")]
+            JournalTarget::Sd(writer) => writer.target.write_restriction(),
+        };
+        match restriction {
             Some(WriteRestriction::ReadOnly) => JournalWriteState::ReadOnly,
             Some(WriteRestriction::FlushUnavailable) => JournalWriteState::FlushUnavailable,
             None => JournalWriteState::Ready,
@@ -426,21 +522,35 @@ impl JournalDisk {
         self.journal.invalid_slot_sector
     }
 
-    pub(crate) fn interrupt_source(&self) -> u32 {
-        self.block.device.interrupt_source()
+    pub(crate) fn interrupt_source(&self) -> Option<u32> {
+        match &self.target {
+            JournalTarget::Virtio(writer) => Some(writer.target.device.interrupt_source()),
+            #[cfg(target_arch = "riscv64")]
+            JournalTarget::Sd(_) => None,
+        }
     }
 
     pub(crate) fn enable_interrupt(&self) {
         // Recovery polls at boot. Runtime interrupts advance journal appends.
         // The QEMU fixture leaves notifications disabled to exercise the timer recheck.
         if self.is_writable() && !cfg!(feature = "qemu-journal-poll-test") {
-            self.block.queue.enable_interrupts();
-            self.block.device.set_interrupt(true);
+            match &self.target {
+                JournalTarget::Virtio(writer) => {
+                    writer.target.queue.enable_interrupts();
+                    writer.target.device.set_interrupt(true);
+                }
+                #[cfg(target_arch = "riscv64")]
+                JournalTarget::Sd(_) => {}
+            }
         }
     }
 
     pub(crate) fn acknowledge_interrupt(&self) {
-        self.block.device.acknowledge_interrupt();
+        match &self.target {
+            JournalTarget::Virtio(writer) => writer.target.device.acknowledge_interrupt(),
+            #[cfg(target_arch = "riscv64")]
+            JournalTarget::Sd(_) => {}
+        }
     }
 
     pub(crate) fn writable_rename_format(&self, count: usize) -> Option<RenameJournalFormat> {
@@ -457,16 +567,22 @@ impl JournalDisk {
     }
 
     pub(crate) fn begin_save(&mut self, payload: &[u8]) -> Result<(), JournalSaveError> {
-        if self.append.is_some()
+        if self.next_poll_ns.is_some()
             || !self.is_writable()
             || payload.len() > self.journal.format.payload_capacity()
         {
             return Err(JournalSaveError::Failed);
         }
-        self.block.deadline = self.kind.io_deadline();
-        match self.journal.begin_append(&mut self.block, payload) {
-            Ok(append) => {
-                self.append = Some(append);
+        let submitted = match &mut self.target {
+            JournalTarget::Virtio(writer) => {
+                writer.target.deadline = self.kind.io_deadline();
+                writer.begin(&self.journal, payload)
+            }
+            #[cfg(target_arch = "riscv64")]
+            JournalTarget::Sd(writer) => writer.begin(&self.journal, payload),
+        };
+        match submitted {
+            Ok(()) => {
                 self.schedule_poll(monotonic_nanos());
                 Ok(())
             }
@@ -478,32 +594,41 @@ impl JournalDisk {
     }
 
     fn schedule_poll(&mut self, now: u64) {
-        self.next_poll_ns = now
-            .saturating_add(JOURNAL_POLL_INTERVAL_NS)
-            .min(self.block.deadline);
+        self.next_poll_ns = Some(match &self.target {
+            JournalTarget::Virtio(writer) => now
+                .saturating_add(JOURNAL_POLL_INTERVAL_NS)
+                .min(writer.target.deadline),
+            #[cfg(target_arch = "riscv64")]
+            JournalTarget::Sd(_) => now.saturating_add(SD_POLL_INTERVAL_NS),
+        });
     }
 
     pub(crate) fn save_wakeup(&self) -> Option<u64> {
-        self.append.as_ref().map(|_| self.next_poll_ns)
+        self.next_poll_ns
     }
 
     pub(crate) fn poll_save(
         &mut self,
-        check_queue: bool,
+        source: Option<u32>,
     ) -> Poll<Result<JournalRecord, JournalSaveError>> {
-        let Some(append) = &mut self.append else {
+        let Some(next_poll) = self.next_poll_ns else {
             return Poll::Pending;
         };
         let now = monotonic_nanos();
-        if !check_queue && now < self.next_poll_ns {
+        if now < next_poll && (source.is_none() || source != self.interrupt_source()) {
             return Poll::Pending;
         }
-        let Poll::Ready(outcome) = self.journal.poll_append(&mut self.block, append) else {
-            // A used entry can arrive without a deliverable interrupt.
+        let outcome = match &mut self.target {
+            JournalTarget::Virtio(writer) => writer.poll(&mut self.journal),
+            #[cfg(target_arch = "riscv64")]
+            JournalTarget::Sd(writer) => writer.poll(&mut self.journal),
+        };
+        let Poll::Ready(outcome) = outcome else {
+            // SPI and suppressed VirtIO interrupts advance on the timer.
             self.schedule_poll(now);
             return Poll::Pending;
         };
-        self.append = None;
+        self.next_poll_ns = None;
         Poll::Ready(match outcome {
             JournalUpdate::Flushed(record) => Ok(record),
             JournalUpdate::Unconfirmed(cause, attempt) => {
@@ -518,9 +643,15 @@ impl JournalDisk {
         // Keep the DMA buffers reserved for this boot. A transport reset can
         // wait on the same stalled backend while a request is still in flight.
         self.retirement = Some(retirement);
-        self.block.device.set_interrupt(false);
-        if !self.block.queue.is_pending() {
-            self.block.device.request_reset();
+        match &self.target {
+            JournalTarget::Virtio(writer) => {
+                writer.target.device.set_interrupt(false);
+                if !writer.target.queue.is_pending() {
+                    writer.target.device.request_reset();
+                }
+            }
+            #[cfg(target_arch = "riscv64")]
+            JournalTarget::Sd(_) => {}
         }
     }
 }

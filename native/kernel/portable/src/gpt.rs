@@ -10,11 +10,15 @@ const EFI_SYSTEM_PARTITION: [u8; 16] = [
 const TREE_JOURNAL_PARTITION: [u8; 16] = [
     0x2e, 0x1a, 0x9b, 0xb9, 0x7e, 0xa0, 0x1c, 0x5d, 0xb6, 0xf1, 0xb4, 0x45, 0x48, 0x1d, 0x08, 0x4f,
 ];
+const WRITABLE_TREE_PARTITION: [u8; 16] = [
+    0xf4, 0x17, 0x6f, 0x59, 0x13, 0x84, 0x8a, 0x5f, 0xb0, 0x80, 0x3c, 0xb0, 0xda, 0x17, 0xdf, 0x69,
+];
 const SCRATCH_PARTITION: [u8; 16] = [
     0xd9, 0x32, 0x4f, 0xa1, 0xff, 0xb9, 0x33, 0x50, 0x9c, 0x46, 0xee, 0xc5, 0x29, 0xff, 0xbf, 0x02,
 ];
 const CLAVENAR_NAME: &[u8] = b"c\0l\0a\0v\0e\0n\0a\0r\0";
 const TREE_JOURNAL_NAME: &[u8] = b"c\0l\0a\0v\0e\0n\0a\0r\0-\0t\0r\0e\0e\0";
+const WRITABLE_TREE_NAME: &[u8] = b"c\0l\0a\0v\0e\0n\0a\0r\0-\0t\0r\0e\0e\0-\0r\0w\0";
 const SCRATCH_NAME: &[u8] = b"c\0l\0a\0v\0e\0n\0a\0r\0-\0s\0c\0r\0a\0t\0c\0h\0";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -35,6 +39,7 @@ pub struct Partition {
 pub struct ClavenarPartitions {
     pub boot: Option<Partition>,
     pub tree_journal: Option<Partition>,
+    pub writable_tree: Option<Partition>,
     pub scratch: Option<Partition>,
 }
 
@@ -161,6 +166,11 @@ pub fn clavenar_partitions(
                 } else if entry[..16] == TREE_JOURNAL_PARTITION && named(entry, TREE_JOURNAL_NAME) {
                     Some(&mut partitions.tree_journal)
                 } else if attributes == 0
+                    && entry[..16] == WRITABLE_TREE_PARTITION
+                    && named(entry, WRITABLE_TREE_NAME)
+                {
+                    Some(&mut partitions.writable_tree)
+                } else if attributes == 0
                     && entry[..16] == SCRATCH_PARTITION
                     && named(entry, SCRATCH_NAME)
                 {
@@ -181,7 +191,9 @@ pub fn clavenar_partitions(
             }
         }
     }
-    if !checksum != geometry.table_crc {
+    if !checksum != geometry.table_crc
+        || (partitions.tree_journal.is_some() && partitions.writable_tree.is_some())
+    {
         return Err(Error::Table);
     }
     Ok(partitions)

@@ -306,6 +306,14 @@ impl Card {
         self.sectors
     }
 
+    pub(crate) fn base(&self) -> usize {
+        self.spi.0
+    }
+
+    pub(crate) fn is_write_protected(&self) -> bool {
+        self.write_protected
+    }
+
     pub(crate) fn read_sector(&self, sector: u32) -> Result<[u8; SECTOR_BYTES], Error> {
         if self.write.is_some() {
             return Err(Error::Busy);

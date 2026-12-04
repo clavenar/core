@@ -514,7 +514,7 @@ impl Scheduler {
     pub(crate) fn wake_journal_saves(&mut self, source: Option<u32>, fs: &mut RamFs) {
         let mut completed = false;
         if let Some(disk) = &mut self.durable_disk
-            && let Poll::Ready(saved) = disk.poll_save(source == Some(disk.interrupt_source()))
+            && let Poll::Ready(saved) = disk.poll_save(source)
         {
             let commit = self
                 .durable_commit
@@ -524,9 +524,7 @@ impl Scheduler {
             completed = true;
         }
         if let Some(journal) = &mut self.checkpoint_disk
-            && let Poll::Ready(saved) = journal
-                .disk
-                .poll_save(source == Some(journal.disk.interrupt_source()))
+            && let Poll::Ready(saved) = journal.disk.poll_save(source)
         {
             self.finish_checkpoint_write(saved, fs);
             completed = true;
