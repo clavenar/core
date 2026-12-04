@@ -739,7 +739,8 @@ def verify_hosted_qualification(release, report, *, worker_sha256):
     if any(report.get(field) != value for field, value in approved.items()):
         raise ValueError("the signed qualification differs from the approved Hosted release")
     if "wasi_command_import_probe" in build:
-        confirm_wasi_command_import_receipts(report, worker_sha256=worker_sha256)
+        confirm_wasi_command_import_receipts(report, worker_sha256=worker_sha256,
+                                             runtime_approval=build.get("wasi_command_import_approval") == 1)
     return qualification_digest(report)
 
 

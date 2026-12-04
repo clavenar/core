@@ -1735,14 +1735,22 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
                                 uefi["variables_sha256"], maximum=8 * 1024 * 1024)
         module = runtime / "command.wasm"
         module.write_bytes(code)
-        profile = wasm_profile(hosted, options.manifest_sha256, options.bubblewrap.resolve(),
-                               command=module, command_pin=options.module_sha256, command_args=options.wasi_arg,
+        profile_args = hosted, options.manifest_sha256, options.bubblewrap.resolve()
+        profile_options = dict(command=module, command_pin=options.module_sha256, command_args=options.wasi_arg,
                                command_stdin=data is not None, command_result=True,
                                command_fuel=options.wasi_fuel, publisher_key=publisher)
+        profile = wasm_profile(*profile_args, **profile_options)
         imports = (inspect_wasi_command(runtime / "imports", daemon, profile, report)
                    if can_inspect_imports else None)
-        if import_pin is not None and import_pin != imports["reply_sha256"]:
-            raise ValueError("the supplied WASI command imports differ from their approved digest")
+        runtime_imports_pin = None
+        if imports is not None:
+            measured_imports_pin = imports["reply_sha256"]
+            if import_pin is not None and import_pin != measured_imports_pin:
+                raise ValueError("the supplied WASI command imports differ from their approved digest")
+            build = verify_bundle(hosted, options.manifest_sha256, publisher_key=publisher)["build"]
+            if build.get("wasi_command_import_approval") == 1:
+                runtime_imports_pin = measured_imports_pin
+                profile = wasm_profile(*profile_args, command_imports_pin=runtime_imports_pin, **profile_options)
         summary, output = run_hosted_wasi(runtime / "hosted", daemon, "--sandbox", profile,
                                           options.module_sha256, data, options.stdin_sha256)
         if imports is not None and imports["worker_sha256"] != summary["worker_sha256"]:
@@ -1855,6 +1863,8 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
                   "native": [native_results["rv64"], native_results["amd64"]]}
         if imports is not None:
             result["import_validation"] = imports
+        if runtime_imports_pin is not None:
+            result["runtime_imports_sha256"] = runtime_imports_pin
         if import_pin is not None:
             result["approved_imports_sha256"] = import_pin
         if packaged_sample is not None:

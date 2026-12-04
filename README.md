@@ -788,6 +788,8 @@ it. The receipt binds the declared import names to the approved module,
 worker and inspection policy. Offline review checks the recorded names
 against the published inventory and binds each receipt to the exact packaged
 worker.
+When the worker supports import approval, qualification passes the measured
+digest into the execution profile and records it as `runtime_imports_sha256`.
 Use `--wasi-imports-sha256` to approve the exact sorted JSON import list of
 the supplied command, including the output's trailing newline in the digest.
 Qualification checks the pin before executing that command. Offline review

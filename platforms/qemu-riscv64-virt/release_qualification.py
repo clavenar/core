@@ -97,7 +97,7 @@ def verify_wasi_command_import_observation(report, expected):
         raise ValueError("the signed report lacks the approved Hosted WASI command imports")
 
 
-def confirm_wasi_command_import_receipts(report, *, worker_sha256=None):
+def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_approval=None):
     if "hosted_wasi_command_import_probe" not in report:
         return
     probe = report["hosted_wasi_command_import_probe"]
@@ -131,6 +131,8 @@ def confirm_wasi_command_import_receipts(report, *, worker_sha256=None):
                 or inspection_policy == execution_policy
                 or receipt.get("reply_sha256") != reply or command.get("approved_imports_sha256", reply) != reply):
             raise ValueError(f"the signed {label} WASI import inspection differs from its approved module or worker")
+        if "runtime_imports_sha256" in command and (runtime_approval is False or command["runtime_imports_sha256"] != reply):
+            raise ValueError(f"the signed {label} WASI runtime import approval differs from its inspection or worker")
         if label in PORTABLE_SCORE_INPUTS and label in report:
             if module != measured_digest(report, f"packaged {label} module digest", label, "module_sha256"):
                 raise ValueError(f"the signed {label} import inspection differs from its approved sample")
