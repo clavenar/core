@@ -940,6 +940,12 @@ proof of queued reply recovery for every profile.
 Use `--snapshot-wasi-sample simd_score` to select the packaged SIMD
 classifier and require that sample again during signed offline review.
 The paired CI workflow accepts the selection through `snapshot_wasi_sample`.
+Set `rv64_vector_bits` to `128` or `256` in the workflow to run the RV64
+WASI workloads and Virtual snapshots with the selected vector CPU.
+For local qualification and signed offline review, use
+`--rv64-vector-bits 128` or `--rv64-vector-bits 256`. The report checks
+that the SIMD score runs and the saved and restored RV64 guests used the
+same measured CPU for each boot profile.
 If both native releases package the same approved command and sealed
 input, pass `--snapshot-wasi-command-result-sha256 SHA256` to qualify that
 command's VM recovery. Signed offline review checks the command and input

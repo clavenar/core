@@ -31,6 +31,14 @@ on:
         description: Packaged scoring sample for Virtual snapshots (linear_score, float_score or simd_score)
         required: false
         type: string
+      rv64_vector_bits:
+        description: RV64 vector register width for WASI execution and Virtual snapshot recovery
+        type: choice
+        default: scalar
+        options:
+          - scalar
+          - '128'
+          - '256'
       required_journal_filesystems:
         description: Space-separated filesystem types approved for native journal measurements
         required: false
@@ -52,7 +60,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.uefi_replay_run || inputs.previous_deployment_run || inputs.previous_revision || 'parent' }}
+  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.uefi_replay_run || inputs.previous_deployment_run || inputs.previous_revision || 'parent' }}-${{ inputs.rv64_vector_bits || 'scalar' }}
   cancel-in-progress: true
 
 jobs:
@@ -315,6 +323,7 @@ jobs:
           REQUIRE_WASI_IMPORT_APPROVAL: ${{ inputs.require_wasi_import_approval }}
           REQUIRE_WASI_IMPORT_INSPECTION: ${{ inputs.require_wasi_import_inspection }}
           SNAPSHOT_WASI_SAMPLE: ${{ inputs.snapshot_wasi_sample }}
+          RV64_VECTOR_BITS: ${{ inputs.rv64_vector_bits }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
           REQUIRE_JOURNAL_RETIREMENT: ${{ inputs.require_journal_retirement }}
           REQUIRE_PUBLICATION_RETIREMENT: ${{ inputs.require_publication_retirement }}
@@ -453,6 +462,9 @@ jobs:
           )
           if [[ -n "$SNAPSHOT_WASI_SAMPLE" ]]; then
             snapshots+=(--snapshot-wasi-sample "$SNAPSHOT_WASI_SAMPLE")
+          fi
+          if [[ -n "$RV64_VECTOR_BITS" && "$RV64_VECTOR_BITS" != scalar ]]; then
+            snapshots+=(--rv64-vector-bits "$RV64_VECTOR_BITS")
           fi
           receipts=()
           for profile in rv64-tcg amd64-tcg amd64-kvm; do
@@ -647,6 +659,7 @@ jobs:
           REQUIRE_WASI_IMPORT_APPROVAL: ${{ inputs.require_wasi_import_approval }}
           REQUIRE_WASI_IMPORT_INSPECTION: ${{ inputs.require_wasi_import_inspection }}
           SNAPSHOT_WASI_SAMPLE: ${{ inputs.snapshot_wasi_sample }}
+          RV64_VECTOR_BITS: ${{ inputs.rv64_vector_bits }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
           REQUIRE_JOURNAL_RETIREMENT: ${{ inputs.require_journal_retirement }}
           REQUIRE_PUBLICATION_RETIREMENT: ${{ inputs.require_publication_retirement }}
@@ -670,6 +683,10 @@ jobs:
           fi
           if [[ -n "$SNAPSHOT_WASI_SAMPLE" ]]; then
             echo '::error::snapshot_wasi_sample applies to full paired qualification'
+            exit 1
+          fi
+          if [[ -n "$RV64_VECTOR_BITS" && "$RV64_VECTOR_BITS" != scalar ]]; then
+            echo '::error::rv64_vector_bits applies to full paired qualification'
             exit 1
           fi
           if [[ -n "$PREVIOUS_DEPLOYMENT_RUN" ]]; then

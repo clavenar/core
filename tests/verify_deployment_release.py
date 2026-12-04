@@ -37,6 +37,7 @@ from host_json import decode_json
 from machine_goal import packaged_wasi_command
 from machine_record import sync_directory
 from native_policy import verification_host
+from qemu_native import RV64_VECTOR_WIDTHS
 from ssh_signatures import sign as sign_ssh
 
 sys.path.insert(0, str(ROOT / "xtask"))
@@ -49,6 +50,7 @@ from release_qualification import (
     NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE, RETAINED_WASI_RESULT_SHA256, STORAGE_FILESYSTEM,
     archive_approval, compare_native_device_io,
     confirm_native_abi_receipt, confirm_native_device_profile, confirm_retained_sdk_result, confirm_retained_wasi_results,
+    confirm_rv64_vector_receipts,
     confirm_wasi_command_import_receipts,
     measured_digest,
     qualification_bytes, qualification_digest, read_signed_qualification, require_native_journal_filesystems,
@@ -1914,6 +1916,9 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
             qemu_pin = qemu_pins[arch]
             if qemu_pin is not None:
                 launch.extend(["--qemu-sha256", qemu_pin])
+            vector_bits = getattr(options, "rv64_vector_bits", None) if arch == "rv64" else None
+            if vector_bits is not None:
+                launch.extend(["--rv64-vector-bits", str(vector_bits)])
             if firmware is None:
                 if not stock_workload:
                     launch.extend(["--wasi-command", module, "--module-sha256", options.module_sha256, *stdin_options])
@@ -1971,6 +1976,11 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
             measurement = {"architecture": arch, "accelerator": accelerator,
                            "kernel_sha256": record["kernel_sha256"], "initrd_sha256": record["initrd_sha256"],
                            "result_sha256": digest, "guest_cpu_ns": guest["cpu_ns"]}
+            if vector_bits is not None:
+                cpu = approved_qemu_cpu(record.get("qemu_cpu"), arch)
+                if cpu.get("rv64_vector_bits") != vector_bits:
+                    raise ValueError(f"the {name} WASI receipt differs from the requested RV64 vector CPU")
+                measurement["qemu_cpu"] = cpu
             if native_imports_pin is not None:
                 measurement["runtime_imports_sha256"] = guest["imports_sha256"]
                 if expected.get("measures_wasi_import_digest") is True:
@@ -2185,6 +2195,9 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
                 command.append("--pin-qemu-libraries")
             if options.pin_snapshot_qemu_cpu:
                 command.append("--pin-qemu-cpu")
+            vector_bits = getattr(options, "rv64_vector_bits", None)
+            if arch == "rv64" and vector_bits is not None:
+                command.extend(("--rv64-vector-bits", str(vector_bits)))
             command.extend(resource_options)
             opensbi_pin = None
             if arch == "rv64" and options.rv64_opensbi_firmware is not None:
@@ -2594,6 +2607,8 @@ def main():
                         help="retain or require completed WASI replies in every native snapshot")
     parser.add_argument("--snapshot-wasi-sample", choices=PORTABLE_SCORE_INPUTS,
                         help="select the packaged scoring sample used in every native snapshot")
+    parser.add_argument("--rv64-vector-bits", type=int, choices=RV64_VECTOR_WIDTHS,
+                        help="qualify or require this RV64 vector width for WASI runs and snapshots")
     parser.add_argument("--snapshot-wasi-command-result-sha256", type=digest_argument,
                         help="approve the typed reply of the command packaged into both native releases")
     parser.add_argument("--snapshot-wasi-imports-sha256", type=digest_argument,
@@ -2728,6 +2743,8 @@ def main():
             parser.error("--snapshot-wasi-sample requires native snapshots or signed review")
         if options.snapshot_wasi_command_result_sha256 is not None:
             parser.error("choose either a packaged scoring sample or an approved snapshot command")
+    if options.rv64_vector_bits is not None and not (reviewing or options.qualify_paired and options.native_snapshots):
+        parser.error("--rv64-vector-bits requires paired qualification with native snapshots or signed review")
     if options.snapshot_wasi_command_result_sha256 is not None and not (options.native_snapshots or reviewing):
         parser.error("--snapshot-wasi-command-result-sha256 requires native snapshots or signed review")
     if options.snapshot_wasi_imports_sha256 is not None and not (
@@ -2998,6 +3015,8 @@ def main():
         if options.retained_hosted_migration:
             report.update(retained_hosted_identities(report, options, withdrawals))
         if qualified is not None:
+            if options.rv64_vector_bits is not None and qualified.get("rv64_vector_bits") != options.rv64_vector_bits:
+                raise ValueError("the signed qualification differs from the requested RV64 vector width")
             verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256,
                                  previous_qualification=previous_approval, hosted_bundle=options.hosted_bundle)
             verify_saved_boot_pins(qualified, options)
@@ -3086,6 +3105,8 @@ def main():
             snapshot_directory.mkdir(mode=0o700)
             packed_snapshots = Path(work) / "native-snapshots.tar.gz"
         if options.bubblewrap is not None:
+            if options.rv64_vector_bits is not None:
+                report["rv64_vector_bits"] = options.rv64_vector_bits
             if options.snapshot_wasi_sample is not None:
                 report["snapshot_wasi_sample"] = options.snapshot_wasi_sample
             if options.snapshot_wasi_command_result_sha256 is not None:
@@ -3097,6 +3118,7 @@ def main():
                 if snapshot_limits:
                     report["snapshot_wasi_limits"] = snapshot_limits
             report["acceptance"] = run_acceptance(report, options, snapshot_directory)
+            confirm_rv64_vector_receipts(report)
         if options.qualify_standalone:
             check_standalone_results(report)
             report["qualification"] = {

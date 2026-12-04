@@ -14,6 +14,7 @@ from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
 from machine_artifact import SECTOR_BYTES
 from qemu_monitor import approved_qemu_cpu
+from qemu_native import RV64_VECTOR_WIDTHS
 from ssh_signatures import MAX_SIGNATURE_BYTES, verify as verify_ssh
 
 
@@ -89,6 +90,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
             raise ValueError("the signed report has malformed retained WASI evidence") from error
     confirm_wasi_command_import_receipts(report)
     confirm_signed_native_device_io(report)
+    confirm_rv64_vector_receipts(report)
     return report
 
 
@@ -731,6 +733,29 @@ def qualified_qemu_digest(report, profile):
 def qualified_qemu_cpu(report, profile, arch):
     measurement = report_value(report, "acceptance", "native_snapshots", profile, "snapshot", "runtime", "qemu_cpu")
     return approved_qemu_cpu(measurement, arch)
+
+
+def confirm_rv64_vector_receipts(report):
+    if "rv64_vector_bits" not in report:
+        return
+    width = report["rv64_vector_bits"]
+    if type(width) is not int or width not in RV64_VECTOR_WIDTHS:
+        raise ValueError("the deployment has an invalid RV64 vector width")
+    runs = report_value(report, "acceptance", "simd_score", "native")
+    if not isinstance(runs, list):
+        raise ValueError("the deployment lacks RV64 SIMD scoring receipts")
+    direct = [run for run in runs if isinstance(run, dict) and run.get("architecture") == "rv64"]
+    if len(direct) != 1:
+        raise ValueError("the deployment lacks a direct RV64 SIMD scoring run")
+    profiles = {"rv64-tcg": direct[0]}
+    uboot = report_value(report, "acceptance", "simd_score", "rv64_uboot")
+    if uboot is not None or report_value(report, "acceptance", "native_snapshots", "rv64-tcg-uboot") is not None:
+        profiles["rv64-tcg-uboot"] = uboot
+    for profile, run in profiles.items():
+        cpu = qualified_qemu_cpu(report, profile, "rv64")
+        restored = report_value(report, "acceptance", "native_snapshots", profile, "restored", "qemu_cpu")
+        if cpu.get("rv64_vector_bits") != width or report_value(run, "qemu_cpu") != cpu or restored != cpu:
+            raise ValueError(f"the {profile} SIMD run and Virtual snapshot used different RV64 vector CPUs")
 
 
 def archive_approval(archives, label):
