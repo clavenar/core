@@ -74,8 +74,11 @@ def boot_firmware(release):
     media = release.get("unleashed_sd")
     if media is None:
         return None
-    return {"medium": "unleashed-sd", "code_sha256": media["spl_sha256"], "fit_sha256": media["fit_sha256"],
-            "image_sha256": media["sha256"], "kernel_image_sha256": release["uboot_media"]["kernel_image_sha256"]}
+    firmware = {"medium": "unleashed-sd", "code_sha256": media["spl_sha256"], "fit_sha256": media["fit_sha256"],
+                "image_sha256": media["sha256"], "kernel_image_sha256": release["uboot_media"]["kernel_image_sha256"]}
+    if "tcg_thread" in media:
+        firmware["tcg_thread"] = media["tcg_thread"]
+    return firmware
 
 
 def partition_tables(pins, *, include_tree=False):

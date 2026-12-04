@@ -14,7 +14,7 @@ from host_json import decode_json
 from machine_artifact import EMPTY_EXTENDED_TREE
 from machine_checkpoint import EMPTY_CHECKPOINT
 from qemu_artifacts import newc_archive
-from qemu_native import TARGETS
+from qemu_native import TARGETS, UNLEASHED_SD_TCG_THREAD
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, verify as verify_ssh
 from uboot_media import SD_INPUT_MAX_BYTES, verify_payloads as verify_uboot_payloads, verify_sd_input
 from unleashed_sd import (
@@ -397,7 +397,8 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         sd = metadata.get("unleashed_sd")
         rebuilt = metadata.get("unleashed_sd_rebuild_verified", False)
         fields = {"file", "format", "sha256", "spl_sha256", "spl_bytes", "fit_sha256", "fit_bytes", "boot_volume_sha256"}
-        if (uboot_media is None or not isinstance(sd, dict) or sd.keys() - {"tree"} != fields
+        if (uboot_media is None or not isinstance(sd, dict) or sd.keys() - {"tree", "tcg_thread"} != fields
+                or "tcg_thread" in sd and sd["tcg_thread"] != UNLEASHED_SD_TCG_THREAD
                 or "tree" in sd and not valid_tree_receipt(sd["tree"])
                 or sd["file"] != SD_IMAGE or sd["format"] != SD_FORMAT or sd["sha256"] != sums.get(SD_IMAGE)
                 or SD_IMAGE not in sums or SD_SPL not in sums or sd["spl_sha256"] != sums[SD_SPL]

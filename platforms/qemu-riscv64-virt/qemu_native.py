@@ -8,6 +8,7 @@ TARGETS = {"rv64": "riscv64gc-unknown-none-elf", "amd64": "x86_64-unknown-none"}
 RV64_VECTOR_WIDTHS = (128, 256)
 UNLEASHED_SD_HARTS = 5
 UNLEASHED_SD_MEMORY_MIB = 8192
+UNLEASHED_SD_TCG_THREAD = "single"
 QEMU_SANDBOX_ARGS = ("-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny")
 UEFI_OPTICAL_BOOT_INDEX = 1
 UEFI_OPTICAL_CONTROLLER = "virtio-scsi"
@@ -29,10 +30,12 @@ def kernel_path(arch):
     return Path("target") / TARGETS[arch] / "release" / "clavenar-kernel"
 
 
-def machine(arch, accel="tcg", *, board=None, opensbi=None, rv64_vector_bits=None, sd_spl=None):
+def machine(arch, accel="tcg", *, board=None, opensbi=None, rv64_vector_bits=None, sd_spl=None, sd_tcg_thread=None):
     bios = str(opensbi) if opensbi is not None else "default"
     if sd_spl is not None and (board != "sifive_u" or opensbi is not None):
         raise ValueError("the SD SPL requires the HiFive Unleashed firmware profile")
+    if sd_tcg_thread is not None and (sd_spl is None or sd_tcg_thread != UNLEASHED_SD_TCG_THREAD):
+        raise ValueError("the TCG thread setting requires the HiFive Unleashed SD profile")
     if rv64_vector_bits is not None and (
         (arch, accel, board) != ("rv64", "tcg", None)
         or type(rv64_vector_bits) is not int or rv64_vector_bits not in RV64_VECTOR_WIDTHS
@@ -44,6 +47,9 @@ def machine(arch, accel="tcg", *, board=None, opensbi=None, rv64_vector_bits=Non
         if sd_spl is not None:
             board = "sifive_u,msel=11"
             bios = str(sd_spl)
+            if sd_tcg_thread is not None:
+                # SPL can stall with one TCG thread per hart on smaller hosts.
+                accel = f"tcg,thread={sd_tcg_thread}"
         return ["qemu-system-riscv64", "-machine", board, "-accel", accel, "-bios", bios]
     if arch == "amd64":
         return ["qemu-system-x86_64", "-machine", "pc", "-accel", accel, "-no-reboot"]

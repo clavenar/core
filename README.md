@@ -1480,10 +1480,15 @@ From the resulting bundle directory, boot the SD image on QEMU 10.2.2
 and check for the Clavenar boot banner and `clsh>`.
 
 ```sh
-qemu-system-riscv64 -machine sifive_u,msel=11 -smp 5 -m 8G \
+qemu-system-riscv64 -machine sifive_u,msel=11 -accel tcg,thread=single -smp 5 -m 8G \
   -nographic -nic none -bios sifive-unleashed-spl.bin \
   -drive if=sd,format=raw,snapshot=on,file=clavenar-sifive-unleashed-sd.img
 ```
+
+Core 0.11.47 and later record `tcg_thread` in the signed SD bundle and
+the managed launch receipt. A single TCG thread runs all five guest
+harts and avoids an SPL stall observed on a four-core host.
+[QEMU accelerator options](https://qemu.readthedocs.io/en/v10.2.4/system/invocation.html)
 
 After firmware hands over control, the kernel checks for the SD slot in
 the device tree. It reads the card capacity and reports the SHA-256 of

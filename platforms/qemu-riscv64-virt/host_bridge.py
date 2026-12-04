@@ -502,6 +502,7 @@ def run_qemu(
     opensbi_firmware=None,
     rv64_vector_bits=None,
     sd_spl=None,
+    sd_tcg_thread=None,
 ) -> int:
     if boot_files is None:
         boot_files = ["-kernel", str(kernel)]
@@ -523,7 +524,7 @@ def run_qemu(
         harts = str(UNLEASHED_SD_HARTS)
         memory_mib = UNLEASHED_SD_MEMORY_MIB
     emulator, *platform = machine(arch, accel, board=board, opensbi=opensbi_firmware,
-                                  rv64_vector_bits=rv64_vector_bits, sd_spl=sd_spl)
+                                  rv64_vector_bits=rv64_vector_bits, sd_spl=sd_spl, sd_tcg_thread=sd_tcg_thread)
     command = [str(qemu_executable) if qemu_executable is not None else emulator, *platform,
                "-m", f"{memory_mib}M", "-smp", harts, *worker_console(restricted),
                "-nic", "none", *boot_files, *drives]
@@ -1506,6 +1507,7 @@ def run_command(parser, lease_options, args, boot_sources):
                        qemu_cpu_sha256=args.qemu_cpu_sha256,
                        rv64_vector_bits=args.rv64_vector_bits,
                        sd_spl=sd_spl.path if sd_spl else None,
+                       sd_tcg_thread=sd_firmware.get("tcg_thread") if sd_firmware else None,
                        opensbi_firmware=opensbi.path if opensbi else None,
                        on_ready=partial(notify_ready, identity, journal=path))
         if args.standalone:
