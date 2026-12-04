@@ -21,11 +21,13 @@ use crate::store::Store;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
+use std::time::Duration;
 
 pub const MAX_GOALS: usize = 64;
 pub const MAX_WORKER_SLOTS: u16 = 4;
 const MAX_NAME_BYTES: usize = 48;
 const MAX_WALL_MS: u32 = 3000;
+const OUTCOME_RETRY_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(try_from = "String")]
@@ -240,7 +242,11 @@ impl Goals {
         self.goals
             .values()
             .filter_map(|goal| goal.run.as_ref().map(Run::wait_targets))
-            .chain(self.active_effect.as_ref().map(ActiveEffect::wait_targets))
+            .chain(
+                self.active_effect
+                    .as_ref()
+                    .and_then(ActiveEffect::wait_targets),
+            )
     }
 
     pub fn shutdown(&mut self) -> io::Result<()> {

@@ -1,8 +1,8 @@
 //! Admit, supervise and settle the worker for a Hosted goal.
 
 use super::{
-    Goal, GoalId, GoalState, GoalSummary, Goals, persist_outcome, persist_summary,
-    persistence_error,
+    Goal, GoalId, GoalState, GoalSummary, Goals, OUTCOME_RETRY_DELAY, persist_outcome,
+    persist_summary, persistence_error,
 };
 use crate::backend::Backend;
 use crate::cgroup::{Domain, ResourceUsage};
@@ -11,9 +11,7 @@ use crate::protocol::{ErrorCode, Reply};
 use crate::sandbox::InputState;
 use crate::store::Store;
 use std::io;
-use std::time::{Duration, Instant};
-
-const OUTCOME_RETRY_DELAY: Duration = Duration::from_millis(250);
+use std::time::Instant;
 
 pub(super) struct WorkerOutcome {
     summary: GoalSummary,
@@ -353,6 +351,12 @@ impl Goals {
                     .as_ref()
                     .map(|outcome| outcome.retry_at)
             })
+            .chain(
+                self.active_effect
+                    .as_ref()
+                    .and_then(|effect| effect.pending())
+                    .map(|(_, retry_at)| retry_at),
+            )
             .min()
     }
 

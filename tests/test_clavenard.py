@@ -1142,6 +1142,46 @@ class BrokerTest(unittest.TestCase):
             self.assertEqual(value, ("unknown", None))
         self.assertEqual(len(self.fixture.chat_calls), 1)
 
+    def test_measured_model_outcome_retries_without_replaying_http(self):
+        state = self.runtime / "state" / "goals.sqlite3"
+        with serve(self.runtime, *self.arguments) as daemon:
+            goal = self.begin()
+            self.assertTrue(self.fixture.called.wait(timeout=4))
+            with sqlite3.connect(state) as database:
+                database.execute("""
+                    CREATE TRIGGER hold_model_outcome BEFORE UPDATE ON model_operations
+                    WHEN NEW.state = 'completed'
+                    BEGIN SELECT RAISE(ABORT, 'fixture holds model outcome'); END
+                """)
+            self.fixture.release.set()
+            readable, _, _ = select([daemon.stderr], [], [], 4)
+            self.assertTrue(readable, "the provider did not reach its outcome commit")
+            self.assertIn(b"fixture holds model outcome", daemon.stderr.readline())
+            held = require(self.runtime, "model-status", "model-operation", id=goal,
+                           request_id=self.request_id)["operation"]
+            self.assertEqual(held["state"], "dispatched")
+            with sqlite3.connect(state) as database:
+                database.execute("DROP TRIGGER hold_model_outcome")
+            deadline = monotonic() + 4
+            while True:
+                with sqlite3.connect(state) as database:
+                    status, charged = database.execute(
+                        "SELECT state,charged_tokens FROM model_operations WHERE goal_id=?", (goal,)
+                    ).fetchone()
+                if status == "completed":
+                    break
+                self.assertLess(monotonic(), deadline, "the daemon did not retry the provider commit while idle")
+                sleep(0.02)
+            self.assertEqual(charged, 12)
+            daemon.kill()
+            daemon.wait(timeout=3)
+        with serve(self.runtime, *self.arguments):
+            result = require(self.runtime, "model-dispatch", "model-operation", id=goal,
+                             request_id=self.request_id)["operation"]
+            self.assertEqual((result["state"], result["charged_tokens"]), ("completed", 12))
+            self.assertEqual(result["result"], {"action": "search", "prompt_tokens": 8, "generation_tokens": 4})
+        self.assertEqual(len(self.fixture.chat_calls), 1)
+
     def test_provider_is_reaped_on_daemon_loss_without_replaying_http(self):
         with serve(self.runtime, *self.arguments) as daemon:
             goal = self.begin()

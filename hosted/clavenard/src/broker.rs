@@ -10,6 +10,7 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 const PROVIDER_WALL_MS: u32 = 28_000;
 
@@ -90,7 +91,7 @@ impl Broker {
             goal,
             request_id,
             kind,
-            run,
+            progress: EffectProgress::Running(run),
         })
     }
 }
@@ -123,20 +124,63 @@ pub enum ProviderOutcome {
     Unknown,
 }
 
+enum EffectProgress {
+    Running(Run),
+    Settling {
+        outcome: ProviderOutcome,
+        retry_at: Instant,
+    },
+}
+
 pub struct ActiveEffect {
     pub goal: GoalId,
     pub request_id: String,
     pub kind: EffectKind,
-    run: Run,
+    progress: EffectProgress,
 }
 
 impl ActiveEffect {
-    pub fn wait_targets(&self) -> WorkerWait<'_> {
-        self.run.wait_targets()
+    pub fn wait_targets(&self) -> Option<WorkerWait<'_>> {
+        match &self.progress {
+            EffectProgress::Running(run) => Some(run.wait_targets()),
+            EffectProgress::Settling { .. } => None,
+        }
     }
 
-    pub fn poll(&mut self) -> io::Result<Option<ProviderOutcome>> {
-        let Some(completion) = self.run.poll()? else {
+    pub fn collect(&mut self) -> bool {
+        let EffectProgress::Running(run) = &mut self.progress else {
+            return false;
+        };
+        let outcome = match Self::poll(self.kind, run) {
+            Ok(None) => return false,
+            Ok(Some(outcome)) => outcome,
+            Err(error) => {
+                eprintln!("clavenard provider reply: {error}");
+                ProviderOutcome::Unknown
+            }
+        };
+        self.progress = EffectProgress::Settling {
+            outcome,
+            retry_at: Instant::now(),
+        };
+        true
+    }
+
+    pub fn pending(&self) -> Option<(&ProviderOutcome, Instant)> {
+        match &self.progress {
+            EffectProgress::Running(_) => None,
+            EffectProgress::Settling { outcome, retry_at } => Some((outcome, *retry_at)),
+        }
+    }
+
+    pub fn retry_at(&mut self, deadline: Instant) {
+        if let EffectProgress::Settling { retry_at, .. } = &mut self.progress {
+            *retry_at = deadline;
+        }
+    }
+
+    fn poll(kind: EffectKind, run: &mut Run) -> io::Result<Option<ProviderOutcome>> {
+        let Some(completion) = run.poll()? else {
             return Ok(None);
         };
         let Completion::Exit {
@@ -146,7 +190,7 @@ impl ActiveEffect {
         else {
             return Ok(Some(ProviderOutcome::Unknown));
         };
-        let outcome = match self.kind {
+        let outcome = match kind {
             EffectKind::Model => {
                 match serde_json::from_slice::<WorkerOutcome<ModelResult>>(&stdout)? {
                     WorkerOutcome::Measured { result }

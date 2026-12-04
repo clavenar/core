@@ -1,6 +1,6 @@
 //! Goal-scoped provider requests, accounting, and confirmed tool evidence.
 
-use super::{Goal, GoalId, GoalState, Goals, persistence_error};
+use super::{Goal, GoalId, GoalState, Goals, OUTCOME_RETRY_DELAY, persistence_error};
 use crate::broker::{ActiveEffect, EffectKind, ProviderOutcome};
 use crate::definitions::Provider;
 use crate::ledger::{Dispatch, EffectState, ReserveError};
@@ -8,6 +8,7 @@ use crate::protocol::{ErrorCode, Reply, valid_id};
 use crate::store::Store;
 use crate::tool_ledger::ToolEvidence;
 use std::io;
+use std::time::Instant;
 
 pub(super) enum ReceiptAction {
     Read,
@@ -16,48 +17,43 @@ pub(super) enum ReceiptAction {
 
 impl Goals {
     pub(super) fn shutdown_effect(&mut self) -> io::Result<()> {
-        self.reap_effect();
-        let Some(active) = self.active_effect.take() else {
+        let Some(mut active) = self.active_effect.take() else {
             return Ok(());
         };
+        active.collect();
         let store = self
             .store
             .as_mut()
             .expect("provider runs require durable state");
-        hold_unconfirmed(store, &active)
+        match active.pending() {
+            Some((outcome, _)) => settle_outcome(store, &active, outcome),
+            None => hold_unconfirmed(store, &active),
+        }
     }
 
     pub(super) fn reap_effect(&mut self) {
         let Some(active) = self.active_effect.as_mut() else {
             return;
         };
-        let outcome = match active.poll() {
-            Ok(None) => return,
-            Ok(Some(outcome)) => outcome,
-            Err(error) => {
-                eprintln!("clavenard provider reply: {error}");
-                ProviderOutcome::Unknown
-            }
+        let collected = active.collect();
+        let Some((outcome, retry_at)) = active.pending() else {
+            return;
         };
-        let active = self
-            .active_effect
-            .take()
-            .expect("active provider was polled above");
+        if Instant::now() < retry_at {
+            return;
+        }
         let store = self
             .store
             .as_mut()
             .expect("provider runs require durable state");
-        let settled = match outcome {
-            ProviderOutcome::Model(result) => store
-                .complete_model(&active.goal, &active.request_id, result)
-                .map(drop),
-            ProviderOutcome::Tool(result) => store
-                .complete_tool(&active.goal, &active.request_id, result)
-                .map(drop),
-            ProviderOutcome::Unknown => hold_unconfirmed(store, &active),
-        };
-        if let Err(error) = settled {
-            let _ = persistence_error(error);
+        match settle_outcome(store, active, outcome) {
+            Ok(()) => self.active_effect = None,
+            Err(error) => {
+                if collected {
+                    let _ = persistence_error(error);
+                }
+                active.retry_at(Instant::now() + OUTCOME_RETRY_DELAY);
+            }
         }
     }
 
@@ -543,6 +539,34 @@ impl Goals {
             })?;
         let evidence = ToolEvidence::from_text(receipt.request_id, receipt.plan_id, &text);
         Ok((evidence, text))
+    }
+}
+
+fn settle_outcome(
+    store: &mut Store,
+    active: &ActiveEffect,
+    outcome: &ProviderOutcome,
+) -> io::Result<()> {
+    let settled = match outcome {
+        ProviderOutcome::Model(result) => store
+            .complete_model(&active.goal, &active.request_id, *result)
+            .map(drop),
+        ProviderOutcome::Tool(result) => store
+            .complete_tool(&active.goal, &active.request_id, result.clone())
+            .map(drop),
+        ProviderOutcome::Unknown => return hold_unconfirmed(store, active),
+    };
+    match settled {
+        // A missing reservation or invalid result cannot become a confirmed receipt on retry.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            ) =>
+        {
+            hold_unconfirmed(store, active)
+        }
+        result => result,
     }
 }
 
