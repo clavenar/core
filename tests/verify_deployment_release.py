@@ -804,7 +804,10 @@ def previous_native_identity(report, inputs, *, publisher_key=None, qualificatio
                                 "offline_goal_policy": identity.get("offline_goal_policy"),
                                 "extended_tree": bool(bundle.metadata.get("extended_tree_template"))}
         if "native_abi_probe" in identity:
-            paired[architecture]["native_abi_probe_sha256"] = identity["native_abi_probe"]["sha256"]
+            probe = identity["native_abi_probe"]
+            paired[architecture]["native_abi_probe_sha256"] = probe["sha256"]
+            if identity["abi_version"] == report["core_abi_version"] and probe.get("measures_wasi_command_imports") is True:
+                paired[architecture]["measures_wasi_command_imports"] = True
         if "native_read_grant" in identity:
             paired[architecture]["native_read_grant_sha256"] = identity["native_read_grant"]["sha256"]
         if "publication_programs" in identity:
@@ -1460,6 +1463,12 @@ def confirm_native_upgrade_receipt(report, observed, source, target, accelerator
                     if limits is None or candidate_limits not in (None, limits):
                         raise ValueError(f"the retained SDK probe measured different {description}")
                     expected[field] = limits
+            if old_boot.get("measures_wasi_command_imports") is True:
+                imports = verify_wasi_command_imports(report.get("hosted_wasi_command_imports"))
+                if (retained.get("wasi_command_imports") != imports
+                        or native_abi.get(target, {}).get("wasi_command_imports") != imports):
+                    raise ValueError("the retained SDK probe measured different WASI command imports")
+                expected["wasi_command_imports"] = imports
         if reader:
             refused = (previous["abi_version"] != report["core_abi_version"]
                        and retained.get("read_grant", {}).get("abi_version_refused") is True)

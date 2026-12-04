@@ -765,6 +765,8 @@ When the Native packages advertise the query, the RV64 and AMD64 SDK probes
 measure the same inventory on each native execution profile.
 Offline review checks the same inventory and compares it with the approved
 previous package when continuity is required.
+During a same-ABI upgrade, the previous release's exact SDK probe must
+measure the candidate's inventory when that probe supports the query.
 Supply `--previous-qualification REPORT` and
 `--previous-qualification-publisher-key PUBLIC_KEY` with the previous three
 archives to require the exact downloads from their earlier qualification.
