@@ -9,7 +9,9 @@ default-run = "clavenard"
 clavenar-kernel-portable = { path = "../../native/kernel/portable" }
 clv-wasm = { path = "../../crates/clv-wasm" }
 libc = "0.2"
+rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-io"] }
 rusqlite = { version = "0.39", default-features = false, features = ["bundled", "serialize"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["rt", "time"] }

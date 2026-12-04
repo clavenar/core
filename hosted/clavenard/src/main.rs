@@ -11,6 +11,7 @@ mod ledger;
 mod linux_elf;
 mod local;
 mod machine;
+mod mcp;
 mod notify;
 mod process;
 mod protocol;
@@ -41,6 +42,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard verify-backup DIRECTORY [--check-migration] --sha256 HASH
        clavenard restore DIRECTORY NEW_STATE_DIRECTORY --sha256 HASH
        clavenard inspect-machine PROFILE
+       clavenard mcp ABSOLUTE_RUNTIME_DIR GOAL_ID --audit-sha256 HASH
        clavenard verify-audit FILE [--sha256 HASH]
        clavenard verify-audit FILE --sha256 HASH --source-audit FILE --source-sha256 HASH [--backup DIRECTORY [--backup-sha256 HASH]]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
@@ -562,6 +564,27 @@ fn run() -> io::Result<ExitCode> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
     };
     let operation = match command.as_deref().and_then(|value| value.to_str()) {
+        Some("mcp") => {
+            let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+            let id = args
+                .next()
+                .and_then(|id| id.into_string().ok())
+                .and_then(|id| GoalId::try_from(id).ok())
+                .ok_or_else(invalid)?;
+            if args.next().as_deref() != Some("--audit-sha256".as_ref()) {
+                return Err(invalid());
+            }
+            let expected = args
+                .next()
+                .and_then(|hash| hash.into_string().ok())
+                .filter(|hash| protocol::valid_sha256(hash))
+                .ok_or_else(invalid)?;
+            if args.next().is_some() {
+                return Err(invalid());
+            }
+            mcp::serve(runtime, id, expected)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Some("backup") => {
             let output = args
                 .next()

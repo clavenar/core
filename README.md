@@ -614,6 +614,24 @@ The verifier also checks the inherited manifest against the pin in the
 input receipt. To capture new files from a live publication directory,
 make a separate backup with `--publish-dir`.
 
+### Read an approved Hosted audit through MCP
+
+Review a closed goal's audit with `clavenard goal DIRECTORY audit ID`.
+Copy its `packet.sha256` after reviewing the record. Configure your MCP
+client to start the installed daemon executable as a stdio server with
+these arguments, using the service's absolute runtime directory and the
+approved goal ID and digest.
+
+```sh
+"$prefix/current/bin/clavenard" mcp "$runtime" "$goal_id" --audit-sha256 "$audit_digest"
+```
+
+The client negotiates MCP `2025-11-25` and can list and read one resource.
+Its JSON contains the goal ID, verified audit digest and counts of model
+and tool operations. Each read checks the live audit through the Hosted
+owner socket. If the owner forgets the goal or the audit digest changes,
+the resource becomes unavailable. [MCP resources](https://modelcontextprotocol.io/specification/2025-11-25/server/resources)
+
 ### Verify one deployment revision
 
 Build the RV64 and AMD64 native bundles and the Hosted bundle from the

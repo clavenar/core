@@ -171,6 +171,66 @@ class ControlPlaneTest(unittest.TestCase):
             self.assertIn(b"already in use", other.stderr)
             self.assertEqual(stat.S_IMODE((state / "goals.sqlite3").stat().st_mode), 0o600)
 
+    def test_mcp_exposes_one_approved_closed_audit_summary(self):
+        state = self.runtime / "state"
+        with serve(self.runtime, "--state", state):
+            goal = create(self.runtime, "Private goal name")
+            other = create(self.runtime, "A second goal")
+            require(self.runtime, "goal-close", "goal", id=goal)
+            require(self.runtime, "goal-close", "goal", id=other)
+            packet = require(self.runtime, "goal-audit", "goal-audit", id=goal)["packet"]
+            pin = packet["sha256"]
+            command = [DAEMON, "mcp", self.runtime, goal, "--audit-sha256"]
+            denied = run([*command, "0" * 64], capture_output=True, timeout=4)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertEqual(denied.stdout, b"")
+            with Popen([*command, pin], stdin=PIPE, stdout=PIPE, stderr=PIPE) as gateway:
+                def exchange(method, number=None, **params):
+                    message = {"jsonrpc": "2.0", "method": method}
+                    if number is not None:
+                        message["id"] = number
+                    message["params"] = params
+                    gateway.stdin.write(json.dumps(message).encode() + b"\n")
+                    gateway.stdin.flush()
+                    if number is not None:
+                        self.assertTrue(select([gateway.stdout], [], [], 4)[0])
+                        reply = json.loads(gateway.stdout.readline())
+                        self.assertEqual(reply["id"], number)
+                        return reply
+
+                try:
+                    ready = exchange("initialize", 1, protocolVersion="2025-11-25", capabilities={},
+                                     clientInfo={"name": "acceptance", "version": "1"})["result"]
+                    self.assertEqual(ready["protocolVersion"], "2025-11-25")
+                    self.assertEqual(set(ready["capabilities"]), {"resources"})
+                    exchange("notifications/initialized")
+                    listed, = exchange("resources/list", 2)["result"]["resources"]
+                    uri = f"clavenar://goals/{goal}/audit/{pin}"
+                    self.assertEqual(listed["uri"], uri)
+                    read, = exchange("resources/read", 3, uri=uri)["result"]["contents"]
+                    self.assertEqual((read["uri"], read["mimeType"]), (uri, "application/json"))
+                    self.assertEqual(json.loads(read["text"]), {
+                        "goal": goal, "audit_sha256": pin, "model_operations": 0, "tool_operations": 0,
+                    })
+                    self.assertIn("error", exchange("resources/read", 4, uri=f"clavenar://goals/{other}/audit/{pin}"))
+                    self.assertIn("error", exchange("resources/read", 5, uri="file:///audit.json"))
+                    self.assertEqual(exchange("tools/list", 6)["error"]["code"], -32601)
+                    self.assertIn("error", exchange("resources/list", 7, cursor="unexpected"))
+                    self.assertIn("error", exchange("resources/read", 8, uri="x" * 4096))
+                    self.assertIn("result", exchange("resources/read", 9, uri=uri))
+                    require(self.runtime, "goal-forget", "goal-forgotten", id=goal, audit_sha256=pin)
+                    self.assertIn("error", exchange("resources/read", 10, uri=uri))
+                    self.assertIn("error", exchange("resources/list", 11))
+                finally:
+                    gateway.stdin.close()
+                    if gateway.poll() is None:
+                        try:
+                            gateway.wait(timeout=4)
+                        except TimeoutExpired:
+                            gateway.kill()
+                            raise
+                self.assertEqual(gateway.returncode, 0, gateway.stderr.read())
+
     def test_migrate_version_one_state(self):
         state = self.runtime / "state"
         state.mkdir(mode=0o700)

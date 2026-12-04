@@ -132,6 +132,10 @@ charge without calling the provider again. Results remain unavailable
 until the receipt commits. A dispatch without a durable result retains
 its reservation as an unknown outcome.
 
+The Hosted MCP server uses the official Rust SDK for one owner-approved
+audit summary over stdio. It rechecks the goal and its audit digest
+through the local control socket on each read. [MCP audit resource](README.md#read-an-approved-hosted-audit-through-mcp)
+
 Hosted can grant published bytes as sealed input to another goal. A
 checkpoint preserves the source approval, and reissuing the grant can
 use a pinned archive after the original file is removed. A second backup
