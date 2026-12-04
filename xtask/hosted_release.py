@@ -291,6 +291,10 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
             type(metadata["wasi_command_import_approval"]) is not int or metadata["wasi_command_import_approval"] != 1
             or metadata.get("wasi_command_import_probe") != 1):
         raise ValueError("invalid Hosted WASI command import approval capability")
+    if "native_wasi_import_approval" in metadata and (
+            type(metadata["native_wasi_import_approval"]) is not int or metadata["native_wasi_import_approval"] != 1
+            or metadata.get("native_wasi_goal") != 2):
+        raise ValueError("invalid Hosted native WASI import approval capability")
     if "portable_launch_limits_probe" in metadata and (
             type(metadata["portable_launch_limits_probe"]) is not int or metadata["portable_launch_limits_probe"] != 1):
         raise ValueError("invalid Hosted Wasm launch limits probe capability")
@@ -410,6 +414,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "native_wasi_command": 1,
                 "native_wasi_stdin": 1,
                 "native_wasi_goal": 2,
+                "native_wasi_import_approval": 1,
                 "native_wasi_sample": 1,
                 "native_wasi_module": 1}
     if launch_limits != portable_launch_limits(metadata):
@@ -897,6 +902,8 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
                 raise ValueError("the packaged Goal Machine does not support custom WASI arguments and limits")
             if "expected_result_sha256" in wasi_goal and capability != 2:
                 raise ValueError("the packaged Goal Machine cannot pin a WASI reply")
+            if "expected_imports_sha256" in wasi_goal and receipt["build"].get("native_wasi_import_approval") != 1:
+                raise ValueError("the packaged Goal Machine cannot pin WASI imports")
             fuel_limit = min(portable_fuel_limit(receipt["build"]), portable_fuel_limit(command_release))
             wasi_command_steps({"schema": 1, "definition": WASI_COMMAND_GOAL, **wasi_goal},
                                command_release | {"portable_fuel_max_steps": fuel_limit})
@@ -1041,8 +1048,9 @@ def run_release_command(args):
     native_command = args.machine_profile is not None and (packaged_command or args.wasi_command is not None)
     if args.wasi_fuel is not None and not (native_command or args.wasm_profile is not None and args.wasi_command is not None):
         raise ValueError("--wasi-fuel requires a WASI command profile")
-    if args.wasi_imports_sha256 is not None and (args.wasm_profile is None or args.wasi_command is None):
-        raise ValueError("--wasi-imports-sha256 requires --wasm-profile and --wasi-command")
+    if args.wasi_imports_sha256 is not None and not (
+            native_command or args.wasm_profile is not None and args.wasi_command is not None):
+        raise ValueError("--wasi-imports-sha256 requires a WASI command profile")
     if (args.wasi_reply_bytes is not None or args.wasi_result_sha256 is not None) and not native_command:
         raise ValueError("WASI reply limits and result pins require a WASI machine profile")
     if args.wasi_stdin and args.wasi_command is None and not packaged_command:
@@ -1089,6 +1097,7 @@ def run_release_command(args):
         wasi_goal = {name: value for name, value in (("arguments", args.wasi_arg or None),
                      ("fuel", args.wasi_fuel), ("reply_bytes", args.wasi_reply_bytes),
                      ("packaged_sample", args.wasi_sample),
+                     ("expected_imports_sha256", args.wasi_imports_sha256),
                      ("expected_result_sha256", args.wasi_result_sha256)) if value is not None}
         settings = {"publisher_key": key, "wasi_command": packaged_command, "wasi_stdin": args.wasi_stdin,
                     "wasi_goal": wasi_goal, "wasi_module": args.wasi_command, "module_pin": args.module_sha256,

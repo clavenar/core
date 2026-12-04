@@ -124,6 +124,7 @@ struct Build {
     #[serde(default = "legacy_fuel_limit")]
     portable_fuel_max_steps: usize,
     wasi_hex_arguments: Option<u8>,
+    wasi_command_import_approval: Option<u8>,
     approved_wasi_command: Option<String>,
     approved_wasi_command_sha256: Option<String>,
     approved_wasi_input: Option<String>,
@@ -228,6 +229,8 @@ struct WasiGoalLimits {
     #[serde(skip_serializing_if = "Option::is_none")]
     expected_result_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    expected_imports_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     packaged_sample: Option<WasiSample>,
 }
 
@@ -239,6 +242,13 @@ impl WasiGoalLimits {
             .is_some_and(|pin| !digest_valid(pin))
         {
             return Err(invalid("expected a lowercase WASI reply SHA-256 digest"));
+        }
+        if self
+            .expected_imports_sha256
+            .as_deref()
+            .is_some_and(|pin| !digest_valid(pin))
+        {
+            return Err(invalid("expected a lowercase WASI import SHA-256 digest"));
         }
         if self.arguments.len() > clv_wasm::MAX_COMMAND_ARGUMENTS
             || self
@@ -543,6 +553,19 @@ impl MachinePlan {
         if build.wasi_hex_arguments.is_some_and(|version| version != 1) {
             return Err(invalid("unrecognized native hex WASI argument capability"));
         }
+        if build
+            .wasi_command_import_approval
+            .is_some_and(|version| version != 1)
+            || (self
+                .wasi_goal
+                .as_ref()
+                .is_some_and(|spec| spec.expected_imports_sha256.is_some())
+                && build.wasi_command_import_approval != Some(1))
+        {
+            return Err(invalid(
+                "the native release does not support a WASI import approval",
+            ));
+        }
         let boot = MeasuredBoot::from_release(&sums, &build)?;
         if (self.wasi_stdin || self.wasi_module.is_some() || sample.is_some())
             && sums.get("portable-worker.elf").copied() != Some(&build.portable_worker_sha256)
@@ -807,6 +830,8 @@ struct NativeGoal {
     worker_sha256: Option<String>,
     input_sha256: Option<String>,
     input_bytes: Option<usize>,
+    expected_imports_sha256: Option<String>,
+    imports_sha256: Option<String>,
     result_sha256: String,
     cpu_ns: u64,
     reply_bytes: usize,
@@ -953,6 +978,8 @@ impl Machine {
                     .map(|data| (data.sha256.as_str(), data.bytes))
             };
             let sample = self.plan.packaged_sample();
+            let limits = self.plan.wasi_goal.as_ref();
+            let imports_pin = limits.and_then(|spec| spec.expected_imports_sha256.as_deref());
             let approved = if self.plan.wasi_module.is_some() || sample.is_some() {
                 release
                     .portable_worker
@@ -971,12 +998,11 @@ impl Machine {
                 || goal.input_bytes != input.map(|(_, bytes)| bytes)
                 || goal.read_bytes != command.bytes + input.map_or(0, |(_, bytes)| bytes)
                 || self.info.goal_spec_sha256.as_deref() != Some(&goal.spec_sha256)
-                || self
-                    .plan
-                    .wasi_goal
-                    .as_ref()
+                || limits
                     .and_then(|spec| spec.expected_result_sha256.as_deref())
                     .is_some_and(|expected| expected != goal.result_sha256)
+                || goal.expected_imports_sha256.as_deref() != imports_pin
+                || goal.imports_sha256.as_deref() != imports_pin
                 || goal.wasi_status != Some(status)
                 || stdout.len() > clv_wasm::MAX_STDOUT_BYTES
                 || goal.stdout_hex.as_deref() != Some(&encode_hex(stdout))

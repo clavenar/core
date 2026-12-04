@@ -1116,6 +1116,9 @@ pass `--native-publisher-key "$publisher_public_key"`. This produces a
 version 3 profile that includes the publisher in its execution policy.
 The launcher verifies the signature before boot and the daemon checks
 the publisher recorded by the machine before accepting its output.
+For a WASI machine profile, use `--wasi-imports-sha256` to approve the
+same import list digest used by the Hosted sandbox. The daemon checks
+the native audit against that approval before accepting the reply.
 Use `--qemu-sha256` when generating a profile that requires an approved
 QEMU executable. The launcher checks the digest and executes a private
 copy. The daemon includes the pin in its policy digest and checks the
