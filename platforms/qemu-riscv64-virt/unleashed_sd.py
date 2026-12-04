@@ -97,9 +97,12 @@ def boot_firmware(release):
     return firmware
 
 
-def derived_tree_firmware(firmware, image_sha256, tree_sha256):
-    return firmware | {"base_image_sha256": firmware["image_sha256"], "image_sha256": image_sha256,
-                       "tree_sha256": tree_sha256}
+def derived_tree_firmware(firmware, image_sha256, tree_sha256, *, read_only=False):
+    derived = firmware | {"base_image_sha256": firmware["image_sha256"], "image_sha256": image_sha256,
+                          "tree_sha256": tree_sha256}
+    if read_only:
+        derived["tree_read_only"] = True
+    return derived
 
 
 def partition_tables(pins, *, include_tree=False, include_scratch=False, writable_tree=False):
@@ -167,21 +170,16 @@ def build_image(path, spl, fit, volume, *, tree=None, scratch=False, writable_tr
 def verify_image(path, metadata):
     if path.stat().st_size != SD_BYTES:
         raise ValueError("the HiFive Unleashed SD image differs from its fixed disk size")
-    pins = tuple(metadata[name] for name in ("spl_sha256", "fit_sha256", "boot_volume_sha256"))
     writable = "writable_tree" in metadata
     tree_key = "writable_tree" if writable else "tree"
     tree = metadata.get(tree_key)
     if (writable and "tree" in metadata) or (tree_key in metadata and not valid_tree_receipt(tree, writable=writable)):
         raise ValueError("invalid HiFive Unleashed SD tree journal measurement")
-    if tree is not None:
-        pins += (tree["sha256"],)
     scratch = metadata.get("scratch", False)
     if "scratch" in metadata and scratch is not True:
         raise ValueError("invalid HiFive Unleashed SD scratch setting")
-    if scratch:
-        pins += (SCRATCH_INITIAL_SHA256,)
-    primary, backup = partition_tables(pins, include_tree=tree is not None, include_scratch=scratch,
-                                       writable_tree=writable)
+    primary, backup = image_tables(metadata)
+    pins = (metadata["spl_sha256"], metadata["fit_sha256"], metadata["boot_volume_sha256"])
     with path.open("rb") as image:
         if image.read(len(primary)) != primary:
             raise ValueError("the HiFive Unleashed SD image has a different primary partition table")
@@ -189,7 +187,7 @@ def verify_image(path, metadata):
         if image.read(len(backup)) != backup:
             raise ValueError("the HiFive Unleashed SD image has a different backup partition table")
         for start, size, pin in zip((SPL_START, FIT_START, VOLUME_START),
-                                    (metadata["spl_bytes"], metadata["fit_bytes"], VOLUME_BYTES), pins[:3], strict=True):
+                                    (metadata["spl_bytes"], metadata["fit_bytes"], VOLUME_BYTES), pins, strict=True):
             image.seek(start * SECTOR_BYTES)
             payload = image.read(size)
             if len(payload) != size or sha256(payload).hexdigest() != pin:
@@ -205,6 +203,18 @@ def verify_image(path, metadata):
                 raise ValueError("the HiFive Unleashed SD scratch partition differs from its initial contents")
 
 
+def image_tables(metadata, *, read_only=False):
+    pins = (metadata["spl_sha256"], metadata["fit_sha256"], metadata["boot_volume_sha256"])
+    tree = metadata.get("writable_tree", metadata.get("tree"))
+    if tree is not None:
+        pins += (tree["sha256"],)
+    scratch = metadata.get("scratch", False)
+    if scratch:
+        pins += (SCRATCH_INITIAL_SHA256,)
+    return partition_tables(pins, include_tree=tree is not None, include_scratch=scratch,
+                            writable_tree="writable_tree" in metadata and not read_only)
+
+
 def read_writable_tree(path, receipt):
     with path.open("rb") as image:
         image.seek(TREE_START * SECTOR_BYTES)
@@ -214,10 +224,15 @@ def read_writable_tree(path, receipt):
     return tree
 
 
-def replace_writable_tree(path, tree):
+def replace_writable_tree(path, tree, metadata, *, read_only=False):
     if len(tree) != TREE_BYTES:
         raise ValueError("a writable SD tree requires an extended journal")
     with path.open("r+b") as image:
+        if read_only:
+            primary, backup = image_tables(metadata, read_only=True)
+            image.write(primary)
+            image.seek(BACKUP_ENTRIES * SECTOR_BYTES)
+            image.write(backup)
         image.seek(TREE_START * SECTOR_BYTES)
         image.write(tree)
         image.flush()
@@ -266,4 +281,25 @@ def confirm_tree_write(path, initial_sha256, initial_tree, *, scratch=False):
     initial.update(contents[end_of_change:])
     if initial.hexdigest() != initial_sha256:
         raise ValueError("the private SD image changed outside the approved journal and scratch sectors")
+    return bytes(contents[start:end])
+
+
+def confirm_derived_tree(path, metadata, initial_tree, *, read_only=False):
+    if not read_only:
+        return confirm_tree_write(path, metadata["sha256"], initial_tree)
+    contents = read_private_image(path)
+    primary, backup = image_tables(metadata, read_only=True)
+    backup_offset = BACKUP_ENTRIES * SECTOR_BYTES
+    if contents[:len(primary)] != primary or contents[backup_offset:] != backup:
+        raise ValueError("the private SD image lacks the approved read-only partition layout")
+    base_primary, base_backup = image_tables(metadata)
+    start = TREE_START * SECTOR_BYTES
+    end = start + TREE_BYTES
+    initial = sha256(base_primary)
+    initial.update(contents[len(primary):start])
+    initial.update(initial_tree)
+    initial.update(contents[end:backup_offset])
+    initial.update(base_backup)
+    if initial.hexdigest() != metadata["sha256"]:
+        raise ValueError("the private SD image changed outside the approved journal and GPTs")
     return bytes(contents[start:end])

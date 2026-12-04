@@ -1572,6 +1572,11 @@ same bundle. Use `--add-to-tree` with a publication name that is vacant
 in the approved tree. The machine record identifies the signed base SD
 image, the derived boot image and the exact journal seed under `firmware`.
 
+Run `inspect-tree` with the same `--tree-from-machine` and `--tree-sha256`
+arguments to inspect the approved SD tree. The launcher derives a private
+image whose GPT marks the tree read-only, verifies both tables, and checks
+the recovered tree and durable status before returning its receipt.
+
 Add `--unleashed-gem-loopback` to the SD bundle build to enable the local
 Ethernet DMA check after firmware boot. The signed bundle records the
 setting, and the verifier uses Mtools to check the Extlinux argument. The

@@ -136,6 +136,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
             cgroup_fd = domain.procs_fd if domain else None
             env = {**os.environ, "TMPDIR": directory, "CLV_LEASED_WORKER": "1"}
             env.pop("CLV_LEASED_SD_TREE_SHA256", None)
+            env.pop("CLV_LEASED_SD_TREE_READ_ONLY", None)
             if initrd is not None:
                 archive = Path(directory) / "command.cpio"
                 digest = sha256(initrd).hexdigest()
@@ -148,11 +149,16 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 source, sd_media = sd_boot
                 sd_copy = snapshot(source, Path(directory) / SD_PRIVATE_COPY, sd_media["sha256"], maximum=SD_BYTES)
                 sd_copy.path.chmod(0o600)
-                if scratch and "writable_tree" in sd_media and base.digest != sd_media["writable_tree"]["sha256"]:
-                    sd_copy = BootFile(sd_copy.path, replace_writable_tree(sd_copy.path, base.image))
+                if (scratch and "writable_tree" in sd_media
+                        and (tree_read_only or base.digest != sd_media["writable_tree"]["sha256"])):
+                    digest = replace_writable_tree(sd_copy.path, base.image, sd_media, read_only=tree_read_only)
+                    sd_copy = BootFile(sd_copy.path, digest)
                     env["CLV_LEASED_SD_TREE_SHA256"] = base.digest
+                    if tree_read_only:
+                        env["CLV_LEASED_SD_TREE_READ_ONLY"] = "1"
                     if record:
-                        firmware = derived_tree_firmware(record.data["firmware_request"], sd_copy.digest, base.digest)
+                        firmware = derived_tree_firmware(record.data["firmware_request"], sd_copy.digest, base.digest,
+                                                         read_only=tree_read_only)
                         record.update(record.data["state"], firmware_request=firmware)
                 if goal and sd_media.get("scratch"):
                     goal.sd_scratch = sd_copy

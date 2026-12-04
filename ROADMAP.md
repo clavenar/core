@@ -152,6 +152,14 @@ fixture jobs. [Published RV64 workflow](https://github.com/clavenar/core/actions
 
 [Paired native recovery](tests/verify_native_pair.py) · [Native TAP qualification](tests/verify_native_tap.py) · [Deployment verifier](tests/verify_deployment_release.py)
 
+The emulated HiFive Unleashed supports reviewed publications on a writable
+SD tree journal. Local QEMU checks recovered the last confirmed generation
+after a failed sector write. The owner can approve a retained tree, use it
+to seed another managed SD publication, inspect it read-only on SD, or
+recover it through VirtIO on AMD64 KVM. The verifier checks the private SD
+image against the signed media and the approved tree. Physical board
+validation remains open. [Writable SD journal](README.md#assemble-a-hifive-unleashed-sd-image)
+
 ## Standalone release qualification
 
 The Phase 15 check covers RV64 TCG and AMD64 TCG and KVM on an

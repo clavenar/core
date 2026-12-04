@@ -61,8 +61,8 @@ from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot, verify_sd
 from uefi_media import verify_payloads
 from unleashed_sd import (
     SD_BYTES, SD_PRIVATE_COPY, SD_SPL, SPL_MAX_BYTES,
-    boot_firmware as unleashed_sd_firmware, confirm_tree_write, derived_tree_firmware, read_writable_tree,
-    verify_image as verify_unleashed_sd,
+    boot_firmware as unleashed_sd_firmware, confirm_derived_tree, derived_tree_firmware, read_writable_tree,
+    tree_journal_receipt, verify_image as verify_unleashed_sd,
 )
 from replay_backend import ReplayJournal, journal_files, load_goal_replay
 
@@ -1170,8 +1170,11 @@ def run_command(parser, lease_options, args, boot_sources):
                 goal_release = release | {"approved_wasi_command": command}
             sd_tree = release["unleashed_sd"].get("tree") if sd_firmware is not None else None
             sd_tree_audit = (release or {}).get("unleashed_tree_audit", 0)
+            sd_inspect = sd_tree if sd_tree_audit == 2 else None
+            if sd_base is not None and tree_source is not None and not args.add_to_tree:
+                sd_inspect = tree_journal_receipt(base.image)
             goal_inputs = {"tree": tree_source, "bundle": args.bundle, "input_data": input_data,
-                           "sd_tree": sd_tree if sd_tree_audit == 2 else None}
+                           "sd_tree": sd_inspect}
             if args.goal_spec:
                 sd_input = release.get("unleashed_input") if sd_firmware is not None else None
                 goal = read_goal(args.goal_spec, provenance, goal_release, sd_input=sd_input, **goal_inputs)
@@ -1244,9 +1247,10 @@ def run_command(parser, lease_options, args, boot_sources):
     if args.scratch_tree and sd_media is not None:
         if sd_base is None:
             parser.error("an SD scratch tree requires a packaged writable tree journal")
-        if tree_read_only:
-            parser.error("read-only SD tree inspection requires a packaged read-only journal")
         base = base or sd_base
+        if tree_read_only and goal:
+            goal.sd_tree = sd_inspect
+            goal.sd_tree_audit = True
         if base.generation and tree_source is None and definition == "publish-note":
             parser.error("publication on a seeded SD journal requires --add-to-tree")
     if definition == MEASURE_INPUT_GOAL and (f"/work/{COUNTER_GUEST_FILE}".encode("ascii") in base.files
@@ -1399,7 +1403,7 @@ def run_command(parser, lease_options, args, boot_sources):
             record.update("starting", input_artifact=provenance)
         if record and tree_source:
             record.update("starting", input_tree=tree_source)
-            if tree_read_only:
+            if tree_read_only and sd_media is None:
                 worker_args.append("--durable-read-only")
         if record and release:
             record.update("starting", release=release)
@@ -1511,6 +1515,7 @@ def run_command(parser, lease_options, args, boot_sources):
                 private_copy = scratch is not None and scratch.is_file()
                 signed_sd = args.bundle / sd_media["file"]
                 derived_tree_pin = os.environ.get("CLV_LEASED_SD_TREE_SHA256") if restricted else None
+                read_only_sd_tree = derived_tree_pin is not None and os.getenv("CLV_LEASED_SD_TREE_READ_ONLY") == "1"
                 if derived_tree_pin is not None and (not private_copy or "writable_tree" not in sd_media):
                     raise ValueError("a derived SD journal requires a private copy of the signed writable image")
                 firmware = sd_firmware
@@ -1520,10 +1525,10 @@ def run_command(parser, lease_options, args, boot_sources):
                         image_pin = file_digest(source, "sha256").hexdigest()
                     if derived_tree_pin is not None:
                         initial_tree = read_writable_tree(signed_sd, sd_media["writable_tree"])
-                        seed = confirm_tree_write(sd_image, sd_media["sha256"], initial_tree)
+                        seed = confirm_derived_tree(sd_image, sd_media, initial_tree, read_only=read_only_sd_tree)
                         if sha256(seed).hexdigest() != derived_tree_pin:
                             raise ValueError("the private SD tree differs from the approved journal seed")
-                        firmware = derived_tree_firmware(sd_firmware, image_pin, derived_tree_pin)
+                        firmware = derived_tree_firmware(sd_firmware, image_pin, derived_tree_pin, read_only=read_only_sd_tree)
                     elif image_pin != sd_media["sha256"]:
                         raise ValueError("the private SD boot copy differs from the signed image")
                 else:

@@ -484,7 +484,7 @@ def inspect_tree(spec, tree, *, from_sd=False):
     )
 
 
-def measure_input_steps(spec, provenance, tree, release, bundle, input_data):
+def measure_input_steps(spec, provenance, tree, release, bundle, input_data, *, from_sd=False):
     if (set(spec) - {"metric", "private"} != {"schema", "definition", "path", "input_sha256"}
             or provenance is None or tree is None):
         raise ValueError("measure-input requires a selected file from an approved tree")
@@ -547,7 +547,7 @@ def measure_input_steps(spec, provenance, tree, release, bundle, input_data):
         measurement.update(expected_value=expected,
                            expected_result_sha256=sha256(expected.to_bytes(4, "little")).hexdigest())
     steps = (
-        *inspect_tree({"schema": 1, "definition": "inspect-tree"}, tree),
+        *inspect_tree({"schema": 1, "definition": "inspect-tree"}, tree, from_sd=from_sd),
         (write, rb"(?m)^" + re.escape(write.encode("ascii")) + rb"\r?$"),
         (f"goal create{policy} --read-under /work --read-bytes {len(module) + value} --reply-bytes 4 "
          f"--agent-sha256 {worker}", CREATED),
@@ -946,12 +946,13 @@ class MachineGoal:
         elif spec["definition"] == "delete-input":
             self.steps = delete_input(spec, provenance)
         elif spec["definition"] == "inspect-tree":
-            from_sd = tree is None and sd_tree is not None
+            from_sd = sd_tree is not None
             if from_sd:
                 tree = sd_tree | {"format": "extended-tree"}
             self.steps = inspect_tree(spec, tree, from_sd=from_sd)
         elif spec["definition"] == MEASURE_INPUT_GOAL:
-            self.steps, measurement = measure_input_steps(spec, provenance, tree, release, bundle, input_data)
+            self.steps, measurement = measure_input_steps(spec, provenance, tree, release, bundle, input_data,
+                                                          from_sd=sd_tree is not None)
         elif spec["definition"] == "local-rank":
             self.steps = rank_steps(spec, release)
         elif spec["definition"] == WASI_COMMAND_GOAL:
