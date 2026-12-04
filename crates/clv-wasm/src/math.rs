@@ -51,40 +51,55 @@ pub(super) fn dot_i16(
     arguments: &[i128; 3],
     memory: &Memory,
     fuel: &mut Fuel,
+    riscv_vector: bool,
 ) -> Result<i32, Error> {
     let bytes = charge_dot_inputs(arguments, memory, fuel, INPUT_BYTES, 1)?;
-    let mut left_bytes = [0; MAX_DOT_INPUTS * INPUT_BYTES];
-    let mut right_bytes = [0; MAX_DOT_INPUTS * INPUT_BYTES];
-    let left_bytes = &mut left_bytes[..bytes];
-    let right_bytes = &mut right_bytes[..bytes];
-    memory.read(arguments[0] as u32, 0, left_bytes)?;
-    memory.read(arguments[1] as u32, 0, right_bytes)?;
-    Ok(dot_bytes(left_bytes, right_bytes))
+    let mut left = I16Inputs([0; MAX_DOT_INPUTS * INPUT_BYTES]);
+    let mut right = I16Inputs([0; MAX_DOT_INPUTS * INPUT_BYTES]);
+    memory.read(arguments[0] as u32, 0, &mut left.0[..bytes])?;
+    memory.read(arguments[1] as u32, 0, &mut right.0[..bytes])?;
+    Ok(dot_i16_values(&left, &right, bytes, riscv_vector))
 }
 
 pub(super) fn dot_i16_batch(
     arguments: &[i128; 5],
     memory: &mut Memory,
     fuel: &mut Fuel,
+    riscv_vector: bool,
 ) -> Result<(), Error> {
     let (bytes, rows) =
         charge_dot_batch(arguments, memory, fuel, INPUT_BYTES, 1, MAX_I16_BATCH_ROWS)?;
     let [weights, features, _, _, output] = *arguments;
     let output_bytes = rows * RESULT_BYTES;
-    let mut left = [0; MAX_DOT_INPUTS * INPUT_BYTES];
-    let mut right = [0; MAX_DOT_INPUTS * INPUT_BYTES];
-    let left = &mut left[..bytes];
-    let right = &mut right[..bytes];
-    memory.read(weights as u32, 0, left)?;
+    let mut left = I16Inputs([0; MAX_DOT_INPUTS * INPUT_BYTES]);
+    let mut right = I16Inputs([0; MAX_DOT_INPUTS * INPUT_BYTES]);
+    memory.read(weights as u32, 0, &mut left.0[..bytes])?;
     let mut results = [0; MAX_I16_BATCH_ROWS * RESULT_BYTES];
     for (row, result) in results[..output_bytes]
         .chunks_exact_mut(RESULT_BYTES)
         .enumerate()
     {
-        memory.read(features as u32, (bytes * row) as u32, right)?;
-        result.copy_from_slice(&dot_bytes(left, right).to_le_bytes());
+        memory.read(features as u32, (bytes * row) as u32, &mut right.0[..bytes])?;
+        result.copy_from_slice(&dot_i16_values(&left, &right, bytes, riscv_vector).to_le_bytes());
     }
     memory.write(output as u32, 0, &results[..output_bytes])
+}
+
+#[repr(align(2))]
+struct I16Inputs([u8; MAX_DOT_INPUTS * INPUT_BYTES]);
+
+fn dot_i16_values(left: &I16Inputs, right: &I16Inputs, bytes: usize, _riscv_vector: bool) -> i32 {
+    let left = &left.0[..bytes];
+    let right = &right.0[..bytes];
+    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+    if _riscv_vector {
+        // SAFETY: Both slices hold count aligned i16 values and the worker
+        // confirmed that the kernel enables and preserves V state.
+        return unsafe {
+            clavenar_wasm_dot_i16_rvv(left.as_ptr(), right.as_ptr(), bytes / INPUT_BYTES)
+        };
+    }
+    dot_bytes(left, right)
 }
 
 #[repr(align(4))]
@@ -210,6 +225,9 @@ unsafe extern "C" {
     fn clavenar_wasm_dot_f32(left: *const u8, right: *const u8, count: usize) -> u32;
 
     #[cfg(target_os = "none")]
+    fn clavenar_wasm_dot_i16_rvv(left: *const u8, right: *const u8, count: usize) -> i32;
+
+    #[cfg(target_os = "none")]
     fn clavenar_wasm_dot_f32_rvv(left: *const u8, right: *const u8, count: usize) -> u32;
 }
 
@@ -325,9 +343,38 @@ clavenar_wasm_dot_f32:
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 core::arch::global_asm!(
     r#"
-    .pushsection .text.clavenar_wasm_dot_f32_rvv, "ax", @progbits
+    .pushsection .text.clavenar_wasm_dot_i16_rvv, "ax", @progbits
     .option push
     .option arch, +v
+    .global clavenar_wasm_dot_i16_rvv
+    .hidden clavenar_wasm_dot_i16_rvv
+    .type clavenar_wasm_dot_i16_rvv, @function
+clavenar_wasm_dot_i16_rvv:
+    beqz a2, .Ldot_i16_rvv_empty
+    vsetivli zero, 1, e32, m1, ta, ma
+    vmv.s.x v2, zero
+.Ldot_i16_rvv_loop:
+    vsetvli t0, a2, e16, m1, ta, ma
+    vle16.v v0, (a0)
+    vle16.v v1, (a1)
+    vwmul.vv v4, v0, v1
+    # Widen the products to i32 and keep the reduction modulo 2^32.
+    vsetvli zero, t0, e32, m2, ta, ma
+    vredsum.vs v2, v4, v2
+    slli t1, t0, 1
+    add a0, a0, t1
+    add a1, a1, t1
+    sub a2, a2, t0
+    bnez a2, .Ldot_i16_rvv_loop
+    vmv.x.s a0, v2
+    ret
+.Ldot_i16_rvv_empty:
+    li a0, 0
+    ret
+    .size clavenar_wasm_dot_i16_rvv, . - clavenar_wasm_dot_i16_rvv
+    .popsection
+
+    .pushsection .text.clavenar_wasm_dot_f32_rvv, "ax", @progbits
     .global clavenar_wasm_dot_f32_rvv
     .hidden clavenar_wasm_dot_f32_rvv
     .type clavenar_wasm_dot_f32_rvv, @function
@@ -434,14 +481,17 @@ mod tests {
         memory.write(9, 0, &[4, 0, 1, 0]).unwrap();
         let mut fuel = Fuel::new(10).unwrap();
         assert_eq!(
-            dot_i16(&[1, 65534, 2], &memory, &mut fuel),
+            dot_i16(&[1, 65534, 2], &memory, &mut fuel, false),
             Err(Error::Trap)
         );
-        assert_eq!(dot_i16(&[1, 9, 65], &memory, &mut fuel), Err(Error::Trap));
-        assert_eq!(fuel.remaining(), 10);
-        assert_eq!(dot_i16(&[1, 9, 2], &memory, &mut fuel), Ok(5));
         assert_eq!(
-            dot_i16(&[1, 9, 2], &memory, &mut fuel),
+            dot_i16(&[1, 9, 65], &memory, &mut fuel, false),
+            Err(Error::Trap)
+        );
+        assert_eq!(fuel.remaining(), 10);
+        assert_eq!(dot_i16(&[1, 9, 2], &memory, &mut fuel, false), Ok(5));
+        assert_eq!(
+            dot_i16(&[1, 9, 2], &memory, &mut fuel, false),
             Err(Error::FuelExhausted)
         );
     }
@@ -532,7 +582,7 @@ mod tests {
         memory.write(4, 0, weights.as_flattened()).unwrap();
         memory.write(20, 0, features.as_flattened()).unwrap();
         let mut fuel = Fuel::new(24).unwrap();
-        dot_i16_batch(&[4, 20, 2, 2, 4], &mut memory, &mut fuel).unwrap();
+        dot_i16_batch(&[4, 20, 2, 2, 4], &mut memory, &mut fuel, false).unwrap();
         let mut result = [0; 8];
         memory.read(4, 0, &mut result).unwrap();
         assert_eq!(&result, [23_i32, -5].map(i32::to_le_bytes).as_flattened());

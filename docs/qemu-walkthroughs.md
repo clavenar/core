@@ -1474,8 +1474,10 @@ trapped` with a zero-byte reply.
 The experimental `clavenar_math.dot_i16` import accepts two linear
 memory addresses and a count as `i32` values. It reads up to 64 pairs of
 signed little-endian 16-bit integers and returns their dot product as a
-wrapping `i32`. AMD64 uses SSE2 and RV64 uses scalar multiplication.
-Both backends charge five additional units of fuel per pair.
+wrapping `i32`. AMD64 uses SSE2. Core 0.11.118 uses RVV for the single and
+batched integer dot imports when the RV64 kernel enables the vector context.
+Other RV64 profiles use scalar multiplication. The single dot import
+charges five additional units of fuel per pair on each backend.
 [SSE2 paired multiplication and addition](https://doc.rust-lang.org/core/arch/x86_64/fn._mm_madd_epi16.html)
 
 On AMD64 Linux, compare the selected backend with the scalar reference

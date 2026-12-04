@@ -1372,6 +1372,7 @@ impl Module {
                             arguments.try_into().expect("validated dot_i16 signature"),
                             &execution.memory,
                             execution.fuel,
+                            riscv_vector,
                         )
                         .map(FunctionOutcome::returned_i32),
                         FunctionKind::DotI16Batch => math::dot_i16_batch(
@@ -1380,6 +1381,7 @@ impl Module {
                                 .expect("validated dot_i16_batch signature"),
                             &mut execution.memory,
                             execution.fuel,
+                            riscv_vector,
                         )
                         .map(|()| FunctionOutcome::Returned([0; MAX_FUNCTION_RESULTS])),
                         FunctionKind::DotF32 => math::dot_f32(
