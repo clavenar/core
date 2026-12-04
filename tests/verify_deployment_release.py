@@ -433,14 +433,20 @@ def requested_snapshot_limits(options):
 
 def snapshot_command_samples(report, options):
     field = "snapshot_wasi_command_result_sha256"
+    imports_field = "snapshot_wasi_imports_sha256"
     pin = report.get(field)
+    imports_pin = report.get(imports_field)
+    requested_imports = getattr(options, imports_field, None)
     if (field not in report and "snapshot_wasi_arguments" not in report
-            and "snapshot_wasi_limits" not in report
-            and options.snapshot_wasi_command_result_sha256 is None):
+            and "snapshot_wasi_limits" not in report and imports_field not in report
+            and options.snapshot_wasi_command_result_sha256 is None and requested_imports is None):
         return None
     if (not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None
             or options.snapshot_wasi_command_result_sha256 not in (None, pin)):
         raise ValueError("the deployment lacks the approved WASI command snapshot digest")
+    if (imports_field in report and (not isinstance(imports_pin, str) or re.fullmatch(r"[0-9a-f]{64}", imports_pin) is None)
+            or requested_imports not in (None, imports_pin)):
+        raise ValueError("the deployment differs from the approved WASI snapshot imports")
     if report.get("offline_goal_policy") != 1:
         raise ValueError("WASI command snapshots require the offline goal policy")
     arguments = report.get("snapshot_wasi_arguments", [])
@@ -455,7 +461,7 @@ def snapshot_command_samples(report, options):
     for arch, bundle in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle)):
         release = boot_bundle(bundle, report["native"][arch]["manifest_sha256"])
         samples[arch] = verify_snapshot_sample(
-            packaged_snapshot_sample(release, None, result_pin=pin, arguments=arguments, **limits)
+            packaged_snapshot_sample(release, None, result_pin=pin, arguments=arguments, imports_pin=imports_pin, **limits)
         )
     if any(samples["rv64"][key] != samples["amd64"][key]
            for key in ("module_sha256", "module_bytes", "input_sha256", "input_bytes")):
@@ -2033,6 +2039,8 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
                         command.extend(("--wasi-reply-bytes", str(sample["reply_limit"])))
                 else:
                     command.extend(("--wasi-sample", sample["name"]))
+                if "imports_sha256" in sample:
+                    command.extend(("--wasi-imports-sha256", sample["imports_sha256"]))
                 if options.snapshot_wasi_replies:
                     command.append("--retain-wasi-reply")
             qemu_pin = qemu_pins[arch]
@@ -2441,6 +2449,8 @@ def main():
                         help="retain or require completed WASI replies in every native snapshot")
     parser.add_argument("--snapshot-wasi-command-result-sha256", type=digest_argument,
                         help="approve the typed reply of the command packaged into both native releases")
+    parser.add_argument("--snapshot-wasi-imports-sha256", type=digest_argument,
+                        help="approve the import digest of the command restored in each snapshot")
     parser.add_argument("--snapshot-wasi-arg", action="append", default=[],
                         help="pass or require a literal argument for the approved WASI snapshot command")
     parser.add_argument("--snapshot-wasi-fuel", type=int, help="approve the WASI snapshot command's instruction fuel")
@@ -2564,6 +2574,9 @@ def main():
         parser.error("--snapshot-wasi-replies requires native snapshots or signed review")
     if options.snapshot_wasi_command_result_sha256 is not None and not (options.native_snapshots or reviewing):
         parser.error("--snapshot-wasi-command-result-sha256 requires native snapshots or signed review")
+    if options.snapshot_wasi_imports_sha256 is not None and not (
+            reviewing or options.native_snapshots and options.snapshot_wasi_command_result_sha256 is not None):
+        parser.error("--snapshot-wasi-imports-sha256 requires approved command snapshots or signed review")
     snapshot_limits = requested_snapshot_limits(options)
     if (options.snapshot_wasi_arg or snapshot_limits) and options.snapshot_wasi_command_result_sha256 is None:
         parser.error("WASI snapshot arguments and limits require --snapshot-wasi-command-result-sha256")
@@ -2901,6 +2914,8 @@ def main():
         if options.bubblewrap is not None:
             if options.snapshot_wasi_command_result_sha256 is not None:
                 report["snapshot_wasi_command_result_sha256"] = options.snapshot_wasi_command_result_sha256
+                if options.snapshot_wasi_imports_sha256 is not None:
+                    report["snapshot_wasi_imports_sha256"] = options.snapshot_wasi_imports_sha256
                 if options.snapshot_wasi_arg:
                     report["snapshot_wasi_arguments"] = options.snapshot_wasi_arg
                 if snapshot_limits:
