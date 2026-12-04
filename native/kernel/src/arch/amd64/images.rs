@@ -21,6 +21,7 @@ pub(super) fn prepare(
     [Option<[u8; 32]>; boot_files::EXTERNAL_IMAGE_COUNT],
 ) {
     let mut digests = [None; boot_files::EXTERNAL_IMAGE_COUNT];
+    let kernel = PageTable::kernel(frames, devices, mmio).expect("could not map the kernel");
     let tasks = core::array::from_fn(|task| {
         let index = programs::task_image_index(task);
         let definition = programs::BOOT_IMAGES[index];
@@ -48,7 +49,9 @@ pub(super) fn prepare(
                 );
             }
         }
-        let root = PageTable::kernel(frames, devices, mmio).expect("could not map task kernel");
+        let root = kernel
+            .task_root(frames)
+            .expect("could not allocate a task page table");
         root.task_space(
             frames,
             task,

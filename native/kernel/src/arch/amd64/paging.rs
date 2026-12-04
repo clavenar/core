@@ -27,6 +27,7 @@ const WRITE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
 const NX: u64 = 1 << 63;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
+const USER_STACK_TOP: usize = 0x0080_0000;
 
 #[derive(Clone, Copy)]
 pub(super) struct PageTable(usize);
@@ -89,6 +90,46 @@ impl PageTable {
         Some(root)
     }
 
+    pub(super) fn task_root(&self, frames: &mut FrameAllocator<'_>) -> Option<Self> {
+        let root = self.copy_table(frames)?;
+        // All user mappings fit below USER_STACK_TOP in the first page directory.
+        // Copy the path and any existing leaf tables there before setting USER bits.
+        let directory_pointer = Self::copy_child(frames, &mut root.words_mut()[0])?;
+        let directory = Self::copy_child(frames, &mut directory_pointer.words_mut()[0])?;
+        let user_entries = USER_STACK_TOP.div_ceil(1 << 21);
+        for entry in &mut directory.words_mut()[..user_entries] {
+            if *entry & PRESENT != 0 {
+                Self::copy_child(frames, entry)?;
+            }
+        }
+        Some(Self(root.address()))
+    }
+
+    fn copy_table<'pool>(&self, frames: &mut FrameAllocator<'pool>) -> Option<&'pool mut Frame> {
+        let copy = frames.allocate_zeroed()?;
+        // SAFETY: Both addresses are disjoint page-table frames in the boot pool.
+        unsafe {
+            ptr::copy_nonoverlapping(
+                self.0 as *const u8,
+                copy.bytes_mut().as_mut_ptr(),
+                FRAME_SIZE,
+            );
+        }
+        Some(copy)
+    }
+
+    fn copy_child<'pool>(
+        frames: &mut FrameAllocator<'pool>,
+        entry: &mut u64,
+    ) -> Option<&'pool mut Frame> {
+        if *entry & PRESENT == 0 {
+            return None;
+        }
+        let table = Self((*entry & ADDRESS) as usize).copy_table(frames)?;
+        *entry = (*entry & !ADDRESS) | table.address() as u64;
+        Some(table)
+    }
+
     fn map(
         &self,
         frames: &mut FrameAllocator<'_>,
@@ -133,7 +174,6 @@ impl PageTable {
         stack_pages: usize,
     ) -> Option<UserEntry> {
         let ip = image.as_ref().map_or(0, |image| image.entry);
-        const STACK_TOP: usize = 0x0080_0000;
         let stack_size = stack_pages.checked_mul(FRAME_SIZE)?;
         let range = |segment: &elf::Segment<'_>| UserRange {
             base: segment.base,
@@ -152,7 +192,7 @@ impl PageTable {
                 .and_then(|image| image.data.as_ref())
                 .map(range),
             stack: UserRange {
-                base: STACK_TOP.checked_sub(stack_size)?,
+                base: USER_STACK_TOP.checked_sub(stack_size)?,
                 size: stack_size,
             },
         };
@@ -188,6 +228,9 @@ impl PageTable {
         segment: &elf::Segment<'_>,
         flags: u64,
     ) -> Option<&'a mut [Frame]> {
+        if segment.base.checked_add(segment.memory_size)? > USER_STACK_TOP {
+            return None;
+        }
         let backing = frames.allocate_zeroed_frames(segment.memory_size.div_ceil(FRAME_SIZE))?;
         for (frame, bytes) in backing.iter_mut().zip(segment.bytes.chunks(FRAME_SIZE)) {
             frame.bytes_mut()[..bytes.len()].copy_from_slice(bytes);
