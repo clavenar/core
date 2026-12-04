@@ -54,7 +54,7 @@ from qemu_native import (
 )
 from qemu_monitor import qemu_cpu_measurement, qmp_connection
 from release_qualification import (
-    qualified_qemu_cpu, qualified_qemu_digest, qualified_snapshot_digest, qualified_unleashed_qemu_digest,
+    measured_digest, qualified_qemu_cpu, qualified_qemu_digest, qualified_snapshot_digest, qualified_unleashed_qemu_digest,
     read_signed_qualification, stage_qualified_archive,
     verify_native_qualification,
 )
@@ -701,6 +701,11 @@ def main() -> int:
     qemu_options.add_argument("--qemu-cpu-from-qualification", action="store_true",
                               help="use the signed QEMU executable and confirm its CPU configuration before boot")
     lease_options.add_argument("--qemu-cpu-sha256", type=digest_argument, help="pin the QEMU CPU configuration before boot")
+    firecracker_options = lease_options.add_mutually_exclusive_group()
+    firecracker_options.add_argument("--firecracker-sha256", type=digest_argument,
+                                     help="approve the Firecracker executable digest")
+    firecracker_options.add_argument("--firecracker-from-qualification", action="store_true",
+                                     help="use the Firecracker executable digest from the signed report")
     lease_options.add_argument("--rv64-vector-bits", type=int, choices=RV64_VECTOR_WIDTHS,
                                help="enable and measure the RV64 virt vector CPU before boot")
     add_withdrawal_options(lease_options)
@@ -777,7 +782,6 @@ def main() -> int:
     parser.add_argument("--unleashed-sd", action="store_true", help="boot the packaged HiFive Unleashed SPL and SD image")
     parser.add_argument("--qemu-executable", type=Path, help="use this executable with the approved QEMU SHA-256")
     parser.add_argument("--firecracker-executable", type=Path, help="use this measured Firecracker executable")
-    parser.add_argument("--firecracker-sha256", type=digest_argument, help="approve the Firecracker executable digest")
     parser.add_argument("--uefi-boot", choices=("optical", "usb"), help="boot measured AMD64 UEFI media offline")
     parser.add_argument("--uefi-code", type=Path, help="OVMF read-only code image")
     parser.add_argument("--uefi-code-sha256", type=digest_argument, help="pin the OVMF code image")
@@ -844,8 +848,11 @@ def run_command(parser, lease_options, args, boot_sources):
     if args.require_archive_digest and args.qualification is None:
         parser.error("--require-archive-digest requires --qualification")
     qualified_qemu = args.qemu_from_qualification or args.qemu_cpu_from_qualification
-    if (args.firecracker_executable is None) != (args.firecracker_sha256 is None):
-        parser.error("--firecracker-executable and --firecracker-sha256 are used together")
+    if args.firecracker_from_qualification and args.qualification is None:
+        parser.error("--firecracker-from-qualification requires --qualification")
+    approved_firecracker = args.firecracker_sha256 is not None or args.firecracker_from_qualification
+    if (args.firecracker_executable is not None) != approved_firecracker:
+        parser.error("Firecracker requires --firecracker-executable and an explicit or signed executable digest")
     if args.firecracker_executable is not None:
         if not (sys.platform == "linux" and args.standalone and args.accel == "kvm"):
             parser.error("Firecracker requires Linux, --standalone and --accel kvm")
@@ -1100,6 +1107,9 @@ def run_command(parser, lease_options, args, boot_sources):
             if qualified is not None:
                 qualification_sha256 = verify_native_qualification(bundle, qualified)
                 args.bundle_sha256 = bundle.identity["manifest_sha256"]
+                if args.firecracker_from_qualification:
+                    args.firecracker_sha256 = measured_digest(qualified, "Firecracker executable digest",
+                                                              "qualification", "firecracker_sha256")
                 if (qualified_qemu and not args.unleashed_sd) or args.firmware_from_qualification:
                     profile = f"{bundle.arch}-{args.accel}"
                     medium = "microvm" if args.board == "microvm" else args.uefi_boot or (
@@ -1390,6 +1400,8 @@ def run_command(parser, lease_options, args, boot_sources):
         _, worker_args = lease_options.parse_known_args()
         if args.qemu_sha256 is not None:
             worker_args.extend(["--qemu-sha256", args.qemu_sha256])
+        if args.firecracker_sha256 is not None:
+            worker_args.extend(["--firecracker-sha256", args.firecracker_sha256])
         if args.qemu_cpu_sha256 is not None:
             worker_args.extend(["--qemu-cpu-sha256", args.qemu_cpu_sha256])
         if args.rv64_vector_bits is not None:

@@ -147,6 +147,11 @@ python3 -B platforms/qemu-riscv64-virt/host_bridge.py \
 
 Leased Firecracker guests support the same offline publication, tree
 approval and read-only recovery commands.
+To use the Firecracker digest from a signed release report, replace
+`--firecracker-sha256` with `--firecracker-from-qualification` and supply
+the report with `--qualification` and its key with
+`--qualification-publisher-key`. Keep `--firecracker-executable` pointed
+at the local binary to verify before boot.
 
 ### Boot the AMD64 UEFI image
 
