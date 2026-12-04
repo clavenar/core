@@ -16,6 +16,10 @@ SD_INPUT_MAX_BYTES = 4096
 SD_GUEST_INPUT_NAME = "board-input.txt"
 
 
+def extlinux_config(gem_loopback=False):
+    return EXTLINUX + (b"    append clavenar.gem-loopback\n" if gem_loopback else b"")
+
+
 def contents(volume, filename):
     try:
         return check_output(["mtype", "-i", volume, "::/" + filename], timeout=10)
@@ -29,10 +33,10 @@ def verify_sd_input(volume, expected):
         raise ValueError("the U-Boot volume contains a different HiFive Unleashed input file")
 
 
-def verify_payloads(volume, kernel_pin, initrd_pin):
+def verify_payloads(volume, kernel_pin, initrd_pin, *, gem_loopback=False):
     if volume.stat().st_size != VOLUME_BYTES:
         raise ValueError("the U-Boot volume differs from its fixed FAT size")
-    if contents(volume, "extlinux/extlinux.conf") != EXTLINUX:
+    if contents(volume, "extlinux/extlinux.conf") != extlinux_config(gem_loopback):
         raise ValueError("the U-Boot volume contains a different Extlinux entry")
     for filename, pin in (("clavenar.Image", kernel_pin), ("portable.cpio", initrd_pin)):
         if sha256(contents(volume, filename)).hexdigest() != pin:

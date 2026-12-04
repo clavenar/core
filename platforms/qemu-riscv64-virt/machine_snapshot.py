@@ -424,7 +424,8 @@ def stage_uboot(release, directory, options):
                              media["sha256"], maximum=VOLUME_BYTES)
     firmware = copy_boot_input(options.uboot_firmware, directory / UBOOT_ELF,
                                 options.uboot_sha256, maximum=MAX_UBOOT_BYTES)
-    verify_uboot_payloads(volume.path, media["kernel_image_sha256"], release.initrd_sha256)
+    verify_uboot_payloads(volume.path, media["kernel_image_sha256"], release.initrd_sha256,
+                          gem_loopback=release.identity.get("unleashed_gem_loopback", False))
     return {"medium": "uboot-extlinux", "image_sha256": volume.digest, "code_sha256": firmware.digest,
             "kernel_image_sha256": media["kernel_image_sha256"]}
 

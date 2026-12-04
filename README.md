@@ -1494,6 +1494,11 @@ damaged. This path has been tested on the emulated board.
 [FU540 SPI registers](https://pdos.csail.mit.edu/6.1810/2024/readings/FU540-C000-v1.0.pdf#page=103) ·
 [SD physical layer specification](https://www.sdcard.org/cms/wp-content/themes/sdcard-org/dl.php?f=Part1_Physical_Layer_Simplified_Specification_Ver7.10.pdf#page=39)
 
+Add `--unleashed-gem-loopback` to the SD bundle build to enable the local
+Ethernet DMA check after firmware boot. The signed bundle records the
+setting, and the verifier uses Mtools to check the Extlinux argument. The
+guest prints its `gem loopback` measurements before the shell starts.
+
 To provide a read-only input file of up to 4 KiB, add
 `--unleashed-input "$board_input" --unleashed-input-sha256 "$board_input_pin"`
 when building the SD bundle. The builder writes `CLVINPUT.TXT` into the

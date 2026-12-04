@@ -96,8 +96,17 @@ pub(crate) unsafe fn unleashed_ethernet_controller(blob: *const u8) -> Option<(u
     // SAFETY: Firmware provides the readable DTB and its accessible MMIO windows.
     let tree = unsafe { firmware_tree(blob) }?;
     let (base, bytes) = tree.unleashed_ethernet_controller()?;
-    let loopback =
-        bytes >= 0x298 && tree.property(b"chosen", b"clavenar,gem-loopback") == Some(b"");
+    let loopback = bytes >= 0x298
+        && (tree.property(b"chosen", b"clavenar,gem-loopback") == Some(b"")
+            || tree
+                .property(b"chosen", b"bootargs")
+                .and_then(|arguments| arguments.strip_suffix(b"\0"))
+                .is_some_and(|arguments| {
+                    !arguments.contains(&0)
+                        && arguments
+                            .split(u8::is_ascii_whitespace)
+                            .any(|argument| argument == b"clavenar.gem-loopback")
+                }));
     Some((usize::try_from(base).ok()?, loopback))
 }
 

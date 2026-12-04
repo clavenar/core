@@ -16,7 +16,7 @@ from machine_checkpoint import EMPTY_CHECKPOINT
 from qemu_artifacts import newc_archive
 from qemu_native import TARGETS
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, verify as verify_ssh
-from uboot_media import SD_INPUT_MAX_BYTES, verify_sd_input
+from uboot_media import SD_INPUT_MAX_BYTES, verify_payloads as verify_uboot_payloads, verify_sd_input
 from unleashed_sd import FIT_MAX_BYTES, SD_FORMAT, SD_IMAGE, SD_SPL, SPL_MAX_BYTES, verify_image as verify_unleashed_sd
 
 RELEASE_SIGNATURE = "SHA256SUMS.sig"
@@ -387,6 +387,9 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         release["wasi_hex_arguments"] = value
     if uboot_media is not None:
         release["uboot_media"] = uboot_media
+    gem_loopback = metadata.get("unleashed_gem_loopback", False)
+    if "unleashed_gem_loopback" in metadata and (gem_loopback is not True or "unleashed_sd" not in metadata):
+        raise ValueError("the HiFive Unleashed loopback setting requires packaged SD media")
     if "unleashed_sd" in metadata or SD_IMAGE in sums or SD_SPL in sums:
         sd = metadata.get("unleashed_sd")
         rebuilt = metadata.get("unleashed_sd_rebuild_verified", False)
@@ -401,7 +404,12 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
             raise ValueError("the HiFive Unleashed SD image differs from its release metadata")
         if verify_files or publisher_key is not None:
             verify_unleashed_sd(directory / SD_IMAGE, sd)
+            if gem_loopback:
+                verify_uboot_payloads(directory / RV64_BOOT_VOLUME, sums[raw_image], sums["portable.cpio"],
+                                      gem_loopback=True)
         release["unleashed_sd"] = sd | {"rebuild_verified": rebuilt}
+        if gem_loopback:
+            release["unleashed_gem_loopback"] = True
     if "unleashed_input" in metadata:
         boot_input = metadata["unleashed_input"]
         if ("unleashed_sd" not in release or not isinstance(boot_input, dict)

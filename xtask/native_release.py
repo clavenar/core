@@ -144,7 +144,7 @@ def bundled_workers(directory, arch, organizer):
 
 def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_media=False, uboot_media=False,
            signer=None, approved_command=None, approved_input=None, approved_imports=None, archive=False,
-           unleashed_firmware=None, unleashed_input=None):
+           unleashed_firmware=None, unleashed_input=None, unleashed_gem_loopback=False):
     version = package_version("native/kernel/Cargo.toml")
     suffix = "-tls" if network is not None else ""
     label = "riscv64" if arch == "rv64" else arch
@@ -328,7 +328,8 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         if uboot_media:
             boot_image = elf.with_suffix(".Image")
             source_date = int(check_output(["git", "show", "-s", "--format=%ct", revision], cwd=ROOT))
-            media_options = {"source_date": source_date, "revision": revision, "sd_input": unleashed_input}
+            media_options = {"source_date": source_date, "revision": revision, "sd_input": unleashed_input,
+                             "gem_loopback": unleashed_gem_loopback}
             media = build_uboot_media(output, boot_image, initrd, **media_options)
             with media.open("rb") as source:
                 digest = file_digest(source, "sha256").hexdigest()
@@ -346,6 +347,8 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                 volume = media.read_bytes()
                 receipt = build_unleashed_sd(output / SD_IMAGE, spl, fit, volume)
                 metadata["unleashed_sd"] = receipt
+                if unleashed_gem_loopback:
+                    metadata["unleashed_gem_loopback"] = True
                 if unleashed_input is not None:
                     metadata["unleashed_input"] = {"bytes": len(unleashed_input),
                                                     "sha256": sha256(unleashed_input).hexdigest()}
@@ -522,6 +525,8 @@ def main():
     parser.add_argument("--unleashed-fit-sha256", type=digest_argument, help="pin the HiFive Unleashed firmware FIT")
     parser.add_argument("--unleashed-input", type=Path, help="place a file in the HiFive Unleashed boot volume")
     parser.add_argument("--unleashed-input-sha256", type=digest_argument, help="pin the HiFive Unleashed boot input")
+    parser.add_argument("--unleashed-gem-loopback", action="store_true",
+                        help="enable the HiFive Unleashed local Ethernet DMA check on SD boot")
     parser.add_argument("--wasi-command", type=Path, help="include a user-supplied WASI command module")
     parser.add_argument("--module-sha256", help="required SHA-256 of the WASI command module")
     parser.add_argument("--wasi-imports-sha256", type=digest_argument,
@@ -539,7 +544,8 @@ def main():
     if args.verify_bundle is not None:
         if (args.publisher_key is None or args.bundle_dir is not None or args.signing_key is not None
                 or args.target_dir is not None or args.network_profile is not None
-                or args.uefi_media or args.uboot_media or args.verify_reproducible or args.archive or any(sd_inputs + sd_input)
+                or args.uefi_media or args.uboot_media or args.verify_reproducible or args.archive
+                or args.unleashed_gem_loopback or any(sd_inputs + sd_input)
                 or any(item is not None for item in (args.wasi_command, args.module_sha256, args.wasi_imports_sha256,
                                                     args.wasi_stdin_file, args.stdin_sha256))):
             parser.error("--verify-bundle requires --publisher-key and takes no build options")
@@ -579,6 +585,8 @@ def main():
         except (OSError, ValueError) as error:
             parser.exit(1, f"{error}\n")
     unleashed_input = None
+    if args.unleashed_gem_loopback and unleashed_firmware is None:
+        parser.error("--unleashed-gem-loopback requires packaged HiFive Unleashed SD firmware")
     if any(sd_input):
         if unleashed_firmware is None or not all(sd_input):
             parser.error("HiFive Unleashed boot input requires a pinned file and packaged SD firmware")
@@ -627,7 +635,8 @@ def main():
                            uboot_media=args.uboot_media, signer=signer,
                            approved_command=approved_command, approved_input=approved_input,
                            approved_imports=args.wasi_imports_sha256,
-                           archive=args.archive, unleashed_firmware=unleashed_firmware, unleashed_input=unleashed_input)
+                           archive=args.archive, unleashed_firmware=unleashed_firmware, unleashed_input=unleashed_input,
+                           unleashed_gem_loopback=args.unleashed_gem_loopback)
     print(image)
     if args.archive:
         print(image.with_name(image.name + ".tar.gz"))

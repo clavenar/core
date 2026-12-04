@@ -1462,7 +1462,8 @@ def run_command(parser, lease_options, args, boot_sources):
                                  media["sha256"], maximum=VOLUME_BYTES)
                 code = snapshot(args.uboot_firmware, root / "uboot.elf", args.uboot_firmware_sha256,
                                 maximum=8 * 1024 * 1024)
-                verify_uboot(image.path, media["kernel_image_sha256"], initrd.digest)
+                verify_uboot(image.path, media["kernel_image_sha256"], initrd.digest,
+                             gem_loopback=release.get("unleashed_gem_loopback", False))
                 firmware = {
                     "medium": "uboot-extlinux", "image_sha256": image.digest,
                     "code_sha256": code.digest, "kernel_image_sha256": media["kernel_image_sha256"],
@@ -1477,7 +1478,8 @@ def run_command(parser, lease_options, args, boot_sources):
                 media = release["uboot_media"]
                 volume = snapshot(args.bundle / media["file"], root / media["file"],
                                   media["sha256"], maximum=VOLUME_BYTES)
-                verify_uboot(volume.path, media["kernel_image_sha256"], initrd.digest)
+                verify_uboot(volume.path, media["kernel_image_sha256"], initrd.digest,
+                             gem_loopback=release.get("unleashed_gem_loopback", False))
                 verify_unleashed_sd(image.path, sd_media)
                 if "unleashed_input" in release:
                     verify_sd_input(volume.path, release["unleashed_input"])

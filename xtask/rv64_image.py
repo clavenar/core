@@ -8,7 +8,7 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 
 from boot_bundle import RV64_BOOT_VOLUME
-from uboot_media import EXTLINUX, SD_INPUT_FILE
+from uboot_media import SD_INPUT_FILE, extlinux_config
 
 
 ELF_HEADER = Struct("<16sHHIQQQIHHHHHH")
@@ -59,13 +59,13 @@ def build_rv64_image(elf):
     return image
 
 
-def build_uboot_media(directory, kernel, initrd, *, source_date, revision, sd_input=None):
+def build_uboot_media(directory, kernel, initrd, *, source_date, revision, sd_input=None, gem_loopback=False):
     volume = directory / RV64_BOOT_VOLUME
     environment = os.environ | {"SOURCE_DATE_EPOCH": str(source_date), "TZ": "UTC"}
     with TemporaryDirectory(prefix="uboot-volume-", dir=directory.parent) as scratch:
         work = Path(scratch)
         config = work / "extlinux.conf"
-        config.write_bytes(EXTLINUX)
+        config.write_bytes(extlinux_config(gem_loopback))
         assets = [work / "clavenar.Image", work / "portable.cpio"]
         for asset, destination in zip((kernel, initrd), assets, strict=True):
             copyfile(asset, destination)
