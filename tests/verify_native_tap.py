@@ -14,6 +14,7 @@ sys.path.insert(0, str(PLATFORM))
 from boot_bundle import boot_bundle
 from machine_goal import NATIVE_FAILURE_REPLIES, NATIVE_ORGANIZER_GOAL
 from native_tap import tap_name
+from qemu_native import NETWORK_PEERS
 
 
 def status(*options):
@@ -341,7 +342,7 @@ if __name__ == "__main__":
     parser.add_argument("--amd64-sha256", required=True)
     parser.add_argument("--tap", required=True, type=tap_name)
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg")
-    parser.add_argument("--peer", choices=("primary", "secondary", "tertiary", "quaternary"), default="primary")
+    parser.add_argument("--peer", choices=tuple(NETWORK_PEERS), default="primary")
     outcome = parser.add_mutually_exclusive_group()
     outcome.add_argument("--reply", default="Hello from MCP")
     outcome.add_argument("--expected-failure", choices=NATIVE_FAILURE_REPLIES)

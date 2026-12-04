@@ -13,7 +13,7 @@ from struct import pack, pack_into, unpack_from
 from typing import NamedTuple
 from zlib import crc32
 
-from machine_checkpoint import revoke_checkpoint
+from machine_checkpoint import NATIVE_PEERS, revoke_checkpoint
 from machine_record import cancel_machine, load_state, read_status, retain_read_only, sync_directory, write_state
 
 SECTOR_BYTES = 512
@@ -651,7 +651,7 @@ def verified_organizer_publication(image, publication):
     if (not isinstance(network, dict)
             or set(network) != {"peer", "peer_policy_sha256", "reply_sha256", "request_id",
                                 "tx_bytes", "rx_bytes", "tx_limit", "rx_limit"}
-            or network["peer"] not in ("primary", "secondary", "tertiary", "quaternary")
+            or network["peer"] not in NATIVE_PEERS
             or not text_matches(network["request_id"], r"0x[0-9a-f]{16}")
             or not all(text_matches(network[key], r"[a-f0-9]{64}") for key in ("peer_policy_sha256", "reply_sha256"))
             or not all(type(network[key]) is int for key in ("tx_bytes", "rx_bytes", "tx_limit", "rx_limit"))

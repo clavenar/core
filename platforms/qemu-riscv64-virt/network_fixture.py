@@ -25,7 +25,8 @@ from threading import Event
 from time import monotonic, sleep
 from typing import NamedTuple
 
-from qemu_native import TARGETS, dump_virt_dtb, machine, virtio
+from machine_checkpoint import EMPTY_CHECKPOINT, native_checkpoint_receipt
+from qemu_native import NETWORK_PEERS, TARGETS, dump_virt_dtb, machine, virtio
 from qemu_artifacts import build_cargo_example, newc_archive
 
 core_root = Path(__file__).resolve().parents[2]
@@ -124,6 +125,14 @@ quaternary_https = routed_https._replace(
     mcp_catalog_pages=1,
     mcp_result_max_bytes=16,
     https_path="/status/ready", https_response_max_bytes=16, https_body="Lab ready λ\n",
+)
+extended_https_peers = tuple(
+    routed_https._replace(
+        peer_ip=inet_aton(f"198.51.100.{6 + slot}"), hostname=f"mcp{slot}.lab.clavenar.test",
+        port=9442 + slot, selection=f"peer{slot}", result_text=f"Hello from Peer {slot}",
+        mcp_path=f"/rpc/peer{slot}",
+    )
+    for slot in range(5, 9)
 )
 
 
@@ -1756,6 +1765,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                    "unicode-result": len(MCP_UNICODE_RESULT.encode())}.get(case)
     if case in ("at-result-limit", "over-result-limit"):
         reply_limit = len(profile.result_text.encode())
+    elif operation == "mcp-call" and case == "complete" and profile.result_text is not None:
+        reply_limit = len(profile.result_text.encode())
     if checkpoint and reply_limit is None:
         reply_limit = 1 if case == "tool-error" else len((profile.result_text or "Hello from MCP").encode())
     allowance = start_https_goal(
@@ -2654,7 +2665,7 @@ def check_mcp_certificate_denial(host, guest, log, *, credentials, profile, bear
 
 
 def check_unconfigured_peer(host, guest, _log):
-    for selection in ("secondary", "tertiary", "quaternary"):
+    for selection in tuple(NETWORK_PEERS)[1:]:
         result = guest_command(guest, f"goal create --https-peer {selection} --allow-mcp-call")
         if b"cannot create goal" not in result or select([host], [], [], 0.1)[0]:
             raise RuntimeError(f"Expected goal creation to reject unconfigured peer {selection}")
@@ -2797,7 +2808,7 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
     program = "hello" if worker is None else "external"
     worker_digest = None if worker is None else sha256(worker.read_bytes()).hexdigest()
     journal = directory / f"native-mcp-{program}-{case}.img"
-    blank = b"CLVCHK01".ljust(1024 * 1024, b"\0")
+    blank = EMPTY_CHECKPOINT
     journal.write_bytes(blank)
     expected_metadata = ()
     goal_options = "" if profile.selection is None else f" --https-peer {profile.selection}"
@@ -2931,13 +2942,15 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
     )
     if worker is None and case == "complete":
         check_native_checkpoint_replacement(image, journal, args, credentials=credentials, profile=profile)
+    return completed
 
 
 def check_native_checkpoint_replacement(image, journal, args, *, credentials, profile):
     original = journal.read_bytes()
+    peer = "" if profile.selection is None else f" --https-peer {profile.selection}"
 
     def replace(host, guest, log):
-        created = guest_command(guest, "goal create --reply-bytes 14 --allow-mcp-call")
+        created = guest_command(guest, f"goal create --reply-bytes 14 --allow-mcp-call{peer}")
         if b"goal created" not in created:
             raise RuntimeError("Could not create the checkpoint replacement goal")
         implicit = guest_command(guest, "agent run --checkpoint hello --mcp-call").splitlines()
@@ -3160,9 +3173,6 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             peer_ca = files / f"{authority}.der"
             openssl("x509", "-in", files / f"{authority}.pem", "-outform", "DER", "-out", peer_ca)
             additional.append((peer, leaf(f"{authority}-leaf", peer.hostname, authority, 1), peer_ca))
-        if additional:
-            last_peer = additional[-1][0]
-            wrong_peer_ca = leaf("wrong-extra-peer-ca", last_peer.hostname, "fixture", 3)
         if secondary is not None:
             secondary_leaf = leaf("secondary", secondary.hostname, "other", 1)
             if pin_secondary:
@@ -3523,10 +3533,13 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                         check_mcp_result_limit(host, guest, credentials=credentials, profile=peer)
 
             boot(image, extra_args=args, verify=check_peers)
+            original_peers = 2 + sum(peer.selection in ("tertiary", "quaternary") for peer, _, _ in additional)
             verified(
-                f"https_{2 + len(additional)}_peers_after_exhaustion",
+                f"https_{original_peers}_peers_after_exhaustion",
                 f"Host verified {2 + len(additional)} peers and a fresh goal after exhaustion in one QEMU boot",
             )
+            if 2 + len(additional) == len(NETWORK_PEERS):
+                verified("https_eight_peer_scopes", "Host verified all eight configured peer scopes")
             boot(image, extra_args=args,
                  verify=partial(check_mcp_peer, credentials=secondary_leaf, profile=secondary,
                                 operation="mcp-call", case="missing-grant"))
@@ -3547,16 +3560,28 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 "mcp_secondary_rejects_primary_ca",
                 "Host verified the secondary rejects the primary's CA",
             )
-            if additional:
+            for peer, credentials, _ in additional:
+                if peer.selection not in ("quaternary", "peer8"):
+                    continue
+                wrong_peer_ca = leaf(f"wrong-{peer.selection}-ca", peer.hostname, "fixture", 3)
                 boot(image, extra_args=args,
-                     verify=partial(check_dns_failure, profile=last_peer, operation="mcp-call",
+                     verify=partial(check_dns_failure, profile=peer, operation="mcp-call",
                                     case="outside-grant", outside_address=profile.peer_ip))
                 boot(image, extra_args=args,
-                     verify=partial(check_mcp_certificate_denial, credentials=wrong_peer_ca, profile=last_peer))
+                     verify=partial(check_mcp_certificate_denial, credentials=wrong_peer_ca, profile=peer))
+                slot = "fourth_peer" if peer.selection == "quaternary" else "eighth_peer"
                 verified(
-                    "mcp_fourth_peer_rejects_primary_address_and_ca",
-                    "Host verified the fourth peer rejects the primary address and CA",
+                    f"mcp_{slot}_rejects_primary_address_and_ca",
+                    f"Host verified that {peer.selection} rejects the primary address and CA",
                 )
+                if peer.selection == "peer8":
+                    completed = check_native_checkpoint(image, files, args, credentials=credentials, profile=peer)
+                    receipt = native_checkpoint_receipt(completed)
+                    if (receipt["peer"] != peer.selection or
+                            receipt.get("reply_sha256") != sha256(peer.result_text.encode()).hexdigest()):
+                        raise RuntimeError("The retained journal differs from the eighth peer's reply")
+                    verified("checkpoint_eighth_peer", "Host verified the recovered eighth-peer MCP journal")
+            if additional:
                 check_https_with_journals(image, files, args, credentials=secondary_leaf, profile=secondary)
             if secondary.mcp_version == "2026-07-28":
                 for operation, case in (
@@ -3895,7 +3920,7 @@ def run_mode(mode):
         check_tls(profile=routed_https, packaged=True)
     elif mode == "mcp-peers":
         check_tls(mcp_operation="mcp-call", profile=routed_https, secondary=secondary_https,
-                  extra_peers=(tertiary_https, quaternary_https))
+                  extra_peers=(tertiary_https, quaternary_https, *extended_https_peers))
     elif mode == "mcp-modern":
         check_tls(mcp_operation="mcp-call", profile=routed_https, secondary=modern_https)
         check_tls(mcp_operation="mcp-call", profile=routed_https, secondary=authenticated_https,

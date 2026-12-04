@@ -165,13 +165,7 @@ impl<'a> GoalOptions<'a> {
                     if matches!(command, GoalCommand::Create) && options.https_peer.is_none() =>
                 {
                     let (name, rest) = split_word(rest);
-                    options.https_peer = Some(match name {
-                        b"primary" => HttpsPeer::Primary,
-                        b"secondary" => HttpsPeer::Secondary,
-                        b"tertiary" => HttpsPeer::Tertiary,
-                        b"quaternary" => HttpsPeer::Quaternary,
-                        _ => return None,
-                    });
+                    options.https_peer = Some(HttpsPeer::from_name(name)?);
                     rest
                 }
                 GoalFlag::RenameUnder | GoalFlag::PublishUnder

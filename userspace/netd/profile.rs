@@ -19,6 +19,7 @@ pub(crate) enum GetResponse {
 }
 
 #[cfg(feature = "tls-probe")]
+#[derive(Clone, Copy)]
 pub(crate) struct HttpsEndpoint {
     pub hostname: &'static str,
     pub port: u16,
@@ -92,7 +93,16 @@ macro_rules! network_profile {
         pub(crate) const RESOLVER: IpAddress =
             IpAddress::Ipv4(Ipv4Address::from_bits(u32::from_be_bytes($dns)));
         #[cfg(feature = "tls-probe")]
-        static HTTPS_ENDPOINTS: [Option<HttpsEndpoint>; HttpsPeer::COUNT] = $peers;
+        static HTTPS_ENDPOINTS: [Option<HttpsEndpoint>; HttpsPeer::COUNT] = {
+            let configured = $peers;
+            let mut endpoints = [None; HttpsPeer::COUNT];
+            let mut index = 0;
+            while index < configured.len() {
+                endpoints[index] = configured[index];
+                index += 1;
+            }
+            endpoints
+        };
     };
 }
 

@@ -1028,9 +1028,10 @@ impl CreatePolicy {
     const LIMIT_HTTPS_TX: usize = 1 << 13;
     const GUEST_ONLY: usize = 1 << 14;
     const LIMIT_HTTPS_RX: usize = 1 << 15;
-    const HTTPS_PEER_HIGH: usize = 1 << 16;
+    const HTTPS_PEER_MIDDLE: usize = 1 << 16;
     const EXTERNAL_REVIEWER: usize = 1 << 17;
     const OFFLINE: usize = 1 << 20;
+    const HTTPS_PEER_HIGH: usize = 1 << 21;
 
     pub fn publication_reviewer(&self) -> Option<Program> {
         self.required_reviewer
@@ -1075,12 +1076,16 @@ impl CreatePolicy {
         if self.allow_mcp_call {
             words[1] |= Self::ALLOW_MCP_CALL;
         }
-        words[1] |= match self.https_peer {
-            HttpsPeer::Primary => 0,
-            HttpsPeer::Secondary => Self::HTTPS_PEER_LOW,
-            HttpsPeer::Tertiary => Self::HTTPS_PEER_HIGH,
-            HttpsPeer::Quaternary => Self::HTTPS_PEER_HIGH | Self::HTTPS_PEER_LOW,
-        };
+        let peer = self.https_peer as usize;
+        if peer & 1 != 0 {
+            words[1] |= Self::HTTPS_PEER_LOW;
+        }
+        if peer & 2 != 0 {
+            words[1] |= Self::HTTPS_PEER_MIDDLE;
+        }
+        if peer & 4 != 0 {
+            words[1] |= Self::HTTPS_PEER_HIGH;
+        }
         if self.https_tx_limit.is_some() {
             words[1] |= Self::LIMIT_HTTPS_TX;
         }
@@ -1127,8 +1132,10 @@ impl CreatePolicy {
             return None;
         }
         let peer_low = u64::from(words[1] & Self::HTTPS_PEER_LOW != 0);
+        let peer_middle = u64::from(words[1] & Self::HTTPS_PEER_MIDDLE != 0);
         let peer_high = u64::from(words[1] & Self::HTTPS_PEER_HIGH != 0);
-        let https_peer = HttpsPeer::from_selector(peer_low | (peer_high << 1))?;
+        let https_peer =
+            HttpsPeer::from_selector(peer_low | (peer_middle << 1) | (peer_high << 2))?;
         let frame_limit = |flag, word| match (words[1] & flag != 0, word) {
             (true, Some(limit)) => Some(Some(limit)),
             (false, None | Some(0)) => Some(None),
@@ -1150,6 +1157,7 @@ impl CreatePolicy {
             | Self::ALLOW_MCP_LIST
             | Self::ALLOW_MCP_CALL
             | Self::HTTPS_PEER_LOW
+            | Self::HTTPS_PEER_MIDDLE
             | Self::HTTPS_PEER_HIGH
             | Self::LIMIT_HTTPS_TX
             | Self::GUEST_ONLY

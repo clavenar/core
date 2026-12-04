@@ -17,6 +17,7 @@ const TLS_HOSTNAME_MAX_BYTES: usize = 64;
 const HTTPS_PATH_MAX_BYTES: usize = 128;
 const HTTPS_TIMEOUT_MAX_MS: u64 = HTTPS_PROBE_TIMEOUT_NS / 1_000_000;
 const MCP_PATTERN_MAX_BYTES: usize = 64;
+const LEGACY_PEER_SLOTS: usize = 4;
 
 struct PeerSection {
     name: &'static str,
@@ -40,6 +41,22 @@ const PEER_SECTIONS: [PeerSection; HttpsPeer::COUNT] = [
         name: "https_quaternary",
         ca_env: "CLV_TLS_QUATERNARY_CA_DER",
     },
+    PeerSection {
+        name: "https_peer5",
+        ca_env: "CLV_TLS_PEER5_CA_DER",
+    },
+    PeerSection {
+        name: "https_peer6",
+        ca_env: "CLV_TLS_PEER6_CA_DER",
+    },
+    PeerSection {
+        name: "https_peer7",
+        ca_env: "CLV_TLS_PEER7_CA_DER",
+    },
+    PeerSection {
+        name: "https_peer8",
+        ca_env: "CLV_TLS_PEER8_CA_DER",
+    },
 ];
 
 #[derive(Deserialize)]
@@ -53,6 +70,10 @@ struct Profile {
     https_secondary: Option<Peer>,
     https_tertiary: Option<Peer>,
     https_quaternary: Option<Peer>,
+    https_peer5: Option<Peer>,
+    https_peer6: Option<Peer>,
+    https_peer7: Option<Peer>,
+    https_peer8: Option<Peer>,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +121,10 @@ impl Profile {
             self.https_secondary.as_ref(),
             self.https_tertiary.as_ref(),
             self.https_quaternary.as_ref(),
+            self.https_peer5.as_ref(),
+            self.https_peer6.as_ref(),
+            self.https_peer7.as_ref(),
+            self.https_peer8.as_ref(),
         ]
     }
 
@@ -314,9 +339,16 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
         profile.validate();
         let source = output.join("network-profile.rs");
         let peers = profile.peers();
+        // Existing checkpoints pin the profile compiled with four slots.
+        let slots = peers
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |index| index + 1)
+            .max(LEGACY_PEER_SLOTS);
         let endpoints = PEER_SECTIONS
             .iter()
             .zip(peers)
+            .take(slots)
             .map(|(section, peer)| match peer {
                 Some(peer) => format!("Some({})", peer.source(section.name, section.ca_env)),
                 None => String::from("None"),

@@ -785,8 +785,9 @@ Its grant was consumed at admission, and accepted frame bytes remain
 charged to its goal. The restarted service takes newly authorized requests.
 
 For operation 5, the low 32 bits of `a1` hold the permitted IPv4 address
-as four little-endian octets. The high 32 bits hold the peer selector,
-0 for primary, 1 for secondary, 2 for tertiary and 3 for quaternary.
+as four little-endian octets. The high 32 bits hold the peer selector.
+Values 0–3 select primary, secondary, tertiary and quaternary. Values
+4–7 select peer5 through peer8.
 
 For frame I/O during the exchange, `netd` puts the request ID in `a4`.
 The kernel checks it before accessing the device, including when a parked
@@ -1105,10 +1106,11 @@ directories. Later volatile writes advance the live revision and the status
 continues to show the last confirmed revision.
 Bit 8 grants one [native HTTPS probe](#goal-authorized-https) to a live
 agent in this goal. Bits 9–11 independently grant one native MCP
-initialization, discovery, or invocation, respectively. Bits 12 and 16
-encode the low and high bits of the HTTPS peer selector. Zero selects
-the primary peer, 1 selects secondary, 2 selects tertiary and 3 selects
-quaternary. Goal creation fails if the selected slot is unconfigured.
+initialization, discovery, or invocation, respectively. Bits 12, 16
+and 21 encode the HTTPS peer selector from least to most significant.
+Values 0–3 select primary, secondary, tertiary and quaternary. Values
+4–7 select peer5 through peer8. Goal creation fails if the selected slot
+is unconfigured.
 The owner can read it through view 2 of call 35. The mask in `a1` uses
 bits 0–3 for the probe, initialization, discovery and invocation grants
 respectively. Admission clears the operation's bit. The configured

@@ -337,7 +337,7 @@ fn goal_timeout_units_are_milliseconds() {
 
 #[test]
 fn unknown_goal_policy_bits_are_rejected() {
-    assert!(decode_goal_fields(11, 35, &[(2, 1 << 21)]).is_none());
+    assert!(decode_goal_fields(11, 35, &[(2, 1 << 22)]).is_none());
 }
 
 #[test]
@@ -480,18 +480,24 @@ fn goal_deadlines_check_conversion_and_addition() {
 }
 
 #[test]
-fn https_peer_bits_select_four_exact_slots() {
+fn https_peer_bits_select_eight_exact_slots() {
     use clv_abi::net::HttpsPeer;
     for (flags, peer) in [
         (0, HttpsPeer::Primary),
         (1 << 12, HttpsPeer::Secondary),
         (1 << 16, HttpsPeer::Tertiary),
         ((1 << 12) | (1 << 16), HttpsPeer::Quaternary),
+        (1 << 21, HttpsPeer::Peer5),
+        ((1 << 12) | (1 << 21), HttpsPeer::Peer6),
+        ((1 << 16) | (1 << 21), HttpsPeer::Peer7),
+        ((1 << 12) | (1 << 16) | (1 << 21), HttpsPeer::Peer8),
     ] {
         let request = decode_goal_fields(7, 17, &[(2, flags)]).unwrap();
         assert!(request.policy.https_peer == peer);
         assert!(!request.policy.allow_https_probe);
+        assert_eq!(request.policy.registers().unwrap()[1], flags as usize);
     }
+    assert!(HttpsPeer::from_selector(8).is_none());
 }
 
 #[test]

@@ -96,7 +96,7 @@ entries! {
         "  --allow-mcp-init" => "Authorize one native MCP initialization",
         "  --allow-mcp-list" => "Authorize one native MCP tool discovery",
         "  --allow-mcp-call" => "Authorize one native MCP text.search call",
-        "  --https-peer PEER" => "Select primary, secondary, tertiary or quaternary (default primary)",
+        "  --https-peer PEER" => "Select primary (default), secondary, tertiary, quaternary or peer5 through peer8",
         "  --https-tx-bytes N" => "Limit Ethernet bytes sent for all HTTPS grants on this goal",
         "  --https-rx-bytes N" => "Limit Ethernet bytes delivered for all HTTPS grants on this goal",
     },

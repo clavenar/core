@@ -97,8 +97,11 @@ one boot.
 [Native network profiles](README.md#configure-a-native-network-profile)
 
 A profile can also set a byte ceiling on the decoded MCP search reply.
-The four-peer QEMU check exercises an exact-size UTF-8 reply and rejects
-a longer result on both supported MCP revisions.
+The QEMU check exercises an exact-size UTF-8 reply and rejects a longer
+result on both supported MCP revisions. Native profiles support up to
+eight peers. The original four selectors remain stable. The QEMU check
+calls all eight peers, verifies the eighth peer's DNS and CA pins, and
+recovers its completed checkpoint with no network traffic.
 
 A settled native MCP result can be backed up, restored, and inspected
 after revoking its producer. RV64 and AMD64 verify successful replies

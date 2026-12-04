@@ -37,7 +37,7 @@ from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
 from machine_goal import (
     COUNTER_GUEST_FILE, DEFINITIONS, INPUT_METRICS, MEASURE_INPUT_GOAL, NATIVE_CHECKPOINT_GOAL,
-    NATIVE_GOALS, NATIVE_INSPECT_GOAL, NATIVE_ORGANIZER_GOAL, NETWORK_PEERS, READ_ONLY_RECOVERY_GOALS,
+    NATIVE_GOALS, NATIVE_INSPECT_GOAL, NATIVE_ORGANIZER_GOAL, READ_ONLY_RECOVERY_GOALS,
     RECOVERY_GOALS, SERVICE_MODES, WASI_COMMAND_GOAL, default_goal, public_rank_result, public_wasi_result, read_goal,
 )
 from machine_lease import notify_ready, owned_command, supervise
@@ -48,7 +48,8 @@ from ollama_backend import (
     TokenUsage, choose_action,
 )
 from qemu_native import (
-    MAX_QBOOT_BYTES, MODERN_MMIO_ARGS, QBOOT_ROM, RV64_VECTOR_WIDTHS, TARGETS, UNLEASHED_SD_HARTS, UNLEASHED_SD_MEMORY_MIB,
+    MAX_QBOOT_BYTES, MODERN_MMIO_ARGS, NETWORK_PEERS, QBOOT_ROM, RV64_VECTOR_WIDTHS, TARGETS,
+    UNLEASHED_SD_HARTS, UNLEASHED_SD_MEMORY_MIB,
     kernel_path, machine, sd_arguments, uboot_arguments, uefi_arguments, unleashed_gem_boot_data,
     virtio, worker_console,
 )

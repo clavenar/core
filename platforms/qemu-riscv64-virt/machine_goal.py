@@ -13,6 +13,7 @@ from boot_bundle import (
     portable_fuel_limit, read_limited, resolve_wasi_import_approval, supports_wasi_import_inspection,
 )
 from host_json import decode_json
+from qemu_native import NETWORK_PEERS
 from uboot_media import SD_GUEST_INPUT_NAME
 from unleashed_sd import confirm_scratch_write, valid_gem_loopback
 
@@ -292,7 +293,7 @@ def native_inspection_steps(failure=None, *, require_failure_status=False):
         ("agent status",
          rb"(?ms)^checkpoint=" + state + rb" journal_writes=unavailable\r?$"
          rb".*^checkpoint_generation=(?P<checkpoint_generation>" + HANDLE + rb")\r?$"
-         rb".*^checkpoint_https_peer=(?P<checkpoint_peer>[a-z]+) "
+         rb".*^checkpoint_https_peer=(?P<checkpoint_peer>[a-z0-9]+) "
          rb"policy_sha256=(?P<checkpoint_policy>[0-9a-f]{64}) peer_policy_matches=yes\r?$"
          + terminal
          + rb".*^checkpoint_https_tx_bytes=(?P<checkpoint_tx>[0-9]+) https_rx_bytes=(?P<checkpoint_rx>[0-9]+)\r?$"),
@@ -309,8 +310,6 @@ NATIVE_ORGANIZER_GOAL = "native-organize"
 ORGANIZER_SOURCE = "approved Hello from work"
 NATIVE_GOALS = {"native-probe": "https-probe", "native-search": "mcp-call",
                 NATIVE_CHECKPOINT_GOAL: "mcp-call", NATIVE_ORGANIZER_GOAL: "mcp-call"}
-NETWORK_PEERS = {"primary": "https", "secondary": "https_secondary",
-                 "tertiary": "https_tertiary", "quaternary": "https_quaternary"}
 MEASURE_INPUT_GOAL = "measure-input"
 WASI_COMMAND_GOAL = "wasi-command"
 INPUT_METRICS = {"bytes": ("text_bytes", 64), "words": ("text_words", 40)}

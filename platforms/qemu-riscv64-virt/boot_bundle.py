@@ -14,7 +14,7 @@ from host_json import decode_json
 from machine_artifact import EMPTY_EXTENDED_TREE
 from machine_checkpoint import EMPTY_CHECKPOINT
 from qemu_artifacts import newc_archive
-from qemu_native import TARGETS, UNLEASHED_SD_TCG_THREAD
+from qemu_native import NETWORK_PEERS, TARGETS, UNLEASHED_SD_TCG_THREAD
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, verify as verify_ssh
 from uboot_media import SD_INPUT_MAX_BYTES, gem_boot_options, verify_payloads as verify_uboot_payloads, verify_sd_input
 from unleashed_sd import (
@@ -80,9 +80,8 @@ def verified_network_profile(metadata, kernel_name):
     if (not kernel_name.endswith("-tls.elf") or metadata.get("kernel_features") != ["tls-probe"]
             or not isinstance(profile, dict) or set(profile) != {"profile_sha256", "trust_anchor_sha256"}):
         raise ValueError("inconsistent native TLS build metadata")
-    purposes = {"https", "https_secondary", "https_tertiary", "https_quaternary"}
     anchors = profile["trust_anchor_sha256"]
-    if not isinstance(anchors, dict) or "https" not in anchors or anchors.keys() - purposes:
+    if not isinstance(anchors, dict) or "https" not in anchors or anchors.keys() - NETWORK_PEERS.values():
         raise ValueError("native TLS bundle is missing its configured trust anchors")
     for value in (profile["profile_sha256"], *anchors.values()):
         if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value):

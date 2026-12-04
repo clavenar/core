@@ -36,7 +36,8 @@ from native_sdk import build_score_module, build_sdk
 from release_archive import publish_bundle
 from rv64_image import build_rv64_image, build_uboot_media
 from qemu_native import (
-    TARGETS, UNLEASHED_SD_HARTS, UNLEASHED_SD_MEMORY_MIB, UNLEASHED_SD_TCG_THREAD, machine, sd_arguments, virtio,
+    NETWORK_PEERS, TARGETS, UNLEASHED_SD_HARTS, UNLEASHED_SD_MEMORY_MIB, UNLEASHED_SD_TCG_THREAD,
+    machine, sd_arguments, virtio,
 )
 from uboot_media import SD_INPUT_MAX_BYTES
 from unleashed_sd import (
@@ -129,9 +130,8 @@ def write_score_input(directory, name):
 def network_inputs(profile):
     profile_bytes = profile.read_bytes()
     settings = tomllib.loads(profile_bytes.decode())
-    sections = ("https", "https_secondary", "https_tertiary", "https_quaternary")
     anchors = {}
-    for section in sections:
+    for section in NETWORK_PEERS.values():
         if section in settings:
             path = profile.parent / settings[section]["ca_der"]
             with path.open("rb") as certificate:

@@ -98,19 +98,35 @@ pub enum HttpsPeer {
     Secondary = 1,
     Tertiary = 2,
     Quaternary = 3,
+    Peer5 = 4,
+    Peer6 = 5,
+    Peer7 = 6,
+    Peer8 = 7,
 }
 
 impl HttpsPeer {
-    pub const COUNT: usize = Self::Quaternary as usize + 1;
+    pub const ALL: [Self; 8] = [
+        Self::Primary,
+        Self::Secondary,
+        Self::Tertiary,
+        Self::Quaternary,
+        Self::Peer5,
+        Self::Peer6,
+        Self::Peer7,
+        Self::Peer8,
+    ];
+    pub const COUNT: usize = Self::ALL.len();
 
     pub const fn from_selector(selector: u64) -> Option<Self> {
-        match selector {
-            0 => Some(Self::Primary),
-            1 => Some(Self::Secondary),
-            2 => Some(Self::Tertiary),
-            3 => Some(Self::Quaternary),
-            _ => None,
+        if selector < Self::COUNT as u64 {
+            Some(Self::ALL[selector as usize])
+        } else {
+            None
         }
+    }
+
+    pub fn from_name(name: &[u8]) -> Option<Self> {
+        Self::ALL.into_iter().find(|peer| peer.name() == name)
     }
 
     pub const fn name(self) -> &'static [u8] {
@@ -119,6 +135,10 @@ impl HttpsPeer {
             Self::Secondary => b"secondary",
             Self::Tertiary => b"tertiary",
             Self::Quaternary => b"quaternary",
+            Self::Peer5 => b"peer5",
+            Self::Peer6 => b"peer6",
+            Self::Peer7 => b"peer7",
+            Self::Peer8 => b"peer8",
         }
     }
 

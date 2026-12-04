@@ -2875,11 +2875,11 @@ from `core` in a second Linux terminal.
 python3 platforms/qemu-riscv64-virt/network_fixture.py mcp-peers
 ```
 
-The fixture builds one image with four peers on the same simulated
+The fixture builds one image with eight peers on the same simulated
 routed network. Each peer has its own DNS name, address, port and CA.
-The three handshake endpoints use the loopback MCP server. The fourth
+The handshake endpoints use the loopback MCP server. The fourth peer
 uses the per-request fixture. Each peer returns its own search result
-and each successful search spends 14 reply bytes.
+and spends that result's byte length from the reply allowance.
 The fourth peer sets `mcp_pattern` to a string with spaces, quotes and a
 backslash. The fixture checks the decoded JSON argument and the matching
 `Mcp-Param-Search-Pattern` header.
@@ -2887,7 +2887,7 @@ That peer also sets `mcp_catalog_pages = 1`. When its first catalog page
 carries a cursor, the call reports `MCP call catalog page limit reached`.
 A fresh goal succeeds when the same peer returns a complete first page.
 
-The fixture exercises calls to all four peers and HTTPS GETs to the primary
+The fixture exercises calls to all eight peers and HTTPS GETs to the primary
 and secondary in one VM. The primary uses the default `/probe` and the
 secondary sends its GET to `/diagnostics/ready` from `https_path`.
 The secondary probe returns its configured UTF-8 readiness line and
@@ -2901,7 +2901,9 @@ fixture compares the kernel's sent count with the Ethernet bytes it receives.
 With a warm gateway entry, a secondary goal with a 192-byte allowance sends
 its DNS query and TCP SYN, then reports `MCP call transmit budget exhausted`.
 The fixture checks that the next frame stays off the link. A fresh goal then
-calls the primary peer from the same VM.
+calls the primary peer from the same VM. The eighth peer refuses the
+primary address and CA. Its completed search reply survives a cold boot
+with a read-only journal and no peer traffic.
 
 Use this sequence for a secondary search with a finite allowance.
 

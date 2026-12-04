@@ -9,6 +9,17 @@ from subprocess import run
 from time import time_ns
 
 TARGETS = {"rv64": "riscv64gc-unknown-none-elf", "amd64": "x86_64-unknown-none"}
+# Ordering matches the native ABI selectors and persisted checkpoint records.
+NETWORK_PEERS = {
+    "primary": "https",
+    "secondary": "https_secondary",
+    "tertiary": "https_tertiary",
+    "quaternary": "https_quaternary",
+    "peer5": "https_peer5",
+    "peer6": "https_peer6",
+    "peer7": "https_peer7",
+    "peer8": "https_peer8",
+}
 RV64_VECTOR_WIDTHS = (128, 256)
 UNLEASHED_SD_HARTS = 5
 UNLEASHED_SD_MEMORY_MIB = 8192

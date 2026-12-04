@@ -9,6 +9,7 @@ from struct import Struct, pack_into, unpack_from
 from zlib import crc32
 
 from machine_record import load_state, read_status, retain_read_only, sync_directory, write_state
+from qemu_native import NETWORK_PEERS
 
 
 SECTOR = 512
@@ -27,7 +28,7 @@ NATIVE_TOOL_FAILED = 15
 NATIVE_REPLY_LIMIT = 17
 NATIVE_FAILURES = {NATIVE_TOOL_FAILED: "mcp-tool-failed", NATIVE_REPLY_LIMIT: "checkpoint-reply-limit"}
 NATIVE_HEADER_BYTES = 34
-NATIVE_PEERS = ("primary", "secondary", "tertiary", "quaternary")
+NATIVE_PEERS = tuple(NETWORK_PEERS)
 CANCELLED = b"\x04"
 # Tag and 34-byte definition pin, then three u64 fields before spent and reserved.
 REPLY_BALANCE_OFFSET = 1 + 34 + 3 * 8

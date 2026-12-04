@@ -2347,8 +2347,9 @@ timeout or a failure without an eligible restart leaves networking offline.
 
 The builder selects static IPv4 settings and the primary HTTPS peer
 through `CLV_NET_PROFILE`. Add `[https_secondary]`, `[https_tertiary]`,
-or `[https_quaternary]` to approve additional peers. Each optional section
-can be supplied independently with the same fields as `[https]`.
+`[https_quaternary]` or `[https_peer5]` through `[https_peer8]` to approve
+additional peers. Each optional section can be supplied independently
+with the same fields as `[https]`.
 Save a TOML file like this as `network.toml` and put the DER CA certificates
 alongside it.
 
@@ -2463,7 +2464,8 @@ Attach a modern VirtIO-net device on the configured link, a VirtIO RNG
 and a usable guest RTC when booting the TLS image.
 
 At `clsh>`, use `--https-peer PEER` on goal creation. The choices are
-`primary` (the default), `secondary`, `tertiary`, and `quaternary`.
+`primary` (the default), `secondary`, `tertiary`, `quaternary`, and `peer5`
+through `peer8`. Goal creation requires the selected slot to be configured.
 Each HTTPS operation requires its own goal grant.
 Use `goal status --https` to see the selected peer, unused grants and
 configured exchange timeout.
@@ -2485,8 +2487,9 @@ With `CLV_NET_PROFILE` unset, the image uses the default QEMU addresses
 and the TLS build takes the primary CA from `CLV_TLS_CA_DER`. The routed
 walkthroughs generate their own profiles and certificate files. The Linux
 route walkthrough uses TAP, dnsmasq and the MCP fixture served by Uvicorn.
-The four-peer QEMU fixture checks the configured HTTPS probe before and
-after recovery of a durable rename and a local agent checkpoint.
+The eight-peer QEMU fixture checks the configured HTTPS probe before and
+after recovery of a durable rename and a local agent checkpoint. It also
+recovers an eighth-peer MCP result from a cold read-only journal.
 [Simulated gateway](docs/qemu-walkthroughs.md#call-mcp-through-an-ipv4-gateway) · [Select an HTTPS peer per goal](docs/qemu-walkthroughs.md#select-an-https-peer-per-goal) · [Linux route setup and prerequisites](docs/qemu-walkthroughs.md#call-mcp-across-a-linux-route)
 
 ## Run the QEMU host broker
