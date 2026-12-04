@@ -34,7 +34,7 @@ from machine_record import read_status, sync_directory
 from qemu_monitor import approved_qemu_cpu
 from qemu_native import RV64_VECTOR_WIDTHS, verification_host
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, sign as sign_ssh, valid_public_key, verify as verify_ssh
-from unleashed_sd import boot_firmware as unleashed_sd_firmware
+from unleashed_sd import boot_firmware as unleashed_sd_firmware, valid_gem_loopback
 
 MAX_PLAN_BYTES = 8192
 MAX_TRIALS = 8
@@ -62,7 +62,8 @@ UNLEASHED_SD_BOOT_PINS = {"unleashed_sd_sha256": "image_sha256", "unleashed_spl_
 FIRMWARE_BOOT_PINS = UBOOT_BOOT_PINS.keys() | UEFI_BOOT_PINS.keys() | UNLEASHED_SD_BOOT_PINS.keys()
 FIRMWARE_RUNTIME_PINS = {"uboot_code_sha256", "uefi_code_sha256", "uefi_vars_sha256"}
 FIRMWARE_MEDIA_PINS = FIRMWARE_BOOT_PINS - FIRMWARE_RUNTIME_PINS - {"uefi_medium"}
-OPTIONAL_BOOT_PINS = WORKER_BOOT_PINS | CPU_BOOT_PINS | FIRMWARE_BOOT_PINS | {"unleashed_input_sha256"}
+OPTIONAL_BOOT_PINS = (WORKER_BOOT_PINS | CPU_BOOT_PINS | FIRMWARE_BOOT_PINS
+                      | {"unleashed_input_sha256", "unleashed_gem_loopback"})
 UEFI_MEDIA = ("optical", "usb")
 RETRYABLE_TRIAL_STATES = {"cancelled", "expired", "failed", "interrupted"}
 
@@ -102,6 +103,10 @@ class Trial:
     @property
     def unleashed_input_sha256(self):
         return self.boot.get("unleashed_input_sha256") if self.boot is not None else None
+
+    @property
+    def unleashed_gem_loopback(self):
+        return self.boot is not None and self.boot.get("unleashed_gem_loopback") is True
 
     @property
     def uboot(self):
@@ -155,7 +160,7 @@ class Trial:
         required_boot = BUNDLE_BOOT_PINS | ({"derived_initrd_sha256"} if derived_initrd else set())
         if pinned_boot and (not isinstance(boot, dict) or set(boot) - OPTIONAL_BOOT_PINS != required_boot
                             or not all(valid_digest(pin) for key, pin in boot.items()
-                                       if key not in ("uefi_medium", "rv64_vector_bits"))):
+                                       if key not in ("uefi_medium", "rv64_vector_bits", "unleashed_gem_loopback"))):
             raise ValueError("a measured trial requires kernel and initrd SHA-256 pins")
         if pinned_boot and "opensbi_sha256" in boot and arch != "rv64":
             raise ValueError("an OpenSBI pin requires an RV64 trial")
@@ -179,6 +184,9 @@ class Trial:
                 raise ValueError("all SD pins require a packaged Unleashed WASI trial with pinned QEMU and bundled firmware")
         if pinned_boot and "unleashed_input_sha256" in boot and "unleashed_sd_sha256" not in boot:
             raise ValueError("a trial SD input requires the full packaged Unleashed boot path")
+        if pinned_boot and "unleashed_gem_loopback" in boot and (
+                boot["unleashed_gem_loopback"] is not True or "unleashed_sd_sha256" not in boot):
+            raise ValueError("a trial Ethernet loopback requires the full packaged Unleashed boot path")
         executor = value.get("executor")
         if named_executor and (not isinstance(executor, str) or not NAME.fullmatch(executor)):
             raise ValueError("invalid rank trial executor name")
@@ -407,6 +415,8 @@ def approve(trials, bundles, source=None):
             raise ValueError("the trial UEFI image differs from its release")
         if trial.unleashed_sd is not None and unleashed_sd_firmware(approved) != trial.unleashed_sd:
             raise ValueError("the trial Unleashed SD image or firmware differs from its release")
+        if trial.unleashed_gem_loopback and approved.get("unleashed_gem_loopback") is not True:
+            raise ValueError("the trial requires a release with a measured Unleashed Ethernet loopback setting")
         if command is not None and not source["external"]:
             if trial.unleashed_input_sha256 is not None:
                 if approved.get("unleashed_input") != command["input"]:
@@ -637,6 +647,11 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
     if (receipt.get("firmware_request"), receipt.get("firmware")) != (firmware, measured_firmware):
         raise ValueError(f"rank trial {trial.name} differs from the admitted firmware measurement")
     runtime.update({name: pin for name, pin in (trial.boot or {}).items() if name in FIRMWARE_BOOT_PINS})
+    if trial.unleashed_gem_loopback:
+        loopback = goal.get("gem_loopback")
+        if receipt["release"].get("unleashed_gem_loopback") is not True or not valid_gem_loopback(loopback):
+            raise ValueError(f"rank trial {trial.name} lacks the admitted Unleashed Ethernet loopback")
+        runtime.update(unleashed_gem_loopback=True, gem_loopback=loopback)
     derived = (trial.boot or {}).get("derived_initrd_sha256")
     if receipt.get("derived_initrd_sha256") != derived:
         raise ValueError(f"trial {trial.name} used a different derived initrd")
@@ -708,12 +723,12 @@ def repeated_measurements(entries):
             medium = entry.get("uefi_medium", "direct-elf")
         pins = (WORKER_BOOT_PINS | CPU_BOOT_PINS | FIRMWARE_RUNTIME_PINS) & entry.keys()
         runtime = tuple((name, entry[name]) for name in sorted(pins))
-        boot = (*platform, medium, entry.get("input_source"))
+        boot = (*platform, medium, entry.get("input_source"), "gem_loopback" in entry)
         platforms.setdefault((*boot, runtime), []).append(entry)
         boot_media.setdefault(platform, set()).add(medium)
         runtimes.setdefault(boot, set()).add(runtime)
     results = []
-    for (arch, accel, medium, input_source, runtime), trials in platforms.items():
+    for (arch, accel, medium, input_source, gem_loopback, runtime), trials in platforms.items():
         if len(trials) < 2:
             continue
         guest = [trial["guest_cpu_ns"] for trial in trials]
@@ -726,7 +741,10 @@ def repeated_measurements(entries):
             result["boot_medium"] = medium
         if input_source is not None:
             result["input_source"] = input_source
-        variants = runtimes[arch, accel, medium, input_source]
+        if gem_loopback:
+            times = [trial["gem_loopback"]["elapsed_ns"] for trial in trials]
+            result["gem_loopback_ns"] = [min(times), max(times)]
+        variants = runtimes[arch, accel, medium, input_source, gem_loopback]
         if len(variants) > 1:
             result["runtime_pins"] = {
                 name: pin for name, pin in runtime
@@ -1056,6 +1074,11 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
         if (("unleashed_input_sha256" in receipt) != sd_input
                 or receipt.get("input_source") != ("unleashed-sd" if sd_input else None)):
             raise ValueError("the rank report differs from the planned input transport")
+        if trial.unleashed_gem_loopback:
+            if receipt.get("unleashed_gem_loopback") is not True or not valid_gem_loopback(receipt.get("gem_loopback")):
+                raise ValueError("the rank report lacks the planned Unleashed Ethernet loopback")
+        elif {"unleashed_gem_loopback", "gem_loopback"} & receipt.keys():
+            raise ValueError("the rank report contains an unplanned Ethernet loopback")
         if (receipt.keys() & CPU_BOOT_PINS != (trial.boot or {}).keys() & CPU_BOOT_PINS
                 or ("rv64_vector_bits" in receipt and type(receipt["rv64_vector_bits"]) is not int)):
             raise ValueError("the rank report contains unplanned CPU measurements")
@@ -1094,8 +1117,9 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
         machines.add(machine)
     if confirmed["comparisons"] != compare(entries, source):
         raise ValueError("rank report comparisons differ")
-    if "repeated_measurements" in confirmed and (report.get("measured_resources") is not True
-            or confirmed["repeated_measurements"] != repeated_measurements(entries)):
+    if (("repeated_measurements" in confirmed or any(trial.unleashed_gem_loopback for trial in trials))
+            and (report.get("measured_resources") is not True
+                 or confirmed.get("repeated_measurements") != repeated_measurements(entries))):
         raise ValueError("the repeated platform measurements differ from their trials")
 
 

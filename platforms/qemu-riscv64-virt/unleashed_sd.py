@@ -38,6 +38,13 @@ PARTITIONS = (
 )
 
 
+def valid_gem_loopback(receipt):
+    return (isinstance(receipt, dict) and receipt.keys() == {"frames", "bytes", "elapsed_ns"}
+            and all(type(value) is int for value in receipt.values())
+            and (receipt["frames"], receipt["bytes"]) == (4, 2213)
+            and 0 < receipt["elapsed_ns"] < 2**64)
+
+
 def boot_firmware(release):
     media = release.get("unleashed_sd")
     if media is None:

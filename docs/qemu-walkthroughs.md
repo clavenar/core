@@ -471,6 +471,12 @@ both paths and the kernel's boot measurement for the SD input. Timing
 ranges retain the input source, and the comparison covers one command and
 one input across the trials.
 
+With Core 0.11.42, add `"unleashed_gem_loopback": true` to an SD trial's
+`boot` object and use a bundle built with `--unleashed-gem-loopback`. Each
+signed shard retains the guest's frame count, byte count and elapsed time.
+Offline review checks that measurement against the exact machine record.
+Repeated trials report the timing range under `gem_loopback_ns`.
+
 For AMD64 UEFI trials, use the bundle built with `--uefi-media`. Set
 `uefi_medium` to `optical` or `usb` in the trial's `boot` object and set
 `uefi_image_sha256`, `uefi_code_sha256` and `uefi_vars_sha256` to the

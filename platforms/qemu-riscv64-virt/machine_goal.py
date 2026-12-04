@@ -14,6 +14,7 @@ from boot_bundle import (
 )
 from host_json import decode_json
 from uboot_media import SD_GUEST_INPUT_NAME
+from unleashed_sd import valid_gem_loopback
 
 PROMPT = b"\x1b[32mclsh> \x1b[0m"
 HANDLE = rb"0x[0-9a-f]{16}"
@@ -40,8 +41,9 @@ def unleashed_gem_loopback(response):
                              + rb") elapsed_ns=(" + HANDLE + rb")", rows[0])
         if match:
             frames, count, elapsed = (int(value, 16) for value in match.groups())
-            if (frames, count) == (4, 2213) and elapsed > 0:
-                return {"frames": frames, "bytes": count, "elapsed_ns": elapsed}
+            receipt = {"frames": frames, "bytes": count, "elapsed_ns": elapsed}
+            if valid_gem_loopback(receipt):
+                return receipt
     raise ValueError("the guest did not confirm the admitted Unleashed Ethernet loopback")
 
 
