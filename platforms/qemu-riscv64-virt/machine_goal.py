@@ -930,6 +930,7 @@ class MachineGoal:
         self.wasi_reply = None
         self.wasi_import_digest = None
         self.require_gem_loopback = False
+        self.require_sd_scratch = False
         self.sd_tree = None
         self.sd_tree_audit = False
         self.publication_attempt = None
@@ -1103,6 +1104,12 @@ class MachineGoal:
             except ValueError:
                 self.receipt["failure"] = "gem-loopback-unconfirmed"
                 raise
+        if self.index == 0 and self.require_sd_scratch:
+            markers = [line for line in response.splitlines() if line.startswith(b"spi sd scratch ")]
+            if markers != [b"spi sd scratch marker written and verified"]:
+                self.receipt["failure"] = "sd-scratch-unconfirmed"
+                raise ValueError("the guest did not confirm the admitted Unleashed SD scratch write")
+            self.receipt["sd_scratch"] = {"state": "write-confirmed", "medium": "temporary-overlay"}
         if self.index == 0 and self.sd_tree is not None:
             try:
                 self.receipt["sd_tree"] = confirm_unleashed_tree(response, self.sd_tree, self.sd_tree_audit)

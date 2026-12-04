@@ -1164,6 +1164,7 @@ def run_command(parser, lease_options, args, boot_sources):
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         goal.require_gem_loopback = sd_firmware is not None and release.get("unleashed_gem_loopback", False)
+        goal.require_sd_scratch = sd_firmware is not None and release["unleashed_sd"].get("scratch", False)
         goal.sd_tree = sd_tree
         goal.sd_tree_audit = sd_tree_audit in (1, 2)
         definition = goal.receipt["definition"]
