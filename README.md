@@ -800,6 +800,9 @@ digest into the execution profile and records it as `runtime_imports_sha256`.
 Compatible native releases and Hosted KVM record the same digest from
 their guest audits. Offline review checks each reported runtime approval
 against the command's measured import list.
+When a run records `inspected_imports_sha256`, offline review checks that
+the Native package advertises the digest probe and that the inspection
+and execution both match the approved import list.
 Use `--require-wasi-import-approval` to require runtime enforcement for
 both packaged scores and every supplied or retained command in a paired
 qualification. Signed review can require this evidence from the saved runs.

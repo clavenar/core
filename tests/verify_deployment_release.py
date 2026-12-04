@@ -1928,6 +1928,10 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                            "result_sha256": digest, "guest_cpu_ns": guest["cpu_ns"]}
             if native_imports_pin is not None:
                 measurement["runtime_imports_sha256"] = guest["imports_sha256"]
+                if expected.get("measures_wasi_import_digest") is True:
+                    if guest.get("inspected_imports_sha256") != native_imports_pin:
+                        raise ValueError(f"the {name} WASI receipt lacks the approved import inspection")
+                    measurement["inspected_imports_sha256"] = guest["inspected_imports_sha256"]
             if firmware is not None:
                 measurement["firmware"] = firmware
             if opensbi_pin is not None:
@@ -1992,7 +1996,9 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                 goal = record["goal"]
                 if (record.get("machine_id") != receipt["machine_id"] or goal.get("spec_sha256") != receipt["spec_sha256"]
                         or goal.get("expected_imports_sha256") != kvm_imports_pin
-                        or goal.get("imports_sha256") != kvm_imports_pin):
+                        or goal.get("imports_sha256") != kvm_imports_pin
+                        or receipt.get("inspected_imports_sha256") != goal.get("inspected_imports_sha256")
+                        or receipt.get("inspected_imports_sha256") not in (None, kvm_imports_pin)):
                     raise ValueError("the Hosted KVM WASI import audit differs from the approved deployment")
                 receipt = receipt | {"runtime_imports_sha256": goal["imports_sha256"]}
             result["hosted_kvm"] = receipt | {"policy_sha256": machine["sandbox_sha256"]}

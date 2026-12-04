@@ -157,6 +157,14 @@ def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_
             if ("runtime_imports_sha256" in execution and (
                     command.get("runtime_imports_sha256") != reply or execution["runtime_imports_sha256"] != reply)):
                 raise ValueError(f"the signed {label} native WASI import approval differs from the measured digest")
+            if "inspected_imports_sha256" in execution:
+                arch = execution.get("architecture", "amd64")
+                native = report.get("native")
+                approved = native.get(arch) if isinstance(native, dict) and isinstance(arch, str) else None
+                if (not isinstance(approved, dict) or approved.get("measures_wasi_import_digest") is not True
+                        or execution.get("runtime_imports_sha256") != reply
+                        or execution["inspected_imports_sha256"] != reply):
+                    raise ValueError(f"the signed {label} native WASI inspection differs from its approval")
         if require_runtime_approval:
             direct = command.get("native", [])
             if (command.get("runtime_imports_sha256") != reply or len(direct) != 2 or "hosted_kvm" not in command
