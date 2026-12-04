@@ -722,6 +722,30 @@ def packaged_wasi_command(release, sample):
     return model | {"worker_sha256": worker["sha256"]}
 
 
+def wasi_import_inspection_steps(command):
+    worker = command["worker_sha256"]
+    pin, length = command["sha256"], command["bytes"]
+    audit = (
+        rb"(?m)^agent=" + HANDLE + rb" child=(?P<inspected_child>" + HANDLE + rb") "
+        + f"source=file args=0 fuel={PORTABLE_DEFAULT_FUEL} stdout=disabled expected_sha256={pin} ".encode("ascii")
+        + rb"reply=wasi-import-digest reply_bytes=32 queued=yes collected=yes completion=exited "
+        + f"verified_module_bytes={length} ".encode("ascii")
+        + rb"result_sha256=(?P<inspection_reply_sha256>[0-9a-f]{64}) entry=command\r?$"
+    )
+    return (
+        (f"goal create --agent-sha256 {worker} --read-under /initrd --read-bytes {length} --reply-bytes 32",
+         CREATED.replace(b"<goal_id>", b"<inspection_goal_id>")),
+        ("goal grant-file --directory /initrd", b"file granted"),
+        (f"agent run external --wasm-file {command['name']} --module-sha256 {pin} "
+         "--wasi-command --wasi-inspect-imports",
+         LAUNCHED.replace(b"<child_id>", b"<inspection_child_id>")),
+        ("wait external", rb"(?m)^external exited 0x0000000000000000\r?$"),
+        ("recv external", rb"(?m)^WASI imports sha256=(?P<inspection_digest>[0-9a-f]{64})\r?$"),
+        ("goal close", b"goal closed"),
+        ("goal audit --last-closed --wasm", audit),
+    )
+
+
 def wasi_command_steps(spec, release):
     release = release or {}
     fuel, reply_limit, options = wasi_command_options(
@@ -741,8 +765,11 @@ def wasi_command_steps(spec, release):
         measurement["expected_result_sha256"] = spec["expected_result_sha256"]
     import_audit = b""
     import_check = ()
+    inspection = ()
     if imports_pin := resolve_wasi_import_approval(release, pin, spec.get("expected_imports_sha256")):
         measurement["expected_imports_sha256"] = imports_pin
+        if release.get("native_abi_probe", {}).get("measures_wasi_import_digest") is True:
+            inspection = wasi_import_inspection_steps(command)
         options.append(f" --wasi-imports-sha256 {imports_pin}")
         import_audit = rb" expected_imports_sha256=(?P<imports_sha256>[0-9a-f]{64}) imports=matched"
         import_check = (("goal audit --wasm",
@@ -766,6 +793,7 @@ def wasi_command_steps(spec, release):
     )
     return (
         (None, b"Clavenar kernel booted"),
+        *inspection,
         (f"goal create --agent-sha256 {worker} --read-under /initrd --read-bytes {reads} --reply-bytes {reply_limit}", CREATED),
         ("goal grant-file --directory /initrd", b"file granted"),
         (f"agent run external --wasm-file {command['name']} --module-sha256 {pin} --fuel {fuel} "
@@ -833,6 +861,7 @@ class MachineGoal:
         self.expected_base_revision = None
         self.expected_tree_files = self.output_data = None
         self.wasi_reply = None
+        self.wasi_import_digest = None
         self.publication_attempt = None
         self.publication_status_requested = False
         if spec["definition"] == "publish-note":
@@ -917,7 +946,8 @@ class MachineGoal:
             self.enforce_local_egress()
 
     def enforce_local_egress(self):
-        for index, (command, result) in enumerate(self.steps):
+        steps = []
+        for command, result in self.steps:
             if command == "agent resume" and self.receipt["definition"] == "resume-search":
                 policy = "guest-only"
             elif command is not None and command.startswith("goal create "):
@@ -925,12 +955,13 @@ class MachineGoal:
                 if policy == "offline":
                     command = command.replace("goal create ", "goal create --egress offline ", 1)
             else:
+                steps.append((command, result))
                 continue
             if len(command) > 511:
                 raise ValueError("the offline goal exceeds the shell command limit")
             confirmed = rb"(?m)^egress=(?P<egress_policy>" + policy.encode("ascii") + rb")\r?$"
-            self.steps = (*self.steps[:index], (command, result), ("goal status", confirmed), *self.steps[index + 1:])
-            break
+            steps.extend(((command, result), ("goal status", confirmed)))
+        self.steps = tuple(steps)
 
     def advance(self, worker, timeout):
         if self.receipt["state"] != "running":
@@ -963,6 +994,10 @@ class MachineGoal:
         match = re.search(pattern, response)
         if match is None:
             worker = self.receipt.get("agent_program", "hello")
+            if (command == "wait external" and "inspection_child_id" in self.receipt
+                    and "child_id" not in self.receipt
+                    and b"external exited 0x0000000000000001" in response.splitlines()):
+                self.receipt["failure"] = "wasi-import-approval-unchecked"
             if (self.receipt["definition"] in NATIVE_GOALS and command == f"wait {worker}"
                     and f"{worker} cancelled reason=deadline".encode("ascii") in response.splitlines()):
                 self.receipt["failure"] = "goal-deadline"
@@ -987,6 +1022,17 @@ class MachineGoal:
                 and b"agent native MCP checkpoint saved (pending)" not in response.splitlines()):
             raise ValueError("the managed native search was dispatched without a confirmed checkpoint")
         fields = {key: value.decode("ascii") for key, value in match.groupdict().items() if value is not None}
+        if "inspection_digest" in fields:
+            self.wasi_import_digest = fields.pop("inspection_digest")
+        if "inspection_reply_sha256" in fields:
+            digest = self.wasi_import_digest
+            if (fields.pop("inspected_child") != self.receipt["inspection_child_id"] or digest is None
+                    or fields["inspection_reply_sha256"] != sha256(bytes.fromhex(digest)).hexdigest()):
+                raise ValueError("the WASI import inspection differs from its guest audit")
+            fields["inspected_imports_sha256"] = digest
+            if digest != self.receipt["expected_imports_sha256"]:
+                self.receipt.update(fields, failure="wasi-import-approval-mismatch")
+                raise ValueError("the WASI inspection found different imports before execution")
         if "import_status" in fields:
             if (fields.pop("import_child") != self.receipt["child_id"]
                     or fields.pop("import_digest") != self.receipt["expected_imports_sha256"]):

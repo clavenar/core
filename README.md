@@ -1558,6 +1558,10 @@ particular binary reply. A mismatch fails the lease before export.
 Include `expected_imports_sha256` to require an approved import list.
 The native release must advertise import approval. A completed lease
 records the digest confirmed by the guest as `imports_sha256`.
+Releases with the import digest probe first inspect the pinned module in
+a separate offline goal. Its audited digest appears as
+`inspected_imports_sha256`. Inspection grants access only to the module and
+a 32-byte reply, and the command starts only after the inspection matches.
 When the guest reports a mismatch or exits before checking the digest,
 the failed lease keeps the requested digest and the audited outcome.
 
