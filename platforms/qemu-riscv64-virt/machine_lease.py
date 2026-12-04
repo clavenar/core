@@ -288,6 +288,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
             if scratch and record:
                 artifact = None
                 storage = {"state": "discarded"}
+                if result != "finished" and goal and goal.publication_attempt is not None:
+                    storage = {"state": "unconfirmed", "attempt": goal.publication_attempt}
                 if result == "finished":
                     try:
                         base_revision = goal.receipt.get("base_revision") if goal else None

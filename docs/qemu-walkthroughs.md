@@ -964,6 +964,11 @@ them, and a separate guest process reviews the creation. Check the pending
 candidate before authorizing host export. For a downloaded package, obtain
 the expected manifest digest from the release owner.
 
+If the guest reports an unconfirmed durable publication, `--machine-status`
+shows `storage.state` as `unconfirmed` and records the attempted generation,
+checksum and reviewed batch digest under `storage.attempt`. The failed lease
+leaves the artifact unavailable.
+
 For a signed release, add `--bundle-publisher-key "$publisher_public_key"`
 to the launch. The launcher checks the signature and the listed artifacts
 before creating the machine. The lifecycle record includes the verified

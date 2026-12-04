@@ -29,6 +29,19 @@ WASI_REPLY_LINE = (rb"(?m)^WASI exit status (?P<wasi_status>[0-9]{1,10})\r?$"
 BATCH = rb"(?m)^file batch base=(?P<base_revision>[0-9]+) entries=1 sha256=(?P<batch_sha256>[0-9a-f]{64})\r?$"
 REVIEW = (rb"(?ms)^reviewed by supervisor=(?P<reviewer_id>" + HANDLE + rb") goal=(?P<review_goal>"
           + HANDLE + rb").*ready to commit")
+COMMIT_REVIEWED_BATCH = "goal commit --digest {batch_sha256}"
+
+
+def unconfirmed_publication(response):
+    outcome = rb"(?m)^(?:\x1b\[33m)?durable commit outcome unknown(?:\x1b\[0m)?\r?$"
+    if re.search(outcome, response) is None:
+        return None
+    receipts = re.findall(rb"(?m)^durable commit generation=0x([0-9a-f]{16}) "
+                          rb"checksum=0x0{8}([0-9a-f]{8})\r?$", response)
+    if len(receipts) != 1 or int(receipts[0][0], 16) == 0:
+        raise ValueError("the guest omitted an exact unconfirmed publication receipt")
+    generation, checksum = receipts[0]
+    return {"generation": int(generation, 16), "checksum": checksum.decode("ascii")}
 
 def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, input_data=None):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
@@ -61,7 +74,7 @@ def publication(spec, existing_tree=False):
         ("wait hello", b"hello exited 0x0000000000000000"),
         ("goal diff --digest", BATCH),
         ("goal diff --via echo", REVIEW),
-        ("goal commit --digest {batch_sha256}", b"creation committed"),
+        (COMMIT_REVIEWED_BATCH, b"creation committed"),
         ("goal close", b"goal closed"),
     )
     return steps, f"/work/{name}", sha256(text.encode("ascii")).hexdigest()
@@ -89,7 +102,7 @@ def rename_input(spec, provenance):
         ("wait hello", b"hello exited 0x0000000000000000"),
         ("goal diff --digest", BATCH),
         ("goal diff --via echo", REVIEW),
-        ("goal commit --digest {batch_sha256}", b"rename committed"),
+        (COMMIT_REVIEWED_BATCH, b"rename committed"),
         ("goal close", b"goal closed"),
     )
     return steps, directory.rstrip("/") + "/" + dest, provenance["sha256"]
@@ -119,7 +132,7 @@ def replace_input(spec, provenance):
         ("wait hello", b"hello exited 0x0000000000000000"),
         ("goal diff --digest", BATCH),
         ("goal diff --via echo", REVIEW),
-        ("goal commit --digest {batch_sha256}", b"replacement committed"),
+        (COMMIT_REVIEWED_BATCH, b"replacement committed"),
         ("goal close", b"goal closed"),
     )
     return steps, path, text.encode("ascii")
@@ -143,7 +156,7 @@ def delete_input(spec, provenance):
         ("wait hello", b"hello exited 0x0000000000000000"),
         ("goal diff --digest", BATCH),
         ("goal diff --via echo", REVIEW),
-        ("goal commit --digest {batch_sha256}", b"deletion committed"),
+        (COMMIT_REVIEWED_BATCH, b"deletion committed"),
         ("goal close", b"goal closed"),
     )
 
@@ -400,7 +413,7 @@ def native_organizer_steps(network, policy_status, audit, source_name, destinati
         ("goal audit --https-results", audit),
         ("goal diff --digest", BATCH),
         ("goal diff --via echo", REVIEW),
-        ("goal commit --digest {batch_sha256}", b"rename committed"),
+        (COMMIT_REVIEWED_BATCH, b"rename committed"),
         ("goal observe --collect",
          rb"(?m)^publication goal=(?P<observed_goal>" + HANDLE
          + rb") outcome=published renames=1 reviewer=(?P<observed_reviewer>" + HANDLE + rb")\r?$"),
@@ -788,6 +801,7 @@ class MachineGoal:
         self.expected_base_revision = None
         self.expected_tree_files = self.output_data = None
         self.wasi_reply = None
+        self.publication_attempt = None
         if spec["definition"] == "publish-note":
             self.steps, self.output_path, self.output_sha256 = publication(spec, existing_tree=tree is not None)
             self.output_data = spec["text"].encode("ascii")
@@ -895,11 +909,15 @@ class MachineGoal:
         if PROMPT not in self.buffer:
             return
         response, _, remainder = self.buffer.partition(PROMPT)
-        pattern = self.steps[self.index][1]
+        command, pattern = self.steps[self.index]
+        if command == COMMIT_REVIEWED_BATCH and (attempted := unconfirmed_publication(response)) is not None:
+            self.publication_attempt = attempted | {"batch_sha256": self.receipt["batch_sha256"]}
+            self.receipt["failure"] = "publication-storage-unconfirmed"
+            raise ValueError("the guest reported an unconfirmed durable publication")
         match = re.search(pattern, response)
         if match is None:
             worker = self.receipt.get("agent_program", "hello")
-            if (self.receipt["definition"] in NATIVE_GOALS and self.steps[self.index][0] == f"wait {worker}"
+            if (self.receipt["definition"] in NATIVE_GOALS and command == f"wait {worker}"
                     and f"{worker} cancelled reason=deadline".encode("ascii") in response.splitlines()):
                 self.receipt["failure"] = "goal-deadline"
             if (self.receipt["definition"] == NATIVE_INSPECT_GOAL
