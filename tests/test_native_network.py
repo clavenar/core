@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import verify_native_network as network
 
@@ -21,6 +21,25 @@ class SerialTest(unittest.TestCase):
               patch.object(network.fixture, "read_serial", side_effect=[b"py unavail", b"able\r\n"])):
             self.assertIs(network.fixture.wait_for_serial(guest, marker, log=log), log)
         self.assertEqual(log, network.fixture.prompt + marker + b"\r\n")
+
+
+class TlsClosureTest(unittest.TestCase):
+    def test_only_a_settled_organizer_exchange_can_end_with_a_reset(self):
+        fixture = network.fixture
+        peer = object.__new__(fixture.TlsPeer)
+        peer.host, peer.guest_next, peer.guest_received, peer.server_next = object(), 200, 80, 450
+        peer.close_notify, peer.responded, peer.pending = True, True, b""
+        reset = (176, 0, fixture.tcp_rst, b"")
+        peer.receive = Mock(return_value=reset)
+        guest = SimpleNamespace(stdout=object())
+        with patch.object(fixture, "select", return_value=([peer.host], [], [])):
+            peer.exchange(guest, bytearray(), Mock(), allow_settled_reset=True)
+            with self.assertRaisesRegex(RuntimeError, "Unexpected TCP control"):
+                peer.exchange(guest, bytearray(), Mock())
+            for name, value in (("close_notify", False), ("responded", False), ("pending", b"reply"),
+                                ("guest_received", 12)):
+                with patch.object(peer, name, value), self.assertRaisesRegex(RuntimeError, "Unexpected TCP control"):
+                    peer.exchange(guest, bytearray(), Mock(), allow_settled_reset=True)
 
 
 class ReceiptTest(unittest.TestCase):

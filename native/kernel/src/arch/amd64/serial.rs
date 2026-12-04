@@ -43,6 +43,7 @@ pub(crate) fn write_byte(byte: u8) {
         core::hint::spin_loop();
     }
     output(0, byte);
+    crate::console::record_output(byte);
 }
 pub(crate) fn write(bytes: &[u8]) {
     for &byte in bytes {

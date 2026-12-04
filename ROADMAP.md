@@ -269,6 +269,11 @@ contain a separate organizer ELF, the plan it runs and the measured
 portable initrd. The managed verifier checks the guest measurement and
 the suspended plan before resuming the organizer.
 
+Native task diagnostics start on a fresh line after unterminated console
+output. The organizer fixture checks the authenticated reply and TLS
+close notification before accepting a reset during TCP cleanup. The
+publication, refusal and frame-count checks apply to that exchange.
+
 Each producer makes one approved native MCP call over guest DNS and
 HTTPS, then commits the independently reviewed rename. The peer sees
 two calls across the pair. The verifier also exercises a local miss

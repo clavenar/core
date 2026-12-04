@@ -1033,18 +1033,30 @@ class TlsPeer:
         self.request = bytearray()
         self.authenticated = self.close_notify = self.responded = False
 
-    def exchange(self, guest, log, respond, *, terminal=None, cancel_on_fin=False, withhold_peer_fin=False):
+    def exchange(self, guest, log, respond, *, terminal=None, cancel_on_fin=False,
+                 withhold_peer_fin=False, allow_settled_reset=False):
         deadline = monotonic() + 7
         retry_interval = 0.25
         retry_at = deadline
         unacknowledged = b""
         start = len(log)
+
+        def settled_reset(segment):
+            sequence, acknowledged, flags, data = segment
+            return (allow_settled_reset and flags in (tcp_rst, tcp_rst | tcp_ack) and not data
+                    and acknowledged <= self.server_next
+                    and ((self.guest_next - sequence) & 0xffffffff) <= self.guest_received
+                    and self.responded and self.close_notify and not self.pending and not unacknowledged)
+
         while terminal is None or log.find(terminal, start) < 0:
             ready = select([self.host, guest.stdout], [], [], max(0, retry_at - monotonic()))[0]
             if monotonic() >= deadline:
                 raise RuntimeError(f"Timed out during TLS exchange waiting for {terminal!r}")
             if self.host in ready:
-                sequence, acknowledged, flags, data = self.receive()
+                segment = self.receive()
+                if settled_reset(segment):
+                    return
+                sequence, acknowledged, flags, data = segment
                 if (flags == tcp_syn and not data and not self.guest_received
                         and sequence == (self.guest_next - 1) & 0xffffffff):
                     # The SYN-ACK may still be queued while the guest retransmits its SYN.
@@ -1083,7 +1095,8 @@ class TlsPeer:
                         cancel_https_goal(guest, log)
                     elif not withhold_peer_fin:
                         ack = (self.guest_next, self.server_next, tcp_ack, b"")
-                        if self.receive() != ack:
+                        segment = self.receive()
+                        if segment != ack and not settled_reset(segment):
                             raise RuntimeError("Expected the guest's final TCP ACK")
                     return
                 if acknowledged == self.server_next:
@@ -1122,7 +1135,7 @@ class TlsPeer:
 
     def require_shutdown(self):
         if self.server.version() != "TLSv1.3" or not self.close_notify or not self.responded:
-            raise RuntimeError("Expected a completed TLS exchange and close_notify before TCP FIN")
+            raise RuntimeError("Expected a completed exchange and an authenticated TLS close notification")
 
     def send_late_reply(self, reply):
         self.server.write(reply)
@@ -2091,7 +2104,10 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
                 # Its checks concern authorization and publication, so use full network frames.
                 peer = TlsPeer(host, context, profile, segment_bytes=1460)
                 terminal = b"netd HTTPS file grant revoked" if case == "grant-revoked" else None
-                peer.exchange(guest, log, partial(respond, method=method), terminal=terminal)
+                # The last authenticated reply can settle before the guest's bounded TCP cleanup finishes.
+                settled_reply = method == "tools/call" and case in ("source-changed", "complete")
+                peer.exchange(guest, log, partial(respond, method=method), terminal=terminal,
+                              allow_settled_reset=settled_reply)
                 if case == "grant-revoked":
                     if not peer.responded or select([host], [], [], 0.1)[0]:
                         raise RuntimeError("The revoked organizer attempted to continue its native call")

@@ -3,7 +3,7 @@ use clv_abi::{NativeCpuFeatures, TaskCompletion};
 use core::arch::{asm, global_asm};
 
 use super::{fpu, idle, interrupt, timer, vector};
-use crate::console::{write_hex, write_task};
+use crate::console::{start_diagnostic_line, write_hex, write_task};
 use crate::drivers::ethernet::Nic;
 use crate::drivers::virtio::rng::{NetSeeds, Rng};
 use crate::drivers::{plic, uart};
@@ -272,6 +272,7 @@ extern "C" fn supervisor_user_trap(
         return;
     }
     if scause != USER_ECALL {
+        start_diagnostic_line();
         write_task(current);
         uart::write(b" fault");
         if scheduler.current_guest_only_launch().is_some() {
@@ -299,6 +300,7 @@ extern "C" fn supervisor_user_trap(
         }
         syscall::Outcome::Exit(status) => {
             if !scheduler.has_active_pipe_reader() {
+                start_diagnostic_line();
                 write_task(current);
                 uart::write(b" user exit");
                 if scheduler.current_guest_only_launch().is_none() {
@@ -446,6 +448,7 @@ fn switch_task(scheduler: &Scheduler, previous: usize, reason: SwitchReason) {
         SwitchReason::Wait => b"wait switch ",
         SwitchReason::Exit => b"exit switch ",
     };
+    start_diagnostic_line();
     uart::write(trace);
     write_task(previous);
     uart::write(b" -> ");

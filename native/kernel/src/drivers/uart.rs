@@ -86,6 +86,7 @@ pub(crate) fn write_byte(byte: u8) {
             core::hint::spin_loop();
         }
         write_sifive(SIFIVE_TXDATA, u32::from(byte));
+        crate::console::record_output(byte);
         return;
     }
     let line_status = without_provenance::<u8>(register(LINE_STATUS));
@@ -99,6 +100,7 @@ pub(crate) fn write_byte(byte: u8) {
         }
         transmit.write_volatile(byte);
     }
+    crate::console::record_output(byte);
 }
 
 pub(crate) fn read_byte() -> Option<u8> {

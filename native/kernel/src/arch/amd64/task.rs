@@ -1,4 +1,5 @@
 use super::{paging::UserEntry, serial, timer, trap::TrapFrame};
+use crate::console::start_diagnostic_line;
 use crate::drivers::virtio::{net::Nic, rng::Rng};
 use crate::fs::ramfs::{InitrdAssets, RamFs};
 use crate::network::Network;
@@ -182,6 +183,7 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
                     if !scheduler.has_active_pipe_reader()
                         && scheduler.current_guest_only_launch().is_none()
                     {
+                        start_diagnostic_line();
                         let _ = write!(
                             serial::Writer,
                             "AMD64 user exited status={status} task={previous}\r\n"
@@ -203,6 +205,7 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
             },
             vector => {
                 if scheduler.current_guest_only_launch().is_none() {
+                    start_diagnostic_line();
                     let _ = write!(
                         serial::Writer,
                         "AMD64 user fault vector={vector} ip={:#x} error={:#x} task={previous}\r\n",
