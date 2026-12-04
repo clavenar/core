@@ -27,6 +27,10 @@ on:
         description: Require recovery after a checkpoint flush exceeds the guest deadline
         default: false
         type: boolean
+      require_publication_retirement:
+        description: Require read-only recovery after a reviewed publication flush exceeds the guest deadline
+        default: false
+        type: boolean
       uefi_replay_run:
         description: Completed Paired deployment run ID whose AMD64 UEFI bundle should be replayed
         required: false
@@ -298,6 +302,7 @@ jobs:
           REQUIRED_WASI_COMMAND_IMPORTS: ${{ inputs.required_wasi_command_imports }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
           REQUIRE_JOURNAL_RETIREMENT: ${{ inputs.require_journal_retirement }}
+          REQUIRE_PUBLICATION_RETIREMENT: ${{ inputs.require_publication_retirement }}
         run: |
           output="$RUNNER_TEMP/deployment"
           fixture="$RUNNER_TEMP/deployment-network"
@@ -406,6 +411,9 @@ jobs:
           done
           if [[ "$REQUIRE_JOURNAL_RETIREMENT" == true ]]; then
             releases+=(--require-native-journal-retirement)
+          fi
+          if [[ "$REQUIRE_PUBLICATION_RETIREMENT" == true ]]; then
+            releases+=(--require-native-publication-retirement)
           fi
 
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -530,6 +538,9 @@ jobs:
           if os.environ["REQUIRE_JOURNAL_RETIREMENT"] == "true":
               assert report["qualification"]["required_native_journal_retirement"] is True
               assert report["verified_native_journal_retirement"] is True
+          if os.environ["REQUIRE_PUBLICATION_RETIREMENT"] == "true":
+              assert report["qualification"]["required_native_publication_retirement"] is True
+              assert report["verified_native_publication_retirement"] is True
           assert set(report["acceptance"]["native_snapshots"]) == {
               "rv64-tcg", "rv64-tcg-uboot", "amd64-tcg", "amd64-kvm",
               "amd64-tcg-optical", "amd64-tcg-usb", "amd64-kvm-optical", "amd64-kvm-usb",
@@ -578,6 +589,7 @@ jobs:
           REQUIRED_WASI_COMMAND_IMPORTS: ${{ inputs.required_wasi_command_imports }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
           REQUIRE_JOURNAL_RETIREMENT: ${{ inputs.require_journal_retirement }}
+          REQUIRE_PUBLICATION_RETIREMENT: ${{ inputs.require_publication_retirement }}
           PREVIOUS_DEPLOYMENT_RUN: ${{ inputs.previous_deployment_run }}
         run: |
           if [[ -n "${REQUIRED_ABI_VERSIONS//[[:space:]]/}" ]]; then
@@ -592,7 +604,8 @@ jobs:
             echo '::error::previous_deployment_run applies to full paired qualification'
             exit 1
           fi
-          if [[ -n "${REQUIRED_JOURNAL_FILESYSTEMS//[[:space:]]/}" || "$REQUIRE_JOURNAL_RETIREMENT" == true ]]; then
+          if [[ -n "${REQUIRED_JOURNAL_FILESYSTEMS//[[:space:]]/}" || "$REQUIRE_JOURNAL_RETIREMENT" == true ||
+                "$REQUIRE_PUBLICATION_RETIREMENT" == true ]]; then
             echo '::error::journal requirements apply to full paired qualification'
             exit 1
           fi

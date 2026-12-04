@@ -577,7 +577,9 @@ verifies the requirement again from the signed report.
 Set `required_journal_filesystems` to approve the filesystems used for the
 native journal measurements. Enable `require_journal_retirement` to check
 the running guest and read-only recovery after a held checkpoint flush.
-The paired job verifies both requirements again from the signed report.
+Enable `require_publication_retirement` to verify the last confirmed tree
+and recovery of the attempted publication after a held flush. The paired
+job verifies these requirements again from the signed report.
 Set `uefi_replay_run` to the ID of a completed main deployment run to
 replay its signed AMD64 package on Ubuntu with the original optical and
 USB WASI samples. The replay retains the launch state, timing and reply
