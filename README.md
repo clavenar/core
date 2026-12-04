@@ -694,6 +694,9 @@ required, it also restores the qualified KVM microVM and retains its typed reply
 Use `--firecracker-executable FILE --firecracker-sha256 SHA256` for paired
 qualification of the packaged WASI workloads on Firecracker. The signed
 report binds each Firecracker reply to the AMD64 release and executable.
+It also retains the approved journal produced by a reviewed publication and
+verifies that fresh Firecracker and QEMU KVM guests recover the same bytes
+through read-only disks.
 Pass `--firecracker-sha256 SHA256` for offline review of that approval.
 To qualify the packaged Hosted KVM path and its restored output, add
 `--hosted-kvm` and prefix the verifier command with

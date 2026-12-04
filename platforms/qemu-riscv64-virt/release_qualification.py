@@ -12,7 +12,7 @@ from boot_bundle import (
 from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
-from machine_artifact import SECTOR_BYTES
+from machine_artifact import EMPTY_EXTENDED_TREE, SECTOR_BYTES, latest_tree, tree_receipt
 from qemu_monitor import approved_qemu_cpu
 from qemu_native import RV64_VECTOR_WIDTHS
 from ssh_signatures import MAX_SIGNATURE_BYTES, verify as verify_ssh
@@ -94,6 +94,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     confirm_signed_native_device_io(report)
     confirm_rv64_vector_receipts(report)
     confirm_firecracker_wasi_receipts(report)
+    confirm_firecracker_publication(report)
     verify_snapshot_qboot_receipts(report_value(report, "acceptance", "native_snapshots"),
                                    qualification.get("qboot_sha256"))
     return report
@@ -177,6 +178,80 @@ def confirm_firecracker_wasi_receipts(report, expected=None):
         if (not isinstance(run, dict) or any(run.get(key) != value for key, value in approved.items())
                 or type(run.get("guest_cpu_ns")) is not int or run["guest_cpu_ns"] <= 0):
             raise ValueError(f"the Firecracker {name} receipt differs from the approved release or result")
+
+
+def confirm_firecracker_publication(report):
+    check = "firecracker_publication"
+    evidence = report_value(report, "acceptance", check)
+    checks = report_value(report, "qualification", "checks") or ()
+    if check not in checks and evidence is None:
+        return
+    if check not in checks or not isinstance(evidence, dict):
+        raise ValueError("the deployment lacks Firecracker publication evidence")
+    pin = measured_digest(report, "Firecracker executable digest", "qualification", "firecracker_sha256")
+    pc = next((sample for sample in report["native_device_io"]
+               if (sample["architecture"], sample["accelerator"]) == ("amd64", "kvm")), None)
+    pc_pin = measured_digest(pc, "AMD64 KVM QEMU executable digest", "qemu_sha256")
+    journal_hex = evidence.get("journal_hex")
+    if (not isinstance(journal_hex, str) or len(journal_hex) != 2 * len(EMPTY_EXTENDED_TREE)
+            or re.fullmatch(r"[a-f0-9]+", journal_hex) is None):
+        raise ValueError("the Firecracker publication lacks its extended journal bytes")
+    journal = bytes.fromhex(journal_hex)
+    latest = latest_tree(journal)
+    if (latest is None or latest.generation != 1 or latest.contents.revision != 2
+            or latest.contents.files != {b"/work/note.txt": b"approved"}):
+        raise ValueError("the Firecracker journal differs from the reviewed fixture publication")
+    storage = {"generation": latest.generation, "checksum": f"{latest.checksum:08x}",
+               "revision": latest.contents.revision, "batch_sha256": latest.contents.batch_digest}
+    tree = tree_receipt(journal, storage | {"state": "committed"})
+    amd64 = report["native"]["amd64"]
+    publisher = measured_digest(amd64, "AMD64 publisher digest", "publisher_key_sha256")
+    release = {"manifest_sha256": amd64["manifest_sha256"], "publisher_key_sha256": publisher,
+               "version": report["core_version"], "revision": report["revision"], "firecracker_pvh": True}
+    common = {"architecture": "amd64", "accelerator": "kvm", "transport": "standalone", "broker_session": None,
+              "state": "finished", "exit_status": 0, "readiness": "guest-shell", "board": None, "firmware": None,
+              "kernel_sha256": amd64["kernel_sha256"], "initrd_sha256": amd64["initrd_sha256"]}
+    firecracker = {"vmm": "firecracker", "firecracker_sha256": pin, "firecracker_request_sha256": pin,
+                   "qemu_sha256": None, "qemu_request_sha256": None}
+    qemu = {"vmm": None, "firecracker_sha256": None, "firecracker_request_sha256": None,
+            "qemu_sha256": pc_pin, "qemu_request_sha256": pc_pin}
+    ids = set()
+    for label, runtime in (("published", firecracker), ("restored", firecracker), ("qemu_restored", qemu)):
+        row = evidence.get(label)
+        machine = report_value(row, "machine_id")
+        cpu = report_value(row, "resource_usage", "cpu_usec")
+        expected_storage = storage | {"state": "committed" if label == "published" else "unchanged"}
+        if runtime["vmm"] == "firecracker":
+            expected_storage["medium"] = "virtio-mmio"
+        if (not isinstance(row, dict) or any(row.get(key) != value for key, value in (common | runtime).items())
+                or any(report_value(row, "release", key) != value for key, value in release.items())
+                or row.get("storage") != expected_storage or report_value(row, "goal", "state") != "completed"
+                or not isinstance(machine, str) or re.fullmatch(r"[a-f0-9]{32}", machine) is None or machine in ids
+                or report_value(row, "cgroup", "state") != "released" or type(cpu) is not int or cpu <= 0):
+            raise ValueError(f"the Firecracker {label} receipt differs from the approved release or journal")
+        ids.add(machine)
+    source = evidence["published"]
+    decision = report_value(source, "tree", "decision_unix_ns")
+    result_pin = sha256(b"approved").hexdigest()
+    update = {"operation": "create", "destination": "/work/note.txt", "output_sha256": result_pin}
+    if (source.get("scratch_base") != {"generation": 0, "sha256": sha256(EMPTY_EXTENDED_TREE).hexdigest()}
+            or report_value(source, "goal", "definition") != "publish-note"
+            or report_value(source, "goal", "egress_policy") != "offline"
+            or report_value(source, "goal", "base_revision") != 1
+            or report_value(source, "goal", "batch_sha256") != tree["batch_sha256"]
+            or report_value(source, "goal", "file_update") != update
+            or report_value(source, "artifact", "sha256") != result_pin
+            or type(decision) is not int or decision <= 0
+            or source.get("tree") != tree | {"state": "approved", "decision_unix_ns": decision}):
+        raise ValueError("the Firecracker publication does not bind the reviewed update and approved journal")
+    origin = storage | {"format": "extended-tree", "sha256": tree["sha256"],
+                        "machine_id": source["machine_id"], "source_machine_id": source["machine_id"]}
+    for label in ("restored", "qemu_restored"):
+        row = evidence[label]
+        if (row.get("input_tree") != origin or row.get("scratch_base") != {"generation": 1, "sha256": tree["sha256"]}
+                or report_value(row, "goal", "definition") != "inspect-tree"
+                or report_value(row, "goal", "tree_sha256") != tree["sha256"]):
+            raise ValueError(f"the Firecracker {label} receipt differs from the approved journal handoff")
 
 
 def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_approval=None,

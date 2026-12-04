@@ -50,7 +50,7 @@ from native_release import release_signer
 from release_qualification import (
     NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE, RETAINED_WASI_RESULT_SHA256, STORAGE_FILESYSTEM,
     archive_approval, compare_native_device_io,
-    confirm_firecracker_wasi_receipts, confirm_native_abi_receipt, confirm_native_device_profile,
+    confirm_firecracker_publication, confirm_firecracker_wasi_receipts, confirm_native_abi_receipt, confirm_native_device_profile,
     confirm_retained_sdk_result, confirm_retained_wasi_results,
     confirm_rv64_vector_receipts,
     confirm_wasi_command_import_receipts, confirm_wasi_file_receipts,
@@ -1659,7 +1659,7 @@ def verify_native_recovery(report, options):
     return evidence
 
 
-def unleashed_bridge_command(phase, args, timeout, *, machine=None):
+def managed_bridge_command(phase, args, timeout, *, machine=None):
     bridge = [sys.executable, "-Bu", ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"]
     result = run([*bridge, *args], capture_output=True, timeout=timeout)
     if result.returncode:
@@ -1673,7 +1673,7 @@ def unleashed_bridge_command(phase, args, timeout, *, machine=None):
                            "steps": report_value(receipt, "goal", "steps_completed"),
                            "failure": report_value(receipt, "goal", "failure"), "storage": receipt.get("storage")}
                 state = "\n" + json.dumps(summary, sort_keys=True)
-        raise ValueError(f"the Unleashed SD {phase} exited with status {result.returncode}{state}\n{detail}")
+        raise ValueError(f"the {phase} exited with status {result.returncode}{state}\n{detail}")
 
 
 def unleashed_goal(phase, bundle, options, machine, *args):
@@ -1683,7 +1683,7 @@ def unleashed_goal(phase, bundle, options, machine, *args):
               "--lease-ms", "75000", "--machine-dir", machine]
     if options.native_publisher_key is not None:
         launch.extend(("--bundle-publisher-key", options.native_publisher_key.resolve()))
-    unleashed_bridge_command(phase, [*launch, *args], 79, machine=machine)
+    managed_bridge_command(f"Unleashed SD {phase}", [*launch, *args], 79, machine=machine)
     return decode_json(read_limited(machine / "machine.json", 64 * 1024))
 
 
@@ -1701,14 +1701,52 @@ def qualify_unleashed_publication(report, options):
         producer, reader = directory / "producer", directory / "reader"
         saved = unleashed_goal("publication", bundle, options, producer, "--run-goal", "publish-note", "--retain-tree")
         pin = measured_digest(saved, "retained SD tree", "tree", "sha256")
-        unleashed_bridge_command("tree approval", ["--approve-tree", producer, "--tree-sha256", pin], 8, machine=producer)
         exported = directory / "tree.img"
-        unleashed_bridge_command("tree export", ["--export-tree", producer, "--tree-sha256", pin, "--output", exported], 8,
-                                  machine=producer)
+        approve_and_export_tree("Unleashed SD", producer, pin, exported)
         restored = unleashed_goal("read-only handoff", bundle, options, reader, "--run-goal", "inspect-tree",
                                   "--tree-from-machine", producer, "--tree-sha256", pin)
         return {"published": decode_json(read_limited(producer / "machine.json", 64 * 1024)),
                 "restored": restored,
+                "journal_hex": read_limited(exported, TREE_BYTES).hex()}
+
+
+def approve_and_export_tree(phase, producer, pin, exported):
+    managed_bridge_command(f"{phase} tree approval", ["--approve-tree", producer, "--tree-sha256", pin], 8, machine=producer)
+    managed_bridge_command(f"{phase} tree export", ["--export-tree", producer, "--tree-sha256", pin, "--output", exported], 8,
+                           machine=producer)
+
+
+def qualify_firecracker_publication(report, options):
+    manifest = report["native"]["amd64"]["manifest_sha256"]
+    publisher = load_publisher_key(options.native_publisher_key)
+    bundle = boot_bundle(options.amd64_bundle, manifest, publisher_key=publisher, verify_files=True)
+    if bundle.identity.get("firecracker_pvh") is not True:
+        raise ValueError("Firecracker publication requires a release with PVH boot support")
+    pc = next(sample for sample in report["native_device_io"]
+              if (sample["architecture"], sample["accelerator"]) == ("amd64", "kvm"))
+    firecracker = ["--firecracker-executable", options.firecracker_executable.resolve(),
+                   "--firecracker-sha256", options.firecracker_sha256]
+    qemu = ["--qemu-sha256", pc["qemu_sha256"]]
+    launch = ["--arch", "amd64", "--accel", "kvm", "--standalone", "--bundle", bundle.directory.resolve(),
+              "--bundle-sha256", manifest, "--bundle-publisher-key", options.native_publisher_key.resolve(),
+              "--lease-ms", "12000", "--systemd-resources"]
+
+    def goal(phase, machine, backend, *args):
+        managed_bridge_command(phase, [*launch, *backend, "--machine-dir", machine, *args], 16, machine=machine)
+        return decode_json(read_limited(machine / "machine.json", 64 * 1024))
+
+    with TemporaryDirectory(prefix="clv-firecracker-publication-") as temporary:
+        root = Path(temporary)
+        producer = root / "producer"
+        saved = goal("Firecracker publication", producer, firecracker,
+                     "--run-goal", "publish-note", "--retain-tree", "--extended-tree")
+        pin = measured_digest(saved, "retained Firecracker journal digest", "tree", "sha256")
+        exported = root / "tree.img"
+        approve_and_export_tree("Firecracker", producer, pin, exported)
+        inspect = ("--run-goal", "inspect-tree", "--tree-from-machine", producer, "--tree-sha256", pin)
+        return {"published": decode_json(read_limited(producer / "machine.json", 64 * 1024)),
+                "restored": goal("Firecracker read-only recovery", root / "firecracker", firecracker, *inspect),
+                "qemu_restored": goal("QEMU read-only recovery", root / "qemu", qemu, *inspect),
                 "journal_hex": read_limited(exported, TREE_BYTES).hex()}
 
 
@@ -2744,6 +2782,8 @@ def run_acceptance(report, options, snapshot_directory=None):
         acceptance["float_score"] = verify_packaged_linear_score(
             report, options, name="float_score", expected=pack("<If", 0, 22.0), fuel=fuel_limit
         )
+    if getattr(options, "firecracker_executable", None) is not None:
+        acceptance["firecracker_publication"] = qualify_firecracker_publication(report, options)
     if options.native_tap is not None:
         from verify_native_tap import verify_pair
 
@@ -3459,6 +3499,7 @@ def main():
                 if options.firecracker_sha256 is not None:
                     report["qualification"]["firecracker_sha256"] = options.firecracker_sha256
                     confirm_firecracker_wasi_receipts(report)
+                    confirm_firecracker_publication(report)
                 if options.required_journal_filesystems:
                     report["qualification"]["required_native_journal_filesystems"] = options.required_journal_filesystems
                 if options.require_native_journal_retirement:
