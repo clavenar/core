@@ -469,6 +469,17 @@ def snapshot_command_samples(report, options):
     return samples
 
 
+def snapshot_model_import_pin(report, model, arch):
+    acceptance = report.get("acceptance")
+    score = acceptance.get(model) if isinstance(acceptance, dict) else None
+    runs = score.get("native") if isinstance(score, dict) else None
+    if isinstance(runs, list):
+        for run in runs:
+            if isinstance(run, dict) and run.get("architecture") == arch and "runtime_imports_sha256" in run:
+                return measured_digest(run, f"{arch} {model} WASI import digest", "runtime_imports_sha256")
+    return None
+
+
 def verify_wasi_snapshot_receipts(report, snapshots, *, require_queued=False, command_samples=None):
     if not isinstance(snapshots, dict) or not snapshots:
         if command_samples is not None:
@@ -502,6 +513,9 @@ def verify_wasi_snapshot_receipts(report, snapshots, *, require_queued=False, co
             if (sample["name"] == APPROVED_WASI_COMMAND or not isinstance(approved, dict)
                     or any(sample[field] != approved.get(field) for field in ("module_sha256", "input_sha256"))):
                 raise ValueError(f"the {profile} snapshot differs from its measured WASI sample")
+            if ("imports_sha256" in sample and sample["imports_sha256"]
+                    != snapshot_model_import_pin(report, sample["name"], profile.partition("-")[0])):
+                raise ValueError(f"the {profile} snapshot imports differ from the qualified model")
         if has_reply or command_samples is not None:
             verify_snapshot_wasi_reply(sample, saved.get("wasi_reply"))
             verify_snapshot_wasi_reply(sample, restored.get("wasi_reply"))
@@ -2005,7 +2019,8 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
     if command_samples is None and "linear_score" in report and report["offline_goal_policy"] == 1:
         for arch, bundle in bundles.items():
             release = boot_bundle(bundle, report["native"][arch]["manifest_sha256"])
-            samples[arch] = packaged_snapshot_sample(release, "linear_score")
+            imports_pin = snapshot_model_import_pin(report, "linear_score", arch)
+            samples[arch] = packaged_snapshot_sample(release, "linear_score", imports_pin=imports_pin)
     if options.snapshot_wasi_replies and not samples:
         raise ValueError("queued WASI replies require an approved offline WASI command")
     profiles = [(arch, accel, None) for arch, accel in native_qemu_profiles(options.kvm)]
@@ -2318,7 +2333,9 @@ def run_acceptance(report, options, snapshot_directory=None):
     if options.native_recovery:
         acceptance["native_recovery"] = verify_native_recovery(report, options)
     if options.native_snapshots:
-        acceptance["native_snapshots"] = verify_native_snapshots(report, options, snapshot_directory)
+        acceptance["native_snapshots"] = verify_native_snapshots(
+            report | {"acceptance": acceptance}, options, snapshot_directory
+        )
     if options.retained_native_sdk:
         acceptance["retained_native_sdk"] = verify_retained_native_sdks(report, options)
     if options.require_retained_wasi:

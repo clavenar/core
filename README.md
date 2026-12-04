@@ -901,6 +901,8 @@ Paired qualification runs both models from the AMD64 release archive on
 optical and USB UEFI media and records the EFI loader for each run.
 When a release packages the linear model, the paired snapshot check saves
 and restores its suspended WASI worker on each enabled VM profile.
+If the native execution recorded an import approval, the snapshot check
+uses the same digest and confirms it in the recovered audit.
 Add `--snapshot-wasi-replies` to retain the sample's completed reply in
 each snapshot. Use the same option in signed offline review to require
 proof of queued reply recovery for every profile.
