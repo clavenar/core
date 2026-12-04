@@ -47,7 +47,7 @@ from ollama_backend import (
     TokenUsage, choose_action,
 )
 from qemu_native import (
-    MAX_QBOOT_BYTES, QBOOT_ROM, RV64_VECTOR_WIDTHS, TARGETS, UNLEASHED_SD_HARTS, UNLEASHED_SD_MEMORY_MIB,
+    MAX_QBOOT_BYTES, MODERN_MMIO_ARGS, QBOOT_ROM, RV64_VECTOR_WIDTHS, TARGETS, UNLEASHED_SD_HARTS, UNLEASHED_SD_MEMORY_MIB,
     kernel_path, machine, sd_arguments, uboot_arguments, uefi_arguments, unleashed_gem_boot_data,
     virtio, worker_console,
 )
@@ -522,7 +522,7 @@ def run_qemu(
         mode = ",readonly=on" if read_only else ""
         drives.extend([
             "-drive", f"file={filename},format=raw,if=none,id={drive_id},cache=writeback{mode}",
-            "-device", virtio(arch, "blk", f"drive={drive_id}"),
+            "-device", virtio(arch, "blk", f"drive={drive_id}", board=board),
         ])
     harts = "2" if board == "sifive_u" else "1"
     if sd_spl is not None:
@@ -530,6 +530,8 @@ def run_qemu(
         memory_mib = UNLEASHED_SD_MEMORY_MIB
     emulator, *platform = machine(arch, accel, board=board, opensbi=opensbi_firmware, qboot=qboot_firmware,
                                   rv64_vector_bits=rv64_vector_bits, sd_spl=sd_spl, sd_tcg_thread=sd_tcg_thread)
+    if drives and board == "microvm":
+        platform.extend(MODERN_MMIO_ARGS)
     command = [str(qemu_executable) if qemu_executable is not None else emulator, *platform,
                "-m", f"{memory_mib}M", "-smp", harts, *worker_console(restricted),
                "-nic", "none", *boot_files, *drives]
@@ -607,7 +609,7 @@ def run_qemu(
                 guest.wait()
 
 
-def validate_launch_options(args, parser):
+def validate_launch_options(args, parser, release):
     if args.accel == "kvm" and args.arch != "amd64":
         parser.error("--accel kvm requires --arch amd64")
     if args.rv64_vector_bits is not None and (not args.standalone or args.arch != "rv64" or args.board is not None):
@@ -616,9 +618,12 @@ def validate_launch_options(args, parser):
         parser.error("--board microvm requires standalone AMD64 ELF boot")
     if args.board == "sifive_u" and (args.arch != "rv64" or args.accel != "tcg" or not args.standalone):
         parser.error("--board sifive_u requires RV64 TCG and --standalone")
-    if args.board is not None and any((args.durable_disk, args.checkpoint_disk, args.scratch_tree and not args.unleashed_sd,
-                                       args.scratch_checkpoint, args.checkpoint_from_machine)):
-        parser.error(f"--board {args.board} runs without VirtIO disks")
+    if any((args.durable_disk, args.checkpoint_disk, args.scratch_tree and not args.unleashed_sd,
+            args.scratch_checkpoint, args.checkpoint_from_machine)):
+        if args.board == "sifive_u":
+            parser.error("--board sifive_u runs without VirtIO disks")
+        if args.board == "microvm" and release is not None and release.get("microvm_virtio_block") is not True:
+            parser.error("this native bundle does not provide microvm VirtIO block support")
     checkpoint_disk = args.checkpoint_disk
     if args.mode == "recover" and checkpoint_disk is None:
         parser.error("--mode recover requires --checkpoint-disk")
@@ -1326,7 +1331,7 @@ def run_command(parser, lease_options, args, boot_sources):
     if args.lease_ms is not None and not 0 < args.lease_ms < 2**63:
         parser.error("--lease-ms requires a positive 63-bit duration")
     # Reject invalid launch options before recording a machine or spending a checkpoint claim.
-    validate_launch_options(args, parser)
+    validate_launch_options(args, parser, release)
     if args.systemd_resources:
         if args.lease_ms is None or sys.platform != "linux":
             parser.error("--systemd-resources requires a Linux machine lease")

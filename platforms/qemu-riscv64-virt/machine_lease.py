@@ -343,6 +343,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                                                             expected_revision=None if base_revision is None else base_revision + 1)
                         if sd_tree:
                             storage["medium"] = "unleashed-sd"
+                        elif record.data.get("board") == "microvm":
+                            storage["medium"] = "virtio-mmio"
                     except (OSError, ValueError) as error:
                         if not sd_tree and isinstance(error, OSError):
                             raise

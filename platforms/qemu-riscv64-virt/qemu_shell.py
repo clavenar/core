@@ -11,7 +11,7 @@ from time import monotonic
 
 from machine_goal import PROMPT
 from machine_lease import owned_command
-from qemu_native import TARGETS, machine, virtio
+from qemu_native import MODERN_MMIO_ARGS, TARGETS, machine, virtio
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET_DIR = ROOT / "target"
@@ -48,9 +48,11 @@ class QemuShell:
             if journal is not None:
                 filename = str(journal).replace(",", ",,")
                 mode = "on" if read_only else "off"
+                if board == "microvm":
+                    args.extend(MODERN_MMIO_ARGS)
                 args.extend([
                     "-drive", f"file={filename},format=raw,if=none,id=journal,cache=writeback,readonly={mode}",
-                    "-device", virtio(arch, "blk", "drive=journal"),
+                    "-device", virtio(arch, "blk", "drive=journal", board=board),
                 ])
         self.launch_arguments = args
         if cgroup_fd is not None:

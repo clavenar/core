@@ -105,7 +105,7 @@ sockets. An explicitly supplied journal or disk persists across runs.
 Use the managed launcher with `--board microvm` and a pinned AMD64 bundle.
 QEMU boots the release ELF and initrd through qboot. The machine record
 includes the board, accelerator and result. This profile uses serial and
-the guest's in-memory filesystem and supports TCG and KVM.
+supports TCG and KVM.
 
 ```sh
 python3 -B platforms/qemu-riscv64-virt/host_bridge.py \
@@ -120,10 +120,11 @@ Use `--qboot-firmware "$qboot_rom" --qboot-sha256 "$qboot_sha256"` to
 run a specific ROM. The launcher checks a private copy and records the
 confirmed firmware digest before the goal starts.
 
-Direct QEMU microVM boots can attach a Clavenar journal with
-`-global virtio-mmio.force-legacy=off` and `-device virtio-blk-device`.
-The kernel finds the device through qboot and uses the same durable journal
-format as AMD64 PC and RV64 virt.
+With a bundle that advertises `microvm_virtio_block`, the managed launcher
+can attach durable journals through modern VirtIO MMIO. Use the same
+publication and recovery options as on AMD64 PC and RV64 virt. The
+machine record identifies the transport for a verified scratch tree.
+[Back up and recover an approved native tree](docs/qemu-walkthroughs.md#back-up-and-recover-an-approved-native-tree)
 
 ### Boot the AMD64 UEFI image
 

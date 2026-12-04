@@ -15,6 +15,7 @@ UNLEASHED_SD_MEMORY_MIB = 8192
 UNLEASHED_SD_TCG_THREAD = "single"
 QBOOT_ROM = "qboot.rom"
 MAX_QBOOT_BYTES = 1 << 20
+MODERN_MMIO_ARGS = ("-global", "virtio-mmio.force-legacy=off")
 QEMU_SANDBOX_ARGS = ("-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny")
 UEFI_OPTICAL_BOOT_INDEX = 1
 UEFI_OPTICAL_CONTROLLER = "virtio-scsi"
@@ -72,8 +73,7 @@ def machine(arch, accel="tcg", *, board=None, opensbi=None, qboot=None,
         return ["qemu-system-x86_64", "-machine", "pc", "-accel", accel, "-no-reboot"]
     if arch != "rv64" or accel != "tcg":
         raise ValueError(f"unsupported native machine {arch}/{accel}")
-    options = ["qemu-system-riscv64", "-machine", "virt", "-accel", accel, "-bios", bios,
-               "-global", "virtio-mmio.force-legacy=off"]
+    options = ["qemu-system-riscv64", "-machine", "virt", "-accel", accel, "-bios", bios, *MODERN_MMIO_ARGS]
     if rv64_vector_bits is not None:
         options.extend(("-cpu", f"rv64,v=true,vlen={rv64_vector_bits},elen=64"))
     return options
@@ -148,8 +148,8 @@ def uboot_arguments(volume, firmware, *, board=None):
             "-device", virtio("rv64", "blk", "drive=uboot"))
 
 
-def virtio(arch, kind, options):
-    bus = "pci,disable-legacy=on" if arch == "amd64" else "device"
+def virtio(arch, kind, options, *, board=None):
+    bus = "pci,disable-legacy=on" if arch == "amd64" and board != "microvm" else "device"
     return f"virtio-{kind}-{bus},{options}"
 
 def worker_console(restricted):

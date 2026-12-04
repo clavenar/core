@@ -399,6 +399,10 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if type(value) is not int or value != 1:
             raise ValueError("unrecognized hex WASI argument capability")
         release["wasi_hex_arguments"] = value
+    if "microvm_virtio_block" in metadata:
+        if arch != "amd64" or metadata["microvm_virtio_block"] is not True:
+            raise ValueError("unrecognized AMD64 microvm VirtIO block capability")
+        release["microvm_virtio_block"] = True
     if uboot_media is not None:
         release["uboot_media"] = uboot_media
     gem_loopback = metadata.get("unleashed_gem_loopback", False)

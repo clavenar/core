@@ -196,6 +196,8 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         "extended_tree_template": "ramfs-extended.img",
         "local_checkpoint_template": "local-checkpoint.img",
     }
+    if arch == "amd64":
+        metadata["microvm_virtio_block"] = True
     if network is not None:
         metadata["kernel_features"] = ["tls-probe"]
         metadata["network_profile"] = network
