@@ -94,6 +94,7 @@ pub(super) fn dot_f32(
     arguments: &[i128; 3],
     memory: &Memory,
     fuel: &mut Fuel,
+    riscv_vector: bool,
 ) -> Result<i32, Error> {
     // Float multiplication and addition round independently.
     let bytes = charge_dot_inputs(arguments, memory, fuel, FLOAT_BYTES, 2)?;
@@ -101,13 +102,14 @@ pub(super) fn dot_f32(
     let mut right = FloatInputs([0; MAX_DOT_INPUTS * FLOAT_BYTES]);
     memory.read(arguments[0] as u32, 0, &mut left.0[..bytes])?;
     memory.read(arguments[1] as u32, 0, &mut right.0[..bytes])?;
-    Ok(dot_f32_values(&left, &right, bytes))
+    Ok(dot_f32_values(&left, &right, bytes, riscv_vector))
 }
 
 pub(super) fn dot_f32_batch(
     arguments: &[i128; 5],
     memory: &mut Memory,
     fuel: &mut Fuel,
+    riscv_vector: bool,
 ) -> Result<(), Error> {
     let (bytes, rows) =
         charge_dot_batch(arguments, memory, fuel, FLOAT_BYTES, 2, MAX_F32_BATCH_ROWS)?;
@@ -123,14 +125,28 @@ pub(super) fn dot_f32_batch(
         .enumerate()
     {
         memory.read(features as u32, (bytes * row) as u32, &mut right.0[..bytes])?;
-        result.copy_from_slice(&dot_f32_values(&left, &right, bytes).to_le_bytes());
+        result.copy_from_slice(&dot_f32_values(&left, &right, bytes, riscv_vector).to_le_bytes());
     }
     memory.write(output as u32, 0, &results[..output_bytes])
 }
 
-fn dot_f32_values(left: &FloatInputs, right: &FloatInputs, bytes: usize) -> i32 {
+fn dot_f32_values(
+    left: &FloatInputs,
+    right: &FloatInputs,
+    bytes: usize,
+    _riscv_vector: bool,
+) -> i32 {
     let left = &left.0[..bytes];
     let right = &right.0[..bytes];
+    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+    if _riscv_vector {
+        // SAFETY: Both slices hold `count` aligned f32 values, and the worker
+        // confirmed that the kernel enables and preserves V and F state.
+        let result = unsafe {
+            clavenar_wasm_dot_f32_rvv(left.as_ptr(), right.as_ptr(), bytes / FLOAT_BYTES)
+        };
+        return float::f32_result(result);
+    }
     #[cfg(any(
         target_arch = "riscv64",
         all(target_arch = "x86_64", any(target_os = "linux", target_os = "none"))
@@ -192,6 +208,9 @@ unsafe extern "sysv64" {
 #[cfg(target_arch = "riscv64")]
 unsafe extern "C" {
     fn clavenar_wasm_dot_f32(left: *const u8, right: *const u8, count: usize) -> u32;
+
+    #[cfg(target_os = "none")]
+    fn clavenar_wasm_dot_f32_rvv(left: *const u8, right: *const u8, count: usize) -> u32;
 }
 
 // Keep the vector code behind an integer-only ABI. Rust's freestanding
@@ -303,6 +322,45 @@ clavenar_wasm_dot_f32:
 "#
 );
 
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+core::arch::global_asm!(
+    r#"
+    .pushsection .text.clavenar_wasm_dot_f32_rvv, "ax", @progbits
+    .option push
+    .option arch, +v
+    .global clavenar_wasm_dot_f32_rvv
+    .hidden clavenar_wasm_dot_f32_rvv
+    .type clavenar_wasm_dot_f32_rvv, @function
+clavenar_wasm_dot_f32_rvv:
+    beqz a2, .Ldot_f32_rvv_empty
+    frcsr t0
+    csrwi frm, 0
+    vsetivli zero, 1, e32, m1, ta, ma
+    vmv.s.x v2, zero
+.Ldot_f32_rvv_loop:
+    vsetvli t1, a2, e32, m1, ta, ma
+    vle32.v v0, (a0)
+    vle32.v v1, (a1)
+    vfmul.vv v0, v0, v1
+    # Accumulate in input order and carry the last rounded sum to the next group.
+    vfredosum.vs v2, v0, v2
+    slli t2, t1, 2
+    add a0, a0, t2
+    add a1, a1, t2
+    sub a2, a2, t1
+    bnez a2, .Ldot_f32_rvv_loop
+    vmv.x.s a0, v2
+    fscsr t0
+    ret
+.Ldot_f32_rvv_empty:
+    li a0, 0
+    ret
+    .size clavenar_wasm_dot_f32_rvv, . - clavenar_wasm_dot_f32_rvv
+    .option pop
+    .popsection
+"#,
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,23 +458,29 @@ mod tests {
         memory.write(33, 0, right.as_flattened()).unwrap();
         let mut fuel = Fuel::new(54).unwrap();
         assert_eq!(
-            dot_f32(&[1, 65_534, 2], &memory, &mut fuel),
+            dot_f32(&[1, 65_534, 2], &memory, &mut fuel, false),
             Err(Error::Trap)
         );
-        assert_eq!(dot_f32(&[1, 33, 65], &memory, &mut fuel), Err(Error::Trap));
+        assert_eq!(
+            dot_f32(&[1, 33, 65], &memory, &mut fuel, false),
+            Err(Error::Trap)
+        );
         assert_eq!(fuel.remaining(), 54);
         assert_eq!(
-            dot_f32(&[1, 33, 5], &memory, &mut fuel),
+            dot_f32(&[1, 33, 5], &memory, &mut fuel, false),
             Ok(3.0_f32.to_bits() as i32)
         );
         assert_eq!(fuel.remaining(), 4);
         assert_eq!(
-            dot_f32(&[1, 33, 1], &memory, &mut fuel),
+            dot_f32(&[1, 33, 1], &memory, &mut fuel, false),
             Err(Error::FuelExhausted)
         );
         memory.write(1, 0, &0x7f80_0001_u32.to_le_bytes()).unwrap();
         let mut fuel = Fuel::new(10).unwrap();
-        assert_eq!(dot_f32(&[1, 33, 1], &memory, &mut fuel), Ok(0x7fc0_0000));
+        assert_eq!(
+            dot_f32(&[1, 33, 1], &memory, &mut fuel, false),
+            Ok(0x7fc0_0000)
+        );
     }
 
     #[test]
@@ -431,24 +495,24 @@ mod tests {
         memory.write(20, 0, features.as_flattened()).unwrap();
         let mut budget = Fuel::new(40).unwrap();
         assert_eq!(
-            dot_f32_batch(&[4, 20, 2, 2, 65_532], &mut memory, &mut budget),
+            dot_f32_batch(&[4, 20, 2, 2, 65_532], &mut memory, &mut budget, false),
             Err(Error::Trap)
         );
         assert_eq!(
-            dot_f32_batch(&[4, 20, 2, 5, 4], &mut memory, &mut budget),
+            dot_f32_batch(&[4, 20, 2, 5, 4], &mut memory, &mut budget, false),
             Err(Error::Trap)
         );
         assert_eq!(budget.remaining(), 40);
         let mut short = Fuel::new(39).unwrap();
         assert_eq!(
-            dot_f32_batch(&[4, 20, 2, 2, 4], &mut memory, &mut short),
+            dot_f32_batch(&[4, 20, 2, 2, 4], &mut memory, &mut short, false),
             Err(Error::FuelExhausted)
         );
         let mut received = [0; 8];
         memory.read(4, 0, &mut received).unwrap();
         assert_eq!(&received, weights.as_flattened());
 
-        dot_f32_batch(&[4, 20, 2, 2, 4], &mut memory, &mut budget).unwrap();
+        dot_f32_batch(&[4, 20, 2, 2, 4], &mut memory, &mut budget, false).unwrap();
         memory.read(4, 0, &mut received).unwrap();
         assert_eq!(
             &received,

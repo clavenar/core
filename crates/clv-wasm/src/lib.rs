@@ -1327,6 +1327,10 @@ impl Module {
                         function = callee;
                         continue;
                     }
+                    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+                    let riscv_vector = execution.riscv_vector;
+                    #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
+                    let riscv_vector = false;
                     let outcome = match callee.kind {
                         FunctionKind::Defined => {
                             self.run_function(callee, arguments, execution, frames)
@@ -1350,6 +1354,7 @@ impl Module {
                             arguments.try_into().expect("validated dot_f32 signature"),
                             &execution.memory,
                             execution.fuel,
+                            riscv_vector,
                         )
                         .map(FunctionOutcome::returned_i32),
                         FunctionKind::DotF32Batch => math::dot_f32_batch(
@@ -1358,6 +1363,7 @@ impl Module {
                                 .expect("validated dot_f32_batch signature"),
                             &mut execution.memory,
                             execution.fuel,
+                            riscv_vector,
                         )
                         .map(|()| FunctionOutcome::Returned([0; MAX_FUNCTION_RESULTS])),
                     }?;

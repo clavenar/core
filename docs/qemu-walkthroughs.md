@@ -1855,7 +1855,9 @@ Core 0.10.129 introduced the `clavenar_math.dot_f32` import. It reads up to
 per pair. Add `--cfg float_dot` with `--cfg float_model` to compile the
 optimized model.
 AMD64 multiplies four values at a time and adds the products in input
-order. RV64 uses the same order and rounding with scalar instructions.
+order. From Core 0.11.36, RV64 with approved 128-bit or 256-bit vector
+state multiplies groups of values and uses an ordered reduction with the
+same rounding. Other RV64 launches use scalar instructions.
 Core 0.10.183 uses `clavenar_math.dot_f32_batch` for the optimized sample.
 It loads the weights once, charges for every input and output byte and
 computes each vector in order. Pack 32 weights and four 32-value feature
