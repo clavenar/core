@@ -6,6 +6,7 @@
 //! Both integer builds also accept a four-unit, three-class quantized network.
 //! The `network_files` build reads the network and features from the default
 //! filenames or two relative paths supplied as command arguments.
+//! The `compact_network` build uses signed eight-bit hidden weights.
 //! The `float_model` build accepts one or two vectors of 32 little-endian
 //! f32 values, or one vector of 64 values.
 //! The `float_dot` and `float_simd` builds also accept four 32-value feature

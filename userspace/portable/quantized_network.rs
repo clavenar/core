@@ -2,12 +2,22 @@
 use super::{Iovec, fd_read};
 use super::{OUTPUT_CAPACITY, QUANTIZED_VECTOR_BYTES, dot_rows};
 
-const TAG: &[u8; 8] = b"CLVQNN01";
+const TAG: &[u8; 8] = if cfg!(compact_network) {
+    b"CLVQNN02"
+} else {
+    b"CLVQNN01"
+};
 const HIDDEN_UNITS: usize = 4;
 const CLASSES: usize = 3;
 const SCORE_BYTES: usize = CLASSES * size_of::<i32>();
+const FEATURES: usize = QUANTIZED_VECTOR_BYTES / size_of::<i16>();
+const HIDDEN_ROW_BYTES: usize = if cfg!(compact_network) {
+    FEATURES
+} else {
+    QUANTIZED_VECTOR_BYTES
+};
 const MODEL_BYTES: usize = TAG.len()
-    + HIDDEN_UNITS * QUANTIZED_VECTOR_BYTES
+    + HIDDEN_UNITS * HIDDEN_ROW_BYTES
     + (HIDDEN_UNITS + CLASSES) * size_of::<i32>()
     + CLASSES * HIDDEN_UNITS * size_of::<i16>();
 #[cfg(not(network_files))]
@@ -28,16 +38,29 @@ pub(super) fn scores(input: &[u8], output: &mut [u8; OUTPUT_CAPACITY]) -> Option
 }
 
 fn classify(features: &[u8], model: &[u8], output: &mut [u8]) {
-    let (weights, model) = model.split_at(HIDDEN_UNITS * QUANTIZED_VECTOR_BYTES);
+    let (weights, model) = model.split_at(HIDDEN_UNITS * HIDDEN_ROW_BYTES);
     let (biases, model) = model.split_at(HIDDEN_UNITS * size_of::<i32>());
     let (class_weights, class_biases) = model.split_at(CLASSES * HIDDEN_UNITS * size_of::<i16>());
 
     let mut hidden_scores = [0; HIDDEN_UNITS * size_of::<i32>()];
-    dot_rows(
-        features,
-        weights.as_chunks::<QUANTIZED_VECTOR_BYTES>().0,
-        &mut hidden_scores,
-    );
+    if cfg!(compact_network) {
+        // SAFETY: The admitted model has complete packed rows and one feature vector.
+        unsafe {
+            dot_i16_i8_batch(
+                features.as_ptr(),
+                weights.as_ptr(),
+                FEATURES,
+                HIDDEN_UNITS,
+                hidden_scores.as_mut_ptr(),
+            );
+        }
+    } else {
+        dot_rows(
+            features,
+            weights.as_chunks::<QUANTIZED_VECTOR_BYTES>().0,
+            &mut hidden_scores,
+        );
+    }
     let mut hidden = [0; HIDDEN_UNITS];
     for ((value, bias), unit) in hidden_scores
         .as_chunks::<4>()
@@ -64,6 +87,17 @@ fn classify(features: &[u8], model: &[u8], output: &mut [u8]) {
         );
         result.copy_from_slice(&score.to_le_bytes());
     }
+}
+
+#[link(wasm_import_module = "clavenar_math")]
+unsafe extern "C" {
+    fn dot_i16_i8_batch(
+        vector: *const u8,
+        matrix: *const u8,
+        count: usize,
+        rows: usize,
+        output: *mut u8,
+    );
 }
 
 #[cfg(network_files)]

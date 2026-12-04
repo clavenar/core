@@ -1960,6 +1960,16 @@ Rebuild the module and refresh its approved digest and imports after
 upgrading the SDK. The file build imports `args_get`, `args_sizes_get`,
 `fd_read`, `fd_write`, `path_open` and `proc_exit`.
 
+Core 0.11.122 supports signed 8-bit hidden weights with
+`--cfg compact_network` on the integer build. Use the `CLVQNN02` tag and
+pack each of the four hidden rows as 64 signed bytes. Keep the 16-bit
+features and class weights and the 32-bit biases. The sealed stdin
+packet is 444 bytes, or use a
+316-byte model file with the same separate feature file. The command
+widens each hidden row through `clavenar_math.dot_i16_i8_batch` and
+preserves the output order, arithmetic and fuel charge of the 16-bit
+batch import for equivalent inputs. Use `"fuel":8191` for the file build.
+
 For a floating-point model, add `--cfg float_model` to the same `rustc`
 command. The compiled command accepts 32 or 64 `f32` weights followed by
 the same number of `f32` features. Pack them with
