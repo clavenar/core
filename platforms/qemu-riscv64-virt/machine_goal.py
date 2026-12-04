@@ -1246,7 +1246,6 @@ class MachineGoal:
         self.receipt["steps_completed"] = self.index
         self.buffer = remainder
         if self.index == len(self.steps):
-            worker.stdin.write(b"\x01x")  # Exit the private QEMU serial multiplexer.
             if "expected_reply_sha256" in self.receipt:
                 self.receipt["reply_sha256"] = self.receipt["expected_reply_sha256"]
             if "expected_failure" in self.receipt:
@@ -1255,4 +1254,4 @@ class MachineGoal:
         else:
             command = self.steps[self.index][0].format_map(self.receipt)
             worker.stdin.write(command.encode("ascii") + b"\n")
-        worker.stdin.flush()
+            worker.stdin.flush()

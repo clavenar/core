@@ -131,6 +131,23 @@ The kernel honors the PVH `pci=off` setting and discovers the VirtIO MMIO
 drives described on the boot command line. Set the drive's `cache_type` to
 `Writeback` for durable writes. [Firecracker PVH boot](https://github.com/firecracker-microvm/firecracker/blob/v1.18.0/docs/pvh.md)
 
+On Linux with access to `/dev/kvm`, use the approved Firecracker
+executable and a bundle with `firecracker_pvh` to run a leased goal.
+The machine record retains the confirmed Firecracker digest.
+
+```sh
+python3 -B platforms/qemu-riscv64-virt/host_bridge.py \
+  --arch amd64 --accel kvm --standalone \
+  --firecracker-executable "$firecracker" --firecracker-sha256 "$firecracker_sha256" \
+  --bundle "$amd64_bundle" --bundle-sha256 "$amd64_manifest_sha256" \
+  --bundle-publisher-key "$publisher_key" \
+  --machine-dir target/firecracker-rank --lease-ms 12000 \
+  --run-goal local-rank --rank-result | od -An -td4
+```
+
+Leased Firecracker guests support the same offline publication, tree
+approval and read-only recovery commands.
+
 ### Boot the AMD64 UEFI image
 
 On Debian 13, install `grub-efi-amd64-bin`, `grub-common`, `mtools`,

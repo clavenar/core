@@ -26,17 +26,19 @@ pub(super) fn start(
     digests: [Option<[u8; SHA256_BYTES]>; EXTERNAL_IMAGE_COUNT],
     direct: bool,
     assets: &mut InitrdAssets,
+    rtc_present: bool,
 ) -> ! {
     // Boot owns all task frames and the kernel state until the first IRET.
     let state = unsafe { &mut *(&raw mut STATE) };
     // The active supervisor root maps transport windows and identity-mapped DMA buffers.
     let disks = unsafe { crate::boot_storage::Storage::discover() };
+    let unix_time_offset = if rtc_present {
+        super::rtc::monotonic_offset()
+    } else {
+        clv_abi::net::NO_UNIX_TIME_OFFSET
+    };
     state.scheduler = Some(unsafe {
-        Scheduler::new(
-            tasks.map(|task| (task.space, task.ip)),
-            0,
-            super::rtc::monotonic_offset(),
-        )
+        Scheduler::new(tasks.map(|task| (task.space, task.ip)), 0, unix_time_offset)
     });
     let scheduler = state.scheduler.as_mut().unwrap();
     disks.install(scheduler, &mut state.ramfs, assets);

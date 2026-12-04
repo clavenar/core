@@ -31,6 +31,7 @@ pub(super) unsafe fn from_loader(address: usize) -> Option<BootInfo> {
         regions: information.memory,
         module,
         pci_enabled: true,
+        rtc_present: true,
         mmio: BootMmio::empty(),
     })
 }

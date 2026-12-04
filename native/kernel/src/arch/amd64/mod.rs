@@ -115,7 +115,7 @@ extern "C" fn amd64_main(start_info: usize, protocol: u32) -> ! {
     }
     #[cfg(not(feature = "qemu-stack-guard-test"))]
     {
-        task::start(tasks, digests, direct, &mut assets)
+        task::start(tasks, digests, direct, &mut assets, map.rtc_present)
     }
 }
 

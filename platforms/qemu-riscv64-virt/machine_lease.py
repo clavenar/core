@@ -1,4 +1,4 @@
-"""Supervise one QEMU guest and its service broker under a host wall-clock lease."""
+"""Supervise a native guest and its service broker under a host wall-clock lease."""
 
 import ctypes
 from hashlib import sha256
@@ -66,6 +66,8 @@ def notify_ready(identity, session, journal=None, *, readiness="service-handshak
             receipt["board"] = identity.board
         if identity.qemu_sha256 is not None:
             receipt["qemu_sha256"] = identity.qemu_sha256
+        if identity.firecracker_sha256 is not None:
+            receipt["firecracker_sha256"] = identity.firecracker_sha256
         if qemu_cpu is not None:
             receipt["qemu_cpu"] = qemu_cpu
         if identity.opensbi_sha256 is not None:
@@ -89,6 +91,8 @@ def record_readiness(events, record):
             raise ValueError("the VM board differs from the admitted platform")
         if record.data.get("qemu_request_sha256") != receipt.get("qemu_sha256"):
             raise ValueError("the VM executable differs from the admitted QEMU pin")
+        if record.data.get("firecracker_request_sha256") != receipt.get("firecracker_sha256"):
+            raise ValueError("the VM executable differs from the admitted Firecracker pin")
         cpu = receipt.get("qemu_cpu", {})
         cpu_pin = record.data.get("qemu_cpu_request_sha256")
         vector_bits = record.data.get("rv64_vector_bits")
@@ -122,7 +126,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
         nonlocal stopped
         stopped = signum
 
-    # The supervisor is a dedicated process. Reap an orphaned QEMU in its
+    # The supervisor is a dedicated process. Reap an orphaned VMM in its
     # private process group even when the broker cannot run its cleanup.
     if sys.platform == "linux":
         prctl(36, 1)  # PR_SET_CHILD_SUBREAPER
@@ -211,6 +215,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                         boot_inputs_ready = (record is None or all(
                             requested not in record.data or measured in record.data
                             for requested, measured in (("firmware_request", "firmware"), ("qemu_request_sha256", "qemu_sha256"),
+                                                        ("firecracker_request_sha256", "firecracker_sha256"),
                                                         ("qemu_cpu_request_sha256", "qemu_cpu"),
                                                         ("rv64_vector_bits", "qemu_cpu"),
                                                         ("opensbi_request_sha256", "opensbi_sha256"),
@@ -233,6 +238,14 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                                         record.update("running", readiness="guest-shell", goal=goal.receipt)
                                     else:
                                         record.update(record.data["state"], goal=goal.receipt)
+                                if goal.receipt["state"] == "completed":
+                                    if record and record.data.get("vmm") == "firecracker":
+                                        # The guest has confirmed its output. Reap the offline VM
+                                        # before reading the private journal or exporting the reply.
+                                        code, result = 0, "finished"
+                                        break
+                                    worker.stdin.write(b"\x01x")
+                                    worker.stdin.flush()
                             except (OSError, ValueError):
                                 code, result = 1, "failed"
                                 break
@@ -343,7 +356,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                                                             expected_revision=None if base_revision is None else base_revision + 1)
                         if sd_tree:
                             storage["medium"] = "unleashed-sd"
-                        elif record.data.get("board") == "microvm":
+                        elif record.data.get("board") == "microvm" or record.data.get("vmm") == "firecracker":
                             storage["medium"] = "virtio-mmio"
                     except (OSError, ValueError) as error:
                         if not sd_tree and isinstance(error, OSError):

@@ -198,6 +198,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
     }
     if arch == "amd64":
         metadata["microvm_virtio_block"] = True
+        metadata["firecracker_pvh"] = True
     if network is not None:
         metadata["kernel_features"] = ["tls-probe"]
         metadata["network_profile"] = network

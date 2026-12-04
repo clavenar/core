@@ -26,6 +26,7 @@ pub(super) struct BootInfo {
     pub(super) regions: MemoryMap<'static>,
     pub(super) module: Result<Option<ModuleRange>, ()>,
     pub(super) pci_enabled: bool,
+    pub(super) rtc_present: bool,
     pub(super) mmio: BootMmio,
 }
 

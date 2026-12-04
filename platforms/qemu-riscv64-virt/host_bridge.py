@@ -41,6 +41,7 @@ from machine_goal import (
     RECOVERY_GOALS, SERVICE_MODES, WASI_COMMAND_GOAL, default_goal, public_rank_result, public_wasi_result, read_goal,
 )
 from machine_lease import notify_ready, owned_command, supervise
+from firecracker_native import run_firecracker
 from mcp_backend import search_fixture
 from ollama_backend import (
     COMBINED_MESSAGES, GREETING_MESSAGES, MAX_TOKENS, ORGANIZER_MCP_MESSAGES, ORGANIZER_MESSAGES,
@@ -102,6 +103,7 @@ class BootIdentity(NamedTuple):
     board: str | None = None
     qemu_sha256: str | None = None
     opensbi_sha256: str | None = None
+    firecracker_sha256: str | None = None
 
 
 class Journal:
@@ -618,6 +620,11 @@ def validate_launch_options(args, parser, release):
         parser.error("--board microvm requires standalone AMD64 ELF boot")
     if args.board == "sifive_u" and (args.arch != "rv64" or args.accel != "tcg" or not args.standalone):
         parser.error("--board sifive_u requires RV64 TCG and --standalone")
+    if args.firecracker_executable is not None:
+        if args.arch != "amd64":
+            parser.error("Firecracker requires an AMD64 guest")
+        if release is not None and release.get("firecracker_pvh") is not True:
+            parser.error("this native bundle does not provide Firecracker PVH boot support")
     if any((args.durable_disk, args.checkpoint_disk, args.scratch_tree and not args.unleashed_sd,
             args.scratch_checkpoint, args.checkpoint_from_machine)):
         if args.board == "sifive_u":
@@ -761,7 +768,7 @@ def main() -> int:
     parser.add_argument("--standalone", action="store_true", help="omit the host service device and boot without a NIC by default")
     parser.add_argument("--native-tap", type=tap_name, help="attach an existing TAP to a pinned standalone TLS bundle")
     parser.add_argument("--arch", choices=TARGETS, help="native guest architecture")
-    parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg", help="QEMU accelerator")
+    parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg", help="native VM accelerator")
     parser.add_argument("--opensbi-firmware", type=Path, help="use a measured RV64 OpenSBI firmware image")
     parser.add_argument("--opensbi-sha256", type=digest_argument, help="pin the RV64 OpenSBI firmware")
     parser.add_argument("--qboot-firmware", type=Path, help="use a measured qboot ROM on AMD64 microvm")
@@ -769,6 +776,8 @@ def main() -> int:
     parser.add_argument("--board", choices=("sifive_u", "microvm"), help="QEMU machine type for a standalone guest")
     parser.add_argument("--unleashed-sd", action="store_true", help="boot the packaged HiFive Unleashed SPL and SD image")
     parser.add_argument("--qemu-executable", type=Path, help="use this executable with the approved QEMU SHA-256")
+    parser.add_argument("--firecracker-executable", type=Path, help="use this measured Firecracker executable")
+    parser.add_argument("--firecracker-sha256", type=digest_argument, help="approve the Firecracker executable digest")
     parser.add_argument("--uefi-boot", choices=("optical", "usb"), help="boot measured AMD64 UEFI media offline")
     parser.add_argument("--uefi-code", type=Path, help="OVMF read-only code image")
     parser.add_argument("--uefi-code-sha256", type=digest_argument, help="pin the OVMF code image")
@@ -835,6 +844,15 @@ def run_command(parser, lease_options, args, boot_sources):
     if args.require_archive_digest and args.qualification is None:
         parser.error("--require-archive-digest requires --qualification")
     qualified_qemu = args.qemu_from_qualification or args.qemu_cpu_from_qualification
+    if (args.firecracker_executable is None) != (args.firecracker_sha256 is None):
+        parser.error("--firecracker-executable and --firecracker-sha256 are used together")
+    if args.firecracker_executable is not None:
+        if not (sys.platform == "linux" and args.standalone and args.accel == "kvm"):
+            parser.error("Firecracker requires Linux, --standalone and --accel kvm")
+        if any((args.board, args.native_tap, args.uefi_boot, args.uboot_firmware, args.opensbi_firmware,
+                args.qboot_firmware, args.qemu_sha256, args.qemu_executable, args.qemu_cpu_sha256,
+                args.rv64_vector_bits, qualified_qemu, args.firmware_from_qualification)):
+            parser.error("Firecracker uses direct offline boot with its own executable pin")
     if qualified_qemu and (args.qualification is None or (args.board not in (None, "microvm") and not args.unleashed_sd)):
         parser.error("qualified QEMU pins require a signed reference, microvm or packaged Unleashed SD boot profile")
     if (args.qemu_cpu_from_qualification or args.qemu_cpu_sha256) and not (
@@ -1400,6 +1418,8 @@ def run_command(parser, lease_options, args, boot_sources):
                 record.update("starting", release_withdrawals_sha256=withdrawals.sha256)
             if args.qemu_sha256 is not None:
                 record.update("starting", qemu_request_sha256=args.qemu_sha256)
+            if args.firecracker_sha256 is not None:
+                record.update("starting", vmm="firecracker", firecracker_request_sha256=args.firecracker_sha256)
             if args.qemu_cpu_sha256 is not None:
                 record.update("starting", qemu_cpu_request_sha256=args.qemu_cpu_sha256)
             if args.rv64_vector_bits is not None:
@@ -1503,7 +1523,7 @@ def run_command(parser, lease_options, args, boot_sources):
     # Resolve release inputs before creating a journal session or checkpoint disk.
     with TemporaryDirectory(prefix="clavenar-boot-inputs-") as directory:
         root = Path(directory)
-        boot_files = firmware = qemu = opensbi = qboot = sd_spl = None
+        boot_files = firmware = qemu = opensbi = qboot = sd_spl = firecracker = None
         restricted = os.getenv("CLV_LEASED_WORKER") == "1"
         try:
             if args.qemu_sha256 is not None:
@@ -1513,6 +1533,9 @@ def run_command(parser, lease_options, args, boot_sources):
                     raise ValueError(f"could not locate {emulator} for the QEMU pin")
                 qemu = snapshot(Path(executable), root / emulator, args.qemu_sha256,
                                 maximum=64 * 1024 * 1024, executable=True)
+            if args.firecracker_executable is not None:
+                firecracker = snapshot(args.firecracker_executable, root / "firecracker", args.firecracker_sha256,
+                                       maximum=64 * 1024 * 1024, executable=True)
             if args.opensbi_firmware is not None:
                 opensbi = snapshot(args.opensbi_firmware, root / "opensbi.bin", args.opensbi_sha256,
                                    maximum=2 * 1024 * 1024)
@@ -1590,7 +1613,13 @@ def run_command(parser, lease_options, args, boot_sources):
             parser.error(str(error))
         identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None,
                                 firmware=firmware, board=args.board, qemu_sha256=qemu.digest if qemu else None,
-                                opensbi_sha256=opensbi.digest if opensbi else None)
+                                opensbi_sha256=opensbi.digest if opensbi else None,
+                                firecracker_sha256=firecracker.digest if firecracker else None)
+        if firecracker is not None:
+            disks = (("rename", durable_disk, args.durable_read_only),
+                     ("checkpoint", checkpoint_disk, args.checkpoint_read_only))
+            return run_firecracker(firecracker.path, root, kernel.path, initrd.path if initrd else None,
+                                   disks, partial(notify_ready, identity))
         boot = partial(run_qemu, durable_disk=durable_disk, kernel=kernel.path,
                        initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel, board=args.board,
                        restricted=restricted, standalone=args.standalone,

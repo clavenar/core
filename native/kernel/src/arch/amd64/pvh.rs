@@ -58,13 +58,18 @@ pub(super) unsafe fn from_loader(address: usize) -> Option<BootInfo> {
         regions,
         module,
         pci_enabled: true,
+        rtc_present: true,
         mmio: BootMmio::empty(),
     };
     // SAFETY: The loader's command line is still in the boot identity map.
     if let Some(command_line) = unsafe { read_command_line(&boot, start.cmdline) } {
-        boot.pci_enabled = !command_line
-            .split_ascii_whitespace()
-            .any(|arg| arg == "pci=off");
+        for option in command_line.split_ascii_whitespace() {
+            match option {
+                "pci=off" => boot.pci_enabled = false,
+                "clavenar.no-rtc" => boot.rtc_present = false,
+                _ => {}
+            }
+        }
         if let Some(mmio) = BootMmio::parse(command_line, boot.pci_enabled, &regions) {
             boot.mmio = mmio;
         }
