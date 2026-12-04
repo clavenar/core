@@ -24,7 +24,7 @@ on:
         default: false
         type: boolean
       require_wasi_import_inspection:
-        description: Require Native and Hosted KVM to inspect approved imports before execution
+        description: Require a separate WASI import inspection in each Native, Hosted KVM and Virtual profile
         default: false
         type: boolean
       required_journal_filesystems:
@@ -419,7 +419,7 @@ jobs:
             releases+=(--require-wasi-import-approval --require-snapshot-wasi-import-approval)
           fi
           if [[ "$REQUIRE_WASI_IMPORT_INSPECTION" == true ]]; then
-            releases+=(--require-wasi-import-inspection)
+            releases+=(--require-wasi-import-inspection --require-snapshot-wasi-import-inspection)
           fi
           read -r -a journal_filesystems <<< "${REQUIRED_JOURNAL_FILESYSTEMS//$'\n'/ }"
           for filesystem in "${journal_filesystems[@]}"; do
@@ -554,6 +554,8 @@ jobs:
           if os.environ["REQUIRE_WASI_IMPORT_INSPECTION"] == "true":
               assert report["qualification"]["required_wasi_import_inspection"] is True
               assert report["verified_wasi_import_inspection"] is True
+              assert report["qualification"]["required_snapshot_wasi_import_inspection"] is True
+              assert report["verified_snapshot_wasi_import_inspection"] is True
           if filesystems := sorted(set(os.environ["REQUIRED_JOURNAL_FILESYSTEMS"].split())):
               assert report["qualification"]["required_native_journal_filesystems"] == filesystems
               observed = {sample["storage_filesystem"] for sample in report["native_device_io"]}
