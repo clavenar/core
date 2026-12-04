@@ -34,6 +34,7 @@ from machine_goal import (
 from machine_record import sync_directory
 from machine_resources import Limits, configured_limits, final_usage, systemd_parent, worker_group
 from qemu_native import (
+    RV64_VECTOR_WIDTHS,
     QEMU_SANDBOX_ARGS, UEFI_OPTICAL_BOOT_INDEX, UEFI_OPTICAL_CONTROLLER, UEFI_USB_CONTROLLER,
     machine, uboot_arguments, uefi_arguments,
 )
@@ -465,7 +466,7 @@ def verify_tree_journal(guest, journal):
 def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha256=None, opensbi=None, uefi=None, uboot=None,
            journal=None, retain_qemu=False, wasi_sample=None, wasi_result_pin=None, wasi_arguments=(), retain_wasi_reply=False,
            wasi_fuel=None, wasi_reply_bytes=None, wasi_imports_pin=None,
-           pin_qemu_libraries=False, pin_qemu_cpu=False, cgroup_fd=None):
+           pin_qemu_libraries=False, pin_qemu_cpu=False, cgroup_fd=None, rv64_vector_bits=None):
     guest_kernel = directory / "clavenar-kernel"
     boot = {"version": 1}
     if release is None:
@@ -505,7 +506,7 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
     disk = directory / TREE_JOURNAL if journal is not None else None
     with closing(QemuShell(disk, read_only=True, kernel=guest_kernel, boot_args=boot_args, qemu_args=options,
                           arch=arch, accel=accel, qemu_executable=emulator, opensbi=firmware,
-                          memory_mib=memory, owned=True, cgroup_fd=cgroup_fd)) as source:
+                          memory_mib=memory, owned=True, cgroup_fd=cgroup_fd, rv64_vector_bits=rv64_vector_bits)) as source:
         source.read_prompt("boot the snapshot source")
         if journal is not None:
             verify_tree_journal(source, journal)
@@ -530,8 +531,11 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
             require_qemu_sandbox(source)
             command("stop")
             require_paused(command)
+            measure_cpu = pin_qemu_cpu or rv64_vector_bits is not None
             runtime = runtime_identity(source, command, firmware, boot_args, pin_libraries=pin_qemu_libraries,
-                                       cpu_arch=arch if pin_qemu_cpu else None)
+                                       cpu_arch=arch if measure_cpu else None)
+            if runtime.get("qemu_cpu", {}).get("rv64_vector_bits") != rv64_vector_bits:
+                raise ValueError("The source QEMU CPU differs from the requested RV64 vector width")
             started = monotonic_ns()
             command("migrate", uri=uri)
             wait_for_migration(command)
@@ -602,10 +606,12 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
                "-incoming", "defer", "-S")
     emulator = stage_qemu(directory, approved_qemu_digest(runtime), arch=arch, accel=accel)
     disk = directory / TREE_JOURNAL if journal is not None else None
+    cpu = approved_qemu_cpu(runtime["qemu_cpu"], arch) if "qemu_cpu" in runtime else {}
     with closing(QemuShell(disk, read_only=True, kernel=directory / "clavenar-kernel", boot_args=boot_args,
                           qemu_args=options,
                           arch=arch, accel=accel, qemu_executable=emulator, opensbi=opensbi,
-                          memory_mib=memory, owned=True, cgroup_fd=cgroup_fd)) as restored:
+                          memory_mib=memory, owned=True, cgroup_fd=cgroup_fd,
+                          rv64_vector_bits=cpu.get("rv64_vector_bits"))) as restored:
         wait_for_monitor(destination_monitor, restored)
         with qmp_session(destination_monitor) as command:
             measured = runtime_identity(restored, command, opensbi, boot_args, pin_libraries="qemu_libraries" in runtime,
@@ -1137,6 +1143,8 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     parser.add_argument("--qemu-sha256", type=digest_argument, help="Pin the QEMU executable before saving a snapshot")
     parser.add_argument("--pin-qemu-libraries", action="store_true", help="Require the same QEMU shared libraries on restore")
     parser.add_argument("--pin-qemu-cpu", action="store_true", help="Require the same QEMU CPU configuration on restore")
+    parser.add_argument("--rv64-vector-bits", type=int, choices=RV64_VECTOR_WIDTHS,
+                        help="Save a snapshot of a measured RV64 vector CPU")
     parser.add_argument("--retain-qemu", action="store_true", help="Include the measured QEMU executable in the snapshot")
     parser.add_argument("--opensbi-firmware", type=Path, help="Save an RV64 snapshot using this OpenSBI firmware")
     parser.add_argument("--opensbi-sha256", type=digest_argument, help="Approved SHA-256 digest of the OpenSBI firmware")
@@ -1174,6 +1182,8 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
         parser.error("saving a snapshot requires an approved native bundle or a kernel")
     if args.verify_only and args.restore is None:
         parser.error("--verify-only requires --restore")
+    if args.rv64_vector_bits is not None and (args.restore is not None or (arch, accel) != ("rv64", "tcg")):
+        parser.error("--rv64-vector-bits requires saving an RV64 TCG snapshot")
     if args.systemd_resources and (args.verify_only or sys.platform != "linux"):
         parser.error("--systemd-resources requires live snapshot execution on Linux")
     if args.wasi_result and args.restore is None:
@@ -1267,7 +1277,8 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
             elif args.bundle is None:
                 report = verify(args.kernel or build_default_kernel(arch), directory, arch=arch, accel=accel,
                                 qemu_sha256=args.qemu_sha256, opensbi=opensbi, retain_qemu=args.retain_qemu,
-                                pin_qemu_libraries=args.pin_qemu_libraries, pin_qemu_cpu=args.pin_qemu_cpu, cgroup_fd=cgroup_fd)
+                                pin_qemu_libraries=args.pin_qemu_libraries, pin_qemu_cpu=args.pin_qemu_cpu,
+                                cgroup_fd=cgroup_fd, rv64_vector_bits=args.rv64_vector_bits)
             else:
                 publisher = load_publisher_key(args.bundle_publisher_key) if args.bundle_publisher_key else None
                 with native_bundle_directory(args.bundle, expected=args.bundle_sha256) as path:
@@ -1287,7 +1298,8 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
                                     wasi_fuel=args.wasi_fuel, wasi_reply_bytes=args.wasi_reply_bytes,
                                     wasi_imports_pin=args.wasi_imports_sha256,
                                     retain_wasi_reply=args.retain_wasi_reply, pin_qemu_libraries=args.pin_qemu_libraries,
-                                    pin_qemu_cpu=args.pin_qemu_cpu, cgroup_fd=cgroup_fd)
+                                    pin_qemu_cpu=args.pin_qemu_cpu, cgroup_fd=cgroup_fd,
+                                    rv64_vector_bits=args.rv64_vector_bits)
             if domain is not None:
                 report.update(resources=configured_limits(limits), resource_usage=final_usage(domain.path))
             if withdrawals is not None:

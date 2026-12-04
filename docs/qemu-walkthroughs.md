@@ -792,6 +792,10 @@ or the AMD64 CPU's realized CPUID feature words and model details. Restore
 checks the destination CPU before loading the saved state. Offline review
 reports the original CPU measurement.
 [QEMU Machine Protocol reference](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html)
+On RV64 `virt`, save with `--rv64-vector-bits 128` or
+`--rv64-vector-bits 256` to capture a guest using V. The snapshot pins
+that CPU configuration. Restore launches the saved width and checks
+the measurement before loading the guest state.
 On RV64, use `--opensbi-firmware PATH --opensbi-sha256 SHA256` to boot
 with an approved OpenSBI binary. A retained snapshot includes the firmware.
 Restore verifies and boots that copy.

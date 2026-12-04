@@ -186,6 +186,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                         boot_inputs_ready = (record is None or all(
                             requested not in record.data or measured in record.data
                             for requested, measured in (("firmware_request", "firmware"), ("qemu_request_sha256", "qemu_sha256"),
+                                                        ("qemu_cpu_request_sha256", "qemu_cpu"),
+                                                        ("rv64_vector_bits", "qemu_cpu"),
                                                         ("opensbi_request_sha256", "opensbi_sha256"),
                                                         ("derived_initrd_sha256", "initrd_sha256"))
                         ))
