@@ -1846,9 +1846,12 @@ PY
 
 For a managed goal that opens named files, use a command built for those
 files and pass `--wasi-files "$archive"` with the archive's digest in
-`--stdin-sha256`. The archive contains up to four root files and is
+`--stdin-sha256`. The archive contains up to four regular files and is
 limited to 4 KiB including headers. Core 0.11.70 records its measured
-digest, byte count and `newc` input format in `machine.json`.
+digest, byte count and `newc` input format in `machine.json`. Core 0.11.119
+also accepts relative paths such as `models/weights.bin` for member names.
+The runtime exposes their prefixes as read-only subdirectories. An opened
+subdirectory descriptor scopes subsequent path lookups to that directory.
 
 To include the archive in signed boot media, pass `--wasi-files` and
 `--stdin-sha256` to `xtask/native_release.py` with the approved command.
