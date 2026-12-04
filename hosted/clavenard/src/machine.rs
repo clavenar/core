@@ -5,7 +5,7 @@ mod launcher;
 use self::launcher::{LauncherFiles, LauncherSnapshot, WithdrawalFiles};
 use crate::cgroup::{Delegation, Domain, ResourceLimits};
 use crate::process::Run;
-use crate::protocol::encode_hex;
+use crate::protocol::{decode_hex, encode_hex};
 use crate::sandbox::{Image, InputGrant, InputReceipt, InputState, read_regular};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -125,6 +125,8 @@ struct Build {
     portable_fuel_max_steps: usize,
     wasi_hex_arguments: Option<u8>,
     wasi_command_import_approval: Option<u8>,
+    native_abi_probe_sha256: Option<String>,
+    native_wasi_import_digest_probe: Option<u8>,
     approved_wasi_command: Option<String>,
     approved_wasi_command_sha256: Option<String>,
     approved_wasi_command_imports_sha256: Option<String>,
@@ -135,6 +137,7 @@ struct Build {
 struct MeasuredBoot {
     kernel_sha256: String,
     initrd_sha256: String,
+    wasi_import_digest_probe: bool,
 }
 
 fn manifest_entries(manifest: &[u8]) -> io::Result<BTreeMap<&str, &str>> {
@@ -184,9 +187,25 @@ impl MeasuredBoot {
         if kernels.next().is_some() {
             return Err(invalid("release has ambiguous kernel measurements"));
         }
+        let wasi_import_digest_probe = match build.native_wasi_import_digest_probe {
+            None => false,
+            Some(1)
+                if build.native_abi_probe_sha256.is_some()
+                    && sums.get("abi-probe.elf").copied()
+                        == build.native_abi_probe_sha256.as_deref() =>
+            {
+                true
+            }
+            _ => {
+                return Err(invalid(
+                    "invalid native WASI import digest probe capability",
+                ));
+            }
+        };
         Ok(Self {
             kernel_sha256: (*kernel).to_owned(),
             initrd_sha256: (*initrd).to_owned(),
+            wasi_import_digest_probe,
         })
     }
 }
@@ -764,6 +783,8 @@ pub struct MachineReceipt {
     pub output_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wasi_status: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspected_imports_sha256: Option<String>,
 }
 
 impl MachineReceipt {
@@ -789,6 +810,10 @@ impl MachineReceipt {
                 .is_none_or(digest_valid)
             && self.guest_cpu_ns > 0
             && valid_size
+            && self
+                .inspected_imports_sha256
+                .as_deref()
+                .is_none_or(|pin| self.wasi_status.is_some() && digest_valid(pin))
             && self.output_sha256 == output_sha256
     }
 }
@@ -857,6 +882,8 @@ struct NativeGoal {
     input_bytes: Option<usize>,
     expected_imports_sha256: Option<String>,
     imports_sha256: Option<String>,
+    inspected_imports_sha256: Option<String>,
+    inspection_reply_sha256: Option<String>,
     result_sha256: String,
     cpu_ns: u64,
     reply_bytes: usize,
@@ -982,7 +1009,7 @@ impl Machine {
         {
             return Err(failure());
         }
-        let wasi_status = if let Some(command) = &self.wasi {
+        let (wasi_status, inspected_imports_sha256) = if let Some(command) = &self.wasi {
             let (status, stdout) = output.split_first_chunk::<4>().ok_or_else(failure)?;
             let status = u32::from_le_bytes(*status);
             let input = if self.plan.wasi_stdin {
@@ -1008,6 +1035,10 @@ impl Machine {
                 .imports_sha256
                 .as_deref()
                 .or_else(|| limits.and_then(|spec| spec.expected_imports_sha256.as_deref()));
+            let inspection_pin = imports_pin.filter(|_| self.boot.wasi_import_digest_probe);
+            let inspection_reply = inspection_pin
+                .and_then(|pin| decode_hex(pin, Sha256::output_size()))
+                .map(|bytes| sha256(&bytes));
             let approved = if self.plan.wasi_module.is_some() || sample.is_some() {
                 release
                     .portable_worker
@@ -1031,13 +1062,15 @@ impl Machine {
                     .is_some_and(|expected| expected != goal.result_sha256)
                 || goal.expected_imports_sha256.as_deref() != imports_pin
                 || goal.imports_sha256.as_deref() != imports_pin
+                || goal.inspected_imports_sha256.as_deref() != inspection_pin
+                || goal.inspection_reply_sha256 != inspection_reply
                 || goal.wasi_status != Some(status)
                 || stdout.len() > clv_wasm::MAX_STDOUT_BYTES
                 || goal.stdout_hex.as_deref() != Some(&encode_hex(stdout))
             {
                 return Err(failure());
             }
-            Some(status)
+            (Some(status), goal.inspected_imports_sha256)
         } else {
             let [greetings, farewells] = self.plan.counts;
             let spec = format!(
@@ -1054,7 +1087,7 @@ impl Machine {
             {
                 return Err(failure());
             }
-            None
+            (None, None)
         };
         Ok(MachineReceipt {
             machine_id: record.machine_id,
@@ -1066,6 +1099,7 @@ impl Machine {
             guest_cpu_ns: goal.cpu_ns,
             output_sha256: goal.result_sha256,
             wasi_status,
+            inspected_imports_sha256,
         })
     }
 

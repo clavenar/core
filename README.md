@@ -403,6 +403,10 @@ the limits declared by the Hosted and native bundles. The reply
 allowance includes the four status bytes.
 Use `--wasi-result-sha256` to require an exact reply digest before
 the daemon accepts the machine's result.
+With an import approval and a Native release that advertises the import
+digest probe, the daemon checks both the pre-execution inspection and the
+command's import audit. The machine receipt includes
+`inspected_imports_sha256` for that run.
 
 A stock native bundle with a measured `portable-worker.elf` can use
 `--wasi-command FILE --module-sha256 SHA256` on the machine profile
