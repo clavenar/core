@@ -5,8 +5,9 @@
 //! The `simd_model` build evaluates the same inputs with WebAssembly integer SIMD.
 //! The `float_model` build accepts one or two vectors of 32 little-endian
 //! f32 values, or one vector of 64 values.
-//! Add `float_dot` to load the weights once per batch in the interpreter and
-//! also accept four 32-value feature vectors.
+//! The `float_dot` and `float_simd` builds also accept four 32-value feature
+//! vectors. The former uses the Clavenar dot import and the latter uses
+//! standard WebAssembly SIMD with the same ordered reduction.
 //! Stdout carries one four-byte score per feature vector.
 
 #![no_std]
@@ -16,21 +17,22 @@ use core::mem::MaybeUninit;
 const BASE_INPUT_BYTES: usize = 256;
 const WIDE_FLOAT_INPUT_BYTES: usize = 2 * BASE_INPUT_BYTES;
 const LARGE_FLOAT_BATCH_BYTES: usize = 5 * (BASE_INPUT_BYTES / 2);
+const FLOAT_BATCHED: bool = cfg!(any(float_dot, float_simd));
 #[cfg(float_model)]
 const FLOAT_BATCH_INPUT_BYTES: usize = 3 * (BASE_INPUT_BYTES / 2);
 const QUANTIZED_VECTOR_BYTES: usize = 64 * size_of::<i16>();
 const MAX_QUANTIZED_VECTORS: usize = 5;
-const INPUT_CAPACITY: usize = if cfg!(all(float_model, float_dot)) {
-    LARGE_FLOAT_BATCH_BYTES
-} else if cfg!(float_model) {
-    WIDE_FLOAT_INPUT_BYTES
+const INPUT_CAPACITY: usize = if cfg!(float_model) {
+    if FLOAT_BATCHED {
+        LARGE_FLOAT_BATCH_BYTES
+    } else {
+        WIDE_FLOAT_INPUT_BYTES
+    }
 } else {
     (1 + MAX_QUANTIZED_VECTORS) * QUANTIZED_VECTOR_BYTES
 };
-const OUTPUT_CAPACITY: usize = if cfg!(all(float_model, float_dot)) {
-    16
-} else if cfg!(float_model) {
-    8
+const OUTPUT_CAPACITY: usize = if cfg!(float_model) {
+    if FLOAT_BATCHED { 16 } else { 8 }
 } else {
     MAX_QUANTIZED_VECTORS * 4
 };
@@ -73,6 +75,7 @@ unsafe extern "C" {
 }
 
 #[cfg(all(float_model, not(float_dot)))]
+#[cfg_attr(float_simd, target_feature(enable = "simd128"))]
 fn score(weights: &[u8], features: &[u8]) -> [u8; 4] {
     let pairs = weights
         .as_chunks::<16>()
@@ -81,16 +84,41 @@ fn score(weights: &[u8], features: &[u8]) -> [u8; 4] {
         .zip(features.as_chunks::<16>().0);
     let mut result = 0.0;
     for (weight, feature) in pairs {
-        // Process four terms at a time to keep the loop within the goal fuel limit.
-        result += product::<0>(weight, feature);
-        result += product::<4>(weight, feature);
-        result += product::<8>(weight, feature);
-        result += product::<12>(weight, feature);
+        #[cfg(float_simd)]
+        let [first, second, third, fourth] = {
+            use core::arch::wasm32::{f32x4_extract_lane, f32x4_mul, v128_load};
+
+            // SAFETY: Each block contains 16 initialized bytes and the loads may be unaligned.
+            let (weight, feature) = unsafe {
+                (
+                    v128_load(weight.as_ptr().cast()),
+                    v128_load(feature.as_ptr().cast()),
+                )
+            };
+            let products = f32x4_mul(weight, feature);
+            [
+                f32x4_extract_lane::<0>(products),
+                f32x4_extract_lane::<1>(products),
+                f32x4_extract_lane::<2>(products),
+                f32x4_extract_lane::<3>(products),
+            ]
+        };
+        #[cfg(not(float_simd))]
+        let [first, second, third, fourth] = [
+            product::<0>(weight, feature),
+            product::<4>(weight, feature),
+            product::<8>(weight, feature),
+            product::<12>(weight, feature),
+        ];
+        result += first;
+        result += second;
+        result += third;
+        result += fourth;
     }
     result.to_le_bytes()
 }
 
-#[cfg(all(float_model, not(float_dot)))]
+#[cfg(all(float_model, not(any(float_dot, float_simd))))]
 #[inline(always)]
 fn product<const OFFSET: usize>(weights: &[u8; 16], features: &[u8; 16]) -> f32 {
     let weight = f32::from_le_bytes(weights[OFFSET..OFFSET + 4].try_into().unwrap());
@@ -150,35 +178,25 @@ fn simd_score(weights: &[u8], features: &[u8]) -> i32 {
         .wrapping_add(i32x4_extract_lane::<3>(total))
 }
 
-#[cfg(all(float_model, not(float_dot)))]
+#[cfg(float_model)]
 fn scores(input: &[u8], output: &mut [u8; OUTPUT_CAPACITY]) -> Option<usize> {
     let vector_bytes = match input.len() {
         BASE_INPUT_BYTES | FLOAT_BATCH_INPUT_BYTES => BASE_INPUT_BYTES / 2,
-        INPUT_CAPACITY => BASE_INPUT_BYTES,
-        _ => return None,
-    };
-    let (weights, features) = input.split_at_checked(vector_bytes)?;
-    let (first, second) = features.split_at_checked(vector_bytes)?;
-    output[..4].copy_from_slice(&score(weights, first));
-    if second.is_empty() {
-        return Some(4);
-    }
-    output[4..].copy_from_slice(&score(weights, second));
-    Some(output.len())
-}
-
-#[cfg(all(float_model, float_dot))]
-fn scores(input: &[u8], output: &mut [u8; OUTPUT_CAPACITY]) -> Option<usize> {
-    let vector_bytes = match input.len() {
-        BASE_INPUT_BYTES | FLOAT_BATCH_INPUT_BYTES | LARGE_FLOAT_BATCH_BYTES => {
-            BASE_INPUT_BYTES / 2
-        }
+        LARGE_FLOAT_BATCH_BYTES if FLOAT_BATCHED => BASE_INPUT_BYTES / 2,
         WIDE_FLOAT_INPUT_BYTES => BASE_INPUT_BYTES,
         _ => return None,
     };
     let (weights, features) = input.split_at_checked(vector_bytes)?;
     let rows = features.len() / vector_bytes;
-    // The accepted input sizes provide complete vectors and fit the output buffer.
+    #[cfg(not(float_dot))]
+    for (features, result) in features
+        .chunks_exact(vector_bytes)
+        .zip(output.chunks_exact_mut(4))
+    {
+        result.copy_from_slice(&score(weights, features));
+    }
+    #[cfg(float_dot)]
+    // SAFETY: The accepted input sizes provide complete vectors and the result fits the output buffer.
     unsafe {
         dot_f32_batch(
             weights.as_ptr(),

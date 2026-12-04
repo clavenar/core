@@ -1866,6 +1866,12 @@ Core 0.10.130 adds the optimized 64-term sample as `float_score.wasm` and
 Use these files with the explicit fuel allowance above. The sample
 returns the floating-point score `22.0`.
 
+With Core 0.11.35, compile with `--cfg float_model --cfg float_simd` for
+standard WebAssembly SIMD and the three WASI imports used by `simd_score`.
+The command accepts the same 32-term, 64-term and four-vector inputs as
+`float_dot` and adds the products in the same order. Pin the new module
+digest and use `"fuel":4096` for four vectors.
+
 #### Run a pinned local search as an independent agent
 
 Boot the `read_grant` ELF from the previous example. Compute its SHA-256
