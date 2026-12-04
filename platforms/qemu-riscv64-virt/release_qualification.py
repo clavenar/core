@@ -124,11 +124,12 @@ def confirm_wasi_command_import_receipts(report, *, worker_sha256=None):
         worker = measured_digest(command, f"{label} Hosted worker digest", "hosted", "worker_sha256")
         execution_policy = measured_digest(command, f"{label} execution policy digest", "hosted", "policy_sha256")
         inspection_policy = measured_digest(receipt, f"{label} import inspection policy digest", "policy_sha256")
+        reply = sha256(qualification_bytes(names) + b"\n").hexdigest()
         if (len(names) > limit or not set(names) <= inventory
                 or receipt.get("module_sha256") != module
                 or receipt.get("worker_sha256") != worker or worker_sha256 not in (None, worker)
                 or inspection_policy == execution_policy
-                or receipt.get("reply_sha256") != sha256(qualification_bytes(names) + b"\n").hexdigest()):
+                or receipt.get("reply_sha256") != reply or command.get("approved_imports_sha256", reply) != reply):
             raise ValueError(f"the signed {label} WASI import inspection differs from its approved module or worker")
         if label in PORTABLE_SCORE_INPUTS and label in report:
             if module != measured_digest(report, f"packaged {label} module digest", label, "module_sha256"):

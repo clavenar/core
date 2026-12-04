@@ -45,6 +45,7 @@ from release_qualification import (
     NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE, RETAINED_WASI_RESULT_SHA256, STORAGE_FILESYSTEM,
     archive_approval, compare_native_device_io,
     confirm_native_abi_receipt, confirm_native_device_profile, confirm_retained_sdk_result, confirm_retained_wasi_results,
+    measured_digest,
     qualification_bytes, qualification_digest, read_signed_qualification, require_native_journal_filesystems,
     require_native_journal_retirement, require_native_publication_retirement, require_wasi_command_imports, verify_native_qualification,
     verify_wasi_command_import_observation,
@@ -550,6 +551,13 @@ def verify_snapshot_resource_receipts(snapshots, *, required=False):
 
 
 def verify_saved_boot_pins(report, options):
+    if expected_imports := getattr(options, "wasi_imports_sha256", None):
+        if report.get("hosted_wasi_command_import_probe") != 1:
+            raise ValueError("the signed release lacks measured WASI command import inspection")
+        pin = measured_digest(report, "WASI command import digest", "acceptance", "wasi_command",
+                              "import_validation", "reply_sha256")
+        if pin != expected_imports:
+            raise ValueError("the signed WASI command imports differ from their approved digest")
     qemu_pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
     for sample in report.get("native_device_io", ()):
         arch = sample["architecture"]
@@ -1685,6 +1693,10 @@ def approved_wasi_uboot(report, options, code, data, publisher, *, sample=None):
 
 
 def verify_wasi_command(report, options, *, packaged_sample=None):
+    import_pin = getattr(options, "wasi_imports_sha256", None)
+    can_inspect_imports = report.get("hosted_wasi_command_import_probe") == 1
+    if import_pin is not None and not can_inspect_imports:
+        raise ValueError("approving WASI command imports requires a Hosted package with import inspection")
     code = read_approved_command(options.wasi_command, options.module_sha256)
     data = (read_approved_stdin(options.wasi_stdin_file, options.stdin_sha256)
             if options.wasi_stdin_file is not None else None)
@@ -1728,7 +1740,9 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
                                command_stdin=data is not None, command_result=True,
                                command_fuel=options.wasi_fuel, publisher_key=publisher)
         imports = (inspect_wasi_command(runtime / "imports", daemon, profile, report)
-                   if report.get("hosted_wasi_command_import_probe") == 1 else None)
+                   if can_inspect_imports else None)
+        if import_pin is not None and import_pin != imports["reply_sha256"]:
+            raise ValueError("the supplied WASI command imports differ from their approved digest")
         summary, output = run_hosted_wasi(runtime / "hosted", daemon, "--sandbox", profile,
                                           options.module_sha256, data, options.stdin_sha256)
         if imports is not None and imports["worker_sha256"] != summary["worker_sha256"]:
@@ -1841,6 +1855,8 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
                   "native": [native_results["rv64"], native_results["amd64"]]}
         if imports is not None:
             result["import_validation"] = imports
+        if import_pin is not None:
+            result["approved_imports_sha256"] = import_pin
         if packaged_sample is not None:
             result["packaged_sample"] = packaged_sample
         if options.wasi_fuel is not None:
@@ -1885,6 +1901,7 @@ def verify_packaged_linear_score(report, options, *, name="linear_score", expect
         "wasi_stdin_file": assets / PORTABLE_SCORE_INPUTS[name],
         "stdin_sha256": model["input_sha256"],
         "wasi_result_sha256": sha256(expected).hexdigest(),
+        "wasi_imports_sha256": None,
         "wasi_arg": [],
         "wasi_fuel": fuel,
         "wasi_uefi": None,
@@ -2085,6 +2102,7 @@ def verify_retained_wasi(report, options):
                 "wasi_command": module, "module_sha256": pins["module_sha256"],
                 "wasi_stdin_file": stdin, "stdin_sha256": pins["input_sha256"],
                 "wasi_result_sha256": RETAINED_WASI_RESULT_SHA256, "wasi_arg": [], "wasi_fuel": None,
+                "wasi_imports_sha256": None,
                 "wasi_uefi": None, "rv64_uboot_firmware": None,
             }))
             measured[key] = verify_wasi_command(report, sample)
@@ -2390,6 +2408,7 @@ def main():
     parser.add_argument("--wasi-stdin-file", type=Path, help="supply one sealed input for all three runtimes")
     parser.add_argument("--stdin-sha256", type=digest_argument, help="pin the sealed WASI input")
     parser.add_argument("--wasi-result-sha256", type=digest_argument, help="also require an approved binary reply digest")
+    parser.add_argument("--wasi-imports-sha256", type=digest_argument, help="pin the exact sorted JSON import list of the supplied command")
     parser.add_argument("--rv64-qemu-sha256", type=digest_argument, help="pin QEMU for RV64 WASI, journal measurements or snapshots")
     parser.add_argument("--amd64-qemu-sha256", type=digest_argument, help="pin QEMU for AMD64 WASI, journal measurements or snapshots")
     parser.add_argument("--rv64-uboot-firmware", type=Path, help="boot the approved RV64 U-Boot media for WASI or snapshots")
@@ -2462,6 +2481,8 @@ def main():
     if (options.verify_qualification is None) != (options.qualification_publisher_key is None):
         parser.error("--verify-qualification and --qualification-publisher-key are used together")
     reviewing = options.verify_qualification is not None
+    if options.wasi_imports_sha256 is not None and options.wasi_command is None and not reviewing:
+        parser.error("--wasi-imports-sha256 requires --wasi-command or --verify-qualification")
     if options.qualification_sha256 is not None and not reviewing:
         parser.error("--qualification-sha256 requires --verify-qualification")
     if options.additional_qualification and not reviewing:

@@ -788,6 +788,10 @@ it. The receipt binds the declared import names to the approved module,
 worker and inspection policy. Offline review checks the recorded names
 against the published inventory and binds each receipt to the exact packaged
 worker.
+Use `--wasi-imports-sha256` to approve the exact sorted JSON import list of
+the supplied command, including the output's trailing newline in the digest.
+Qualification checks the pin before executing that command. Offline review
+can check the same pin against the saved inspection receipt.
 Repeat `--retained-hosted-migration BUNDLE SHA256` to check packages with
 earlier ledger schemas alongside the preceding release. The signed report
 records each direct migration, the approved backup used for rollback and
