@@ -31,6 +31,10 @@ on:
         description: Packaged scoring sample for Virtual snapshots (linear_score, float_score or simd_score)
         required: false
         type: string
+      wasi_file_archive:
+        description: Qualify a packaged WASI command with two preopened files
+        default: false
+        type: boolean
       rv64_vector_bits:
         description: RV64 vector register width for WASI execution and Virtual snapshot recovery
         type: choice
@@ -64,7 +68,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.uefi_replay_run || inputs.previous_deployment_run || inputs.previous_revision || 'parent' }}-${{ inputs.rv64_vector_bits || 'scalar' }}-${{ inputs.unleashed_sd && 'unleashed' || 'reference' }}
+  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.uefi_replay_run || inputs.previous_deployment_run || inputs.previous_revision || 'parent' }}-${{ inputs.rv64_vector_bits || 'scalar' }}-${{ inputs.unleashed_sd && 'unleashed' || 'reference' }}-${{ inputs.wasi_file_archive && 'file-archive' || 'default-wasi' }}
   cancel-in-progress: true
 
 jobs:
@@ -347,6 +351,7 @@ jobs:
           REQUIRE_WASI_IMPORT_APPROVAL: ${{ inputs.require_wasi_import_approval }}
           REQUIRE_WASI_IMPORT_INSPECTION: ${{ inputs.require_wasi_import_inspection }}
           SNAPSHOT_WASI_SAMPLE: ${{ inputs.snapshot_wasi_sample }}
+          WASI_FILE_ARCHIVE: ${{ inputs.wasi_file_archive }}
           RV64_VECTOR_BITS: ${{ inputs.rv64_vector_bits }}
           UNLEASHED_SD: ${{ inputs.unleashed_sd }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
@@ -370,11 +375,14 @@ jobs:
               --signing-key "$publisher" --verify-reproducible) || return
             printf '%s\n' "${built%%$'\n'*}"
           }
+          wasi_package=()
           build_pair() (
             cd "$1" || return
             shift
-            bundle xtask/native_release.py --arch rv64 --uboot-media --network-profile "$fixture/network.toml" "$@" || return
-            bundle xtask/native_release.py --arch amd64 --uefi-media --network-profile "$fixture/network.toml" || return
+            bundle xtask/native_release.py --arch rv64 --uboot-media --network-profile "$fixture/network.toml" \
+              "${wasi_package[@]}" "$@" || return
+            bundle xtask/native_release.py --arch amd64 --uefi-media --network-profile "$fixture/network.toml" \
+              "${wasi_package[@]}" || return
             bundle xtask/hosted_release.py
           )
           previous_approval=()
@@ -450,6 +458,23 @@ jobs:
                       --unleashed-fit "$fit" --unleashed-fit-sha256 "$(pin "$fit")"
                       --unleashed-writable-tree --unleashed-gem-network)
           fi
+          if [[ "$WASI_FILE_ARCHIVE" == true ]]; then
+            PYTHONPATH="$PWD/platforms/qemu-riscv64-virt" python3 -B - "$fixture" <<'PY'
+          from pathlib import Path
+          import sys
+
+          from qemu_artifacts import build_wasm_fixture, newc_archive
+
+          fixture = Path(sys.argv[1])
+          build_wasm_fixture(fixture, "file_archive")
+          (fixture / "files.cpio").write_bytes(newc_archive([(b"left.txt", b"Hi "), (b"right.txt", b"OS!")]))
+          (fixture / "archive-reply.bin").write_bytes(b"\0\0\0\0Hi OS!")
+          (fixture / "archive-imports.json").write_bytes(b'["fd_read","fd_write","path_open","proc_exit"]\n')
+          PY
+            wasi_package=(--wasi-command "$fixture/file_archive.wasm" --module-sha256 "$(pin "$fixture/file_archive.wasm")"
+                          --wasi-files "$fixture/files.cpio" --stdin-sha256 "$(pin "$fixture/files.cpio")"
+                          --wasi-imports-sha256 "$(pin "$fixture/archive-imports.json")")
+          fi
           current_bundles=$(build_pair "$PWD" "${sd_media[@]}")
           cargo_lock=$(git show "$GITHUB_SHA:Cargo.lock" | sha256sum | cut -d ' ' -f 1)
           mapfile -t current <<< "$current_bundles"
@@ -507,6 +532,8 @@ jobs:
           )
           if [[ -n "$SNAPSHOT_WASI_SAMPLE" ]]; then
             snapshots+=(--snapshot-wasi-sample "$SNAPSHOT_WASI_SAMPLE")
+          elif [[ "$WASI_FILE_ARCHIVE" == true ]]; then
+            snapshots+=(--snapshot-wasi-command-result-sha256 "$(pin "$fixture/archive-reply.bin")")
           fi
           if [[ -n "$RV64_VECTOR_BITS" && "$RV64_VECTOR_BITS" != scalar ]]; then
             snapshots+=(--rv64-vector-bits "$RV64_VECTOR_BITS")
@@ -681,6 +708,14 @@ jobs:
               assert replay["wasi_import_inspection"] == expected["wasi_import_inspection"]
               assert replay["wasi_reply"] == expected["wasi_reply"]
               assert sha256((output / "qualified-wasi-reply.bin").read_bytes()).hexdigest() == replay["wasi_reply"]["result_sha256"]
+          if os.environ["WASI_FILE_ARCHIVE"] == "true":
+              archive = report["acceptance"]["wasi_command"]
+              assert archive["packaged_command"] is True and archive["input_format"] == "newc"
+              assert archive["result_sha256"] == sha256(b"\0\0\0\0Hi OS!").hexdigest()
+              if not os.environ["SNAPSHOT_WASI_SAMPLE"]:
+                  for item in report["acceptance"]["native_snapshots"].values():
+                      assert item["restored"]["wasi_sample"]["input_format"] == "newc"
+                      assert item["restored"]["wasi_reply"]["result_sha256"] == archive["result_sha256"]
           if os.environ["UNLEASHED_SD"] == "true":
               sample = report["acceptance"]["simd_score"]
               sd = sample["rv64_unleashed_sd"]
@@ -751,6 +786,7 @@ jobs:
           REQUIRE_WASI_IMPORT_APPROVAL: ${{ inputs.require_wasi_import_approval }}
           REQUIRE_WASI_IMPORT_INSPECTION: ${{ inputs.require_wasi_import_inspection }}
           SNAPSHOT_WASI_SAMPLE: ${{ inputs.snapshot_wasi_sample }}
+          WASI_FILE_ARCHIVE: ${{ inputs.wasi_file_archive }}
           RV64_VECTOR_BITS: ${{ inputs.rv64_vector_bits }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
           REQUIRE_JOURNAL_RETIREMENT: ${{ inputs.require_journal_retirement }}
@@ -775,6 +811,10 @@ jobs:
           fi
           if [[ -n "$SNAPSHOT_WASI_SAMPLE" ]]; then
             echo '::error::snapshot_wasi_sample applies to full paired qualification'
+            exit 1
+          fi
+          if [[ "$WASI_FILE_ARCHIVE" == true ]]; then
+            echo '::error::wasi_file_archive applies to full paired qualification'
             exit 1
           fi
           if [[ -n "$RV64_VECTOR_BITS" && "$RV64_VECTOR_BITS" != scalar ]]; then

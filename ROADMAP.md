@@ -629,6 +629,12 @@ USB WASI samples. The replay retains the launch state, timing and reply
 digest for each accelerator and boot medium.
 [Paired deployment checks](.github/workflows/deployment.yml)
 
+Enable `wasi_file_archive` to qualify a command that opens two files from
+an approved read-only archive. Both native bundles carry the signed module
+and archive. The paired job checks the same reply on the direct and firmware
+boot paths, Hosted Wasm and Hosted KVM. Its Virtual snapshots use this
+command when no scoring sample is selected.
+
 Core 0.11.66 qualified the HiFive Unleashed SD boot on Ubuntu. The paired
 run published an approved file to a blank card journal and recovered it
 from a read-only derived image on a cold boot. The same signed release
