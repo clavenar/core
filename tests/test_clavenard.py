@@ -1078,30 +1078,76 @@ class OllamaFixture:
                 runner.join(timeout=3)
 
 
+def ollama_arguments(runtime, port, broker=ROOT / "hosted/broker_effect.py"):
+    agents = runtime / "agents.json"
+    agents.write_text(json.dumps({"version": 1, "agents": [{
+        "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 2080,
+        "provider": {"kind": "ollama-local", "model": "approved-local", "port": port},
+    }]}))
+    return "--state", runtime / "state", "--agents", agents, "--broker", broker
+
+
+def begin_ollama(runtime, request_id):
+    definition, = require(runtime, "definitions", "definitions")["agents"]
+    goal = create(runtime, definition=definition["pin"])
+    require(runtime, "model-reserve", "model-operation", id=goal, request_id=request_id, tokens=2080)
+    started = require(runtime, "model-dispatch", "model-operation", id=goal, request_id=request_id)
+    assert started["operation"]["state"] == "dispatched", started
+    return goal
+
+
+def verify_model_outcome_retry(runtime, arguments, fixture, request_id, *, daemon):
+    state = runtime / "state" / "goals.sqlite3"
+    with serve(runtime, *arguments, daemon=daemon) as process:
+        goal = begin_ollama(runtime, request_id)
+        assert fixture.called.wait(timeout=4), "the provider did not receive the call"
+        with sqlite3.connect(state) as database:
+            database.execute("""
+                CREATE TRIGGER hold_model_outcome BEFORE UPDATE ON model_operations
+                WHEN NEW.state = 'completed'
+                BEGIN SELECT RAISE(ABORT, 'fixture holds model outcome'); END
+            """)
+        fixture.release.set()
+        readable, _, _ = select([process.stderr], [], [], 4)
+        assert readable, "the provider did not reach its outcome commit"
+        assert b"fixture holds model outcome" in process.stderr.readline()
+        held = require(runtime, "model-status", "model-operation", id=goal, request_id=request_id)["operation"]
+        assert held["state"] == "dispatched", held
+        with sqlite3.connect(state) as database:
+            database.execute("DROP TRIGGER hold_model_outcome")
+        deadline = monotonic() + 4
+        while True:
+            with sqlite3.connect(state) as database:
+                status, charged = database.execute(
+                    "SELECT state,charged_tokens FROM model_operations WHERE goal_id=?", (goal,)
+                ).fetchone()
+            if status == "completed":
+                break
+            assert monotonic() < deadline, "the daemon did not retry the provider commit while idle"
+            sleep(0.02)
+        assert charged == 12, charged
+        process.kill()
+        process.wait(timeout=3)
+    with serve(runtime, *arguments, daemon=daemon):
+        result = require(runtime, "model-dispatch", "model-operation", id=goal, request_id=request_id)["operation"]
+        assert (result["state"], result["charged_tokens"]) == ("completed", charged), result
+        assert result["result"] == {"action": "search", "prompt_tokens": 8, "generation_tokens": 4}, result
+    assert len(fixture.chat_calls) == 1, "a model call was replayed after its receipt was committed"
+    return {"state_before_commit": held["state"], "state_after_restart": result["state"],
+            "charged_tokens": charged, "http_calls": len(fixture.chat_calls), "action": result["result"]["action"]}
+
+
 class BrokerTest(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory(prefix="clv-broker-"))
         self.runtime = Path(directory)
         self.fixture = OllamaFixture()
         port = self.enterContext(self.fixture.serve())
-        agents = self.runtime / "agents.json"
-        agents.write_text(json.dumps({"version": 1, "agents": [{
-            "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 2080,
-            "provider": {"kind": "ollama-local", "model": "approved-local", "port": port},
-        }]}))
-        self.arguments = ("--state", self.runtime / "state", "--agents", agents,
-                          "--broker", ROOT / "hosted/broker_effect.py")
+        self.arguments = ollama_arguments(self.runtime, port)
         self.request_id = "1" * 32
 
     def begin(self):
-        definition, = require(self.runtime, "definitions", "definitions")["agents"]
-        goal = create(self.runtime, definition=definition["pin"])
-        require(self.runtime, "model-reserve", "model-operation", id=goal,
-                request_id=self.request_id, tokens=2080)
-        started = require(self.runtime, "model-dispatch", "model-operation", id=goal,
-                          request_id=self.request_id)
-        self.assertEqual(started["operation"]["state"], "dispatched")
-        return goal
+        return begin_ollama(self.runtime, self.request_id)
 
     def test_cancel_after_http_dispatch_preserves_the_reservation(self):
         with serve(self.runtime, *self.arguments) as daemon:
@@ -1143,44 +1189,7 @@ class BrokerTest(unittest.TestCase):
         self.assertEqual(len(self.fixture.chat_calls), 1)
 
     def test_measured_model_outcome_retries_without_replaying_http(self):
-        state = self.runtime / "state" / "goals.sqlite3"
-        with serve(self.runtime, *self.arguments) as daemon:
-            goal = self.begin()
-            self.assertTrue(self.fixture.called.wait(timeout=4))
-            with sqlite3.connect(state) as database:
-                database.execute("""
-                    CREATE TRIGGER hold_model_outcome BEFORE UPDATE ON model_operations
-                    WHEN NEW.state = 'completed'
-                    BEGIN SELECT RAISE(ABORT, 'fixture holds model outcome'); END
-                """)
-            self.fixture.release.set()
-            readable, _, _ = select([daemon.stderr], [], [], 4)
-            self.assertTrue(readable, "the provider did not reach its outcome commit")
-            self.assertIn(b"fixture holds model outcome", daemon.stderr.readline())
-            held = require(self.runtime, "model-status", "model-operation", id=goal,
-                           request_id=self.request_id)["operation"]
-            self.assertEqual(held["state"], "dispatched")
-            with sqlite3.connect(state) as database:
-                database.execute("DROP TRIGGER hold_model_outcome")
-            deadline = monotonic() + 4
-            while True:
-                with sqlite3.connect(state) as database:
-                    status, charged = database.execute(
-                        "SELECT state,charged_tokens FROM model_operations WHERE goal_id=?", (goal,)
-                    ).fetchone()
-                if status == "completed":
-                    break
-                self.assertLess(monotonic(), deadline, "the daemon did not retry the provider commit while idle")
-                sleep(0.02)
-            self.assertEqual(charged, 12)
-            daemon.kill()
-            daemon.wait(timeout=3)
-        with serve(self.runtime, *self.arguments):
-            result = require(self.runtime, "model-dispatch", "model-operation", id=goal,
-                             request_id=self.request_id)["operation"]
-            self.assertEqual((result["state"], result["charged_tokens"]), ("completed", 12))
-            self.assertEqual(result["result"], {"action": "search", "prompt_tokens": 8, "generation_tokens": 4})
-        self.assertEqual(len(self.fixture.chat_calls), 1)
+        verify_model_outcome_retry(self.runtime, self.arguments, self.fixture, self.request_id, daemon=DAEMON)
 
     def test_provider_is_reaped_on_daemon_loss_without_replaying_http(self):
         with serve(self.runtime, *self.arguments) as daemon:
@@ -1416,6 +1425,53 @@ class McpTest(unittest.TestCase):
                 self.assertEqual(len(calls), 1)
             finally:
                 release.set()
+
+
+def verify_worker_outcome_retry(runtime, profile, expected, *, daemon, stdin=None):
+    state = runtime / "state"
+    with serve(runtime, "--sandbox", profile, "--state", state, daemon=daemon) as process:
+        goal = create(runtime, egress="offline")
+        if stdin is not None:
+            grant = require(runtime, "goal-grant-input", "goal-input", id=goal, data_hex=stdin.hex())
+            assert grant["input"]["sha256"] == sha256(stdin).hexdigest(), grant
+        with sqlite3.connect(state / "goals.sqlite3") as database:
+            database.execute("""
+                CREATE TRIGGER hold_worker_outcome BEFORE UPDATE ON goals
+                WHEN json_extract(NEW.summary, '$.state') = 'succeeded'
+                BEGIN SELECT RAISE(ABORT, 'fixture holds worker outcome'); END
+            """)
+        require(runtime, "goal-start", "goal", id=goal)
+        readable, _, _ = select([process.stderr], [], [], 4)
+        assert readable, "the worker did not reach its outcome commit"
+        assert b"fixture holds worker outcome" in process.stderr.readline()
+        before = require(runtime, "goal-status", "goal", id=goal)["goal"]["state"]
+        assert before == "running", before
+        require(runtime, "goal-result", "error", id=goal)
+        close = require(runtime, "goal-close", "error", id=goal)
+        assert close["code"] == "unavailable", close
+        with sqlite3.connect(state / "goals.sqlite3") as database:
+            database.execute("DROP TRIGGER hold_worker_outcome")
+        deadline = monotonic() + 4
+        while True:
+            with sqlite3.connect(state / "goals.sqlite3") as database:
+                summary, output = database.execute(
+                    "SELECT summary,output FROM goals WHERE id=?", (goal,)
+                ).fetchone()
+            if json.loads(summary)["state"] == "succeeded":
+                break
+            assert monotonic() < deadline, "the daemon did not retry the outcome commit while idle"
+            sleep(0.02)
+        assert output == expected, output
+        process.kill()
+        process.wait(timeout=3)
+    with serve(runtime, "--state", state, daemon=daemon):
+        after = require(runtime, "goal-status", "goal", id=goal)["goal"]["state"]
+        assert after == "succeeded", after
+        result = require(runtime, "goal-result", "goal-result", id=goal)
+        recovered = bytes.fromhex(result["stdout_hex"])
+        assert recovered == expected, recovered
+    return {"state_before_commit": before, "state_after_restart": after, "result_visible_before_commit": False,
+            "bytes": len(recovered), "result_sha256": sha256(recovered).hexdigest()}
 
 
 @unittest.skipUnless(LAUNCHER, "set CLV_HOSTED_BWRAP to an absolute Bubblewrap executable path")
@@ -2418,44 +2474,12 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(require(self.runtime, "goal-result", "goal-result", id=goal_id), result)
 
     def test_worker_outcome_retries_before_exposing_the_result(self):
-        state = self.runtime / "state"
         profile = self.runtime / "profile.json"
         profile.write_text(json.dumps({
             "version": 1, "launcher": LAUNCHER, "arguments": ["binary"],
             "worker": {"file": str(self.worker), "sha256": self.worker_pin},
         }))
-        with serve(self.runtime, "--sandbox", profile, "--state", state) as process:
-            goal = create(self.runtime, egress="offline")
-            with sqlite3.connect(state / "goals.sqlite3") as database:
-                database.execute("""
-                    CREATE TRIGGER hold_worker_outcome BEFORE UPDATE ON goals
-                    WHEN json_extract(NEW.summary, '$.state') = 'succeeded'
-                    BEGIN SELECT RAISE(ABORT, 'fixture holds worker outcome'); END
-                """)
-            require(self.runtime, "goal-start", "goal", id=goal)
-            readable, _, _ = select([process.stderr], [], [], 4)
-            self.assertTrue(readable, "the worker did not reach its outcome commit")
-            self.assertIn(b"fixture holds worker outcome", process.stderr.readline())
-            self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal)["goal"]["state"], "running")
-            require(self.runtime, "goal-result", "error", id=goal)
-            self.assertEqual(require(self.runtime, "goal-close", "error", id=goal)["code"], "unavailable")
-            with sqlite3.connect(state / "goals.sqlite3") as database:
-                database.execute("DROP TRIGGER hold_worker_outcome")
-            deadline = monotonic() + 4
-            while True:
-                with sqlite3.connect(state / "goals.sqlite3") as database:
-                    summary, output = database.execute("SELECT summary,output FROM goals WHERE id=?", (goal,)).fetchone()
-                if json.loads(summary)["state"] == "succeeded":
-                    break
-                self.assertLess(monotonic(), deadline, "the daemon did not retry the outcome commit while idle")
-                sleep(0.02)
-            self.assertEqual(output, b"\0\xff\n")
-            process.kill()
-            process.wait(timeout=3)
-        with serve(self.runtime, "--state", state):
-            self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal)["goal"]["state"], "succeeded")
-            result = require(self.runtime, "goal-result", "goal-result", id=goal)
-            self.assertEqual(bytes.fromhex(result["stdout_hex"]), b"\0\xff\n")
+        verify_worker_outcome_retry(self.runtime, profile, b"\0\xff\n", daemon=DAEMON)
 
     def test_interrupted_worker_is_never_relaunched(self):
         state = self.runtime / "state"

@@ -119,6 +119,12 @@ and AMD64 KVM. The installed Hosted service and the live Ollama and
 MCP organizer also pass restart, restored checkpoint and audit
 checks. [Paired deployment acceptance](tests/verify_deployment_release.py)
 
+Paired qualification runs the packaged Wasm worker and model broker
+through a temporary ledger write failure. It checks that the worker's
+result becomes visible after the write succeeds and that the recorded
+model charge survives restart after one HTTP call. The signed proof binds
+the observations to the daemon, Wasm worker and release manifest.
+
 Hosted can grant published bytes as sealed input to another goal. A
 checkpoint preserves the source approval, and reissuing the grant can
 use a pinned archive after the original file is removed. A second backup

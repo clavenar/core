@@ -26,7 +26,8 @@ from boot_images import digest_argument
 from firecracker_native import MAX_FIRECRACKER_BYTES
 from release_archive import publish_bundle
 from release_qualification import (
-    MAX_QUALIFICATION_BYTES, confirm_wasi_command_import_receipts, decode_signed_qualification, measured_digest, qualification_digest,
+    MAX_QUALIFICATION_BYTES, confirm_hosted_outcome_retry, confirm_wasi_command_import_receipts,
+    decode_signed_qualification, measured_digest, qualification_digest,
     qualified_qemu_digest, qualified_snapshot_digest, read_signed_qualification, stage_qualified_archive,
     verify_native_qualification, verify_wasi_command_import_observation,
 )
@@ -314,10 +315,15 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
     if "ledger_schema" in metadata and (type(metadata["ledger_schema"]) is not int
                                         or not 1 <= metadata["ledger_schema"] <= 2**31 - 1):
         raise ValueError("invalid Hosted ledger schema capability")
+    if "outcome_retry" in metadata and (type(metadata["outcome_retry"]) is not int or metadata["outcome_retry"] != 1):
+        raise ValueError("invalid Hosted outcome retry capability")
     if "backup_migration" in metadata and (type(metadata["backup_migration"]) is not int
                                             or metadata["backup_migration"] != 1 or "ledger_schema" not in metadata):
         raise ValueError("invalid Hosted backup migration capability")
     receipt = {"manifest_sha256": manifest_sha256, "files": len(files), "build": metadata}
+    if metadata.get("outcome_retry") == 1:
+        receipt["outcome_programs"] = {"daemon_sha256": admitted["bin/clavenard"],
+                                       "worker_sha256": admitted["bin/clavenar-wasm-worker"]}
     if "Cargo.lock" in admitted:
         receipt["cargo_lock_sha256"] = admitted["Cargo.lock"]
     if publisher_key is not None:
@@ -403,6 +409,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "core_kernel_version": kernel_version, "git_revision": revision,
                 "rust_toolchain": toolchain, "daemon_version": version,
                 "ledger_schema": schema,
+                "outcome_retry": 1,
                 "backup_migration": 1,
                 "publication_backup": 3,
                 "publication_input": 1,
@@ -747,6 +754,8 @@ def verify_hosted_qualification(release, report, *, worker_sha256):
                 "cargo_lock_sha256": release.get("cargo_lock_sha256")}
     if "publisher_key_sha256" in release:
         approved["hosted_publisher_key_sha256"] = release["publisher_key_sha256"]
+    if "outcome_programs" in release:
+        approved["hosted_outcome_retry"] = release["outcome_programs"]
     if "portable_interpreter_limits" in build:
         approved["hosted_wasm_interpreter_limits"] = build["portable_interpreter_limits"]
     if "portable_module_limits" in build:
@@ -763,6 +772,8 @@ def verify_hosted_qualification(release, report, *, worker_sha256):
         approved["retained_wasi_worker_sha256"] = worker_sha256
     if any(report.get(field) != value for field, value in approved.items()):
         raise ValueError("the signed qualification differs from the approved Hosted release")
+    if "outcome_programs" in release:
+        confirm_hosted_outcome_retry(report)
     if "wasi_command_import_probe" in build:
         confirm_wasi_command_import_receipts(report, worker_sha256=worker_sha256,
                                              runtime_approval=build.get("wasi_command_import_approval") == 1)

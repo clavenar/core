@@ -12,10 +12,44 @@ import sys
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from test_clavenard import ROOT, create, require, serve
+from test_clavenard import (
+    ROOT, OllamaFixture, create, ollama_arguments, require, serve,
+    verify_model_outcome_retry, verify_worker_outcome_retry,
+)
 
 sys.path.insert(0, str(ROOT / "xtask"))
-from hosted_release import verify_bundle
+from hosted_release import verify_bundle, wasm_profile
+from boot_bundle import PORTABLE_SCORE_INPUTS, load_publisher_key
+from release_qualification import HOSTED_RETRY_EXPECTED_REPLY
+
+
+def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
+    publisher = load_publisher_key(publisher_key) if publisher_key is not None else None
+    daemon = bundle / "bin/clavenard"
+    worker = bundle / "bin/clavenar-wasm-worker"
+    module = bundle / "assets/network_score.wasm"
+    source = (bundle / "assets" / PORTABLE_SCORE_INPUTS["network_score"]).read_bytes()
+    profile = wasm_profile(bundle, manifest, launcher, command=module,
+                           command_pin=sha256(module.read_bytes()).hexdigest(),
+                           command_stdin=True, command_result=True, command_fuel=4096,
+                           publisher_key=publisher)
+    with TemporaryDirectory(prefix="clv-hosted-outcomes-") as temporary:
+        root = Path(temporary)
+        worker_runtime = root / "worker"
+        worker_runtime.mkdir(mode=0o700)
+        profile_path = root / "sandbox.json"
+        profile_path.write_text(json.dumps(profile), encoding="ascii")
+        completed_worker = verify_worker_outcome_retry(worker_runtime, profile_path, HOSTED_RETRY_EXPECTED_REPLY,
+                                                       daemon=daemon, stdin=source)
+        model_runtime = root / "model"
+        model_runtime.mkdir(mode=0o700)
+        fixture = OllamaFixture()
+        with fixture.serve() as port:
+            arguments = ollama_arguments(model_runtime, port, bundle / "hosted/broker_effect.py")
+            completed_model = verify_model_outcome_retry(model_runtime, arguments, fixture, "1" * 32, daemon=daemon)
+    return {"manifest_sha256": manifest, "daemon_sha256": sha256(daemon.read_bytes()).hexdigest(),
+            "worker_sha256": sha256(worker.read_bytes()).hexdigest(),
+            "worker": completed_worker, "model": completed_model}
 
 
 def install(bundle, prefix, pin, *, publisher_key=None):

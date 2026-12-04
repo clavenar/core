@@ -57,6 +57,7 @@ from release_qualification import (
     archive_approval, compare_native_device_io,
     confirm_firecracker_checkpoint, confirm_firecracker_publication, confirm_firecracker_snapshot,
     confirm_firecracker_wasi_receipts,
+    confirm_hosted_outcome_retry,
     confirm_native_abi_receipt, confirm_native_device_profile,
     confirm_retained_sdk_result, confirm_retained_wasi_results,
     confirm_rv64_vector_receipts,
@@ -994,6 +995,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             "publication_backup": publication_backup, "native": identities}
     if "publisher_key_sha256" in hosted_receipt:
         report["hosted_publisher_key_sha256"] = hosted_receipt["publisher_key_sha256"]
+    if "outcome_programs" in hosted_receipt:
+        report["hosted_outcome_retry"] = hosted_receipt["outcome_programs"]
     if cargo_lock is not None:
         report["cargo_lock_sha256"] = cargo_lock
     if compatible is not None:
@@ -2828,7 +2831,7 @@ def confirm_retained_hosted_migration(report, transition, approved):
 
 
 def run_acceptance(report, options, snapshot_directory=None):
-    from verify_hosted_service import verify_direct, verify_switch
+    from verify_hosted_service import verify_direct, verify_outcome_retry, verify_switch
     from verify_hosted_wasm import verify as verify_wasm
     hosted = options.hosted_bundle.resolve()
     native_pins = {arch: entry["manifest_sha256"] for arch, entry in report["native"].items()}
@@ -2876,6 +2879,11 @@ def run_acceptance(report, options, snapshot_directory=None):
     if installed["manifest_sha256"] != report["hosted_manifest_sha256"]:
         raise ValueError("the installed daemon differs from the approved deployment")
     acceptance = {"portable": portable, "installed": installed}
+    if options.qualify_paired and "hosted_outcome_retry" in report:
+        acceptance["hosted_outcome_retry"] = verify_outcome_retry(
+            hosted, report["hosted_manifest_sha256"], options.bubblewrap.resolve(),
+            publisher_key=options.hosted_publisher_key,
+        )
     if "native_abi_probe_sha256" in report["native"]["rv64"]:
         acceptance["native_abi"] = verify_native_abi(report, options)
     for field, (option, verify_limits, description) in WASM_LIMIT_QUERIES.items():
@@ -3614,6 +3622,7 @@ def main():
             if options.qualify_paired:
                 report["qualification"]["profile"] = "paired-qemu-linux"
                 confirm_wasi_file_receipts(report)
+                confirm_hosted_outcome_retry(report)
                 report["qualification"]["verification_host"] = host
                 report["qualification"]["checks"].extend(("native_device_io", "native_network", "native_policy"))
                 report["qualification"]["checks"].sort()

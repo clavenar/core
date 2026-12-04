@@ -25,6 +25,7 @@ QUALIFICATION_SIGNER = "clavenar-qualification"
 MAX_QUALIFICATION_BYTES = 1024 * 1024
 FIRECRACKER_SNAPSHOT_PROFILE = "amd64-kvm-firecracker"
 NATIVE_WASI_REUSE_ROUNDS = 128
+HOSTED_RETRY_EXPECTED_REPLY = pack("<Iiii", 0, 163, -5, 111)
 FIRECRACKER_CHECKPOINT_HANDOFFS = (
     ("completed", "resume-search", "firecracker", "qemu"),
     ("cancelled", "cancel-search", "qemu", "firecracker"),
@@ -98,6 +99,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
             raise ValueError("the signed report has malformed retained WASI evidence") from error
     confirm_wasi_file_receipts(report)
     confirm_wasi_command_import_receipts(report)
+    confirm_hosted_outcome_retry(report)
     confirm_native_wasi_reuse(report)
     confirm_signed_native_device_io(report)
     confirm_rv64_vector_receipts(report)
@@ -108,6 +110,29 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
                                    qualification.get("qboot_sha256"))
     confirm_firecracker_snapshot(report)
     return report
+
+
+def confirm_hosted_outcome_retry(report):
+    field = "hosted_outcome_retry"
+    acceptance = report["acceptance"]
+    checks = report["qualification"]["checks"]
+    if field not in report and field not in acceptance and field not in checks:
+        return
+    approved = report.get(field)
+    if not isinstance(approved, dict) or set(approved) != {"daemon_sha256", "worker_sha256"}:
+        raise ValueError("the signed report lacks the approved Hosted outcome programs")
+    for key in approved:
+        measured_digest(report, "Hosted outcome program digest", field, key)
+    expected = approved | {
+        "manifest_sha256": report["hosted_manifest_sha256"],
+        "worker": {"state_before_commit": "running", "state_after_restart": "succeeded",
+                   "result_visible_before_commit": False, "bytes": len(HOSTED_RETRY_EXPECTED_REPLY),
+                   "result_sha256": sha256(HOSTED_RETRY_EXPECTED_REPLY).hexdigest()},
+        "model": {"state_before_commit": "dispatched", "state_after_restart": "completed",
+                  "charged_tokens": 12, "http_calls": 1, "action": "search"},
+    }
+    if field not in checks or qualification_bytes(acceptance.get(field)) != qualification_bytes(expected):
+        raise ValueError("the signed report lacks the approved Hosted outcome recovery evidence")
 
 
 def verify_wasi_command_import_observation(report, expected):
