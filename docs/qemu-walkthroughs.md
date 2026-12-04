@@ -621,7 +621,9 @@ List windows in consecutive order starting at zero. A plan for twelve
 rows can use windows `(0, 5)`, `(5, 5)` and `(10, 2)`.
 
 Run the trials with the same signed-plan commands and supply the module
-and archive with `--wasi-command` and `--wasi-files`. The merged report's
+and archive with `--wasi-command` and `--wasi-files`. To run the module
+and archive installed in both qualified bundles, set `"packaged":true`
+in `command` and pass the pinned bundles. The merged report's
 `wasi_batch_result` records the ordered result's digest, byte count and
 row count. Use `--verify-packages` and `--export-wasi-result` with the
 approved report to reconstruct and export the complete result from the

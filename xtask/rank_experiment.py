@@ -301,6 +301,9 @@ def wasi_source(command, *, version):
         raise ValueError("a WASI experiment requires a command object")
     agreement = version == 9
     partitioned = version == 10
+    packaged = command.get("packaged") is True
+    if "packaged" in command and not (partitioned and packaged):
+        raise ValueError("packaged feature windows require a version 10 plan with packaged set to true")
     if agreement and "expected_result_sha256" in command:
         raise ValueError("omit expected_result_sha256 to compare signed version 9 replies")
     if partitioned and "expected_result_sha256" in command:
@@ -338,13 +341,13 @@ def wasi_source(command, *, version):
                 or command.get("require_import_inspection") is not True
                 or not valid_digest(command.get("expected_batch_sha256"))):
             raise ValueError("a feature batch needs a sealed archive, two paths, import inspection and a combined reply digest")
-        metadata.add("expected_batch_sha256")
+        metadata.update(("expected_batch_sha256", "packaged"))
     spec = {"schema": 1, "definition": WASI_COMMAND_GOAL,
             **{key: value for key, value in command.items() if key not in metadata}}
     wasi_command_options(spec, hex_arguments=True)
     encoded = report_bytes(spec)
     result = {"command": command, "spec": encoded, "spec_sha256": sha256(encoded).hexdigest(),
-              "external": version >= 7, "agreement": agreement, "input_format": input_format,
+              "external": version >= 7 and not packaged, "agreement": agreement, "input_format": input_format,
               "partitioned": partitioned}
     if version == 6 and "input" in command and input_format is None:
         sd_spec = report_bytes(spec | {"unleashed_input_sha256": command["input"]["sha256"]})
@@ -391,7 +394,6 @@ def parse_plan(data):
         raise ValueError("expected a version 1 through 10 experiment plan")
     file_input = 2 <= version <= 5
     wasm_command = version >= 6
-    external = version >= 7
     measured = version >= 3
     named = version >= 4
     fields = {"version", "trials"}
@@ -410,6 +412,7 @@ def parse_plan(data):
         raise ValueError("expected a rank plan with two to eight trials")
     selected = value.get("input") if file_input else None
     command = wasi_source(value["command"], version=version) if wasm_command else None
+    external = command is not None and command["external"]
     if file_input:
         if (not isinstance(selected, dict)
                 or set(selected) - {"backup_sha256"} != {"guest_path", "tree_sha256", "sha256"}
@@ -547,6 +550,8 @@ def approve(trials, bundles, source=None, *, publisher_key=None):
                     model = native.identity.get(workload)
                 if model is None:
                     raise ValueError(f"{native.arch} release lacks the measured {workload} module")
+                if command is not None and source.get("partitioned") and not matches_wasi_input(command, model):
+                    raise ValueError(f"the {native.arch} packaged feature archive differs from the signed plan")
                 pin = model["sha256"]
             if command is not None:
                 requested = command.get("expected_imports_sha256")

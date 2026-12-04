@@ -641,6 +641,10 @@ approved archive with twelve feature vectors. The paired gate selects rows
 3 through 7 with 16,383 fuel units and requires the exact 64-byte typed
 reply and a separate import inspection. The signed report retains the
 arguments and fuel allowance for offline review and Virtual recovery.
+Pass the successful run to Distributed native rank verification with
+`feature_windows` enabled. The two Linux runners use the same signed
+release archives and return different row ranges. Offline review checks
+both boot identities and the complete ordered reply.
 
 Core 0.11.66 qualified the HiFive Unleashed SD boot on Ubuntu. The paired
 run published an approved file to a blank card journal and recovered it

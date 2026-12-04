@@ -7,6 +7,10 @@ on:
         description: Successful Paired deployment run ID with its packaged WASI file command
         required: true
         type: string
+      feature_windows:
+        description: Split the qualified classifier's twelve feature rows across both executors
+        default: false
+        type: boolean
 
 permissions:
   actions: read
@@ -58,6 +62,7 @@ jobs:
       - name: Sign the plan for both live runner boots
         env:
           GH_TOKEN: ${{ github.token }}
+          FEATURE_WINDOWS: ${{ inputs.feature_windows }}
         run: |
           inventories="$RUNNER_TEMP/inventories"
           mkdir "$inventories"
@@ -65,8 +70,12 @@ jobs:
             python3 -Bu tests/verify_rank_deployment.py fetch_artifact \
               "rank-host-$arch-attempt-$GITHUB_RUN_ATTEMPT" "$inventories/$arch"
           done
+          mode=()
+          if [[ "$FEATURE_WINDOWS" == true ]]; then
+            mode+=(--feature-windows)
+          fi
           python3 -Bu tests/verify_rank_deployment.py plan \
-            "$RUNNER_TEMP/rank-source" "$inventories" "$RUNNER_TEMP/plan"
+            "$RUNNER_TEMP/rank-source" "$inventories" "$RUNNER_TEMP/plan" "${mode[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rank-result-plan-attempt-${{ github.run_attempt }}

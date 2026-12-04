@@ -1,7 +1,7 @@
 """Exercise a signed deployment across separately provisioned Linux runners."""
 
 import argparse
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
@@ -29,12 +29,12 @@ OPEN_SBI = Path("/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin")
 REPORT = "deployment-signed.json"
 QUALIFIER = "qualifier.pub"
 PUBLISHER = "publisher.pub"
+FEATURE_ARGUMENTS = ("model.bin", "features.bin", "3", "5")
+FEATURE_TRIALS = (("rv64", 0, 5), ("amd64", 5, 5), ("rv64", 10, 2))
 
 
-def feature_window_fixture(directory):
-    """Build the compact classifier and an independent score oracle for twelve rows."""
-    build_wasm_module(directory, "file_archive", ROOT / "userspace/portable/linear_score.rs",
-                      cfg=("network_files", "compact_network"))
+def feature_batch_inputs():
+    """Return the sealed files and an independent score oracle for twelve rows."""
     weights = [0] * (4 * 64)
     weights[0], weights[64], weights[129] = 64, -64, 1
     model = (b"CLVQNN02" + pack("<256b4i12h3i", *weights, 0, 256, 0, -256,
@@ -47,9 +47,17 @@ def feature_window_fixture(directory):
         negative = max(0, 4 - row)
         scores.append(pack("<3i", 5 + 2 * positive - negative + row,
                            -7 + 3 * negative - 2 * row, 11 - positive + 2 * row))
-    (directory / "files.cpio").write_bytes(newc_archive(((b"model.bin", model), (b"features.bin", features))))
+    archive = newc_archive(((b"model.bin", model), (b"features.bin", features)))
+    return archive, scores
+
+
+def feature_window_fixture(directory):
+    build_wasm_module(directory, "file_archive", ROOT / "userspace/portable/linear_score.rs",
+                      cfg=("network_files", "compact_network"))
+    archive, scores = feature_batch_inputs()
+    (directory / "files.cpio").write_bytes(archive)
     (directory / "archive-reply.bin").write_bytes(bytes(4) + b"".join(scores[3:8]))
-    (directory / "archive-arguments.txt").write_text("model.bin\nfeatures.bin\n3\n5\n", encoding="ascii")
+    (directory / "archive-arguments.txt").write_text("\n".join(FEATURE_ARGUMENTS) + "\n", encoding="ascii")
     (directory / "archive-imports.json").write_bytes(
         b'["args_get","args_sizes_get","fd_read","fd_seek","fd_write","path_open","proc_exit"]\n')
 
@@ -102,7 +110,7 @@ def enroll(arch, output, private_key, opensbi):
     output.write_bytes(report_bytes(inventory))
 
 
-def plan(source, inventories, output):
+def plan(source, inventories, output, feature_windows=False):
     release = qualification(source)
     sample = release["acceptance"]["wasi_command"]
     if sample.get("packaged_command") is not True or sample.get("input_format") != "newc":
@@ -114,6 +122,10 @@ def plan(source, inventories, output):
                               "input": {"format": "newc", "sha256": sample["input_sha256"],
                                         "bytes": sample["input_bytes"]}},
                   "executor_keys": {}, "executor_hosts": {}, "trials": []}
+    command = trial_plan["command"]
+    if "fuel_limit" in sample:
+        command["fuel"] = sample["fuel_limit"]
+    profiles = {}
     for arch, (accelerator, _) in PROFILES.items():
         inventory = read_json(inventories / arch / "host.json")
         if inventory["arch"] != arch or "boot_id_sha256" not in inventory["host"]:
@@ -128,8 +140,27 @@ def plan(source, inventories, output):
                 "qemu_sha256": inventory["qemu_sha256"]}
         if arch == "rv64":
             boot["opensbi_sha256"] = inventory["opensbi_sha256"]
-        trial_plan["trials"].append({"name": f"{arch}-{accelerator}", "executor": arch, "arch": arch,
-                                     "accel": accelerator, "bundle_sha256": native["manifest_sha256"], "boot": boot})
+        profiles[arch] = {"name": f"{arch}-{accelerator}", "executor": arch, "arch": arch,
+                          "accel": accelerator, "bundle_sha256": native["manifest_sha256"], "boot": boot}
+    if feature_windows:
+        archive, scores = feature_batch_inputs()
+        qualified_reply = bytes(4) + b"".join(scores[3:8])
+        if (sample["input_sha256"] != sha256(archive).hexdigest() or sample["input_bytes"] != len(archive)
+                or sample["arguments"] != list(FEATURE_ARGUMENTS)
+                or sample["result_sha256"] != sha256(qualified_reply).hexdigest()):
+            raise ValueError("the selected deployment lacks the qualified classifier feature window")
+        trial_plan["version"] = 10
+        command.pop("expected_result_sha256")
+        command.update(arguments=list(FEATURE_ARGUMENTS[:2]), packaged=True,
+                       expected_batch_sha256=sha256(bytes(4) + b"".join(scores)).hexdigest())
+        for arch, first, count in FEATURE_TRIALS:
+            reply = bytes(4) + b"".join(scores[first:first+count])
+            trial_plan["trials"].append(profiles[arch] | {
+                "name": f"{arch}-row-{first}",
+                "window": {"first": first, "count": count, "result_sha256": sha256(reply).hexdigest()},
+            })
+    else:
+        trial_plan["trials"] = list(profiles.values())
     encoded = report_bytes(trial_plan)
     parse_plan(encoded)
     output.mkdir(mode=0o700)
@@ -170,11 +201,12 @@ def verify(approval, shards, output):
     rank(approval, "--verify-report", output / "report.json", "--report-sha256", report["report_sha256"],
          "--verify-packages", "--export-wasi-result", reply)
     command = read_json(approval / "plan.json")["command"]
+    result_digest = command.get("expected_batch_sha256", command.get("expected_result_sha256"))
     hosts = report["executor_verification_hosts"]
     if (set(hosts) != PROFILES.keys() or len({host["boot_id_sha256"] for host in hosts.values()}) != len(PROFILES)
-            or pin(reply) != command["expected_result_sha256"]):
+            or pin(reply) != result_digest):
         raise ValueError("the executor boots or WASI result differ from the signed experiment")
-    print(f"Verified both Linux boots and the shared WASI reply {pin(reply)}")
+    print(f"Verified both Linux boots and the approved WASI reply {pin(reply)}")
 
 
 def fetch_artifact(name, destination):
@@ -217,6 +249,8 @@ def main():
             command.add_argument(path, type=Path)
         if name == "prepare":
             command.add_argument("revision")
+        if name == "plan":
+            command.add_argument("--feature-windows", action="store_true")
     arguments = vars(parser.parse_args())
     operation = arguments.pop("operation")
     operation(**arguments)
