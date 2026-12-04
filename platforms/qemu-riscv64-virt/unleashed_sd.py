@@ -34,8 +34,13 @@ FIT_START = SPL_START + SPL_MAX_BYTES // SECTOR_BYTES
 VOLUME_START = 10 * 1024 * 1024 // SECTOR_BYTES
 TREE_START = 27 * 1024 * 1024 // SECTOR_BYTES
 TREE_BYTES = len(EMPTY_EXTENDED_TREE)
+SCRATCH_START = 28 * 1024 * 1024 // SECTOR_BYTES
+SCRATCH_INITIAL = b"CLVDEMO1".ljust(2 * SECTOR_BYTES, b"\0")
+SCRATCH_INITIAL_SHA256 = sha256(SCRATCH_INITIAL).hexdigest()
 TREE_PARTITION = (TREE_START, TREE_START + TREE_BYTES // SECTOR_BYTES - 1,
                   "b99b1a2e-a07e-5d1c-b6f1-b445481d084f", "clavenar-tree", 0)
+SCRATCH_PARTITION = (SCRATCH_START, SCRATCH_START + 1,
+                     "a14f32d9-b9ff-5033-9c46-eec529ffbf02", "clavenar-scratch", 0)
 PARTITIONS = (
     (SPL_START, FIT_START - 1, "5b193300-fc78-40cd-8002-e86c45580b47", "u-boot-spl", 0),
     (FIT_START, VOLUME_START - 1, "2e54b353-1271-4842-806f-e436d6af6985", "u-boot-fit", 0),
@@ -81,10 +86,12 @@ def boot_firmware(release):
     return firmware
 
 
-def partition_tables(pins, *, include_tree=False):
+def partition_tables(pins, *, include_tree=False, include_scratch=False):
     domain = "https://clavenar.io/sifive-unleashed-sd/"
     disk = uuid5(NAMESPACE_URL, domain + "/".join(pins))
     partitions = (*PARTITIONS, TREE_PARTITION) if include_tree else PARTITIONS
+    if include_scratch:
+        partitions += (SCRATCH_PARTITION,)
     entries = b"".join(
         ENTRY.pack(UUID(kind).bytes_le, uuid5(disk, name).bytes_le, first, last,
                    attributes, name.encode("utf-16-le"))
@@ -102,7 +109,7 @@ def partition_tables(pins, *, include_tree=False):
     return mbr + header(1, LAST_SECTOR, 2) + entries, entries + header(LAST_SECTOR, 1, BACKUP_ENTRIES)
 
 
-def build_image(path, spl, fit, volume, *, tree=None):
+def build_image(path, spl, fit, volume, *, tree=None, scratch=False):
     if not 0 < len(spl) <= SPL_MAX_BYTES or not 0 < len(fit) <= FIT_MAX_BYTES or not fit.startswith(FDT_MAGIC):
         raise ValueError("the HiFive Unleashed SD image requires a bounded SPL and U-Boot FIT")
     if len(volume) != VOLUME_BYTES:
@@ -113,7 +120,10 @@ def build_image(path, spl, fit, volume, *, tree=None):
     if tree_receipt is not None:
         pins += (tree_receipt["sha256"],)
         payloads.append((TREE_START, tree))
-    primary, backup = partition_tables(pins, include_tree=tree_receipt is not None)
+    if scratch:
+        pins += (SCRATCH_INITIAL_SHA256,)
+        payloads.append((SCRATCH_START, SCRATCH_INITIAL))
+    primary, backup = partition_tables(pins, include_tree=tree_receipt is not None, include_scratch=scratch)
     with path.open("xb") as image:
         image.write(primary)
         for start, contents in (*payloads, (BACKUP_ENTRIES, backup)):
@@ -126,6 +136,8 @@ def build_image(path, spl, fit, volume, *, tree=None):
                "boot_volume_sha256": pins[2]}
     if tree_receipt is not None:
         receipt["tree"] = tree_receipt
+    if scratch:
+        receipt["scratch"] = True
     return receipt
 
 
@@ -138,7 +150,12 @@ def verify_image(path, metadata):
         raise ValueError("invalid HiFive Unleashed SD tree journal measurement")
     if tree is not None:
         pins += (tree["sha256"],)
-    primary, backup = partition_tables(pins, include_tree=tree is not None)
+    scratch = metadata.get("scratch", False)
+    if "scratch" in metadata and scratch is not True:
+        raise ValueError("invalid HiFive Unleashed SD scratch setting")
+    if scratch:
+        pins += (SCRATCH_INITIAL_SHA256,)
+    primary, backup = partition_tables(pins, include_tree=tree is not None, include_scratch=scratch)
     with path.open("rb") as image:
         if image.read(len(primary)) != primary:
             raise ValueError("the HiFive Unleashed SD image has a different primary partition table")
@@ -156,3 +173,7 @@ def verify_image(path, metadata):
             payload = image.read(TREE_BYTES)
             if sha256(payload).hexdigest() != tree["sha256"] or tree_journal_receipt(payload) != tree:
                 raise ValueError("the HiFive Unleashed SD tree journal differs from its approval")
+        if scratch:
+            image.seek(SCRATCH_START * SECTOR_BYTES)
+            if image.read(len(SCRATCH_INITIAL)) != SCRATCH_INITIAL:
+                raise ValueError("the HiFive Unleashed SD scratch partition differs from its initial contents")

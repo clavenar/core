@@ -149,7 +149,8 @@ def bundled_workers(directory, arch, organizer):
 
 def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_media=False, uboot_media=False,
            signer=None, approved_command=None, approved_input=None, approved_imports=None, archive=False,
-           unleashed_firmware=None, unleashed_input=None, unleashed_gem_loopback=False, unleashed_tree=None):
+           unleashed_firmware=None, unleashed_input=None, unleashed_gem_loopback=False, unleashed_tree=None,
+           unleashed_scratch=False):
     version = package_version("native/kernel/Cargo.toml")
     suffix = "-tls" if network is not None else ""
     label = "riscv64" if arch == "rv64" else arch
@@ -350,7 +351,8 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                 spl, fit = unleashed_firmware
                 (output / SD_SPL).write_bytes(spl)
                 volume = media.read_bytes()
-                receipt = build_unleashed_sd(output / SD_IMAGE, spl, fit, volume, tree=unleashed_tree)
+                sd_options = {"tree": unleashed_tree, "scratch": unleashed_scratch}
+                receipt = build_unleashed_sd(output / SD_IMAGE, spl, fit, volume, **sd_options)
                 metadata["unleashed_sd"] = receipt | {"tcg_thread": UNLEASHED_SD_TCG_THREAD}
                 if unleashed_tree is not None:
                     metadata["unleashed_tree_audit"] = 2
@@ -361,7 +363,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                                                     "sha256": sha256(unleashed_input).hexdigest()}
                 if rebuild_verified:
                     with TemporaryDirectory(prefix="clavenar-sd-rebuild-", dir=staging) as rebuild:
-                        if build_unleashed_sd(Path(rebuild) / SD_IMAGE, spl, fit, volume, tree=unleashed_tree) != receipt:
+                        if build_unleashed_sd(Path(rebuild) / SD_IMAGE, spl, fit, volume, **sd_options) != receipt:
                             raise SystemExit("The HiFive Unleashed SD image differs from an independent media build.")
                     metadata["unleashed_sd_rebuild_verified"] = True
         if uefi_media:
@@ -536,6 +538,8 @@ def main():
     parser.add_argument("--unleashed-tree-sha256", type=digest_argument, help="pin the Unleashed SD journal image")
     parser.add_argument("--unleashed-gem-loopback", action="store_true",
                         help="enable the HiFive Unleashed local Ethernet DMA check on SD boot")
+    parser.add_argument("--unleashed-sd-scratch", action="store_true",
+                        help="include a blank HiFive Unleashed SD marker fixture")
     parser.add_argument("--wasi-command", type=Path, help="include a user-supplied WASI command module")
     parser.add_argument("--module-sha256", help="required SHA-256 of the WASI command module")
     parser.add_argument("--wasi-imports-sha256", type=digest_argument,
@@ -555,7 +559,7 @@ def main():
         if (args.publisher_key is None or args.bundle_dir is not None or args.signing_key is not None
                 or args.target_dir is not None or args.network_profile is not None
                 or args.uefi_media or args.uboot_media or args.verify_reproducible or args.archive
-                or args.unleashed_gem_loopback or any(sd_inputs + sd_input + sd_tree)
+                or args.unleashed_gem_loopback or args.unleashed_sd_scratch or any(sd_inputs + sd_input + sd_tree)
                 or any(item is not None for item in (args.wasi_command, args.module_sha256, args.wasi_imports_sha256,
                                                     args.wasi_stdin_file, args.stdin_sha256))):
             parser.error("--verify-bundle requires --publisher-key and takes no build options")
@@ -597,6 +601,8 @@ def main():
     unleashed_input = None
     if args.unleashed_gem_loopback and unleashed_firmware is None:
         parser.error("--unleashed-gem-loopback requires packaged HiFive Unleashed SD firmware")
+    if args.unleashed_sd_scratch and unleashed_firmware is None:
+        parser.error("--unleashed-sd-scratch requires packaged HiFive Unleashed SD firmware")
     unleashed_tree = None
     if any(sd_tree):
         if unleashed_firmware is None or not all(sd_tree):
@@ -656,7 +662,8 @@ def main():
                            approved_command=approved_command, approved_input=approved_input,
                            approved_imports=args.wasi_imports_sha256,
                            archive=args.archive, unleashed_firmware=unleashed_firmware, unleashed_input=unleashed_input,
-                           unleashed_gem_loopback=args.unleashed_gem_loopback, unleashed_tree=unleashed_tree)
+                           unleashed_gem_loopback=args.unleashed_gem_loopback, unleashed_tree=unleashed_tree,
+                           unleashed_scratch=args.unleashed_sd_scratch)
     print(image)
     if args.archive:
         print(image.with_name(image.name + ".tar.gz"))

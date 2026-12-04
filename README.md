@@ -1506,6 +1506,28 @@ writes `CLVSAVE1` followed by zeroes to a blank second sector, checks
 the card status and reads back the full sector. A later boot reports
 `spi sd scratch marker recovered` when it reads the same marker.
 
+Add `--unleashed-sd-scratch` to the SD bundle build to include a verified
+blank scratch partition. To check recovery, run the signed image from a
+writable copy and boot the same copy twice. From the bundle directory,
+run this command once to create the copy.
+
+```sh
+scratch_dir=$(mktemp -d)
+cp clavenar-sifive-unleashed-sd.img "$scratch_dir/scratch.img"
+```
+
+Run the following command twice, exiting QEMU with `Ctrl+a`, then `x`
+after each `clsh>` prompt.
+
+```sh
+qemu-system-riscv64 -machine sifive_u,msel=11 -accel tcg,thread=single -smp 5 -m 8G \
+  -nographic -nic none -bios sifive-unleashed-spl.bin \
+  -drive "if=sd,format=raw,cache=directsync,file=$scratch_dir/scratch.img"
+```
+
+The first boot prints `spi sd scratch marker written and verified`.
+The second prints `spi sd scratch marker recovered`.
+
 Add `--unleashed-gem-loopback` to the SD bundle build to enable the local
 Ethernet DMA check after firmware boot. The signed bundle records the
 setting, and the verifier uses Mtools to check the Extlinux argument. The
