@@ -576,7 +576,8 @@ must recognize. The paired job measures the Native and Hosted inventories and
 verifies the requirement again from the signed report.
 Enable `require_wasi_import_approval` to check that the paired runtimes
 enforced the exact measured import list for each qualified WASI command.
-The signed review also verifies that the approved archives support enforcement.
+The check also covers WASI reply recovery in every Virtual snapshot.
+Signed review verifies that the approved archives support enforcement.
 Set `required_journal_filesystems` to approve the filesystems used for the
 native journal measurements. Enable `require_journal_retirement` to check
 the running guest and read-only recovery after a held checkpoint flush.

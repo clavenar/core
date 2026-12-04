@@ -947,12 +947,27 @@ def open_snapshot_collection(report, path, directory):
     return snapshots
 
 
+def snapshot_import_approval_required(report):
+    qualification = report.get("qualification")
+    field = "required_snapshot_wasi_import_approval"
+    if not isinstance(qualification, dict) or field not in qualification:
+        return False
+    if qualification[field] is not True:
+        raise ValueError("the signed snapshot WASI import approval requirement is invalid")
+    return True
+
+
 def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawals=None, verify_only=False,
                              console=False, require_wasi_reply=False, cancel_goal=False, cgroup_fd=None):
     arch, accel, *suffix = profile.split("-")
     acceptance = report.get("acceptance")
     receipts = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
     saved = saved_native_snapshot(receipts, profile)
+    if snapshot_import_approval_required(report):
+        sample = verify_snapshot_sample(saved.get("wasi_sample"))
+        if "imports_sha256" not in sample:
+            raise ValueError("the signed snapshot lacks its required WASI import approval")
+        verify_snapshot_wasi_reply(sample, saved.get("wasi_reply"))
     native = report.get("native")
     approved = native.get(arch) if isinstance(native, dict) else None
     manifest = saved.get("manifest_sha256")

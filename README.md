@@ -913,6 +913,8 @@ against both native releases and verifies the recovered reply digest.
 Add `--snapshot-wasi-imports-sha256 SHA256` to require the same approved
 import list in every restored profile. The signed report includes both
 the import approval and its confirmation in each recovered reply.
+Use `--require-snapshot-wasi-import-approval` to require this confirmation
+in every Virtual profile, including snapshots of the packaged model.
 Repeat `--snapshot-wasi-arg VALUE` to approve the arguments in their
 launch order. Signed offline review can require the same argument list.
 Use `--snapshot-wasi-fuel` and `--snapshot-wasi-reply-bytes` to qualify
