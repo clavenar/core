@@ -23,6 +23,10 @@ on:
         description: Require each paired WASI run to enforce its measured import list
         default: false
         type: boolean
+      require_wasi_import_inspection:
+        description: Require Native and Hosted KVM to inspect approved imports before execution
+        default: false
+        type: boolean
       required_journal_filesystems:
         description: Space-separated filesystem types approved for native journal measurements
         required: false
@@ -305,6 +309,7 @@ jobs:
           REQUIRED_ABI_VERSIONS: ${{ inputs.required_abi_versions }}
           REQUIRED_WASI_COMMAND_IMPORTS: ${{ inputs.required_wasi_command_imports }}
           REQUIRE_WASI_IMPORT_APPROVAL: ${{ inputs.require_wasi_import_approval }}
+          REQUIRE_WASI_IMPORT_INSPECTION: ${{ inputs.require_wasi_import_inspection }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
           REQUIRE_JOURNAL_RETIREMENT: ${{ inputs.require_journal_retirement }}
           REQUIRE_PUBLICATION_RETIREMENT: ${{ inputs.require_publication_retirement }}
@@ -412,6 +417,9 @@ jobs:
           done
           if [[ "$REQUIRE_WASI_IMPORT_APPROVAL" == true ]]; then
             releases+=(--require-wasi-import-approval --require-snapshot-wasi-import-approval)
+          fi
+          if [[ "$REQUIRE_WASI_IMPORT_INSPECTION" == true ]]; then
+            releases+=(--require-wasi-import-inspection)
           fi
           read -r -a journal_filesystems <<< "${REQUIRED_JOURNAL_FILESYSTEMS//$'\n'/ }"
           for filesystem in "${journal_filesystems[@]}"; do
@@ -543,6 +551,9 @@ jobs:
               assert report["verified_wasi_import_approval"] is True
               assert report["qualification"]["required_snapshot_wasi_import_approval"] is True
               assert report["verified_snapshot_wasi_import_approval"] is True
+          if os.environ["REQUIRE_WASI_IMPORT_INSPECTION"] == "true":
+              assert report["qualification"]["required_wasi_import_inspection"] is True
+              assert report["verified_wasi_import_inspection"] is True
           if filesystems := sorted(set(os.environ["REQUIRED_JOURNAL_FILESYSTEMS"].split())):
               assert report["qualification"]["required_native_journal_filesystems"] == filesystems
               observed = {sample["storage_filesystem"] for sample in report["native_device_io"]}
@@ -601,6 +612,7 @@ jobs:
           REQUIRED_ABI_VERSIONS: ${{ inputs.required_abi_versions }}
           REQUIRED_WASI_COMMAND_IMPORTS: ${{ inputs.required_wasi_command_imports }}
           REQUIRE_WASI_IMPORT_APPROVAL: ${{ inputs.require_wasi_import_approval }}
+          REQUIRE_WASI_IMPORT_INSPECTION: ${{ inputs.require_wasi_import_inspection }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
           REQUIRE_JOURNAL_RETIREMENT: ${{ inputs.require_journal_retirement }}
           REQUIRE_PUBLICATION_RETIREMENT: ${{ inputs.require_publication_retirement }}
@@ -616,6 +628,10 @@ jobs:
           fi
           if [[ "$REQUIRE_WASI_IMPORT_APPROVAL" == true ]]; then
             echo '::error::require_wasi_import_approval applies to full paired qualification'
+            exit 1
+          fi
+          if [[ "$REQUIRE_WASI_IMPORT_INSPECTION" == true ]]; then
+            echo '::error::require_wasi_import_inspection applies to full paired qualification'
             exit 1
           fi
           if [[ -n "$PREVIOUS_DEPLOYMENT_RUN" ]]; then
