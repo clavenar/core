@@ -8,7 +8,7 @@ pub const MAX_MODULE_BYTES: usize = 8_192;
 pub const MIN_REQUEST_BYTES: usize = 2 + size_of::<i32>();
 pub const MAX_REQUEST_BYTES: usize = 1 + MAX_ARGUMENTS * size_of::<i32>() + MESSAGE_MAX_BYTES;
 pub const DEFAULT_FUEL: u16 = 1_024;
-pub const MAX_FUEL: u16 = 8_191;
+pub const MAX_FUEL: u16 = 16_383;
 pub const MIN_METERED_BYTES: usize = 2 + 1 + 1;
 pub const MAX_METERED_BYTES: usize =
     6 + 3 * SHA256_BYTES + 1 + PATH_MAX_BYTES + 1 + MAX_COMMAND_ARGUMENT_BYTES + MESSAGE_MAX_BYTES;
@@ -1010,7 +1010,7 @@ mod tests {
         assert_eq!(legacy.encode(module, &mut buffer).unwrap(), packed);
         assert!(Metered::decode(&[0, 0, 0]).is_none());
         assert!(Metered::decode(b"\0\x10\0\0\xff\x07\0x").is_none());
-        assert!(Metered::decode(b"\0\x10\0\0\0\x20\0x").is_none());
+        assert!(Metered::decode(b"\0\x10\0\0\0\x40\0x").is_none());
         assert!(Metered::decode(b"\0\x10\x01\0\0\x08\0x").is_none());
     }
 

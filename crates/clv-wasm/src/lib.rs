@@ -23,7 +23,7 @@ use wasi::{SealedInput, Stdout};
 pub const MAX_MODULE_BYTES: usize = 8_192;
 pub const MAX_PARAMETERS: usize = 4;
 pub const DEFAULT_EXECUTION_STEPS: usize = 1_024;
-pub const MAX_EXECUTION_STEPS: usize = 8_191;
+pub const MAX_EXECUTION_STEPS: usize = 16_383;
 pub const MAX_INSTRUCTIONS: usize = 768;
 pub const MAX_MEMORY_PAGES: u32 = 32;
 pub const MAX_LIVE_MEMORY_BYTES: usize = 8_192;

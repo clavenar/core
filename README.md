@@ -425,7 +425,7 @@ captures up to 60 bytes from descriptor 1.
 Core 0.10.260 introduced Hosted ledger schema 16 for 4 KiB input receipts.
 Keep the pre-upgrade backup to roll back to a release using schema 15.
 The profile defaults to 1,024 fuel units. Use `--wasi-fuel` to approve an
-allowance up to the release's declared maximum, currently 8,191.
+allowance up to the release's declared maximum, currently 16,383.
 [Hosted Wasm worker profiles](#verify-the-hosted-wasm-worker)
 
 Add `--wasi-result` to place the full four-byte WASI exit status before

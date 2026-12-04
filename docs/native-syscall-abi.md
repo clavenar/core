@@ -103,7 +103,7 @@ file-backed Wasm module size in `a1` and the sealed stdin size limit in
 `a2`, both in bytes. Bits 0–15 of `a3` hold the default fuel allowance,
 bits 16–31 hold the maximum and higher bits are zero. The current kernel
 returns 8,192 module bytes, 8,192 stdin bytes and a fuel word of
-`0x1fff0400` for the packaged worker. The query is silent. The SDK
+`0x3fff0400` for the packaged worker. The query is silent. The SDK
 exposes it as `clv::wasm::running_limits()` and returns `None` if the
 running kernel lacks the marker.
 
@@ -1813,9 +1813,9 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or
 
 For fuel from 2,048 through 8,191, ABI 0.0.224 extends the header of tags
 29 and 30. A little-endian `u16` marker `0x1000` is followed by a `u16`
-options word and a `u16` fuel value. The optional
-digests, path and argument fields use the same order. The original form
-continues to encode fuel up to 2,047.
+options word and a `u16` fuel value. ABI 0.0.240 uses the same header to
+admit fuel up to 16,383. The optional digests, path and argument fields
+follow it. The original form encodes fuel up to 2,047.
 
 Unknown flag bits, multiple format bits set, an unreadable buffer or the wrong
 length fail before admission. For tag 6 the kernel also verifies that the
