@@ -658,6 +658,8 @@ def public_wasi_result(record):
     goal = completed_standalone_goal(record, WASI_COMMAND_GOAL)
     if goal.get("egress_policy") != "offline":
         raise ValueError("the machine did not confirm an offline WASI result")
+    if goal.get("imports_sha256") != goal.get("expected_imports_sha256"):
+        raise ValueError("the machine did not confirm the approved WASI command imports")
     reply = wasi_result_bytes(goal.get("wasi_status"), goal.get("stdout_hex"))
     if len(reply) != goal.get("reply_bytes") or sha256(reply).hexdigest() != goal.get("result_sha256"):
         raise ValueError("WASI result differs from the guest receipt")
@@ -665,7 +667,8 @@ def public_wasi_result(record):
 
 
 def wasi_command_options(spec, *, hex_arguments=False, fuel_limit=PORTABLE_MAX_FUEL):
-    optional_fields = {"arguments", "fuel", "reply_bytes", "expected_result_sha256", "packaged_sample"}
+    optional_fields = {"arguments", "fuel", "reply_bytes", "expected_result_sha256",
+                       "expected_imports_sha256", "packaged_sample"}
     if set(spec) - optional_fields != {"schema", "definition"}:
         raise ValueError("unexpected fields for a WASI command goal")
     if "packaged_sample" in spec:
@@ -703,6 +706,9 @@ def wasi_command_options(spec, *, hex_arguments=False, fuel_limit=PORTABLE_MAX_F
     expected = spec.get("expected_result_sha256")
     if "expected_result_sha256" in spec and (not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None):
         raise ValueError("the expected WASI reply requires a lowercase SHA-256 digest")
+    imports = spec.get("expected_imports_sha256")
+    if "expected_imports_sha256" in spec and (not isinstance(imports, str) or re.fullmatch(r"[0-9a-f]{64}", imports) is None):
+        raise ValueError("the expected WASI imports require a lowercase SHA-256 digest")
     return fuel, reply_limit, options
 
 
@@ -733,6 +739,13 @@ def wasi_command_steps(spec, release):
         measurement["packaged_sample"] = sample
     if "expected_result_sha256" in spec:
         measurement["expected_result_sha256"] = spec["expected_result_sha256"]
+    import_audit = b""
+    if imports_pin := spec.get("expected_imports_sha256"):
+        if release.get("wasi_command_import_approval") != 1:
+            raise ValueError("the native release does not support a WASI import approval")
+        measurement["expected_imports_sha256"] = imports_pin
+        options.append(f" --wasi-imports-sha256 {imports_pin}")
+        import_audit = rb" expected_imports_sha256=(?P<imports_sha256>[0-9a-f]{64}) imports=matched"
     reads = length
     stdin_audit = b""
     if stdin := command.get("input"):
@@ -746,7 +759,7 @@ def wasi_command_steps(spec, release):
         + f"source=file args={arity} fuel={fuel} stdout=enabled expected_sha256={pin} ".encode("ascii")
         + rb"reply=wasi-exit reply_bytes=(?P<reply_bytes>[0-9]+) queued=yes collected=yes completion=exited "
         + f"verified_module_bytes={length} ".encode("ascii")
-        + rb"result_sha256=(?P<result_sha256>[0-9a-f]{64}) entry=command" + stdin_audit + rb"\r?$"
+        + rb"result_sha256=(?P<result_sha256>[0-9a-f]{64}) entry=command" + stdin_audit + import_audit + rb"\r?$"
     )
     return (
         (None, b"Clavenar kernel booted"),
@@ -1030,6 +1043,9 @@ class MachineGoal:
                 raise ValueError("WASI status differs from the worker exit")
             self.wasi_reply = wasi_console_reply(status, fields.pop("wasi_stdout", "").encode("ascii"))
         if "wasm_child" in fields:
+            if fields.get("imports_sha256") != self.receipt.get("expected_imports_sha256"):
+                self.receipt["failure"] = "wasi-import-approval-mismatch"
+                raise ValueError("the WASI import audit differs from the admitted approval")
             pin = self.receipt.get("expected_result_sha256")
             if self.wasi_reply is not None:
                 if fields["reply_bytes"] != len(self.wasi_reply) or len(self.wasi_reply) > self.receipt["reply_limit"]:

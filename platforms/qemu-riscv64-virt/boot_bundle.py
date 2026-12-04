@@ -500,6 +500,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if worker != metadata.get("portable_worker_sha256"):
             raise ValueError("the standalone portable worker differs from its release measurement")
         release["portable_worker"] = {"name": PORTABLE_WORKER_ELF, "sha256": worker}
+    if "wasi_command_import_approval" in metadata:
+        approval = metadata["wasi_command_import_approval"]
+        if type(approval) is not int or approval != 1 or "portable_worker" not in release:
+            raise ValueError("invalid native WASI command import approval capability")
+        release["wasi_command_import_approval"] = approval
     for identifier in ("text_bytes", "text_words"):
         module = portable_module(directory, metadata, sums, identifier, module_limit)
         if module is not None:

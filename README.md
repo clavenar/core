@@ -1520,6 +1520,9 @@ after the status.
 
 Include `expected_result_sha256` in a goal specification to require a
 particular binary reply. A mismatch fails the lease before export.
+Include `expected_imports_sha256` to require an approved import list.
+The native release must advertise import approval. A completed lease
+records the digest confirmed by the guest as `imports_sha256`.
 
 For direct QEMU boot, a bundle with `portable-worker.elf` can run a different
 command per lease. Pass `--wasi-command "$command_module" --module-sha256

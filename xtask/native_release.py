@@ -285,6 +285,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         initrd.write_bytes(archive)
         metadata["portable_initrd_sha256"] = sha256(archive).hexdigest()
         metadata["portable_worker_sha256"] = worker_pin
+        metadata["wasi_command_import_approval"] = 1
         if rebuild_verified:
             with TemporaryDirectory(prefix="clavenar-wasm-rebuild-") as rebuild_dir:
                 rebuilt_assets = []
