@@ -1,6 +1,7 @@
 //! Durable owner-bound goal records in a private local SQLite database.
 
 use crate::audit::{self, Packet};
+use crate::broker::{ActiveEffect, EffectKind, ProviderOutcome};
 use crate::cgroup::{DomainIdentity, ResourceUsage};
 use crate::checkpoint::{self, Checkpoint};
 use crate::definitions::ModelResult;
@@ -22,8 +23,7 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-// Schema 15 adds the offline goal policy to the stored summary.
-pub const SCHEMA_VERSION: u32 = 16;
+pub const SCHEMA_VERSION: u32 = 17;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -457,6 +457,63 @@ impl Store {
         ledger::get(&self.connection, goal, request).map_err(io::Error::other)
     }
 
+    pub fn stage_provider_outcome(
+        &self,
+        goal: &GoalId,
+        request: &str,
+        outcome: &ProviderOutcome,
+    ) -> io::Result<()> {
+        let (sql, encoded) = match outcome {
+            ProviderOutcome::Model(result) => (
+                "UPDATE model_operations SET pending_result=?3
+                 WHERE goal_id=?1 AND request_id=?2 AND state='dispatched' AND pending_result IS NULL",
+                serde_json::to_string(result)?,
+            ),
+            ProviderOutcome::Tool(result) => (
+                "UPDATE tool_operations SET pending_result=?3
+                 WHERE goal_id=?1 AND request_id=?2 AND state='dispatched' AND pending_result IS NULL",
+                serde_json::to_string(result)?,
+            ),
+            ProviderOutcome::Unknown => return Ok(()),
+        };
+        self.connection
+            .execute(sql, params![goal.as_str(), request, encoded])
+            .map(drop)
+            .map_err(io::Error::other)
+    }
+
+    pub fn recover_provider_outcome(&self) -> io::Result<Option<ActiveEffect>> {
+        // The daemon admits at most one external provider worker at a time.
+        let mut statement = self.connection.prepare(
+            "SELECT goal_id, request_id, pending_result, 1 FROM model_operations WHERE pending_result IS NOT NULL
+             UNION ALL
+             SELECT goal_id, request_id, pending_result, 0 FROM tool_operations WHERE pending_result IS NOT NULL
+             LIMIT 2",
+        ).map_err(io::Error::other)?;
+        let mut rows = statement.query([]).map_err(io::Error::other)?;
+        let Some(row) = rows.next().map_err(io::Error::other)? else {
+            return Ok(None);
+        };
+        let id: String = row.get(0).map_err(io::Error::other)?;
+        let goal = GoalId::try_from(id)
+            .map_err(|detail| io::Error::new(io::ErrorKind::InvalidData, detail))?;
+        let request_id = row.get(1).map_err(io::Error::other)?;
+        let result: String = row.get(2).map_err(io::Error::other)?;
+        let kind = if row.get(3).map_err(io::Error::other)? {
+            EffectKind::Model
+        } else {
+            EffectKind::Tool
+        };
+        let effect = ActiveEffect::restore(goal, request_id, kind, &result)?;
+        if rows.next().map_err(io::Error::other)?.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "multiple provider outcomes await settlement",
+            ));
+        }
+        Ok(Some(effect))
+    }
+
     pub fn has_model_operations(&self, goal: &GoalId) -> io::Result<bool> {
         ledger::has_operations(&self.connection, goal)
     }
@@ -689,7 +746,7 @@ pub(crate) fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if (identity, version) == (APPLICATION_ID, SCHEMA_VERSION) {
         return Ok(());
     }
-    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=15)) {
+    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=16)) {
         return Err(rusqlite::Error::InvalidQuery);
     }
 
@@ -746,6 +803,16 @@ pub(crate) fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
                 goal_id TEXT PRIMARY KEY NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
                 identity TEXT NOT NULL
             ) STRICT;",
+        )?;
+    }
+    if version < 17 {
+        tx.execute_batch(
+            "ALTER TABLE model_operations ADD COLUMN pending_result TEXT CHECK(
+                pending_result IS NULL OR (state='dispatched' AND length(CAST(pending_result AS BLOB)) BETWEEN 1 AND 256)
+            );
+            ALTER TABLE tool_operations ADD COLUMN pending_result TEXT CHECK(
+                pending_result IS NULL OR (state='dispatched' AND length(CAST(pending_result AS BLOB)) BETWEEN 1 AND 256)
+            );",
         )?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;

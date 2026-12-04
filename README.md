@@ -511,6 +511,11 @@ With a durable ledger, the daemon exposes a worker's terminal state and
 captured result after its completion commits. It retries the commit if
 the ledger temporarily refuses the write.
 
+Ledger schema 17 stores a measured model or MCP result before settling
+its charge. After a restart, Hosted can finish settlement from the saved
+result without repeating the call. Keep a pre-upgrade backup to return
+to a release that supports only schema 16 or earlier.
+
 Stop the daemon before copying its SQLite ledger. For the packaged
 systemd service, the default state directory is
 `${XDG_STATE_HOME:-$HOME/.local/state}/clavenar-hosted`.

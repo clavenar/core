@@ -3,6 +3,7 @@
 use crate::definitions::{ModelResult, OLLAMA_GENERATION_TOKENS, OLLAMA_PROMPT_TOKENS, Workflow};
 use crate::goals::GoalId;
 use crate::process::{Completion, Run, WorkerWait};
+use crate::protocol::valid_id;
 use crate::sandbox::read_regular;
 use crate::tool_ledger::ToolResult;
 use serde::Deserialize;
@@ -124,6 +125,21 @@ pub enum ProviderOutcome {
     Unknown,
 }
 
+impl ProviderOutcome {
+    fn valid_measurement(&self) -> bool {
+        match self {
+            Self::Model(result) => {
+                result.prompt_tokens <= OLLAMA_PROMPT_TOKENS
+                    && result.generation_tokens <= OLLAMA_GENERATION_TOKENS
+                    && (result.action.is_none()
+                        || result.prompt_tokens > 0 && result.generation_tokens > 0)
+            }
+            Self::Tool(result) => result.valid(),
+            Self::Unknown => false,
+        }
+    }
+}
+
 enum EffectProgress {
     Running(Run),
     Settling {
@@ -140,6 +156,33 @@ pub struct ActiveEffect {
 }
 
 impl ActiveEffect {
+    pub fn restore(
+        goal: GoalId,
+        request_id: String,
+        kind: EffectKind,
+        encoded: &str,
+    ) -> io::Result<Self> {
+        let outcome = match kind {
+            EffectKind::Model => ProviderOutcome::Model(serde_json::from_str(encoded)?),
+            EffectKind::Tool => ProviderOutcome::Tool(serde_json::from_str(encoded)?),
+        };
+        if !valid_id(&request_id) || !outcome.valid_measurement() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid stored provider outcome",
+            ));
+        }
+        Ok(Self {
+            goal,
+            request_id,
+            kind,
+            progress: EffectProgress::Settling {
+                outcome,
+                retry_at: Instant::now(),
+            },
+        })
+    }
+
     pub fn wait_targets(&self) -> Option<WorkerWait<'_>> {
         match &self.progress {
             EffectProgress::Running(run) => Some(run.wait_targets()),
@@ -193,25 +236,20 @@ impl ActiveEffect {
         let outcome = match kind {
             EffectKind::Model => {
                 match serde_json::from_slice::<WorkerOutcome<ModelResult>>(&stdout)? {
-                    WorkerOutcome::Measured { result }
-                        if result.prompt_tokens <= OLLAMA_PROMPT_TOKENS
-                            && result.generation_tokens <= OLLAMA_GENERATION_TOKENS
-                            && (result.action.is_none()
-                                || result.prompt_tokens > 0 && result.generation_tokens > 0) =>
-                    {
-                        ProviderOutcome::Model(result)
-                    }
-                    _ => ProviderOutcome::Unknown,
+                    WorkerOutcome::Measured { result } => ProviderOutcome::Model(result),
+                    WorkerOutcome::Unknown {} => ProviderOutcome::Unknown,
                 }
             }
             EffectKind::Tool => match serde_json::from_slice::<WorkerOutcome<ToolResult>>(&stdout)?
             {
-                WorkerOutcome::Measured { result } if result.valid() => {
-                    ProviderOutcome::Tool(result)
-                }
-                _ => ProviderOutcome::Unknown,
+                WorkerOutcome::Measured { result } => ProviderOutcome::Tool(result),
+                WorkerOutcome::Unknown {} => ProviderOutcome::Unknown,
             },
         };
-        Ok(Some(outcome))
+        Ok(Some(if outcome.valid_measurement() {
+            outcome
+        } else {
+            ProviderOutcome::Unknown
+        }))
     }
 }

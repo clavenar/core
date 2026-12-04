@@ -547,6 +547,8 @@ fn settle_outcome(
     active: &ActiveEffect,
     outcome: &ProviderOutcome,
 ) -> io::Result<()> {
+    // Commit the measured result before publishing its charge and receipt.
+    store.stage_provider_outcome(&active.goal, &active.request_id, outcome)?;
     let settled = match outcome {
         ProviderOutcome::Model(result) => store
             .complete_model(&active.goal, &active.request_id, *result)

@@ -125,6 +125,13 @@ result becomes visible after the write succeeds and that the recorded
 model charge survives restart after one HTTP call. The signed proof binds
 the observations to the daemon, Wasm worker and release manifest.
 
+Hosted ledger schema 17 stores a measured model or MCP result privately
+before its final accounting update. If that update is blocked when the
+daemon stops, the next service instance can record the same result and
+charge without calling the provider again. Results remain unavailable
+until the receipt commits. A dispatch without a durable result retains
+its reservation as an unknown outcome.
+
 Hosted can grant published bytes as sealed input to another goal. A
 checkpoint preserves the source approval, and reissuing the grant can
 use a pinned archive after the original file is removed. A second backup

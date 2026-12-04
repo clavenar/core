@@ -226,6 +226,20 @@ impl Goals {
                 );
             }
         }
+        let active_effect = match &store {
+            Some(store) => store.recover_provider_outcome()?,
+            None => None,
+        };
+        if let Some(active) = &active_effect
+            && goals.get(&active.goal).is_none_or(|goal| {
+                goal.summary.state != GoalState::Ready || !goal.summary.egress.permits_providers()
+            })
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "stored provider outcome has no eligible goal",
+            ));
+        }
         Ok(Self {
             goals,
             sandbox,
@@ -234,7 +248,7 @@ impl Goals {
             broker,
             publication,
             worker_slots,
-            active_effect: None,
+            active_effect,
         })
     }
 

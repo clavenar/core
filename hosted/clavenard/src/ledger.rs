@@ -228,7 +228,7 @@ pub fn complete(
         "failed"
     };
     let encoded = serde_json::to_string(&result)?;
-    tx.execute("UPDATE model_operations SET charged_tokens=?3,state=?4,result=?5 WHERE goal_id=?1 AND request_id=?2",
+    tx.execute("UPDATE model_operations SET charged_tokens=?3,state=?4,result=?5,pending_result=NULL WHERE goal_id=?1 AND request_id=?2",
         params![goal.as_str(), request, tokens, state, encoded]).map_err(io::Error::other)?;
     tx.commit().map_err(io::Error::other)?;
     operation.state = if result.action.is_some() {
@@ -257,7 +257,7 @@ pub fn cancel(
         operation.charged_tokens = Some(0);
     } else if operation.state == EffectState::Dispatched {
         tx.execute(
-            "UPDATE model_operations SET state='unknown' WHERE goal_id=?1 AND request_id=?2",
+            "UPDATE model_operations SET state='unknown',pending_result=NULL WHERE goal_id=?1 AND request_id=?2",
             params![goal.as_str(), request],
         )?;
         operation.state = EffectState::Unknown;
@@ -270,7 +270,7 @@ pub fn release_pending(database: &Connection, goal: &GoalId) -> rusqlite::Result
     database.execute("UPDATE model_operations SET state='cancelled',charged_tokens=0 WHERE goal_id=?1 AND state='reserved'",
         [goal.as_str()])?;
     database.execute(
-        "UPDATE model_operations SET state='unknown' WHERE goal_id=?1 AND state='dispatched'",
+        "UPDATE model_operations SET state='unknown',pending_result=NULL WHERE goal_id=?1 AND state='dispatched'",
         [goal.as_str()],
     )?;
     Ok(())
@@ -278,7 +278,7 @@ pub fn release_pending(database: &Connection, goal: &GoalId) -> rusqlite::Result
 
 pub fn recover_unconfirmed(database: &Connection) -> rusqlite::Result<()> {
     database.execute(
-        "UPDATE model_operations SET state='unknown' WHERE state='dispatched'",
+        "UPDATE model_operations SET state='unknown' WHERE state='dispatched' AND pending_result IS NULL",
         [],
     )?;
     Ok(())
