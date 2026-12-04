@@ -40,7 +40,10 @@ from qemu_native import (
     machine, uboot_arguments, uefi_arguments,
 )
 from qemu_shell import ARCH, PROMPT, QemuShell
-from release_qualification import qualification_digest, read_signed_qualification, verify_snapshot_qboot_receipts
+from release_qualification import (
+    FIRECRACKER_SNAPSHOT_PROFILE, qualification_digest, read_signed_qualification, report_value,
+    verify_snapshot_qboot_receipts,
+)
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 from uboot_media import VOLUME_BYTES, gem_boot_options, verify_payloads as verify_uboot_payloads
 from uefi_media import verify_payloads as verify_uefi_payloads
@@ -73,8 +76,8 @@ OVMF_CODE = "ovmf-code.fd"
 OVMF_VARS = "ovmf-vars.fd"
 UBOOT_ELF = "uboot.elf"
 UBOOT_VOLUME = "uboot.img"
-SNAPSHOT_PROFILE = re.compile(r"rv64-tcg(-uboot)?|amd64-(tcg|kvm)(-(optical|usb|microvm))?")
-MAX_SNAPSHOT_PROFILES = 10
+SNAPSHOT_PROFILE = re.compile(rf"rv64-tcg(-uboot)?|amd64-(tcg|kvm)(-(optical|usb|microvm))?|{FIRECRACKER_SNAPSHOT_PROFILE}")
+MAX_SNAPSHOT_PROFILES = 11
 WASI_SNAPSHOT_RESULTS = {
     "linear_score": pack("<Ii", 0, 159),
     "float_score": pack("<If", 0, 22.0),
@@ -867,7 +870,7 @@ def checked_copy(source, target, digest, limit, *, exact=False):
 
 def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, withdrawals=None,
             verify_only=False, console=False, require_wasi_reply=False, cancel_goal=False, cgroup_fd=None,
-            expected_wasi=None, firecracker_executable=None, firecracker_sha256=None):
+            expected_snapshot=None, firecracker_executable=None, firecracker_sha256=None):
     with open_regular(bundle / "snapshot.json") as source:
         payload = source.read(MAX_MANIFEST_BYTES + 1)
     if len(payload) > MAX_MANIFEST_BYTES or sha256(payload).hexdigest() != pin:
@@ -876,8 +879,8 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     if (not isinstance(report, dict) or type(report.get("version")) is not int
             or not 1 <= report["version"] <= FIRECRACKER_SNAPSHOT_VERSION):
         raise ValueError("Unsupported snapshot manifest version")
-    if expected_wasi is not None and any(report.get(field) != value for field, value in expected_wasi.items()):
-        raise ValueError("The archived WASI sample differs from its signed snapshot receipt")
+    if expected_snapshot is not None and any(report.get(field) != value for field, value in expected_snapshot.items()):
+        raise ValueError("The archived snapshot differs from its signed receipt")
     resources = snapshot_resource_receipt(report)
     if verify_only:
         arch = report.get("arch") if arch is None else arch
@@ -1078,10 +1081,10 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
 
 def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL, withdrawals=None,
                   verify_only=False, console=False, require_wasi_reply=False, cancel_goal=False, cgroup_fd=None,
-                  expected_wasi=None, firecracker_executable=None, firecracker_sha256=None):
+                  expected_snapshot=None, firecracker_executable=None, firecracker_sha256=None):
     options = dict(arch=arch, accel=accel, withdrawals=withdrawals, verify_only=verify_only, console=console,
                    require_wasi_reply=require_wasi_reply, cancel_goal=cancel_goal, cgroup_fd=cgroup_fd,
-                   expected_wasi=expected_wasi, firecracker_executable=firecracker_executable,
+                   expected_snapshot=expected_snapshot, firecracker_executable=firecracker_executable,
                    firecracker_sha256=firecracker_sha256)
     if source.is_dir():
         if archive_pin is not None:
@@ -1170,7 +1173,8 @@ def required_snapshot_model(report):
 
 
 def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawals=None, verify_only=False,
-                             console=False, require_wasi_reply=False, cancel_goal=False, cgroup_fd=None):
+                             console=False, require_wasi_reply=False, cancel_goal=False, cgroup_fd=None,
+                             firecracker_executable=None, firecracker_sha256=None):
     arch, accel, *suffix = profile.split("-")
     acceptance = report.get("acceptance")
     receipts = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
@@ -1184,12 +1188,14 @@ def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawa
     approved = native.get(arch) if isinstance(native, dict) else None
     manifest = saved.get("manifest_sha256")
     firmware = saved.get("uefi") if arch == "amd64" else saved.get("uboot")
+    firecracker = profile == FIRECRACKER_SNAPSHOT_PROFILE
     board = "microvm" if suffix == ["microvm"] else None
-    medium = suffix[0] if suffix and board is None else None
+    medium = suffix[0] if suffix and board is None and not firecracker else None
     if medium == "uboot":
         medium = "uboot-extlinux"
     if (not isinstance(approved, dict) or not isinstance(manifest, str) or re.fullmatch(r"[0-9a-f]{64}", manifest) is None
             or saved.get("arch") != arch or saved.get("accel") != accel or saved.get("board") != board
+            or saved.get("vmm") != ("firecracker" if firecracker else None)
             or (medium is not None and (not isinstance(firmware, dict) or firmware.get("medium") != medium))
             or (medium is None and firmware is not None)):
         raise ValueError("the signed qualification lacks the requested snapshot profile")
@@ -1213,12 +1219,20 @@ def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawa
         raise ValueError("the selected snapshot differs from the signed native release")
     if withdrawals is not None:
         withdrawals.check(release["manifest_sha256"])
-    expected_wasi = {field: saved.get(field) for field in ("wasi_sample", "wasi_reply_child", "wasi_import_inspection")}
+    expected = {field: saved.get(field) for field in ("wasi_sample", "wasi_reply_child", "wasi_import_inspection")}
+    if firecracker:
+        if firecracker_sha256 not in (None, report_value(report, "qualification", "firecracker_sha256")):
+            raise ValueError("the requested Firecracker digest differs from the signed qualification")
+        expected.update({field: saved.get(field) for field in (
+            "release", "vmm", "firecracker_sha256", "kernel_sha256", "initrd_sha256", "tree_journal",
+            "snapshot_sha256", "memory_sha256", "snapshot_bytes", "memory_bytes",
+        )})
     restored = restore_input(snapshots / f"{profile}.tar.gz", manifest, directory,
                              saved["archive_sha256"], arch=arch, accel=accel,
                              withdrawals=withdrawals, verify_only=verify_only, console=console,
                              require_wasi_reply=require_wasi_reply, cancel_goal=cancel_goal, cgroup_fd=cgroup_fd,
-                             expected_wasi=expected_wasi)
+                             expected_snapshot=expected, firecracker_executable=firecracker_executable,
+                             firecracker_sha256=firecracker_sha256)
     boot_fields = ("initrd_sha256", "opensbi_sha256", "uboot", "uefi", "tree_journal", "qemu_executable", "board", "qboot_sha256")
     if restored.get("release") != release or any(restored.get(field) != saved.get(field) for field in boot_fields):
         raise ValueError("the restored boot assets differ from the signed snapshot receipt")
@@ -1233,7 +1247,13 @@ def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawa
         raise ValueError("the restored QEMU libraries differ from the signed snapshot receipt")
     if restored.get("qemu_cpu") != (runtime.get("qemu_cpu") if isinstance(runtime, dict) else None):
         raise ValueError("the restored QEMU CPU differs from the signed snapshot receipt")
-    if verify_only and (any(restored.get(field) != saved.get(field)
+    if firecracker:
+        field = "required_firecracker_sha256" if verify_only else "firecracker_sha256"
+        if (restored.get(field) != saved.get("firecracker_sha256")
+                or any(restored.get(key) != saved.get(key) for key in
+                       ("kernel_sha256", "snapshot_sha256", "snapshot_bytes", "memory_sha256", "memory_bytes"))):
+            raise ValueError("the restored Firecracker state, memory or executable differs from the signed receipt")
+    elif verify_only and (any(restored.get(field) != saved.get(field)
                             for field in ("snapshot_sha256", "snapshot_bytes", "kernel_sha256"))
                         or restored.get("required_qemu_sha256") != approved_qemu_digest(runtime)):
         raise ValueError("the retained VM state or executable differs from the signed snapshot receipt")
@@ -1254,9 +1274,15 @@ def qualified_snapshot_reply(report, profile, snapshot):
     fields = ("arch", "accel", "manifest_sha256", "archive_sha256", "release", "qemu_libraries", "board", "qboot_sha256",
               "qemu_cpu", "wasi_sample", "wasi_reply_child")
     if (not isinstance(receipt, dict) or receipt.get("offline_goal_recovered") is not True
-            or receipt.get("qemu_seccomp") is not True or "wasi_reply" not in receipt
+            or "wasi_reply" not in receipt
             or any(receipt.get(field) != snapshot.get(field) for field in fields)):
         raise ValueError("the signed qualification lacks a recovered WASI reply for this snapshot")
+    if profile == FIRECRACKER_SNAPSHOT_PROFILE:
+        if (receipt.get("vmm") != "firecracker"
+                or receipt.get("firecracker_sha256") != snapshot.get("required_firecracker_sha256")):
+            raise ValueError("the recovered WASI reply differs from its Firecracker snapshot receipt")
+    elif receipt.get("qemu_seccomp") is not True:
+        raise ValueError("the signed qualification lacks a QEMU restore with seccomp")
     reply = receipt["wasi_reply"]
     verify_snapshot_wasi_reply(snapshot["wasi_sample"], reply)
     return reply
@@ -1269,7 +1295,9 @@ def restore_qualified(options, directory, withdrawals, *, require_wasi_reply, cg
     restored = restore_snapshot_profile(report, snapshots, directory, options.snapshot_profile,
                                         withdrawals=withdrawals, verify_only=options.verify_only,
                                         console=options.console, require_wasi_reply=require_wasi_reply,
-                                        cancel_goal=options.cancel_goal, cgroup_fd=cgroup_fd)
+                                        cancel_goal=options.cancel_goal, cgroup_fd=cgroup_fd,
+                                        firecracker_executable=options.firecracker_executable,
+                                        firecracker_sha256=options.firecracker_sha256)
     if options.verify_only and require_wasi_reply:
         restored["wasi_reply"] = qualified_snapshot_reply(report, options.snapshot_profile, restored)
         restored["wasi_reply_source"] = "qualification"
@@ -1345,8 +1373,8 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     if firecracker:
         if sys.platform != "linux" or (arch, accel) != ("amd64", "kvm") or (args.bundle is None and args.restore is None):
             parser.error("Firecracker snapshots require Linux KVM and an approved AMD64 release or snapshot")
-        if args.qualification is not None:
-            parser.error("Firecracker restore requires the snapshot manifest digest")
+        if args.qualification is not None and args.snapshot_profile != FIRECRACKER_SNAPSHOT_PROFILE:
+            parser.error("Firecracker requires the signed amd64-kvm-firecracker snapshot profile")
         if any((args.board, args.qemu_sha256, args.pin_qemu_cpu, args.pin_qemu_libraries, args.retain_qemu,
                 args.opensbi_firmware, args.qboot_firmware, args.uboot_firmware, args.uefi_boot)):
             parser.error("Firecracker snapshot verification uses direct boot with its own executable pin")

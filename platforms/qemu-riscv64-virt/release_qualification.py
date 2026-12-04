@@ -22,6 +22,7 @@ from unleashed_sd import boot_firmware as unleashed_sd_firmware
 QUALIFICATION_NAMESPACE = "deployment-qualification-v1@clavenar.com"
 QUALIFICATION_SIGNER = "clavenar-qualification"
 MAX_QUALIFICATION_BYTES = 1024 * 1024
+FIRECRACKER_SNAPSHOT_PROFILE = "amd64-kvm-firecracker"
 PAIRED_CHECKS = {
     "amd64_uefi", "hosted_kvm", "hosted_upgrade", "installed", "native_abi", "native_device_io",
     "native_network", "native_organizer", "native_policy", "native_recovery", "native_upgrade", "portable",
@@ -97,6 +98,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     confirm_firecracker_publication(report)
     verify_snapshot_qboot_receipts(report_value(report, "acceptance", "native_snapshots"),
                                    qualification.get("qboot_sha256"))
+    confirm_firecracker_snapshot(report)
     return report
 
 
@@ -252,6 +254,35 @@ def confirm_firecracker_publication(report):
                 or report_value(row, "goal", "definition") != "inspect-tree"
                 or report_value(row, "goal", "tree_sha256") != tree["sha256"]):
             raise ValueError(f"the Firecracker {label} receipt differs from the approved journal handoff")
+
+
+def confirm_firecracker_snapshot(report):
+    profile = report_value(report, "acceptance", "native_snapshots", FIRECRACKER_SNAPSHOT_PROFILE)
+    required = report_value(report, "qualification", "firecracker_snapshot")
+    if profile is None and required is None:
+        return
+    if not isinstance(profile, dict) or required is not True:
+        raise ValueError("the deployment lacks its signed Firecracker snapshot")
+    saved, restored = profile.get("snapshot"), profile.get("restored")
+    pin = measured_digest(report, "Firecracker executable digest", "qualification", "firecracker_sha256")
+    if not isinstance(saved, dict) or not isinstance(restored, dict):
+        raise ValueError("the deployment lacks the Firecracker snapshot save and restore")
+    amd64 = report["native"]["amd64"]
+    publisher = measured_digest(amd64, "AMD64 publisher digest", "publisher_key_sha256")
+    release = {"manifest_sha256": amd64["manifest_sha256"], "publisher_key_sha256": publisher,
+               "version": report["core_version"], "revision": report["revision"]}
+    digests = {field: measured_digest(saved, f"Firecracker {field}", field)
+               for field in ("snapshot_sha256", "memory_sha256", "manifest_sha256", "archive_sha256")}
+    common = digests | {"arch": "amd64", "accel": "kvm", "vmm": "firecracker", "offline_goal_recovered": True,
+                        "firecracker_sha256": pin, "release": release,
+                        "kernel_sha256": amd64["kernel_sha256"], "initrd_sha256": amd64["initrd_sha256"]}
+    if (any(record.get(field) != value for record in (saved, restored) for field, value in common.items())
+            or any(type(saved.get(field)) is not int or saved[field] <= 0 or saved[field] != restored.get(field)
+                   for field in ("snapshot_bytes", "memory_bytes", "archive_bytes"))
+            or any(saved.get(field) != restored.get(field) for field in (
+                "tree_journal", "wasi_sample", "wasi_reply_child", "wasi_import_inspection", "wasi_reply"
+            ))):
+        raise ValueError("the Firecracker snapshot differs from the signed release, executable or recovery")
 
 
 def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_approval=None,

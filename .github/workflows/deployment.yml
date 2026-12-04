@@ -879,6 +879,8 @@ jobs:
                   assert fresh["storage"]["medium"] == "virtio-mmio"
                   assert fresh["cgroup"]["state"] == "released" and fresh["resource_usage"]["cpu_usec"] > 0
           if os.environ["FIRECRACKER"] == "true":
+              expected_snapshots.add("amd64-kvm-firecracker")
+              assert report["qualification"]["firecracker_snapshot"] is True
               acceptance = report["acceptance"]
               name = "wasi_command" if os.environ["WASI_FILE_ARCHIVE"] == "true" else "simd_score"
               sample = acceptance[name]

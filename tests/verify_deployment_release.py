@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 
 from test_clavenard import ROOT
 from machine_snapshot import (
-    approved_qemu_cpu, approved_qemu_libraries, measure_snapshot_archive, packaged_snapshot_sample,
+    FIRECRACKER_SNAPSHOT_VERSION, approved_qemu_cpu, approved_qemu_libraries, measure_snapshot_archive, packaged_snapshot_sample,
     required_snapshot_model, saved_native_snapshot, snapshot_import_required, snapshot_resource_receipt,
     verify_snapshot_collection, verify_snapshot_sample,
     verify_snapshot_wasi_inspection, verify_snapshot_wasi_reply,
@@ -48,9 +48,10 @@ from hosted_release import (
 )
 from native_release import release_signer
 from release_qualification import (
-    NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE, RETAINED_WASI_RESULT_SHA256, STORAGE_FILESYSTEM,
+    FIRECRACKER_SNAPSHOT_PROFILE, NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE, RETAINED_WASI_RESULT_SHA256, STORAGE_FILESYSTEM,
     archive_approval, compare_native_device_io,
-    confirm_firecracker_publication, confirm_firecracker_wasi_receipts, confirm_native_abi_receipt, confirm_native_device_profile,
+    confirm_firecracker_publication, confirm_firecracker_snapshot, confirm_firecracker_wasi_receipts,
+    confirm_native_abi_receipt, confirm_native_device_profile,
     confirm_retained_sdk_result, confirm_retained_wasi_results,
     confirm_rv64_vector_receipts,
     confirm_wasi_command_import_receipts, confirm_wasi_file_receipts,
@@ -446,7 +447,8 @@ def verify_snapshot_tree_receipts(snapshots, expected, *, microvm_block=False):
                 raise ValueError(f"the {profile} snapshot has an unexpected tree journal")
             continue
         journal = saved.get("tree_journal")
-        if (saved.get("version") not in (4, 5, 6) or not isinstance(journal, dict) or journal.get("sha256") != expected
+        if (saved.get("version") not in (4, 5, 6, FIRECRACKER_SNAPSHOT_VERSION)
+                or not isinstance(journal, dict) or journal.get("sha256") != expected
                 or journal.get("read_only") is not True or not isinstance(restored, dict)
                 or restored.get("tree_journal") != journal or restored.get("offline_goal_recovered") is not True):
             raise ValueError(f"the {profile} snapshot differs from the approved read-only tree journal")
@@ -580,6 +582,8 @@ def verify_snapshot_library_receipts(snapshots, *, required=False):
             raise ValueError("the deployment lacks snapshots with QEMU library measurements")
         return
     for profile, entry in snapshots.items():
+        if profile == FIRECRACKER_SNAPSHOT_PROFILE:
+            continue
         runtime = saved_native_snapshot(snapshots, profile).get("runtime")
         restored = entry.get("restored") if isinstance(entry, dict) else None
         saved = runtime.get("qemu_libraries") if isinstance(runtime, dict) else None
@@ -595,6 +599,8 @@ def verify_snapshot_cpu_receipts(snapshots, *, required=False):
             raise ValueError("the deployment lacks snapshots with QEMU CPU measurements")
         return
     for profile, entry in snapshots.items():
+        if profile == FIRECRACKER_SNAPSHOT_PROFILE:
+            continue
         saved = saved_native_snapshot(snapshots, profile)
         runtime = saved.get("runtime")
         restored = entry.get("restored") if isinstance(entry, dict) else None
@@ -2470,18 +2476,25 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
     microvm_block = report["native"]["amd64"].get("microvm_virtio_block") is True
     if qboot is not None:
         profiles.extend((arch, accel, "microvm") for arch, accel in native_qemu_profiles(options.kvm) if arch == "amd64")
+    firecracker = getattr(options, "firecracker_executable", None)
+    if firecracker is not None:
+        profiles.append(("amd64", "kvm", "firecracker"))
     results = {}
     work = (TemporaryDirectory(prefix="clv-paired-snapshots-") if snapshot_directory is None
             else nullcontext(snapshot_directory))
     with work as temporary:
         for arch, accel, medium in profiles:
             name = "-".join(filter(None, (arch, accel, medium)))
+            use_firecracker = name == FIRECRACKER_SNAPSHOT_PROFILE
+            firecracker_options = (("--firecracker-executable", firecracker, "--firecracker-sha256", options.firecracker_sha256)
+                                   if use_firecracker else ())
             output = Path(temporary) / f"{name}.tar.gz"
             native = report["native"][arch]
             release = {"manifest_sha256": native["manifest_sha256"], "revision": report["revision"],
                        "version": report["core_version"]}
             command = [sys.executable, "-B", script, "--bundle", bundles[arch],
-                       "--bundle-sha256", native["manifest_sha256"], "--output-archive", output, "--retain-qemu"]
+                       "--bundle-sha256", native["manifest_sha256"], "--output-archive", output]
+            command.extend(firecracker_options if use_firecracker else ("--retain-qemu",))
             if options.native_publisher_key is not None:
                 command.extend(("--bundle-publisher-key", options.native_publisher_key))
                 release["publisher_key_sha256"] = native["publisher_key_sha256"]
@@ -2499,12 +2512,12 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
                     command.extend(("--wasi-imports-sha256", sample["imports_sha256"]))
                 if options.snapshot_wasi_replies:
                     command.append("--retain-wasi-reply")
-            qemu_pin = qemu_pins[arch]
+            qemu_pin = None if use_firecracker else qemu_pins[arch]
             if qemu_pin is not None:
                 command.extend(("--qemu-sha256", qemu_pin))
-            if options.pin_snapshot_qemu_libraries:
+            if options.pin_snapshot_qemu_libraries and not use_firecracker:
                 command.append("--pin-qemu-libraries")
-            if options.pin_snapshot_qemu_cpu:
+            if options.pin_snapshot_qemu_cpu and not use_firecracker:
                 command.append("--pin-qemu-cpu")
             vector_bits = getattr(options, "rv64_vector_bits", None)
             if arch == "rv64" and vector_bits is not None:
@@ -2519,7 +2532,7 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
                                 "--uboot-sha256", options.rv64_uboot_sha256))
             elif medium == "microvm":
                 command.extend(("--board", medium, "--qboot-firmware", qboot, "--qboot-sha256", qboot_pin))
-            elif medium is not None:
+            elif medium is not None and not use_firecracker:
                 command.extend(("--uefi-boot", medium, "--uefi-code", options.uefi_code,
                                 "--uefi-code-sha256", options.uefi_code_sha256, "--uefi-vars", options.uefi_vars,
                                 "--uefi-vars-sha256", options.uefi_vars_sha256))
@@ -2536,9 +2549,14 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             archive_pin = snapshot["archive_sha256"]
             common = {"arch": arch, "accel": accel, "release": release, "manifest_sha256": manifest,
                       "initrd_sha256": native["initrd_sha256"], "offline_goal_recovered": True,
-                      "qemu_seccomp": True,
-                      "archive_sha256": archive_pin, "archive_bytes": snapshot["archive_bytes"],
-                      "qemu_executable": snapshot["qemu_executable"]}
+                      "archive_sha256": archive_pin, "archive_bytes": snapshot["archive_bytes"]}
+            if use_firecracker:
+                common.update(vmm="firecracker", firecracker_sha256=options.firecracker_sha256,
+                              kernel_sha256=native["kernel_sha256"], snapshot_sha256=snapshot["snapshot_sha256"],
+                              snapshot_bytes=snapshot["snapshot_bytes"], memory_sha256=snapshot["memory_sha256"],
+                              memory_bytes=snapshot["memory_bytes"])
+            else:
+                common.update(qemu_seccomp=True, qemu_executable=snapshot["qemu_executable"])
             if sample is not None:
                 common["wasi_sample"] = sample
                 if options.snapshot_wasi_replies:
@@ -2558,6 +2576,8 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             elif medium == "microvm":
                 common.update(board=medium, qboot_sha256=qboot_pin)
                 expected_version = 6
+            elif use_firecracker:
+                expected_version = FIRECRACKER_SNAPSHOT_VERSION
             elif medium is not None:
                 common["uefi"] = snapshot.get("uefi")
                 expected_version = max(expected_version, 3)
@@ -2567,7 +2587,7 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             if qemu_pin is not None and snapshot["runtime"]["qemu_sha256"] != qemu_pin:
                 raise ValueError(f"{name} saved snapshot differs from the approved QEMU executable")
             restored = run([sys.executable, "-B", script, "--restore", output, "--manifest-sha256", manifest,
-                            "--archive-sha256", archive_pin, *resource_options],
+                            "--archive-sha256", archive_pin, *resource_options, *firecracker_options],
                            capture_output=True, timeout=30, env=environment)
             if restored.returncode:
                 raise ValueError(f"{name} snapshot restore failed {restored.stderr.decode(errors='replace').strip()}")
@@ -3500,6 +3520,9 @@ def main():
                     report["qualification"]["firecracker_sha256"] = options.firecracker_sha256
                     confirm_firecracker_wasi_receipts(report)
                     confirm_firecracker_publication(report)
+                    if FIRECRACKER_SNAPSHOT_PROFILE in report["acceptance"].get("native_snapshots", {}):
+                        report["qualification"]["firecracker_snapshot"] = True
+                        confirm_firecracker_snapshot(report)
                 if options.required_journal_filesystems:
                     report["qualification"]["required_native_journal_filesystems"] = options.required_journal_filesystems
                 if options.require_native_journal_retirement:
