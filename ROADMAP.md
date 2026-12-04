@@ -645,6 +645,9 @@ Pass the successful run to Distributed native rank verification with
 `feature_windows` enabled. The two Linux runners use the same signed
 release archives and return different row ranges. Offline review checks
 both boot identities and the complete ordered reply.
+Enable `feature_agreement` to run a replica of every window on each
+runner and derive the reply digest from the signed agreement. The offline
+review also checks the result against the independent fixture scores.
 
 Core 0.11.66 qualified the HiFive Unleashed SD boot on Ubuntu. The paired
 run published an approved file to a blank card journal and recovered it

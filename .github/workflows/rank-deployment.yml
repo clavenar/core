@@ -11,6 +11,10 @@ on:
         description: Split the qualified classifier's twelve feature rows across both executors
         default: false
         type: boolean
+      feature_agreement:
+        description: Run each classifier window on both executors and compare their signed results
+        default: false
+        type: boolean
 
 permissions:
   actions: read
@@ -63,6 +67,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FEATURE_WINDOWS: ${{ inputs.feature_windows }}
+          FEATURE_AGREEMENT: ${{ inputs.feature_agreement }}
         run: |
           inventories="$RUNNER_TEMP/inventories"
           mkdir "$inventories"
@@ -71,7 +76,9 @@ jobs:
               "rank-host-$arch-attempt-$GITHUB_RUN_ATTEMPT" "$inventories/$arch"
           done
           mode=()
-          if [[ "$FEATURE_WINDOWS" == true ]]; then
+          if [[ "$FEATURE_AGREEMENT" == true ]]; then
+            mode+=(--feature-agreement)
+          elif [[ "$FEATURE_WINDOWS" == true ]]; then
             mode+=(--feature-windows)
           fi
           python3 -Bu tests/verify_rank_deployment.py plan \

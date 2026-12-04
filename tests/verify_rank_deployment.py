@@ -29,7 +29,9 @@ OPEN_SBI = Path("/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin")
 REPORT = "deployment-signed.json"
 QUALIFIER = "qualifier.pub"
 PUBLISHER = "publisher.pub"
-FEATURE_ARGUMENTS = ("model.bin", "features.bin", "3", "5")
+QUALIFIED_FEATURES = slice(3, 8)
+FEATURE_ARGUMENTS = ("model.bin", "features.bin", str(QUALIFIED_FEATURES.start),
+                     str(QUALIFIED_FEATURES.stop - QUALIFIED_FEATURES.start))
 FEATURE_TRIALS = (("rv64", 0, 5), ("amd64", 5, 5), ("rv64", 10, 2))
 
 
@@ -51,12 +53,16 @@ def feature_batch_inputs():
     return archive, scores
 
 
+def feature_reply(scores):
+    return bytes(4) + b"".join(scores)
+
+
 def feature_window_fixture(directory):
     build_wasm_module(directory, "file_archive", ROOT / "userspace/portable/linear_score.rs",
                       cfg=("network_files", "compact_network"))
     archive, scores = feature_batch_inputs()
     (directory / "files.cpio").write_bytes(archive)
-    (directory / "archive-reply.bin").write_bytes(bytes(4) + b"".join(scores[3:8]))
+    (directory / "archive-reply.bin").write_bytes(feature_reply(scores[QUALIFIED_FEATURES]))
     (directory / "archive-arguments.txt").write_text("\n".join(FEATURE_ARGUMENTS) + "\n", encoding="ascii")
     (directory / "archive-imports.json").write_bytes(
         b'["args_get","args_sizes_get","fd_read","fd_seek","fd_write","path_open","proc_exit"]\n')
@@ -110,7 +116,7 @@ def enroll(arch, output, private_key, opensbi):
     output.write_bytes(report_bytes(inventory))
 
 
-def plan(source, inventories, output, feature_windows=False):
+def plan(source, inventories, output, feature_windows=False, feature_agreement=False):
     release = qualification(source)
     sample = release["acceptance"]["wasi_command"]
     if sample.get("packaged_command") is not True or sample.get("input_format") != "newc":
@@ -142,22 +148,27 @@ def plan(source, inventories, output, feature_windows=False):
             boot["opensbi_sha256"] = inventory["opensbi_sha256"]
         profiles[arch] = {"name": f"{arch}-{accelerator}", "executor": arch, "arch": arch,
                           "accel": accelerator, "bundle_sha256": native["manifest_sha256"], "boot": boot}
-    if feature_windows:
+    if feature_windows or feature_agreement:
         archive, scores = feature_batch_inputs()
-        qualified_reply = bytes(4) + b"".join(scores[3:8])
+        qualified_reply = feature_reply(scores[QUALIFIED_FEATURES])
         if (sample["input_sha256"] != sha256(archive).hexdigest() or sample["input_bytes"] != len(archive)
                 or sample["arguments"] != list(FEATURE_ARGUMENTS)
                 or sample["result_sha256"] != sha256(qualified_reply).hexdigest()):
             raise ValueError("the selected deployment lacks the qualified classifier feature window")
-        trial_plan["version"] = 10
+        trial_plan["version"] = 11 if feature_agreement else 10
         command.pop("expected_result_sha256")
-        command.update(arguments=list(FEATURE_ARGUMENTS[:2]), packaged=True,
-                       expected_batch_sha256=sha256(bytes(4) + b"".join(scores)).hexdigest())
-        for arch, first, count in FEATURE_TRIALS:
-            reply = bytes(4) + b"".join(scores[first:first+count])
+        command.update(arguments=list(FEATURE_ARGUMENTS[:2]), packaged=True)
+        assignments = FEATURE_TRIALS
+        if feature_agreement:
+            assignments = tuple((arch, first, count) for _, first, count in FEATURE_TRIALS for arch in PROFILES)
+        else:
+            command["expected_batch_sha256"] = sha256(feature_reply(scores)).hexdigest()
+        for arch, first, count in assignments:
+            window = {"first": first, "count": count}
+            if not feature_agreement:
+                window["result_sha256"] = sha256(feature_reply(scores[first:first + count])).hexdigest()
             trial_plan["trials"].append(profiles[arch] | {
-                "name": f"{arch}-row-{first}",
-                "window": {"first": first, "count": count, "result_sha256": sha256(reply).hexdigest()},
+                "name": f"{arch}-row-{first}", "window": window,
             })
     else:
         trial_plan["trials"] = list(profiles.values())
@@ -200,8 +211,14 @@ def verify(approval, shards, output):
     reply = output / "reply.bin"
     rank(approval, "--verify-report", output / "report.json", "--report-sha256", report["report_sha256"],
          "--verify-packages", "--export-wasi-result", reply)
-    command = read_json(approval / "plan.json")["command"]
+    signed_plan = read_json(approval / "plan.json")
+    command = signed_plan["command"]
     result_digest = command.get("expected_batch_sha256", command.get("expected_result_sha256"))
+    if signed_plan["version"] == 11:
+        archive, scores = feature_batch_inputs()
+        if sha256(archive).hexdigest() != command["input"]["sha256"]:
+            raise ValueError("the agreement plan's input differs from the qualified classifier archive")
+        result_digest = sha256(feature_reply(scores)).hexdigest()
     hosts = report["executor_verification_hosts"]
     if (set(hosts) != PROFILES.keys() or len({host["boot_id_sha256"] for host in hosts.values()}) != len(PROFILES)
             or pin(reply) != result_digest):
@@ -250,7 +267,9 @@ def main():
         if name == "prepare":
             command.add_argument("revision")
         if name == "plan":
-            command.add_argument("--feature-windows", action="store_true")
+            modes = command.add_mutually_exclusive_group()
+            modes.add_argument("--feature-windows", action="store_true")
+            modes.add_argument("--feature-agreement", action="store_true")
     arguments = vars(parser.parse_args())
     operation = arguments.pop("operation")
     operation(**arguments)
