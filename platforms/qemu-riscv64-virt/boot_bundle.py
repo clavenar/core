@@ -289,10 +289,11 @@ def read_approved_command(path, expected, *, limit=PORTABLE_MODULE_BYTES):
     return code
 
 
-def read_approved_stdin(path, expected, *, limit=PORTABLE_STDIN_BYTES):
+def read_approved_stdin(path, expected, *, limit=PORTABLE_STDIN_BYTES, preopened_files=False):
     data = read_limited(path, limit)
     if sha256(data).hexdigest() != expected:
-        raise ValueError("the WASI stdin SHA-256 differs from its approval")
+        kind = "file archive" if preopened_files else "stdin"
+        raise ValueError(f"the WASI {kind} SHA-256 differs from its approval")
     return data
 
 
@@ -316,7 +317,9 @@ def resolve_wasi_import_approval(release, module_sha256, requested=None):
     return approval
 
 
-def command_boot_archive(bundle, module_path, module_pin, input_path, input_pin):
+def command_boot_archive(bundle, module_path, module_pin, input_path, input_pin, *, preopened_files=False):
+    if preopened_files and (input_path is None or bundle.identity.get("portable_command_files") != 1):
+        raise ValueError("WASI file archives require an approved archive and a release that supports preopened files")
     worker = bundle.identity.get("portable_worker")
     if worker is None:
         raise ValueError("an external WASI command or input requires a bundle with a separate portable worker")
@@ -335,8 +338,11 @@ def command_boot_archive(bundle, module_path, module_pin, input_path, input_pin)
         command["imports_sha256"] = imports_pin
     files = [(b"external.elf", executable), (f"wasm/{name}".encode("ascii"), code)]
     if input_path is not None:
-        data = read_approved_stdin(input_path, input_pin, limit=portable_stdin_limit(bundle.metadata))
+        data = read_approved_stdin(input_path, input_pin, limit=portable_stdin_limit(bundle.metadata),
+                                   preopened_files=preopened_files)
         command["input"] = {"name": APPROVED_WASI_INPUT, "sha256": input_pin, "bytes": len(data)}
+        if preopened_files:
+            command["input"]["format"] = "newc"
         files.append((f"wasm/{APPROVED_WASI_INPUT}".encode("ascii"), data))
     return newc_archive(files), command
 
@@ -383,6 +389,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         release["portable_stdin_max_bytes"] = stdin_limit
     if "portable_fuel_max_steps" in metadata:
         release["portable_fuel_max_steps"] = fuel_limit
+    if "portable_command_files" in metadata:
+        value = metadata["portable_command_files"]
+        if type(value) is not int or value != 1:
+            raise ValueError("unrecognized native WASI preopened file capability")
+        release["portable_command_files"] = value
     if "wasi_hex_arguments" in metadata:
         value = metadata["wasi_hex_arguments"]
         if type(value) is not int or value != 1:

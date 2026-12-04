@@ -695,8 +695,10 @@ def main() -> int:
     definitions.add_argument("--run-goal", choices=DEFINITIONS, help="execute a native goal unattended")
     lease_options.add_argument("--wasi-command", type=Path, help="use a caller-approved WASI command for this launch")
     lease_options.add_argument("--module-sha256", type=digest_argument, help="required digest of the WASI command")
-    lease_options.add_argument("--wasi-stdin-file", type=Path, help="use caller-approved sealed stdin for this launch")
-    lease_options.add_argument("--stdin-sha256", type=digest_argument, help="required digest of the sealed stdin")
+    command_input = lease_options.add_mutually_exclusive_group()
+    command_input.add_argument("--wasi-stdin-file", type=Path, help="use caller-approved sealed stdin for this launch")
+    command_input.add_argument("--wasi-files", type=Path, help="mount a caller-approved newc archive as WASI preopened files")
+    lease_options.add_argument("--stdin-sha256", type=digest_argument, help="required digest of the sealed WASI input")
     lease_options.add_argument("--input-metric", choices=INPUT_METRICS, help="select the measure-input result")
     lease_options.add_argument("--private-input-result", action="store_true", help="keep the input measurement reply in the guest")
     lease_options.add_argument("--rank-counts", nargs=2, type=int, metavar=("GREETINGS", "FAREWELLS"),
@@ -843,9 +845,10 @@ def run_command(parser, lease_options, args, boot_sources):
             parser.error("--unleashed-sd requires standalone boot and a pinned RV64 bundle")
         if any((args.opensbi_firmware, args.uboot_firmware, args.uefi_boot)):
             parser.error("--unleashed-sd supplies the packaged boot firmware")
-    if bool(args.wasi_command) != bool(args.module_sha256) or bool(args.wasi_stdin_file) != bool(args.stdin_sha256):
+    wasi_input = args.wasi_files or args.wasi_stdin_file
+    if bool(args.wasi_command) != bool(args.module_sha256) or bool(wasi_input) != bool(args.stdin_sha256):
         parser.error("per-run WASI files require their corresponding SHA-256 pins")
-    per_run_wasi = args.wasi_command is not None or args.wasi_stdin_file is not None
+    per_run_wasi = args.wasi_command is not None or wasi_input is not None
     if per_run_wasi and not (pinned_bundle and args.standalone and not args.native_tap
                             and not args.uefi_boot and not args.uboot_firmware and not args.unleashed_sd
                             and (args.run_goal == WASI_COMMAND_GOAL or args.goal_spec)):
@@ -1174,7 +1177,8 @@ def run_command(parser, lease_options, args, boot_sources):
             goal_release = release
             if per_run_wasi:
                 command_initrd, command = command_boot_archive(bundle, args.wasi_command, args.module_sha256,
-                                                               args.wasi_stdin_file, args.stdin_sha256)
+                                                               wasi_input, args.stdin_sha256,
+                                                               preopened_files=args.wasi_files is not None)
                 goal_release = release | {"approved_wasi_command": command}
             sd_tree = release["unleashed_sd"].get("tree") if sd_firmware is not None else None
             sd_tree_audit = (release or {}).get("unleashed_tree_audit", 0)

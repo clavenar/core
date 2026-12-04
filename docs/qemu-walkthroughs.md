@@ -1792,6 +1792,12 @@ Path(sys.argv[1]).write_bytes(pack("<128h", *weights, *features))
 PY
 ```
 
+For a managed goal that opens named files, use a command built for those
+files and pass `--wasi-files "$archive"` with the archive's digest in
+`--stdin-sha256`. The archive contains up to four root files and is
+limited to 4 KiB including headers. Core 0.11.70 records its measured
+digest, byte count and `newc` input format in `machine.json`.
+
 Run the command with the approved module and input digests.
 
 ```sh

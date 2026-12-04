@@ -29,10 +29,10 @@ pub(crate) const NETD_TASK_INDEX: usize = GOAL_MONITOR_TASK_INDEX + 1;
 const EXTERNAL_TASK_INDEX: usize = NETD_TASK_INDEX + 1;
 pub(crate) const TASK_COUNT: usize = EXTERNAL_TASK_INDEX + EXTERNAL_IMAGE_COUNT;
 const SHELL_STACK_PAGES: usize = 2;
-// The built-in and external workers keep their modules, 8 KiB sparse backing
-// and sealed input buffers on their guarded stacks.
-// RV64 also needs room for decoded module copies during import inspection.
-const WASM_WORKER_STACK_PAGES: usize = if cfg!(target_arch = "riscv64") { 72 } else { 56 };
+// The built-in and external workers keep decoded modules, 8 KiB sparse backing
+// and sealed input buffers on their guarded stacks. Leave room for temporary
+// copies during import inspection and command execution.
+const WASM_WORKER_STACK_PAGES: usize = if cfg!(target_arch = "riscv64") { 72 } else { 64 };
 // TLS certificate verification uses the most stack when both probes are built.
 const NETD_STACK_PAGES: usize = if cfg!(feature = "tls-probe") {
     24

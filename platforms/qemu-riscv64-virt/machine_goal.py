@@ -841,21 +841,25 @@ def wasi_command_steps(spec, release, sd_input=None):
                          + rb"[^\r\n]* expected_imports_sha256=(?P<import_digest>[0-9a-f]{64}) "
                          + rb"imports=(?P<import_status>matched|mismatch|unchecked)\r?$"),)
     reads = length
-    stdin_audit = b""
+    input_audit = b""
     if board_stdin is not None:
         measurement["input_source"] = "unleashed-sd"
     if stdin := board_stdin or command.get("input"):
         stdin_pin, stdin_bytes = stdin["sha256"], stdin["bytes"]
         reads += stdin_bytes
         measurement.update(input_sha256=stdin_pin, input_bytes=stdin_bytes)
-        options.append(f" --wasi-stdin {stdin['name']} --stdin-sha256 {stdin_pin}")
-        stdin_audit = f" stdin=bound expected_stdin_sha256={stdin_pin} verified_stdin_bytes={stdin_bytes}".encode("ascii")
+        kind = "stdin"
+        if stdin.get("format") == "newc":
+            kind = "files"
+            measurement["input_format"] = "newc"
+        options.append(f" --wasi-{kind} {stdin['name']} --stdin-sha256 {stdin_pin}")
+        input_audit = f" {kind}=bound expected_{kind}_sha256={stdin_pin} verified_{kind}_bytes={stdin_bytes}".encode("ascii")
     audit = (
         rb"(?m)^agent=" + HANDLE + rb" child=(?P<wasm_child>" + HANDLE + rb") "
         + f"source=file args={arity} fuel={fuel} stdout=enabled expected_sha256={pin} ".encode("ascii")
         + rb"reply=wasi-exit reply_bytes=(?P<reply_bytes>[0-9]+) queued=yes collected=yes completion=exited "
         + f"verified_module_bytes={length} ".encode("ascii")
-        + rb"result_sha256=(?P<result_sha256>[0-9a-f]{64}) entry=command" + stdin_audit + import_audit + rb"\r?$"
+        + rb"result_sha256=(?P<result_sha256>[0-9a-f]{64}) entry=command" + input_audit + import_audit + rb"\r?$"
     )
     return (
         (None, b"Clavenar kernel booted"),
