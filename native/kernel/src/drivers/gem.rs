@@ -1,8 +1,8 @@
-//! Boot-time PHY discovery and local frame transfers through the Unleashed's Cadence GEM.
+//! Boot-time PHY discovery and frame checks through the Unleashed's Cadence GEM.
 
 mod dma;
 
-pub(crate) use dma::loopback;
+pub(crate) use dma::{FrameCheck, check_frames};
 
 use core::ptr::without_provenance_mut;
 

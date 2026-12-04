@@ -1425,6 +1425,14 @@ guest nanoseconds in hexadecimal. The kernel checks the full payload of
 each frame and then disables both DMA queues. The shell still starts if
 the check fails.
 
+For a fixture connected to QEMU's Ethernet backend, set the device-tree
+property `clavenar,gem-peer-check` under `/chosen` or pass
+`clavenar.gem-peer-check` in the boot arguments. The kernel sends four
+EtherType `0x88b5` frames. The peer swaps the two MAC addresses and XORs
+each payload byte with `0x80`. The `gem peer check` line reports the
+confirmed frame count, byte count and guest time.
+[QEMU network backends](https://qemu.readthedocs.io/en/v10.2.4/system/invocation.html)
+
 The standalone Goal Machine launcher can run the packaged RV64
 classifier on this board. Use an approved RV64 bundle and its checksum
 manifest digest.

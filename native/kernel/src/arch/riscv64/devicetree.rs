@@ -3,7 +3,7 @@ use core::num::NonZeroU32;
 use core::ops::Range;
 use core::{ptr, slice};
 
-use crate::drivers::{plic, rtc, uart, virtio::configure_mmio};
+use crate::drivers::{gem::FrameCheck, plic, rtc, uart, virtio::configure_mmio};
 
 /// # Safety
 /// The pointer must be null or refer to the firmware's complete readable DTB.
@@ -92,22 +92,34 @@ pub(crate) unsafe fn unleashed_sd_controller(blob: *const u8) -> Option<usize> {
 
 /// # Safety
 /// The boot hart supplies a readable DTB describing accessible Ethernet registers.
-pub(crate) unsafe fn unleashed_ethernet_controller(blob: *const u8) -> Option<(usize, bool)> {
+pub(crate) unsafe fn unleashed_ethernet_controller(
+    blob: *const u8,
+) -> Option<(usize, Option<FrameCheck>)> {
     // SAFETY: Firmware provides the readable DTB and its accessible MMIO windows.
     let tree = unsafe { firmware_tree(blob) }?;
     let (base, bytes) = tree.unleashed_ethernet_controller()?;
-    let loopback = bytes >= 0x298
-        && (tree.property(b"chosen", b"clavenar,gem-loopback") == Some(b"")
-            || tree
-                .property(b"chosen", b"bootargs")
-                .and_then(|arguments| arguments.strip_suffix(b"\0"))
-                .is_some_and(|arguments| {
-                    !arguments.contains(&0)
-                        && arguments
-                            .split(u8::is_ascii_whitespace)
-                            .any(|argument| argument == b"clavenar.gem-loopback")
-                }));
-    Some((usize::try_from(base).ok()?, loopback))
+    let arguments = tree
+        .property(b"chosen", b"bootargs")
+        .and_then(|arguments| arguments.strip_suffix(b"\0"))
+        .filter(|arguments| !arguments.contains(&0));
+    let enabled = |property: &[u8], option: &[u8]| {
+        tree.property(b"chosen", property) == Some(b"")
+            || arguments.is_some_and(|arguments| {
+                arguments
+                    .split(u8::is_ascii_whitespace)
+                    .any(|arg| arg == option)
+            })
+    };
+    let check = if bytes < 0x298 {
+        None
+    } else if enabled(b"clavenar,gem-loopback", b"clavenar.gem-loopback") {
+        Some(FrameCheck::Loopback)
+    } else if enabled(b"clavenar,gem-peer-check", b"clavenar.gem-peer-check") {
+        Some(FrameCheck::Peer)
+    } else {
+        None
+    };
+    Some((usize::try_from(base).ok()?, check))
 }
 
 /// # Safety

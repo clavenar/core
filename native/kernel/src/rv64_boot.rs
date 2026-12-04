@@ -67,7 +67,7 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
         uart::write(b"RV64 vector context enabled\r\n");
     }
     // SAFETY: Firmware provides the board's GEM registers and the timer is running.
-    if let Some((base, loopback)) = unsafe { unleashed_ethernet_controller(dtb) } {
+    if let Some((base, check)) = unsafe { unleashed_ethernet_controller(dtb) } {
         // SAFETY: The DTB identifies the supported MAC and PHY before paging.
         match unsafe { gem::probe(base) } {
             Ok(phy) => {
@@ -80,9 +80,11 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
                 } else {
                     b" link=down\r\n"
                 });
-                if loopback {
+                if check == Some(gem::FrameCheck::Peer) && !phy.link_up {
+                    uart::write(b"gem peer check requires an active link\r\n");
+                } else if let Some(check) = check {
                     // SAFETY: The firmware opts in with coherent boot DMA, and the MAC is stopped.
-                    unsafe { measure_ethernet_loopback(base) };
+                    unsafe { measure_ethernet_frames(base, check) };
                 }
             }
             Err(error) => uart::write(error.diagnostic()),
@@ -209,11 +211,13 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
 }
 
 /// The boot hart owns the coherent DMA buffers and the probed GEM is stopped.
-unsafe fn measure_ethernet_loopback(base: usize) {
+unsafe fn measure_ethernet_frames(base: usize, check: gem::FrameCheck) {
     // SAFETY: The caller guarantees coherent DMA and exclusive access to the MAC.
-    match unsafe { gem::loopback(base) } {
+    let result = unsafe { gem::check_frames(base, check) };
+    uart::write(check.prefix());
+    match result {
         Ok(result) => {
-            uart::write(b"gem loopback frames=");
+            uart::write(b"frames=");
             write_hex(result.frames);
             uart::write(b" bytes=");
             write_hex(result.bytes);
