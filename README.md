@@ -399,6 +399,9 @@ input grant of up to the native bundle's declared limit, currently 4,096 bytes.
 Use `clavenard goal DIRECTORY grant-input
 ID FILE` before starting the goal. The daemon binds the sealed bytes to
 that lease and checks their digest and byte count against the guest's receipt.
+Use `--wasi-files` on the machine profile to bind the grant as a read-only
+`newc` archive. The same `grant-input` operation supplies the archive bytes
+for each lease. This also works with a separately approved WASI module.
 The profile can also pin `--wasi-arg` values, `--wasi-fuel` and
 `--wasi-reply-bytes`. The fuel allowance defaults to 1,024 and follows
 the limits declared by the Hosted and native bundles. The reply

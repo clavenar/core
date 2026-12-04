@@ -2231,7 +2231,9 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
             stock_kvm = stock_command or stock_sample
             sealed_input = None if stock_kvm else data
             profile = machine_profile(hosted, options.manifest_sha256, options.amd64_bundle, expected["manifest_sha256"],
-                                      publisher_key=native_publisher, wasi_stdin=sealed_input is not None,
+                                      publisher_key=native_publisher,
+                                      wasi_stdin=sealed_input is not None and not preopened_files,
+                                      wasi_files=sealed_input is not None and preopened_files,
                                       wasi_command=stock_command, wasi_module=None if stock_kvm else module,
                                       module_pin=None if stock_kvm else options.module_sha256,
                                       wasi_goal=kvm_goal, qemu_pin=qemu_pins["amd64"])

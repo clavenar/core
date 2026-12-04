@@ -267,7 +267,7 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
             or metadata.get("native_wasi_command") != 1):
         raise ValueError("invalid Hosted native WASI stdin capability")
     if "native_wasi_files" in metadata and (
-            type(metadata["native_wasi_files"]) is not int or metadata["native_wasi_files"] != 1
+            type(metadata["native_wasi_files"]) is not int or metadata["native_wasi_files"] not in (1, 2)
             or metadata.get("native_wasi_command") != 1):
         raise ValueError("invalid Hosted native WASI file archive capability")
     if "native_wasi_goal" in metadata and (
@@ -422,7 +422,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "native_release_withdrawals": 1,
                 "native_wasi_command": 1,
                 "native_wasi_stdin": 1,
-                "native_wasi_files": 1,
+                "native_wasi_files": 2,
                 "native_wasi_goal": 2,
                 "native_wasi_import_approval": 2,
                 "native_wasi_sample": 1,
@@ -886,7 +886,7 @@ def machine_qualification(path, publisher_key, *, expected_sha256=None):
 
 
 def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None, wasi_command=False, wasi_stdin=False,
-                    wasi_goal=None, wasi_module=None, module_pin=None, qemu_pin=None, qemu_from_qualification=False,
+                    wasi_files=False, wasi_goal=None, wasi_module=None, module_pin=None, qemu_pin=None, qemu_from_qualification=False,
                     qemu_cpu_from_qualification=False, qualification=None, withdrawals=None):
     bundle = bundle.resolve()
     receipt = verify_bundle(bundle, expected, withdrawals=withdrawals)
@@ -903,10 +903,12 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
         raise ValueError("the packaged Goal Machine cannot enforce the native release's WASI import approval")
     command_release = release.identity
     sample_selected = "packaged_sample" in (wasi_goal or {})
+    if wasi_stdin and wasi_files:
+        raise ValueError("select one WASI input grant format")
     if sample_selected:
         if receipt["build"].get("native_wasi_sample") != 1:
             raise ValueError("the packaged Goal Machine does not support named WASI samples")
-        if wasi_module is not None or wasi_stdin:
+        if wasi_module is not None or wasi_stdin or wasi_files:
             raise ValueError("a packaged WASI sample uses its release module and input")
         wasi_command = True
     if wasi_module is not None:
@@ -929,8 +931,12 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
         if receipt["build"].get("native_wasi_command") != 1:
             raise ValueError("the packaged Goal Machine does not support WASI commands")
         packaged_files = command_release.get("approved_wasi_command", {}).get("input", {}).get("format") == "newc"
-        if packaged_files and not (wasi_stdin or sample_selected) and receipt["build"].get("native_wasi_files") != 1:
+        files_capability = receipt["build"].get("native_wasi_files")
+        if packaged_files and not (wasi_stdin or wasi_files or sample_selected) and files_capability not in (1, 2):
             raise ValueError("the packaged Goal Machine does not verify WASI file archives")
+        if wasi_files and (files_capability != 2 or release.identity.get("portable_command_files") != 1
+                           or "portable_worker" not in release.identity):
+            raise ValueError("per-goal WASI file grants require compatible Hosted and native releases")
         if wasi_stdin and (receipt["build"].get("native_wasi_stdin") != 1 or "portable_worker" not in release.identity):
             raise ValueError("per-goal WASI stdin requires a compatible Hosted launcher and native portable worker")
         if wasi_goal:
@@ -945,6 +951,8 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
             wasi_command_steps({"schema": 1, "definition": WASI_COMMAND_GOAL, **wasi_goal},
                                command_release | {"portable_fuel_max_steps": fuel_limit})
     else:
+        if wasi_files:
+            raise ValueError("WASI file grants require a WASI command profile")
         classifier = receipt["build"].get("portable_classifier_sha256")
         if (classifier is None or release.arch != "amd64"
                 or release.identity.get("local_rank", {}).get("sha256") != classifier):
@@ -988,6 +996,8 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
         profile.update(version=4, wasi_command=True)
     if wasi_stdin:
         profile["wasi_stdin"] = True
+    if wasi_files:
+        profile["wasi_files"] = True
     if wasi_goal:
         profile["wasi_goal"] = wasi_goal
     if wasi_module is not None:
@@ -1094,8 +1104,8 @@ def run_release_command(args):
         raise ValueError("WASI reply limits and result pins require a WASI machine profile")
     if args.wasi_stdin and args.wasi_command is None and not packaged_command:
         raise ValueError("--wasi-stdin requires a WASI command")
-    if args.wasi_files and (args.wasm_profile is None or args.wasi_command is None):
-        raise ValueError("--wasi-files requires --wasm-profile and --wasi-command")
+    if args.wasi_files and not (native_command or args.wasm_profile is not None and args.wasi_command is not None):
+        raise ValueError("--wasi-files requires a WASI command profile")
     installation_action = selecting or args.status or args.install is not None
     release_action = installation_action or args.verify is not None
     qualification = None
@@ -1141,6 +1151,7 @@ def run_release_command(args):
                      ("expected_imports_sha256", args.wasi_imports_sha256),
                      ("expected_result_sha256", args.wasi_result_sha256)) if value is not None}
         settings = {"publisher_key": key, "wasi_command": packaged_command, "wasi_stdin": args.wasi_stdin,
+                    "wasi_files": args.wasi_files,
                     "wasi_goal": wasi_goal, "wasi_module": args.wasi_command, "module_pin": args.module_sha256,
                     "qemu_pin": args.qemu_sha256, "qemu_from_qualification": args.qemu_from_qualification,
                     "qemu_cpu_from_qualification": args.qemu_cpu_from_qualification,

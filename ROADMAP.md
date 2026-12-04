@@ -629,6 +629,13 @@ USB WASI samples. The replay retains the launch state, timing and reply
 digest for each accelerator and boot medium.
 [Paired deployment checks](.github/workflows/deployment.yml)
 
+Core 0.11.66 qualified the HiFive Unleashed SD boot on Ubuntu. The paired
+run published an approved file to a blank card journal and recovered it
+from a read-only derived image on a cold boot. The same signed release
+executed an authenticated MCP search through GEM on Linux TAP. Offline
+review verified six signed release archives, eight Virtual restores and
+the SD journal and network receipts. [Ubuntu paired deployment](https://github.com/clavenar/core/actions/runs/47349922399)
+
 | Deployment | Reference path | Operations covered |
 | --- | --- | --- |
 | Native RV64 | QEMU `virt` with TCG and OpenSBI | Direct ELF boot, U-Boot media, native policy and network checks, journal recovery. |

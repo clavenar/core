@@ -68,6 +68,8 @@ pub struct MachinePlan {
     wasi_command: bool,
     #[serde(default)]
     wasi_stdin: bool,
+    #[serde(default)]
+    wasi_files: bool,
     wasi_goal: Option<WasiGoalLimits>,
     wasi_module: Option<Image>,
 }
@@ -438,6 +440,10 @@ impl MeasuredWasiCommand {
 }
 
 impl MachinePlan {
+    fn requires_input_grant(&self) -> bool {
+        self.wasi_stdin || self.wasi_files
+    }
+
     fn packaged_sample(&self) -> Option<WasiSample> {
         self.wasi_goal
             .as_ref()
@@ -469,13 +475,18 @@ impl MachinePlan {
         }
         if self.wasi_command != (self.version == 4)
             || self.wasi_command && self.counts != DEFAULT_COUNTS
-            || (self.wasi_stdin || self.wasi_goal.is_some() || self.wasi_module.is_some())
+            || (self.requires_input_grant()
+                || self.wasi_goal.is_some()
+                || self.wasi_module.is_some())
                 && !self.wasi_command
         {
             return Err(invalid("version 4 selects a WASI command profile"));
         }
+        if self.wasi_stdin && self.wasi_files {
+            return Err(invalid("select one WASI input grant format"));
+        }
         let sample = self.packaged_sample();
-        if sample.is_some() && (self.wasi_stdin || self.wasi_module.is_some()) {
+        if sample.is_some() && (self.requires_input_grant() || self.wasi_module.is_some()) {
             return Err(invalid(
                 "a packaged WASI sample uses its release module and input",
             ));
@@ -623,7 +634,10 @@ impl MachinePlan {
             ));
         }
         let boot = MeasuredBoot::from_release(&sums, &build)?;
-        if (self.wasi_stdin || self.wasi_module.is_some() || sample.is_some())
+        if self.wasi_files && build.portable_command_files != Some(1) {
+            return Err(invalid("the native release cannot mount a WASI file grant"));
+        }
+        if (self.requires_input_grant() || self.wasi_module.is_some() || sample.is_some())
             && sums.get("portable-worker.elf").copied() != Some(&build.portable_worker_sha256)
         {
             return Err(invalid(
@@ -713,6 +727,8 @@ impl MachinePlan {
         }
         if self.wasi_stdin {
             policy.update(b"\0wasi-stdin\0");
+        } else if self.wasi_files {
+            policy.update(b"\0wasi-files\0");
         }
         if let Some(spec) = &wasi_spec {
             policy.update(b"\0wasi-goal\0");
@@ -752,8 +768,8 @@ impl MachinePlan {
             .map_or(build.local_rank_model_sha256, |command| {
                 command.sha256.clone()
             });
-        let input_format = if self.wasi_stdin {
-            None
+        let input_format = if self.requires_input_grant() {
+            self.wasi_files.then_some(WasiInputFormat::Newc)
         } else {
             wasi.as_ref()
                 .and_then(|command| command.input.as_ref()?.format)
@@ -771,7 +787,9 @@ impl MachinePlan {
                 limits: self.limits,
                 worker_sha256: build.portable_worker_sha256,
                 module_sha256,
-                input_max_bytes: self.wasi_stdin.then_some(build.portable_stdin_max_bytes),
+                input_max_bytes: self
+                    .requires_input_grant()
+                    .then_some(build.portable_stdin_max_bytes),
                 input_format,
                 goal_spec_sha256: self
                     .wasi_command
@@ -997,7 +1015,7 @@ impl Machine {
         let goal = record.goal;
         let release = record.release;
         let failure = || invalid("the machine result differs from the admitted native release");
-        let initrd = if self.plan.wasi_stdin || self.plan.wasi_module.is_some() {
+        let initrd = if self.plan.requires_input_grant() || self.plan.wasi_module.is_some() {
             record
                 .derived_initrd_sha256
                 .as_deref()
@@ -1048,7 +1066,7 @@ impl Machine {
         let (wasi_status, inspected_imports_sha256) = if let Some(command) = &self.wasi {
             let (status, stdout) = output.split_first_chunk::<4>().ok_or_else(failure)?;
             let status = u32::from_le_bytes(*status);
-            let input = if self.plan.wasi_stdin {
+            let input = if self.plan.requires_input_grant() {
                 let approved = input
                     .filter(|receipt| {
                         receipt.state == InputState::Dispatched
@@ -1214,7 +1232,7 @@ impl Machine {
             .arg(self.records.join(id))
             .stdin(Stdio::null())
             .stderr(Stdio::null());
-        if self.plan.wasi_stdin {
+        if self.plan.requires_input_grant() {
             let grant = input
                 .filter(|grant| {
                     grant.receipt.state == InputState::Issued
@@ -1225,8 +1243,13 @@ impl Machine {
                 })
                 .ok_or_else(|| invalid("the WASI command requires a sealed input grant"))?;
             command.stdin(Stdio::from(grant.reopen()?));
+            let option = if self.plan.wasi_files {
+                "--wasi-files"
+            } else {
+                "--wasi-stdin-file"
+            };
             command
-                .args(["--wasi-stdin-file", "/proc/self/fd/0", "--stdin-sha256"])
+                .args([option, "/proc/self/fd/0", "--stdin-sha256"])
                 .arg(&grant.receipt.sha256);
         }
         if self.info.publisher_key_sha256.is_some() {
