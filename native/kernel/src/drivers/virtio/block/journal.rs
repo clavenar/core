@@ -186,12 +186,36 @@ pub(super) struct Journal {
     pub(super) invalid_slot_sector: Option<u64>,
 }
 
-pub(super) struct Append {
+pub(super) trait AppendTarget {
+    type Transfer;
+
+    fn write_restriction(&self) -> Option<WriteRestriction>;
+    fn submit(&mut self, request: Request<'_>) -> Result<Self::Transfer, ProbeError>;
+    fn poll(&mut self, transfer: &mut Self::Transfer) -> Poll<Result<(), ProbeError>>;
+}
+
+impl AppendTarget for Block {
+    type Transfer = Transfer;
+
+    fn write_restriction(&self) -> Option<WriteRestriction> {
+        Block::write_restriction(self)
+    }
+
+    fn submit(&mut self, request: Request<'_>) -> Result<Transfer, ProbeError> {
+        Block::submit(self, request)
+    }
+
+    fn poll(&mut self, transfer: &mut Transfer) -> Poll<Result<(), ProbeError>> {
+        self.poll_transfer(transfer)
+    }
+}
+
+pub(super) struct Append<T> {
     record: JournalRecord,
     slot: Slot,
     // The slot's sectors are written in order, followed by one flush.
     offset: usize,
-    transfer: Transfer,
+    transfer: T,
 }
 
 impl Journal {
@@ -302,12 +326,12 @@ impl Journal {
         )
     }
 
-    pub(super) fn begin_append(
+    pub(super) fn begin_append<T: AppendTarget>(
         &self,
-        block: &mut Block,
+        target: &mut T,
         payload: &[u8],
-    ) -> Result<Append, JournalUpdate> {
-        if let Some(restriction) = block.write_restriction() {
+    ) -> Result<Append<T::Transfer>, JournalUpdate> {
+        if let Some(restriction) = target.write_restriction() {
             return Err(JournalUpdate::Blocked(restriction));
         }
         let generation = self.latest.map_or(0, |record| record.generation);
@@ -326,7 +350,7 @@ impl Journal {
         let first = slot
             .first_chunk()
             .expect("a slot contains at least one sector");
-        let transfer = block
+        let transfer = target
             .submit(Request::Write(sector, first))
             .map_err(JournalUpdate::Failed)?;
         Ok(Append {
@@ -337,12 +361,12 @@ impl Journal {
         })
     }
 
-    pub(super) fn poll_append(
+    pub(super) fn poll_append<T: AppendTarget>(
         &mut self,
-        block: &mut Block,
-        append: &mut Append,
+        target: &mut T,
+        append: &mut Append<T::Transfer>,
     ) -> Poll<JournalUpdate> {
-        let Poll::Ready(result) = block.poll_transfer(&append.transfer) else {
+        let Poll::Ready(result) = target.poll(&mut append.transfer) else {
             return Poll::Pending;
         };
         if let Err(error) = result {
@@ -367,7 +391,7 @@ impl Journal {
                 &sectors[append.offset],
             )
         };
-        match block.submit(request) {
+        match target.submit(request) {
             Ok(transfer) => {
                 append.transfer = transfer;
                 Poll::Pending

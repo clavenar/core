@@ -324,7 +324,7 @@ pub(crate) struct JournalDisk {
     block: Block,
     kind: JournalKind,
     journal: Journal,
-    append: Option<Append>,
+    append: Option<Append<Transfer>>,
     next_poll_ns: u64,
     retirement: Option<Retirement>,
     revision_exhausted: bool,
