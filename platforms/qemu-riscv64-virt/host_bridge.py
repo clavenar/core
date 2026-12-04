@@ -45,7 +45,7 @@ from ollama_backend import (
     COMBINED_MESSAGES, GREETING_MESSAGES, MAX_TOKENS, ORGANIZER_MCP_MESSAGES, ORGANIZER_MESSAGES,
     TokenUsage, choose_action,
 )
-from qemu_native import TARGETS, kernel_path, machine, uboot_arguments, uefi_arguments, virtio, worker_console
+from qemu_native import RV64_VECTOR_WIDTHS, TARGETS, kernel_path, machine, uboot_arguments, uefi_arguments, virtio, worker_console
 from qemu_monitor import qemu_cpu_measurement, qmp_connection
 from release_qualification import (
     qualified_qemu_digest, qualified_snapshot_digest, read_signed_qualification, stage_qualified_archive,
@@ -493,6 +493,7 @@ def run_qemu(
     qemu_executable=None,
     qemu_cpu_sha256=None,
     opensbi_firmware=None,
+    rv64_vector_bits=None,
 ) -> int:
     if boot_files is None:
         boot_files = ["-kernel", str(kernel)]
@@ -510,7 +511,7 @@ def run_qemu(
             "-device", virtio(arch, "blk", f"drive={drive_id}"),
         ])
     harts = "2" if board == "sifive_u" else "1"
-    emulator, *platform = machine(arch, accel, board=board, opensbi=opensbi_firmware)
+    emulator, *platform = machine(arch, accel, board=board, opensbi=opensbi_firmware, rv64_vector_bits=rv64_vector_bits)
     command = [str(qemu_executable) if qemu_executable is not None else emulator, *platform,
                "-m", f"{memory_mib}M", "-smp", harts, *worker_console(restricted),
                "-nic", "none", *boot_files, *drives]
@@ -528,7 +529,7 @@ def run_qemu(
                 ])
                 fds.append(descriptor)
             monitor = None
-            if qemu_cpu_sha256 is not None:
+            if qemu_cpu_sha256 is not None or rv64_vector_bits is not None:
                 monitor, guest_monitor = socket.socketpair()
                 controls.enter_context(monitor)
                 controls.enter_context(guest_monitor)
@@ -543,8 +544,10 @@ def run_qemu(
                         guest_monitor.close()
                         with qmp_connection(monitor) as query:
                             cpu = qemu_cpu_measurement(query, arch)
-                            if cpu["sha256"] != qemu_cpu_sha256:
+                            if qemu_cpu_sha256 is not None and cpu["sha256"] != qemu_cpu_sha256:
                                 raise ValueError("the QEMU CPU differs from the approved configuration")
+                            if cpu.get("rv64_vector_bits") != rv64_vector_bits:
+                                raise ValueError("the QEMU CPU differs from the requested RV64 vector width")
                             query("cont")
                         monitor.close()
                     if on_ready is not None:
@@ -584,6 +587,8 @@ def run_qemu(
 def validate_launch_options(args, parser):
     if args.accel == "kvm" and args.arch != "amd64":
         parser.error("--accel kvm requires --arch amd64")
+    if args.rv64_vector_bits is not None and (not args.standalone or args.arch != "rv64" or args.board is not None):
+        parser.error("--rv64-vector-bits requires a standalone RV64 virt machine")
     if args.board is not None:
         if args.arch != "rv64" or args.accel != "tcg" or not args.standalone:
             parser.error("--board sifive_u requires RV64 TCG and --standalone")
@@ -660,6 +665,8 @@ def main() -> int:
     qemu_options.add_argument("--qemu-cpu-from-qualification", action="store_true",
                               help="use the signed QEMU executable and confirm its CPU configuration before boot")
     lease_options.add_argument("--qemu-cpu-sha256", type=digest_argument, help="pin the QEMU CPU configuration before boot")
+    lease_options.add_argument("--rv64-vector-bits", type=int, choices=RV64_VECTOR_WIDTHS,
+                               help="enable and measure the RV64 virt vector CPU before boot")
     add_withdrawal_options(lease_options)
     definitions = lease_options.add_mutually_exclusive_group()
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
@@ -1264,6 +1271,8 @@ def run_command(parser, lease_options, args, boot_sources):
             worker_args.extend(["--qemu-sha256", args.qemu_sha256])
         if args.qemu_cpu_sha256 is not None:
             worker_args.extend(["--qemu-cpu-sha256", args.qemu_cpu_sha256])
+        if args.rv64_vector_bits is not None:
+            worker_args.extend(["--rv64-vector-bits", str(args.rv64_vector_bits)])
         for option, pin in firmware_pins.items():
             worker_args.extend(["--" + option.replace("_", "-"), pin])
         if args.native_tap is not None or args.uefi_boot or args.uboot_firmware:
@@ -1290,6 +1299,8 @@ def run_command(parser, lease_options, args, boot_sources):
                 record.update("starting", qemu_request_sha256=args.qemu_sha256)
             if args.qemu_cpu_sha256 is not None:
                 record.update("starting", qemu_cpu_request_sha256=args.qemu_cpu_sha256)
+            if args.rv64_vector_bits is not None:
+                record.update("starting", rv64_vector_bits=args.rv64_vector_bits)
             if args.opensbi_sha256 is not None:
                 record.update("starting", opensbi_request_sha256=args.opensbi_sha256)
             if args.board is not None:
@@ -1435,6 +1446,7 @@ def run_command(parser, lease_options, args, boot_sources):
                        memory_mib=256 if args.uboot_firmware else 128,
                        qemu_executable=qemu.path if qemu else None,
                        qemu_cpu_sha256=args.qemu_cpu_sha256,
+                       rv64_vector_bits=args.rv64_vector_bits,
                        opensbi_firmware=opensbi.path if opensbi else None,
                        on_ready=partial(notify_ready, identity, journal=path))
         if args.standalone:

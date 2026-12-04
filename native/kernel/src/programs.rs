@@ -31,7 +31,8 @@ pub(crate) const TASK_COUNT: usize = EXTERNAL_TASK_INDEX + EXTERNAL_IMAGE_COUNT;
 const SHELL_STACK_PAGES: usize = 2;
 // The built-in and external workers keep their modules, 8 KiB sparse backing
 // and sealed input buffers on their guarded stacks.
-const WASM_WORKER_STACK_PAGES: usize = 56;
+// RV64 also needs room for decoded module copies during import inspection.
+const WASM_WORKER_STACK_PAGES: usize = if cfg!(target_arch = "riscv64") { 72 } else { 56 };
 // TLS certificate verification uses the most stack when both probes are built.
 const NETD_STACK_PAGES: usize = if cfg!(feature = "tls-probe") {
     24

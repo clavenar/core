@@ -87,8 +87,13 @@ def record_readiness(events, record):
             raise ValueError("the VM board differs from the admitted platform")
         if record.data.get("qemu_request_sha256") != receipt.get("qemu_sha256"):
             raise ValueError("the VM executable differs from the admitted QEMU pin")
-        if record.data.get("qemu_cpu_request_sha256") != receipt.get("qemu_cpu", {}).get("sha256"):
+        cpu = receipt.get("qemu_cpu", {})
+        cpu_pin = record.data.get("qemu_cpu_request_sha256")
+        vector_bits = record.data.get("rv64_vector_bits")
+        if (cpu_pin is not None or vector_bits is None) and cpu_pin != cpu.get("sha256"):
             raise ValueError("the VM CPU configuration differs from the admitted QEMU pin")
+        if vector_bits != cpu.get("rv64_vector_bits"):
+            raise ValueError("the VM CPU differs from the admitted RV64 vector width")
         if record.data.get("opensbi_request_sha256") != receipt.get("opensbi_sha256"):
             raise ValueError("the supervisor firmware differs from the admitted OpenSBI pin")
         if "derived_initrd_sha256" in record.data and record.data["derived_initrd_sha256"] != receipt.get("initrd_sha256"):
