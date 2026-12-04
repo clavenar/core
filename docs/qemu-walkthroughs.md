@@ -463,6 +463,14 @@ same release and QEMU, and pass external OpenSBI and U-Boot only for that
 VirtIO trial. The offline report identifies the full chain as `unleashed-sd`.
 [Build the SD bundle](../README.md#assemble-a-hifive-unleashed-sd-image)
 
+A full SD trial can use the card file as stdin. Add `unleashed_input_sha256`
+to its `boot` object and use the same digest and byte count in the plan's
+`command.input`. A trial using initramfs stdin needs identical input bytes
+in its approved command. The reviewer checks the worker's input audit for
+both paths and the kernel's boot measurement for the SD input. Timing
+ranges retain the input source, and the comparison covers one command and
+one input across the trials.
+
 For AMD64 UEFI trials, use the bundle built with `--uefi-media`. Set
 `uefi_medium` to `optical` or `usb` in the trial's `boot` object and set
 `uefi_image_sha256`, `uefi_code_sha256` and `uefi_vars_sha256` to the

@@ -62,7 +62,7 @@ UNLEASHED_SD_BOOT_PINS = {"unleashed_sd_sha256": "image_sha256", "unleashed_spl_
 FIRMWARE_BOOT_PINS = UBOOT_BOOT_PINS.keys() | UEFI_BOOT_PINS.keys() | UNLEASHED_SD_BOOT_PINS.keys()
 FIRMWARE_RUNTIME_PINS = {"uboot_code_sha256", "uefi_code_sha256", "uefi_vars_sha256"}
 FIRMWARE_MEDIA_PINS = FIRMWARE_BOOT_PINS - FIRMWARE_RUNTIME_PINS - {"uefi_medium"}
-OPTIONAL_BOOT_PINS = WORKER_BOOT_PINS | CPU_BOOT_PINS | FIRMWARE_BOOT_PINS
+OPTIONAL_BOOT_PINS = WORKER_BOOT_PINS | CPU_BOOT_PINS | FIRMWARE_BOOT_PINS | {"unleashed_input_sha256"}
 UEFI_MEDIA = ("optical", "usb")
 RETRYABLE_TRIAL_STATES = {"cancelled", "expired", "failed", "interrupted"}
 
@@ -98,6 +98,10 @@ class Trial:
     @property
     def opensbi_sha256(self):
         return self.boot.get("opensbi_sha256") if self.boot is not None else None
+
+    @property
+    def unleashed_input_sha256(self):
+        return self.boot.get("unleashed_input_sha256") if self.boot is not None else None
 
     @property
     def uboot(self):
@@ -173,6 +177,8 @@ class Trial:
             if (pins != UNLEASHED_SD_BOOT_PINS.keys() or not firmware_allowed or board != "sifive_u"
                     or "qemu_sha256" not in boot or boot.keys() & (UBOOT_BOOT_PINS.keys() | {"opensbi_sha256"})):
                 raise ValueError("all SD pins require a packaged Unleashed WASI trial with pinned QEMU and bundled firmware")
+        if pinned_boot and "unleashed_input_sha256" in boot and "unleashed_sd_sha256" not in boot:
+            raise ValueError("a trial SD input requires the full packaged Unleashed boot path")
         executor = value.get("executor")
         if named_executor and (not isinstance(executor, str) or not NAME.fullmatch(executor)):
             raise ValueError("invalid rank trial executor name")
@@ -229,8 +235,16 @@ def wasi_source(command, *, version):
             **{key: value for key, value in command.items() if key not in ("input", "upstream", "require_import_inspection")}}
     wasi_command_options(spec, hex_arguments=True)
     encoded = report_bytes(spec)
-    return {"command": command, "spec": encoded, "spec_sha256": sha256(encoded).hexdigest(),
-            "external": version >= 7, "agreement": agreement}
+    result = {"command": command, "spec": encoded, "spec_sha256": sha256(encoded).hexdigest(),
+              "external": version >= 7, "agreement": agreement}
+    if version == 6 and "input" in command:
+        sd_spec = report_bytes(spec | {"unleashed_input_sha256": command["input"]["sha256"]})
+        result["sd_goal"] = {"spec": sd_spec, "spec_sha256": sha256(sd_spec).hexdigest()}
+    return result
+
+
+def wasi_trial_spec(trial, source):
+    return source["sd_goal"] if trial.unleashed_input_sha256 is not None else source
 
 
 def matches_wasi_input(command, model):
@@ -282,6 +296,12 @@ def parse_plan(data):
                               named_executor=named, board_allowed=not file_input, derived_initrd=external,
                               firmware_allowed=version == 6, cpu_allowed=version >= 5)
               for item in value["trials"]]
+    for trial in trials:
+        pin = trial.unleashed_input_sha256
+        if pin is not None and (command is None or "sd_goal" not in command or pin != command["command"]["input"]["sha256"]):
+            raise ValueError("the trial SD input pin differs from the signed WASI input")
+        if pin is not None:
+            command["compare_input_transports"] = True
     if len({trial.name for trial in trials}) != len(trials):
         raise ValueError("rank trial names must be distinct")
     if named and len(executor_names(trials)) < 2:
@@ -361,8 +381,6 @@ def approve(trials, bundles, source=None):
                     model = native.identity.get(workload)
                 if model is None:
                     raise ValueError(f"{native.arch} release lacks the measured {workload} module")
-                if command is not None and not matches_wasi_input(command, model):
-                    raise ValueError(f"{native.arch} release does not provide the approved sealed WASI input")
                 pin = model["sha256"]
             if command is not None:
                 requested = command.get("expected_imports_sha256")
@@ -389,6 +407,12 @@ def approve(trials, bundles, source=None):
             raise ValueError("the trial UEFI image differs from its release")
         if trial.unleashed_sd is not None and unleashed_sd_firmware(approved) != trial.unleashed_sd:
             raise ValueError("the trial Unleashed SD image or firmware differs from its release")
+        if command is not None and not source["external"]:
+            if trial.unleashed_input_sha256 is not None:
+                if approved.get("unleashed_input") != command["input"]:
+                    raise ValueError("the trial SD input differs from its approved release")
+            elif not matches_wasi_input(command, packaged_wasi_command(approved, command.get("packaged_sample"))):
+                raise ValueError(f"{trial.arch} release does not provide the approved sealed WASI input")
     if len(modules) != 1:
         raise ValueError("rank trials must use identical portable module bytes")
     module, = modules
@@ -441,7 +465,8 @@ def measure(trial, bundle, module, directory, resources, boot, source, boot_path
     if source is None:
         command.extend(["--run-goal", "local-rank", "--rank-result", "--rank-counts", *map(str, trial.counts)])
     elif "command" in source:
-        command.extend(["--goal-spec", source["spec_path"], "--goal-sha256", source["spec_sha256"], "--wasi-result"])
+        spec = wasi_trial_spec(trial, source)
+        command.extend(["--goal-spec", spec["spec_path"], "--goal-sha256", spec["spec_sha256"], "--wasi-result"])
         if source["external"]:
             command.extend(["--wasi-command", source["module_path"], "--module-sha256", source["module_sha256"]])
             if source["input_path"] is not None:
@@ -510,6 +535,7 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
     elif "command" in source:
         output = public_wasi_result(receipt)
         command = source["command"]
+        spec = wasi_trial_spec(trial, source)
         expected = command.get("expected_result_sha256")
         release = receipt["release"]
         fuel, _, _ = wasi_command_options(decode_json(source["spec"]),
@@ -524,10 +550,15 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
             if model is None:
                 raise ValueError(f"WASI trial {trial.name} lacks the measured command")
             worker, module_bytes = model["worker_sha256"], model["bytes"]
-            approved = (model["sha256"] == module and goal["module_bytes"] == module_bytes
-                        and matches_wasi_input(command, model))
+            approved = model["sha256"] == module and goal["module_bytes"] == module_bytes
+            if trial.unleashed_input_sha256 is not None:
+                approved &= (release.get("unleashed_input") == command["input"]
+                             and goal.get("input_source") == "unleashed-sd"
+                             and goal.get("boot_input_sha256") == trial.unleashed_input_sha256)
+            else:
+                approved &= matches_wasi_input(command, model) and not {"input_source", "boot_input_sha256"} & goal.keys()
         stdin = command.get("input", {})
-        if (not approved or goal["spec_sha256"] != source["spec_sha256"] or goal.get("fuel_limit") != fuel
+        if (not approved or goal["spec_sha256"] != spec["spec_sha256"] or goal.get("fuel_limit") != fuel
                 or goal.get("packaged_sample") != command.get("packaged_sample")
                 or goal.get("imports_sha256") != command.get("expected_imports_sha256")
                 or expected is not None and goal["result_sha256"] != expected
@@ -536,8 +567,10 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
                 or goal.get("input_bytes") != stdin.get("bytes")
                 or goal["read_bytes"] != module_bytes + stdin.get("bytes", 0)):
             raise ValueError(f"WASI trial {trial.name} differs from the approved command or reply")
-        workload = {"goal_spec_sha256": source["spec_sha256"], "wasi_status": goal["wasi_status"],
+        workload = {"goal_spec_sha256": spec["spec_sha256"], "wasi_status": goal["wasi_status"],
                     "reply_bytes": len(output)}
+        if trial.unleashed_input_sha256 is not None:
+            workload.update(unleashed_input_sha256=trial.unleashed_input_sha256, input_source="unleashed-sd")
         if command.get("require_import_inspection") is True or "inspected_imports_sha256" in goal:
             inspected = goal.get("inspected_imports_sha256")
             if (not valid_digest(inspected) or inspected != command.get("expected_imports_sha256")
@@ -637,13 +670,15 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
             "result_sha256": goal["result_sha256"]}
 
 
-def compare(results):
+def compare(results, source):
     groups = {}
+    shared_command = (sha256(report_bytes(source["command"])).hexdigest()
+                      if source and source.get("compare_input_transports") else None)
     for trial in results:
         if "counts" in trial:
             key = "counts", tuple(trial["counts"])
         elif "goal_spec_sha256" in trial:
-            key = "goal_spec_sha256", trial["goal_spec_sha256"]
+            key = ("command_sha256", shared_command) if shared_command else ("goal_spec_sha256", trial["goal_spec_sha256"])
         else:
             key = "input_sha256", trial["input"]["sha256"]
         groups.setdefault(key, []).append(trial)
@@ -673,12 +708,12 @@ def repeated_measurements(entries):
             medium = entry.get("uefi_medium", "direct-elf")
         pins = (WORKER_BOOT_PINS | CPU_BOOT_PINS | FIRMWARE_RUNTIME_PINS) & entry.keys()
         runtime = tuple((name, entry[name]) for name in sorted(pins))
-        boot = (*platform, medium)
+        boot = (*platform, medium, entry.get("input_source"))
         platforms.setdefault((*boot, runtime), []).append(entry)
         boot_media.setdefault(platform, set()).add(medium)
         runtimes.setdefault(boot, set()).add(runtime)
     results = []
-    for (arch, accel, medium, runtime), trials in platforms.items():
+    for (arch, accel, medium, input_source, runtime), trials in platforms.items():
         if len(trials) < 2:
             continue
         guest = [trial["guest_cpu_ns"] for trial in trials]
@@ -689,7 +724,9 @@ def repeated_measurements(entries):
                   "host_cpu_usec": [min(host), max(host)]}
         if medium in ("unleashed-sd", "uboot-extlinux-sd") or len(boot_media[arch, accel]) > 1:
             result["boot_medium"] = medium
-        variants = runtimes[arch, accel, medium]
+        if input_source is not None:
+            result["input_source"] = input_source
+        variants = runtimes[arch, accel, medium, input_source]
         if len(variants) > 1:
             result["runtime_pins"] = {
                 name: pin for name, pin in runtime
@@ -744,7 +781,7 @@ def execute(trials, bundles, module, directory, workers, resources, boots, sourc
     with ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(launch, trials))
     return {"workers": workers, "elapsed_ns": monotonic_ns() - started,
-            "trials": results, "comparisons": compare(results)}
+            "trials": results, "comparisons": compare(results, source)}
 
 
 def write_record(directory, name, data):
@@ -797,6 +834,10 @@ def run_experiment(options, report, trials, bundles, module, boots, source):
         if source is not None and "command" in source:
             write_record(directory, "wasi-goal.json", source["spec"])
             source = source | {"spec_path": directory / "wasi-goal.json"}
+            if any(trial.unleashed_input_sha256 is not None for trial in trials):
+                sd_spec = source["sd_goal"]
+                write_record(directory, "wasi-sd-goal.json", sd_spec["spec"])
+                source["sd_goal"] = sd_spec | {"spec_path": directory / "wasi-sd-goal.json"}
         approved = report.copy()
         boot_paths = {"opensbi": options.opensbi_firmware, "uboot": options.uboot_firmware,
                       "uefi_code": options.uefi_code, "uefi_vars": options.uefi_vars,
@@ -1011,6 +1052,10 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
         verify_trial_evidence(receipt, trial.boot, boots.get(trial.arch))
         if receipt.keys() & FIRMWARE_BOOT_PINS != (trial.boot or {}).keys() & FIRMWARE_BOOT_PINS:
             raise ValueError("the rank report contains unplanned firmware measurements")
+        sd_input = trial.unleashed_input_sha256 is not None
+        if (("unleashed_input_sha256" in receipt) != sd_input
+                or receipt.get("input_source") != ("unleashed-sd" if sd_input else None)):
+            raise ValueError("the rank report differs from the planned input transport")
         if (receipt.keys() & CPU_BOOT_PINS != (trial.boot or {}).keys() & CPU_BOOT_PINS
                 or ("rv64_vector_bits" in receipt and type(receipt["rv64_vector_bits"]) is not int)):
             raise ValueError("the rank report contains unplanned CPU measurements")
@@ -1022,7 +1067,7 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
                 inspected = receipt.get("inspected_imports_sha256")
                 if not valid_digest(inspected) or inspected != command.get("expected_imports_sha256"):
                     raise ValueError("rank report differs from the signed WASI import inspection")
-            workload_matches = (receipt["goal_spec_sha256"] == source["spec_sha256"]
+            workload_matches = (receipt["goal_spec_sha256"] == wasi_trial_spec(trial, source)["spec_sha256"]
                                 and receipt.get("packaged_sample") == command.get("packaged_sample")
                                 and type(status) is int and 0 <= status < 2**32
                                 and type(size) is int and 4 <= size <= command.get("reply_bytes", 64))
@@ -1047,7 +1092,7 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
                 or not valid_digest(receipt["result_sha256"]) or receipt["result_sha256"] != digest):
             raise ValueError("rank report trial attribution differs")
         machines.add(machine)
-    if confirmed["comparisons"] != compare(entries):
+    if confirmed["comparisons"] != compare(entries, source):
         raise ValueError("rank report comparisons differ")
     if "repeated_measurements" in confirmed and (report.get("measured_resources") is not True
             or confirmed["repeated_measurements"] != repeated_measurements(entries)):
@@ -1150,7 +1195,7 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None, execut
             merged[result["name"]] = result
     entries = [merged[trial.name] for trial in trials]
     result = report | {"source_reports": [pinned[i] for i in range(total)],
-                       "trials": entries, "comparisons": compare(entries)}
+                       "trials": entries, "comparisons": compare(entries, source)}
     retained = [packages[i] for i in range(total)] if packaged else []
     if retained:
         result["source_shards"] = [pin for pin, _ in retained]
