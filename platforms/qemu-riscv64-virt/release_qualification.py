@@ -5,7 +5,10 @@ import json
 import re
 from struct import pack
 
-from boot_bundle import read_limited, validate_compatible_abi_versions, verify_wasi_command_imports
+from boot_bundle import (
+    PORTABLE_SCORE_INPUTS, read_limited, validate_compatible_abi_versions,
+    verify_wasi_command_imports, verify_wasm_module_limits,
+)
 from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
@@ -83,6 +86,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
             confirm_retained_wasi_results(report, acceptance.get(field))
         except (KeyError, TypeError) as error:
             raise ValueError("the signed report has malformed retained WASI evidence") from error
+    confirm_wasi_command_import_receipts(report)
     confirm_signed_native_device_io(report)
     return report
 
@@ -91,6 +95,44 @@ def verify_wasi_command_import_observation(report, expected):
     acceptance = report.get("acceptance")
     if not isinstance(acceptance, dict) or acceptance.get("hosted_wasi_command_imports") != expected:
         raise ValueError("the signed report lacks the approved Hosted WASI command imports")
+
+
+def confirm_wasi_command_import_receipts(report, *, worker_sha256=None):
+    if "hosted_wasi_command_import_probe" not in report:
+        return
+    probe = report["hosted_wasi_command_import_probe"]
+    if type(probe) is not int or probe != 1:
+        raise ValueError("the signed report has an invalid WASI command import probe")
+    inventory = set(verify_wasi_command_imports(report.get("hosted_wasi_command_imports")))
+    limit = verify_wasm_module_limits(report.get("hosted_wasm_module_limits"))["imports"]
+    acceptance = report.get("acceptance")
+    if not isinstance(acceptance, dict) or not isinstance(acceptance.get("retained_wasi", {}), dict):
+        raise ValueError("the signed report lacks its WASI command observations")
+    qualification = report.get("qualification")
+    checks = qualification.get("checks", ()) if isinstance(qualification, dict) else ()
+    commands = {name: acceptance.get(name) for name in ("wasi_command", *PORTABLE_SCORE_INPUTS)
+                if name in acceptance or name in report or name in checks}
+    commands.update({f"retained ABI {abi}": result for abi, result in acceptance.get("retained_wasi", {}).items()})
+    for label, command in commands.items():
+        receipt = command.get("import_validation") if isinstance(command, dict) else None
+        if not isinstance(receipt, dict):
+            raise ValueError(f"the signed {label} result lacks the measured WASI command imports")
+        names = receipt.get("imports")
+        if names != []:
+            verify_wasi_command_imports(names)
+        module = measured_digest(command, f"{label} module digest", "module_sha256")
+        worker = measured_digest(command, f"{label} Hosted worker digest", "hosted", "worker_sha256")
+        execution_policy = measured_digest(command, f"{label} execution policy digest", "hosted", "policy_sha256")
+        inspection_policy = measured_digest(receipt, f"{label} import inspection policy digest", "policy_sha256")
+        if (len(names) > limit or not set(names) <= inventory
+                or receipt.get("module_sha256") != module
+                or receipt.get("worker_sha256") != worker or worker_sha256 not in (None, worker)
+                or inspection_policy == execution_policy
+                or receipt.get("reply_sha256") != sha256(qualification_bytes(names) + b"\n").hexdigest()):
+            raise ValueError(f"the signed {label} WASI import inspection differs from its approved module or worker")
+        if label in PORTABLE_SCORE_INPUTS and label in report:
+            if module != measured_digest(report, f"packaged {label} module digest", label, "module_sha256"):
+                raise ValueError(f"the signed {label} import inspection differs from its approved sample")
 
 
 def require_wasi_command_imports(report, required):

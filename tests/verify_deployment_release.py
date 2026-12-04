@@ -150,7 +150,7 @@ def confirm_native_abi_measurement(acceptance, field, expected, description):
         raise ValueError(f"the signed native ABI probes differ from {description}")
 
 
-def verify_qualification(report, identity, *, previous_hosted_pin=None, previous_qualification=None):
+def verify_qualification(report, identity, *, previous_hosted_pin=None, previous_qualification=None, hosted_bundle=None):
     if any(report.get(field) != value for field, value in identity.items()):
         raise ValueError("the signed qualification differs from the approved deployment")
     if "previous_qualification" in report and (previous_qualification is None
@@ -169,6 +169,8 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None, previous
         confirm_native_abi_measurement(acceptance, field, limits, f"the Hosted {description}")
     if "hosted_wasi_command_imports" in identity:
         verify_wasi_command_import_observation(report, identity["hosted_wasi_command_imports"])
+    if hosted_bundle is not None and "hosted_wasi_command_import_probe" in identity:
+        verify_bundle(hosted_bundle, identity["hosted_manifest_sha256"], qualification=report)
     if "goal_create_support" in identity["native"]["rv64"]:
         support = identity["native"]["rv64"]["goal_create_support"]
         confirm_native_abi_measurement(acceptance, "goal_create_support", support, "the approved goal creation support")
@@ -204,7 +206,7 @@ def verify_additional_qualifications(primary, identity, archives, options, *,
         if digest in seen:
             raise ValueError("the same deployment qualification was supplied more than once")
         verify_qualification(report, identity, previous_hosted_pin=options.previous_hosted_sha256,
-                             previous_qualification=previous_qualification)
+                             previous_qualification=previous_qualification, hosted_bundle=options.hosted_bundle)
         scoped_pins = boot_pins.get(path, {})
         verify_saved_boot_pins(report, argparse.Namespace(**(vars(options) | scoped_pins)))
         if report["native_device_equivalence"] != primary["native_device_equivalence"]:
@@ -2735,7 +2737,7 @@ def main():
             report.update(retained_hosted_identities(report, options, withdrawals))
         if qualified is not None:
             verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256,
-                                 previous_qualification=previous_approval)
+                                 previous_qualification=previous_approval, hosted_bundle=options.hosted_bundle)
             verify_saved_boot_pins(qualified, options)
             coverage = verify_saved_native_coverage(qualified, report, options)
             result = qualified | {"qualification_publisher_key_sha256": qualification_publisher,

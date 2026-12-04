@@ -25,7 +25,7 @@ from bundle_archive import package_archive, unpack_release_archive
 from boot_images import digest_argument
 from release_archive import publish_bundle
 from release_qualification import (
-    MAX_QUALIFICATION_BYTES, decode_signed_qualification, qualification_digest,
+    MAX_QUALIFICATION_BYTES, confirm_wasi_command_import_receipts, decode_signed_qualification, qualification_digest,
     qualified_qemu_digest, qualified_snapshot_digest, read_signed_qualification, stage_qualified_archive,
     verify_native_qualification, verify_wasi_command_import_observation,
 )
@@ -733,6 +733,8 @@ def verify_hosted_qualification(release, report, *, worker_sha256):
         approved["retained_wasi_worker_sha256"] = worker_sha256
     if any(report.get(field) != value for field, value in approved.items()):
         raise ValueError("the signed qualification differs from the approved Hosted release")
+    if "wasi_command_import_probe" in build:
+        confirm_wasi_command_import_receipts(report, worker_sha256=worker_sha256)
     return qualification_digest(report)
 
 

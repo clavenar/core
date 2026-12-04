@@ -785,7 +785,9 @@ and offline review check those names on all three native profiles and Hosted.
 When a package advertises command import inspection, qualification validates
 each supplied or packaged WASI command in the Hosted sandbox before running
 it. The receipt binds the declared import names to the approved module,
-worker and inspection policy.
+worker and inspection policy. Offline review checks the recorded names
+against the published inventory and binds each receipt to the exact packaged
+worker.
 Repeat `--retained-hosted-migration BUNDLE SHA256` to check packages with
 earlier ledger schemas alongside the preceding release. The signed report
 records each direct migration, the approved backup used for rollback and
