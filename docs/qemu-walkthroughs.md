@@ -8705,6 +8705,12 @@ Pass `--qemu-sha256` to the device check to require an approved executable.
 Paired qualification uses the same QEMU pins as its firmware and snapshot
 checks when supplied.
 
+Add `--require-native-publication-retirement` to the standalone device check
+to hold a reviewed publication's flush past the guest deadline. The live
+guest keeps the last confirmed tree and reports the attempted receipt. QEMU
+then completes the held flush. A read-only reboot verifies the attempted
+generation and the reviewed batch digest and confirms both published files.
+
 Use `--measure-native-devices` in the deployment verifier to include RV64
 and AMD64 TCG samples in one release report. With `--kvm`, it also includes
 the AMD64 KVM sample. Offline review of a signed qualification checks all

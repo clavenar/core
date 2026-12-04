@@ -13,16 +13,16 @@ from subprocess import check_output
 from tempfile import TemporaryDirectory
 from time import monotonic_ns, sleep
 
-from verify_native_pair import pause_search, release, require, review_file_creation
+from verify_native_pair import create_file, pause_search, release, require, review_file_creation
 from qemu_monitor import block_stats, qmp_connection
 
 from boot_images import digest_argument
-from machine_artifact import EMPTY_TREE, SECTOR_BYTES
+from machine_artifact import EMPTY_TREE, SECTOR_BYTES, latest_tree, tree_image
 from machine_checkpoint import checkpoint_image, confirm_terminal, pause_receipt
 from machine_snapshot import stage_qemu
 from release_qualification import (
-    BLOCK_TRANSPORT, COUNTERS, STORAGE_FILESYSTEM, confirm_checkpoint_flush_timeout,
-    require_checkpoint_retirement_support, require_journal_filesystem, require_passive, require_persisted,
+    BLOCK_TRANSPORT, COUNTERS, STORAGE_FILESYSTEM, confirm_checkpoint_flush_timeout, confirm_publication_flush_timeout,
+    require_journal_filesystem, require_journal_retirement_support, require_passive, require_persisted,
 )
 
 FAILED_IO_COUNTERS = tuple(
@@ -176,6 +176,22 @@ def measure_cancelled_checkpoint(package, disk, boot):
     return {"cancel": cancelled, "journal_sha256": sha256(frozen).hexdigest()}
 
 
+def control_journal_flush(qmp, command):
+    output = qmp("human-monitor-command", **{"command-line": f'qemu-io journal "{command}"'})
+    if output.strip():
+        raise ValueError(f"could not control the journal flush fixture: {output.strip()}")
+
+
+def finish_held_journal_flush(qmp):
+    before = block_stats(qmp, "journal")["flush_operations"]
+    control_journal_flush(qmp, "resume qualify-flush")
+    deadline = monotonic_ns() + 2_000_000_000
+    while block_stats(qmp, "journal")["flush_operations"] == before:
+        if monotonic_ns() >= deadline:
+            raise ValueError("QEMU did not finish the released journal flush")
+        sleep(0.01)
+
+
 def measure_checkpoint_flush_timeout(package, disk, boot):
     package.new_checkpoint(disk)
     with boot(disk) as (guest, _):
@@ -183,17 +199,12 @@ def measure_checkpoint_flush_timeout(package, disk, boot):
     original = checkpoint_image(disk)
     pause_receipt(original)
     with boot(f"blkdebug::{disk}") as (guest, qmp):
-        def control_flush(command):
-            output = qmp("human-monitor-command", **{"command-line": f'qemu-io journal "{command}"'})
-            if output.strip():
-                raise ValueError(f"could not control the journal flush fixture: {output.strip()}")
-
         def cancel():
             output = guest.command("goal cancel --checkpoint").splitlines()
             if b"checkpoint cancellation unconfirmed" not in output or b"virtio block flush timed out" not in output:
                 raise ValueError("the guest did not report an unconfirmed checkpoint flush")
 
-        control_flush("break flush_to_disk qualify-flush")
+        control_journal_flush(qmp, "break flush_to_disk qualify-flush")
         timeout = measure(qmp, cancel, phase="checkpoint flush timeout")
         state = b"checkpoint=paused egress=guest-only journal_writes=unavailable"
         live = guest.command("agent status")
@@ -205,16 +216,7 @@ def measure_checkpoint_flush_timeout(package, disk, boot):
         expected.add(attempt[0].rstrip(b"\r"))
         require(guest, "cat /hello.txt", b"Hello from RamFS")
 
-        def complete():
-            before = block_stats(qmp, "journal")["flush_operations"]
-            control_flush("resume qualify-flush")
-            deadline = monotonic_ns() + 2_000_000_000
-            while block_stats(qmp, "journal")["flush_operations"] == before:
-                if monotonic_ns() >= deadline:
-                    raise ValueError("QEMU did not finish the released checkpoint flush")
-                sleep(0.01)
-
-        late_flush = measure(qmp, complete, phase="late checkpoint flush")
+        late_flush = measure(qmp, lambda: finish_held_journal_flush(qmp), phase="late checkpoint flush")
         if not expected <= set(guest.command("agent status").splitlines()):
             raise ValueError("the live checkpoint changed after the journal retired")
     frozen = checkpoint_image(disk)
@@ -238,11 +240,85 @@ def measure_checkpoint_flush_timeout(package, disk, boot):
     return observation
 
 
+def measure_publication_flush_timeout(disk, boot):
+    disk.write_bytes(EMPTY_TREE)
+    with boot(f"blkdebug::{disk}") as (guest, qmp):
+        guest.command("mkdir /work")
+        confirmed = create_file(guest, "sample.txt", "device-io")
+        if b"generation=0x0000000000000001" not in confirmed:
+            raise ValueError("the initial publication did not confirm generation one")
+        review_file_creation(guest, "after.txt", "late-publication")
+        review = re.search(rb"(?m)^file batch base=[0-9]+ entries=1 sha256=([0-9a-f]{64})\r?$",
+                           guest.command("goal diff --digest"))
+        if review is None:
+            raise ValueError("the second publication omitted its reviewed batch digest")
+        reviewed_batch = review[1].decode("ascii")
+
+        def commit():
+            output = guest.command("goal commit")
+            if (b"durable commit outcome unknown" not in output or b"virtio block flush timed out" not in output
+                    or b"creation committed" in output):
+                raise ValueError("the guest did not report an unconfirmed publication flush")
+
+        control_journal_flush(qmp, "break flush_to_disk qualify-flush")
+        timeout = measure(qmp, commit, phase="publication flush timeout")
+        status = guest.command("goal status --durable")
+        attempt = re.search(rb"(?m)^journal_state=outcome-unknown attempted_generation=0x0+2 "
+                            rb"attempted_checksum=0x0{8}([0-9a-f]{8})\r?$", status)
+        if attempt is None:
+            raise ValueError("the guest omitted the unconfirmed publication receipt")
+        expected = {confirmed.replace(b"writes=available", b"writes=unavailable"),
+                    attempt[0].rstrip(b"\r"), b"attempt_failure=flush-timeout"}
+
+        def inspect_live(live):
+            if not expected <= set(live.splitlines()):
+                raise ValueError("the live publication changed after its journal retired")
+            require(guest, "cat /work/sample.txt", b"device-io")
+            require(guest, "cat /work/after.txt", b"cannot open path")
+
+        inspect_live(status)
+        require(guest, "goal audit --publication", b"outcome=storage-outcome-unknown")
+        late_flush = measure(qmp, lambda: finish_held_journal_flush(qmp), phase="late publication flush")
+        inspect_live(guest.command("goal status --durable"))
+        require(guest, "goal close", b"goal closed")
+
+    frozen = tree_image(disk)
+    latest = latest_tree(frozen)
+    checksum = attempt[1].decode("ascii")
+    if latest is None or latest.generation != 2 or f"{latest.checksum:08x}" != checksum:
+        raise ValueError("the journal publication differs from the attempted receipt")
+    revision, batch, files, _ = latest.contents
+    if batch != reviewed_batch or files != {b"/work/sample.txt": b"device-io", b"/work/after.txt": b"late-publication"}:
+        raise ValueError("the recovered tree differs from the two reviewed publications")
+    with boot(disk, read_only=True) as (guest, qmp):
+        def inspect_recovered():
+            expected_status = (f"writes=unavailable generation=0x0000000000000002 checksum=0x00000000{checksum} "
+                               f"batch_sha256={batch} revision={revision}").encode("ascii")
+            status = require(guest, "goal status --durable", expected_status)
+            if b"journal_state=read-only" not in status.splitlines() or b"attempt_failure=" in status:
+                raise ValueError("the read-only boot did not recover the late publication")
+            require(guest, "cat /work/sample.txt", b"device-io")
+            require(guest, "cat /work/after.txt", b"late-publication")
+
+        read_only_recovery = measure(qmp, inspect_recovered, phase="read-only publication recovery")
+    if tree_image(disk) != frozen:
+        raise ValueError("read-only publication recovery changed the journal")
+    publication = {"generation": latest.generation, "checksum": checksum, "batch_sha256": batch, "files": len(files)}
+    observation = {"attempt": {"generation": 2, "checksum": checksum, "cause": "flush-timeout"},
+                   "live_generation": 1, "reviewed_batch_sha256": reviewed_batch, "recovered_publication": publication,
+                   "journal_sha256": sha256(frozen).hexdigest(), "timeout": timeout, "late_flush": late_flush,
+                   "read_only_recovery": read_only_recovery}
+    confirm_publication_flush_timeout(observation)
+    return observation
+
+
 def verify(directory, approved, accelerator, *, qemu_pin=None, work_dir=None, approved_filesystems=(),
-           require_retirement=False):
+           require_retirement=False, require_publication_retirement=False):
     package = release(directory, approved)
     if require_retirement:
-        require_checkpoint_retirement_support(package.metadata["kernel_version"])
+        require_journal_retirement_support(package.metadata["kernel_version"], "checkpoint")
+    if require_publication_retirement:
+        require_journal_retirement_support(package.metadata["kernel_version"], "publication")
     with (TemporaryDirectory(prefix="clv-device-io-") as runtime,
           TemporaryDirectory(prefix="clv-journal-", dir=work_dir) as directory):
         root = Path(directory)
@@ -262,6 +338,8 @@ def verify(directory, approved, accelerator, *, qemu_pin=None, work_dir=None, ap
         cancelled = measure_cancelled_checkpoint(package, root / "cancelled.img", boot)
         retirement = (measure_checkpoint_flush_timeout(package, root / "retired.img", boot)
                       if require_retirement else None)
+        publication_retirement = (measure_publication_flush_timeout(root / "retired-publication.img", boot)
+                                  if require_publication_retirement else None)
     receipt = {
         "schema": 2, "revision": package.metadata["git_revision"],
         "core_version": package.metadata["kernel_version"], "architecture": package.arch,
@@ -278,6 +356,8 @@ def verify(directory, approved, accelerator, *, qemu_pin=None, work_dir=None, ap
         receipt.update(schema=3, storage_filesystem=filesystem)
     if retirement is not None:
         receipt["checkpoint_flush_timeout"] = retirement
+    if publication_retirement is not None:
+        receipt["publication_flush_timeout"] = publication_retirement
     return receipt
 
 
@@ -289,9 +369,12 @@ def main():
     parser.add_argument("--accelerator", choices=("tcg", "kvm"), default="tcg")
     parser.add_argument("--native-journal-work-dir", type=Path, help="directory for temporary journal images")
     parser.add_argument("--require-native-journal-retirement", action="store_true", help="measure a held checkpoint flush and recovery")
+    parser.add_argument("--require-native-publication-retirement", action="store_true",
+                        help="measure a held publication flush and recovery")
     args = parser.parse_args()
     receipt = verify(args.bundle, args.manifest_sha256, args.accelerator, qemu_pin=args.qemu_sha256,
-                     work_dir=args.native_journal_work_dir, require_retirement=args.require_native_journal_retirement)
+                     work_dir=args.native_journal_work_dir, require_retirement=args.require_native_journal_retirement,
+                     require_publication_retirement=args.require_native_publication_retirement)
     print(json.dumps(receipt, sort_keys=True))
 
 

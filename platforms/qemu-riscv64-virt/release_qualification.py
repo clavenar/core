@@ -287,13 +287,16 @@ def confirm_native_device_profile(release, sample, arch, accel):
             raise ValueError(f"the {arch}-{accel} journal measurement has an invalid storage filesystem")
     confirm_journal_metrics(sample)
     if "checkpoint_flush_timeout" in sample:
-        require_checkpoint_retirement_support(sample["core_version"])
+        require_journal_retirement_support(sample["core_version"], "checkpoint")
         confirm_checkpoint_flush_timeout(sample["checkpoint_flush_timeout"])
+    if "publication_flush_timeout" in sample:
+        require_journal_retirement_support(sample["core_version"], "publication")
+        confirm_publication_flush_timeout(sample["publication_flush_timeout"])
 
 
-def require_checkpoint_retirement_support(core_version):
+def require_journal_retirement_support(core_version, activity):
     if tuple(map(int, core_version.split("."))) < NATIVE_JOURNAL_RETIREMENT_SINCE:
-        raise ValueError("checkpoint flush timeout recovery requires Core 0.10.331 or later")
+        raise ValueError(f"{activity} flush timeout recovery requires Core 0.10.331 or later")
 
 
 def require_journal_filesystem(profile, filesystem, approved):
@@ -454,6 +457,35 @@ def confirm_checkpoint_flush_timeout(observation):
         require_journal_digest(observation)
     except (AttributeError, KeyError, TypeError) as error:
         raise ValueError("the native journal measurement has malformed checkpoint timeout recovery") from error
+
+
+def confirm_publication_flush_timeout(observation):
+    try:
+        timeout, late, recovered = (observation[phase] for phase in ("timeout", "late_flush", "read_only_recovery"))
+        for phase, metrics in (("publication flush timeout", timeout), ("late publication flush", late),
+                               ("read-only publication recovery", recovered)):
+            require_counters(metrics, phase)
+        if (timeout["wr_bytes"], timeout["wr_operations"], timeout["flush_operations"]) != (4 * SECTOR_BYTES, 4, 0):
+            raise ValueError("the publication timeout did not leave the compact journal writes awaiting one flush")
+        if (late["wr_bytes"], late["wr_operations"], late["flush_operations"]) != (0, 0, 1):
+            raise ValueError("the late publication completion did not finish one flush")
+        require_passive(recovered, "read-only publication recovery")
+        attempt = observation["attempt"]
+        publication = observation["recovered_publication"]
+        if (type(observation["live_generation"]) is not int or observation["live_generation"] != 1
+                or type(attempt["generation"]) is not int or attempt["generation"] != 2
+                or attempt["cause"] != "flush-timeout"
+                or type(publication["generation"]) is not int or publication["generation"] != 2
+                or type(publication["files"]) is not int or publication["files"] != 2
+                or publication["checksum"] != attempt["checksum"]
+                or re.fullmatch(r"[0-9a-f]{8}", publication["checksum"]) is None):
+            raise ValueError("the recovered publication differs from the unconfirmed receipt")
+        reviewed_batch = measured_digest(observation, "reviewed publication batch digest", "reviewed_batch_sha256")
+        if publication["batch_sha256"] != reviewed_batch:
+            raise ValueError("the recovered publication differs from the reviewed batch")
+        require_journal_digest(observation)
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ValueError("the native journal measurement has malformed publication timeout recovery") from error
 
 
 def verify_native_qualification(bundle, report):
