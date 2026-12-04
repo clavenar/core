@@ -153,6 +153,19 @@ the report with `--qualification` and its key with
 `--qualification-publisher-key`. Keep `--firecracker-executable` pointed
 at the local binary to verify before boot.
 
+Use the `snapshot` command with the same bundle and executable pins to
+save and restore an offline goal on one host. With `--wasi-sample simd_score`
+and `--retain-wasi-reply`, it verifies the restored reply and its guest audit.
+[Firecracker snapshot API](https://github.com/firecracker-microvm/firecracker/blob/v1.18.0/docs/snapshotting/snapshot-support.md)
+
+```sh
+python3 -B platforms/qemu-riscv64-virt/host_bridge.py snapshot \
+  --firecracker-executable "$firecracker" --firecracker-sha256 "$firecracker_sha256" \
+  --bundle "$amd64_bundle" --bundle-sha256 "$amd64_manifest_sha256" \
+  --bundle-publisher-key "$publisher_key" \
+  --wasi-sample simd_score --retain-wasi-reply
+```
+
 ### Boot the AMD64 UEFI image
 
 On Debian 13, install `grub-efi-amd64-bin`, `grub-common`, `mtools`,

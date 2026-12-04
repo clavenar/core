@@ -26,6 +26,7 @@ from boot_bundle import (
 )
 from boot_images import digest_argument, snapshot as copy_boot_input
 from bundle_archive import package_archive, unpack_release_archive
+from firecracker_native import FIRECRACKER_MEMORY_MIB, MAX_FIRECRACKER_BYTES, FirecrackerConsole, write_boot_configuration
 from machine_artifact import TREE_MAX_BYTES, export_wasi_result, load_base
 from machine_goal import (
     WASI_COMMAND_GOAL, WASI_MAX_REPLY_BYTES, WASI_REPLY_LINE, inspect_wasi_imports, packaged_wasi_command,
@@ -54,6 +55,7 @@ MAX_OPENSBI_BYTES = 2 << 20
 MAX_QEMU_BYTES = 64 << 20
 MAX_QEMU_MAP_BYTES = 1 << 20
 MAX_QEMU_LIBRARIES = 128
+MAX_FIRECRACKER_STATE_BYTES = 1 << 20
 MAX_OVMF_BYTES = 8 << 20
 MAX_UBOOT_BYTES = 8 << 20
 MAX_SNAPSHOT_ARCHIVE_BYTES = (MAX_KERNEL_BYTES + MAX_SNAPSHOT_BYTES + NATIVE_RELEASE_MAX_FILE_BYTES
@@ -475,6 +477,76 @@ def verify_tree_journal(guest, journal):
         raise RuntimeError("The guest did not recover the approved tree journal read-only")
 
 
+def prepare_snapshot_goal(source, release, sample, journal, pending_wasi_reply):
+    source.read_prompt("boot the snapshot source")
+    if journal is not None:
+        verify_tree_journal(source, journal)
+    source.command(f"write /snapshot-marker {MARKER.decode('ascii')}")
+    expect_line(source, "cat /snapshot-marker", MARKER)
+    inspection = None
+    arguments = ""
+    if sample is not None:
+        arguments = snapshot_argument_options(sample.get("arguments", []), hex_arguments=release.identity.get("wasi_hex_arguments") == 1)
+        if "imports_sha256" in sample and supports_wasi_import_inspection(release.identity):
+            name = sample["name"] if sample["name"] != APPROVED_WASI_COMMAND else None
+            inspection = inspect_wasi_imports(source, packaged_wasi_command(release.identity, name))
+            verify_snapshot_wasi_inspection(sample, inspection)
+    launch = start_offline_goal(source, sample, arguments)
+    child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", launch)
+    if child is None:
+        raise RuntimeError(f"The offline agent did not launch: {launch!r}")
+    expect_line(source, "agent status", b"Suspended child=" + child[1])
+    expect_line(source, "goal status", b"egress=offline")
+    if pending_wasi_reply:
+        expect_line(source, "agent resume", b"agent resumed")
+        wait_wasi_reply(source)
+        verify_wasi_reply(source, child[1], sample, collect=False)
+    return child[1], inspection
+
+
+def verify_firecracker_snapshot(bundle, directory, executable, pin, *, sample=None, journal=None,
+                                pending_wasi_reply=False, cgroup_fd=None):
+    if bundle.identity.get("firecracker_pvh") is not True:
+        raise ValueError("The release does not provide Firecracker PVH boot support")
+    firecracker = copy_boot_input(executable, directory / "firecracker", pin, executable=True,
+                                  maximum=MAX_FIRECRACKER_BYTES)
+    kernel = copy_boot_input(bundle.kernel, directory / "clavenar-kernel", bundle.kernel_sha256, maximum=MAX_KERNEL_BYTES)
+    initrd = copy_boot_input(bundle.initrd, directory / INITRD, bundle.initrd_sha256, maximum=NATIVE_RELEASE_MAX_FILE_BYTES)
+    disks = (("journal", TREE_JOURNAL, True),) if journal is not None else ()
+    config = write_boot_configuration(directory, kernel.path, initrd.path, disks)
+    state, memory = directory / "vm.state", directory / "vm.memory"
+    with closing(FirecrackerConsole(firecracker.path, directory, "source", config=config, cgroup_fd=cgroup_fd)) as source:
+        child, inspection = prepare_snapshot_goal(source, bundle, sample, journal, pending_wasi_reply)
+        saved = source.save(state.name, memory.name)
+    state_bytes, memory_bytes = state.stat().st_size, memory.stat().st_size
+    if not 0 < state_bytes <= MAX_FIRECRACKER_STATE_BYTES or memory_bytes != FIRECRACKER_MEMORY_MIB << 20:
+        raise ValueError("The Firecracker state or memory does not match the snapshot profile")
+    state.chmod(0o400)
+    memory.chmod(0o400)
+    state_pin, memory_pin = digest_file(state), digest_file(memory)
+    with closing(FirecrackerConsole(firecracker.path, directory, "restored", cgroup_fd=cgroup_fd)) as restored:
+        elapsed = restored.load(state.name, memory.name)
+        recovery = verify_restored_goal(restored, child, journal=journal, wasi_sample=sample,
+                                        wasi_inspection=inspection, pending_wasi_reply=pending_wasi_reply)
+    boot = {field: bundle.identity[field] for field in ("manifest_sha256", "revision", "version", "publisher_key_sha256")
+            if field in bundle.identity}
+    child_field = "wasi_reply_child" if pending_wasi_reply else "suspended_child"
+    report = {"arch": "amd64", "accel": "kvm", "vmm": "firecracker", "release": boot,
+              "firecracker_sha256": firecracker.digest, "kernel_sha256": kernel.digest, "initrd_sha256": initrd.digest,
+              "snapshot_sha256": state_pin, "snapshot_bytes": state_bytes, "memory_sha256": memory_pin,
+              "memory_bytes": memory_bytes, "save_ns": saved, "restore_ns": elapsed,
+              child_field: child.decode("ascii"), "offline_goal_recovered": True, **recovery}
+    if sample is not None:
+        report["wasi_sample"] = sample
+    if inspection is not None:
+        report["wasi_import_inspection"] = inspection
+    if journal is not None:
+        if digest_file(directory / TREE_JOURNAL) != journal["sha256"]:
+            raise ValueError("The Firecracker snapshot changed its read-only tree journal")
+        report["tree_journal"] = journal
+    return report
+
+
 def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha256=None, opensbi=None, qboot=None,
            uefi=None, uboot=None,
            journal=None, retain_qemu=False, wasi_sample=None, wasi_result_pin=None, wasi_arguments=(), retain_wasi_reply=False,
@@ -496,14 +568,11 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
     if qboot is not None:
         boot.update(version=6, board="microvm", qboot_sha256=qboot.digest)
     sample = None
-    inspection = None
-    arguments = ""
     if wasi_sample is not None or wasi_result_pin is not None:
         sample = verify_snapshot_sample(
             packaged_snapshot_sample(release, wasi_sample, result_pin=wasi_result_pin, arguments=wasi_arguments,
                                      fuel=wasi_fuel, reply_bytes=wasi_reply_bytes, imports_pin=wasi_imports_pin)
         )
-        arguments = snapshot_argument_options(sample.get("arguments", []), hex_arguments=release.identity.get("wasi_hex_arguments") == 1)
         boot["wasi_sample"] = sample
     firmware = opensbi.path if opensbi is not None else None
     qboot_rom = qboot.path if qboot is not None else None
@@ -524,26 +593,9 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
                           arch=arch, accel=accel, qemu_executable=emulator, opensbi=firmware,
                           board=boot.get("board"), qboot=qboot_rom,
                           memory_mib=memory, owned=True, cgroup_fd=cgroup_fd, rv64_vector_bits=rv64_vector_bits)) as source:
-        source.read_prompt("boot the snapshot source")
-        if journal is not None:
-            verify_tree_journal(source, journal)
-        source.command(f"write /snapshot-marker {MARKER.decode('ascii')}")
-        expect_line(source, "cat /snapshot-marker", MARKER)
-        if sample is not None and "imports_sha256" in sample and supports_wasi_import_inspection(release.identity):
-            inspection = inspect_wasi_imports(source, packaged_wasi_command(release.identity, wasi_sample))
-            verify_snapshot_wasi_inspection(sample, inspection)
+        child, inspection = prepare_snapshot_goal(source, release, sample, journal, retain_wasi_reply)
+        if inspection is not None:
             boot["wasi_import_inspection"] = inspection
-        launch = start_offline_goal(source, sample, arguments)
-        child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", launch)
-        if child is None:
-            raise RuntimeError(f"The offline agent did not launch: {launch!r}")
-        suspended = b"Suspended child=" + child[1]
-        expect_line(source, "agent status", suspended)
-        expect_line(source, "goal status", b"egress=offline")
-        if retain_wasi_reply:
-            expect_line(source, "agent resume", b"agent resumed")
-            wait_wasi_reply(source)
-            verify_wasi_reply(source, child[1], sample, collect=False)
         with qmp_session(source_monitor) as command:
             require_qemu_sandbox(source)
             command("stop")
@@ -569,7 +621,7 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
     if uboot is not None:
         boot.update(version=5, uboot=uboot)
     snapshot_digest = digest_file(snapshot)
-    recovery = verify_restore(directory, runtime, child[1], arch=arch, accel=accel, opensbi=firmware, qboot=qboot_rom,
+    recovery = verify_restore(directory, runtime, child, arch=arch, accel=accel, opensbi=firmware, qboot=qboot_rom,
                               uefi=uefi, uboot=uboot,
                               journal=journal, wasi_sample=sample, wasi_inspection=inspection,
                               pending_wasi_reply=retain_wasi_reply, cgroup_fd=cgroup_fd)
@@ -582,7 +634,7 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
         "kernel_sha256": kernel_digest,
         "snapshot_sha256": snapshot_digest,
         "snapshot_bytes": snapshot.stat().st_size,
-        child_field: child[1].decode("ascii"),
+        child_field: child.decode("ascii"),
         "save_ns": saved_ns,
         **recovery,
         "offline_goal_recovered": True,
@@ -615,6 +667,47 @@ def restored_console(guest):
         print(file=sys.stderr)
     finally:
         termios.tcsetattr(terminal, termios.TCSADRAIN, mode)
+
+
+def verify_restored_goal(guest, child, *, journal=None, console=False, wasi_sample=None, wasi_inspection=None,
+                         pending_wasi_reply=False, cancel_goal=False):
+    if journal is not None:
+        verify_tree_journal(guest, journal)
+    expect_line(guest, "cat /snapshot-marker", MARKER)
+    expect_line(guest, "goal status", b"egress=offline")
+    if wasi_inspection is not None:
+        output = guest.command("goal audit --last-closed --wasm")
+        audit = re.search(wasi_import_inspection_audit(wasi_sample["module_sha256"], wasi_sample["module_bytes"]), output)
+        if (audit is None or child == audit["inspected_child"] or any(
+            audit[measured].decode("ascii") != wasi_inspection[expected] for measured, expected in (
+                ("inspected_goal", "goal_id"), ("inspected_child", "child_id"), ("inspection_reply_sha256", "reply_sha256")
+            )
+        )):
+            raise RuntimeError("The recovered WASI inspection differs from its guest audit")
+    if pending_wasi_reply:
+        verify_wasi_reply(guest, child, wasi_sample, collect=False)
+    else:
+        expect_line(guest, "agent status", b"Suspended child=" + child)
+    if console:
+        restored_console(guest)
+        return {}
+    recovery = {}
+    if cancel_goal:
+        program = "hello" if wasi_sample is None else "external"
+        expect_line(guest, "goal cancel", b"goal cancelled")
+        expect_line(guest, f"wait {program}", f"{program} cancelled reason=requested".encode("ascii"))
+        recovery["goal_cancellation"] = {"child": child.decode("ascii"), "reason": "requested"}
+    else:
+        if not pending_wasi_reply:
+            expect_line(guest, "agent resume", b"agent resumed")
+            if wasi_sample is None:
+                expect_line(guest, "wait hello", b"hello exited 0x0000000000000000")
+            else:
+                wait_wasi_reply(guest)
+        if wasi_sample is not None:
+            recovery["wasi_reply"] = verify_wasi_reply(guest, child, wasi_sample, collect=True)
+    expect_line(guest, "goal close", b"goal closed")
+    return recovery
 
 
 def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi=None, qboot=None, uefi=None, uboot=None,
@@ -651,41 +744,9 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
             recovery = {"restore_ns": monotonic_ns() - started}
             require_paused(command)
             command("cont")
-        if journal is not None:
-            verify_tree_journal(restored, journal)
-        expect_line(restored, "cat /snapshot-marker", MARKER)
-        expect_line(restored, "goal status", b"egress=offline")
-        if wasi_inspection is not None:
-            output = restored.command("goal audit --last-closed --wasm")
-            audit = re.search(wasi_import_inspection_audit(wasi_sample["module_sha256"], wasi_sample["module_bytes"]), output)
-            if (audit is None or child == audit["inspected_child"] or any(
-                audit[measured].decode("ascii") != wasi_inspection[expected] for measured, expected in (
-                    ("inspected_goal", "goal_id"), ("inspected_child", "child_id"), ("inspection_reply_sha256", "reply_sha256")
-                )
-            )):
-                raise RuntimeError("The recovered WASI inspection differs from its guest audit")
-        if pending_wasi_reply:
-            verify_wasi_reply(restored, child, wasi_sample, collect=False)
-        else:
-            expect_line(restored, "agent status", b"Suspended child=" + child)
-        if console:
-            restored_console(restored)
-        else:
-            if cancel_goal:
-                program = "hello" if wasi_sample is None else "external"
-                expect_line(restored, "goal cancel", b"goal cancelled")
-                expect_line(restored, f"wait {program}", f"{program} cancelled reason=requested".encode("ascii"))
-                recovery["goal_cancellation"] = {"child": child.decode("ascii"), "reason": "requested"}
-            else:
-                if not pending_wasi_reply:
-                    expect_line(restored, "agent resume", b"agent resumed")
-                    if wasi_sample is None:
-                        expect_line(restored, "wait hello", b"hello exited 0x0000000000000000")
-                    else:
-                        wait_wasi_reply(restored)
-                if wasi_sample is not None:
-                    recovery["wasi_reply"] = verify_wasi_reply(restored, child, wasi_sample, collect=True)
-            expect_line(restored, "goal close", b"goal closed")
+        recovery.update(verify_restored_goal(restored, child, journal=journal, console=console, wasi_sample=wasi_sample,
+                                             wasi_inspection=wasi_inspection, pending_wasi_reply=pending_wasi_reply,
+                                             cancel_goal=cancel_goal))
 
     return recovery
 
@@ -1168,8 +1229,10 @@ def restore_qualified(options, directory, withdrawals, *, require_wasi_reply, cg
 def main(argv=None, *, build_default_kernel=None, prog=None):
     parser = argparse.ArgumentParser(description=__doc__, prog=prog)
     parser.add_argument("--arch", choices=("rv64", "amd64"), help="Native architecture for the snapshot")
-    parser.add_argument("--accel", choices=("tcg", "kvm"), help="QEMU accelerator for the snapshot")
+    parser.add_argument("--accel", choices=("tcg", "kvm"), help="VM accelerator for the snapshot")
     parser.add_argument("--board", choices=("microvm",), help="Save an AMD64 microVM with its measured qboot ROM")
+    parser.add_argument("--firecracker-executable", type=Path, help="Verify a same-host snapshot with this Firecracker binary")
+    parser.add_argument("--firecracker-sha256", type=digest_argument, help="Approved SHA-256 digest of the Firecracker binary")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--kernel", type=Path, help="Prebuilt native kernel for the selected architecture")
     source.add_argument("--bundle", type=Path, help="Native release directory or archive")
@@ -1219,11 +1282,23 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     parser.add_argument("--qualification-publisher-key", type=Path, help="Approved Ed25519 public key for the paired report")
     parser.add_argument("--qualification-sha256", type=digest_argument, help="Pin the reviewed qualification report")
     parser.add_argument("--snapshot-profile", help="Qualified deployment profile to restore, such as amd64-kvm-usb")
-    parser.add_argument("--systemd-resources", action="store_true", help="isolate live QEMU in a delegated cgroup v2 domain")
+    parser.add_argument("--systemd-resources", action="store_true", help="isolate the live VM in a delegated cgroup v2 domain")
     add_withdrawal_options(parser)
     args = parser.parse_args(argv)
-    arch = args.arch or ("amd64" if args.board == "microvm" else ARCH)
-    accel = args.accel or (os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg")
+    firecracker = args.firecracker_executable is not None
+    arch = args.arch or ("amd64" if firecracker or args.board == "microvm" else ARCH)
+    default_accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg"
+    accel = args.accel or ("kvm" if firecracker else default_accel)
+    if firecracker != (args.firecracker_sha256 is not None):
+        parser.error("--firecracker-executable and --firecracker-sha256 are used together")
+    if firecracker:
+        if sys.platform != "linux" or (arch, accel) != ("amd64", "kvm") or args.bundle is None:
+            parser.error("Firecracker snapshot verification requires Linux KVM and an approved AMD64 release")
+        if any((args.restore, args.output, args.output_archive)):
+            parser.error("Firecracker snapshot verification runs a save and restore in one invocation")
+        if any((args.board, args.qemu_sha256, args.pin_qemu_cpu, args.pin_qemu_libraries, args.retain_qemu,
+                args.opensbi_firmware, args.qboot_firmware, args.uboot_firmware, args.uefi_boot)):
+            parser.error("Firecracker snapshot verification uses direct boot with its own executable pin")
     if args.restore is None and args.bundle is None and args.kernel is None and build_default_kernel is None:
         parser.error("saving a snapshot requires an approved native bundle or a kernel")
     if args.verify_only and args.restore is None:
@@ -1343,22 +1418,33 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
                         bundle.identity.get("microvm_virtio_block") is not True
                     ):
                         raise ValueError("The release does not provide microvm VirtIO block support")
-                    uefi = stage_uefi(bundle, directory, args) if args.uefi_boot is not None else None
-                    uboot = stage_uboot(bundle, directory, args) if args.uboot_firmware is not None else None
                     journal = (stage_tree_journal(args.tree_journal, directory, args.tree_journal_sha256)
                                if args.tree_journal is not None else None)
-                    qboot = (copy_boot_input(args.qboot_firmware, directory / QBOOT_ROM, args.qboot_sha256,
-                                             maximum=MAX_QBOOT_BYTES) if args.qboot_firmware is not None else None)
-                    report = verify(bundle.kernel, directory, arch=arch, accel=accel, release=bundle,
-                                    qemu_sha256=args.qemu_sha256, opensbi=opensbi, qboot=qboot,
-                                    uefi=uefi, uboot=uboot, journal=journal,
-                                    retain_qemu=args.retain_qemu, wasi_sample=args.wasi_sample,
-                                    wasi_result_pin=args.wasi_command_result_sha256, wasi_arguments=args.wasi_arg,
-                                    wasi_fuel=args.wasi_fuel, wasi_reply_bytes=args.wasi_reply_bytes,
-                                    wasi_imports_pin=args.wasi_imports_sha256,
-                                    retain_wasi_reply=args.retain_wasi_reply, pin_qemu_libraries=args.pin_qemu_libraries,
-                                    pin_qemu_cpu=args.pin_qemu_cpu, cgroup_fd=cgroup_fd,
-                                    rv64_vector_bits=args.rv64_vector_bits)
+                    if firecracker:
+                        sample = None
+                        if wasi_launch:
+                            sample = verify_snapshot_sample(packaged_snapshot_sample(
+                                bundle, args.wasi_sample, result_pin=args.wasi_command_result_sha256, arguments=args.wasi_arg,
+                                fuel=args.wasi_fuel, reply_bytes=args.wasi_reply_bytes, imports_pin=args.wasi_imports_sha256,
+                            ))
+                        report = verify_firecracker_snapshot(bundle, directory, args.firecracker_executable.resolve(),
+                                                             args.firecracker_sha256, sample=sample, journal=journal,
+                                                             pending_wasi_reply=args.retain_wasi_reply, cgroup_fd=cgroup_fd)
+                    else:
+                        uefi = stage_uefi(bundle, directory, args) if args.uefi_boot is not None else None
+                        uboot = stage_uboot(bundle, directory, args) if args.uboot_firmware is not None else None
+                        qboot = (copy_boot_input(args.qboot_firmware, directory / QBOOT_ROM, args.qboot_sha256,
+                                                 maximum=MAX_QBOOT_BYTES) if args.qboot_firmware is not None else None)
+                        report = verify(bundle.kernel, directory, arch=arch, accel=accel, release=bundle,
+                                        qemu_sha256=args.qemu_sha256, opensbi=opensbi, qboot=qboot,
+                                        uefi=uefi, uboot=uboot, journal=journal,
+                                        retain_qemu=args.retain_qemu, wasi_sample=args.wasi_sample,
+                                        wasi_result_pin=args.wasi_command_result_sha256, wasi_arguments=args.wasi_arg,
+                                        wasi_fuel=args.wasi_fuel, wasi_reply_bytes=args.wasi_reply_bytes,
+                                        wasi_imports_pin=args.wasi_imports_sha256,
+                                        retain_wasi_reply=args.retain_wasi_reply, pin_qemu_libraries=args.pin_qemu_libraries,
+                                        pin_qemu_cpu=args.pin_qemu_cpu, cgroup_fd=cgroup_fd,
+                                        rv64_vector_bits=args.rv64_vector_bits)
             if domain is not None:
                 report.update(resources=configured_limits(limits), resource_usage=final_usage(domain.path))
             if withdrawals is not None:
