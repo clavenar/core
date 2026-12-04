@@ -2,7 +2,7 @@ use crate::arch::monotonic_nanos;
 use crate::arch::riscv64::{
     boot_payload, contains_ram, has_double_float, has_vector, idle, initialize_timer, is_qemu_virt,
     select_console, select_plic, select_virtio, stop_before_console, trap, unix_time_offset,
-    unleashed_ethernet_controller, unleashed_sd_controller, vector,
+    unleashed_ethernet_controller, unleashed_network_boot_data, unleashed_sd_controller, vector,
 };
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES, NO_EXTERNAL_FILES};
 use crate::boot_storage::{SdBootTree, SdTree, Storage, probe_sd_scratch};
@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 const _: &str = include_str!("../../linker/riscv64.ld");
 // SAFETY: The boot stub calls this symbol with a RISC-V ABI-aligned stack.
 #[unsafe(no_mangle)]
-extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
+extern "C" fn kernel_main(hart: usize, dtb: *mut u8) -> ! {
     // SAFETY: The boot stub preserves the OpenSBI DTB.
     let qemu_virt = unsafe { is_qemu_virt(dtb) };
     // SAFETY: The boot stub preserves the OpenSBI DTB and interrupts are disabled.
@@ -124,7 +124,13 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
         // SAFETY: The firmware windows are accessible before paging.
         unsafe { net::Nic::attach() }.map(Nic::Virtio)
     });
-    let (entropy, net_seeds, time_offset) = if nic.is_some() {
+    let (entropy, net_seeds, time_offset) = if matches!(nic, Some(Nic::Gem(_))) {
+        // SAFETY: The boot hart owns the DTB in physical RAM before paging.
+        let (seeds, firmware_time) = unsafe { unleashed_network_boot_data(dtb) };
+        // SAFETY: Firmware describes accessible MMIO while paging is disabled.
+        let offset = unsafe { unix_time_offset(dtb) }.or(firmware_time);
+        (None, seeds, offset.unwrap_or(NO_UNIX_TIME_OFFSET))
+    } else if nic.is_some() {
         // SAFETY: The boot hart discovers the device before paging.
         let mut entropy = unsafe { rng::Rng::discover() };
         let seeds = entropy

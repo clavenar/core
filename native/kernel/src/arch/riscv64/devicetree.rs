@@ -2,8 +2,13 @@ use clavenar_kernel_portable::fdt::{DeviceTree, HEADER_BYTES, declared_size};
 use core::num::NonZeroU32;
 use core::ops::Range;
 use core::{ptr, slice};
+use sha2::{Digest, Sha256};
 
-use crate::drivers::{gem::FrameCheck, plic, rtc, uart, virtio::configure_mmio};
+use crate::drivers::{
+    gem::FrameCheck,
+    plic, rtc, uart,
+    virtio::{configure_mmio, rng::NetSeeds},
+};
 
 /// # Safety
 /// The pointer must be null or refer to the firmware's complete readable DTB.
@@ -137,6 +142,56 @@ pub(crate) unsafe fn unleashed_ethernet_controller(blob: *const u8) -> Option<Un
         network,
         interrupt,
     })
+}
+
+/// Consume the board firmware's initial entropy and optional wall clock.
+///
+/// # Safety
+/// The boot hart owns the complete DTB. Its seed property, if admitted as
+/// usable RAM, must be writable and accessible only to the boot hart.
+pub(crate) unsafe fn unleashed_network_boot_data(blob: *mut u8) -> (NetSeeds, Option<i64>) {
+    let (seed, time_offset) = {
+        // SAFETY: Firmware provides the readable DTB and this hart owns it.
+        let Some(tree) = (unsafe { firmware_tree(blob) }) else {
+            return (NetSeeds::default(), None);
+        };
+        let seed = tree.property(b"chosen", b"rng-seed").and_then(|bytes| {
+            let start = bytes.as_ptr().addr();
+            let end = start.checked_add(bytes.len())?;
+            if !(32..=256).contains(&bytes.len())
+                || !tree.contains_ram(start as u64, end as u64)
+                || bytes.iter().all(|&byte| byte == 0)
+            {
+                return None;
+            }
+            let transport = Sha256::new()
+                .chain_update(b"Clavenar GEM transport seed\0")
+                .chain_update(bytes)
+                .finalize();
+            let crypto = Sha256::new()
+                .chain_update(b"Clavenar GEM cryptographic seed\0")
+                .chain_update(bytes)
+                .finalize();
+            let seeds = NetSeeds {
+                transport: u64::from_le_bytes(transport[..size_of::<u64>()].try_into().unwrap()),
+                crypto: Some(crypto.into()),
+            };
+            Some((start - blob.addr()..end - blob.addr(), seeds))
+        });
+        let time_offset = tree
+            .property(b"chosen", b"clavenar,unix-time-offset-ns")
+            .and_then(|value| Some(i64::from_be_bytes(value.try_into().ok()?)))
+            .filter(|&value| value > 0);
+        (seed, time_offset)
+    };
+    let seeds = seed.map_or_else(NetSeeds::default, |(offsets, seeds)| {
+        for offset in offsets {
+            // SAFETY: The DTB borrow ended. These offsets are exclusively owned RAM.
+            unsafe { blob.add(offset).write_volatile(0) };
+        }
+        seeds
+    });
+    (seeds, time_offset)
 }
 
 /// # Safety

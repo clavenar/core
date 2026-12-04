@@ -1446,6 +1446,13 @@ in a HiFive Unleashed SD bundle. Pass `--unleashed-gem-network` alongside
 the SPL and FIT options. Boot the emulated board with a private QEMU
 Ethernet backend to exchange frames with its network service.
 
+For TLS on GEM, trusted board firmware can supply the `/chosen/rng-seed`
+property with 32 to 256 fresh random bytes and
+`/chosen/clavenar,unix-time-offset-ns` as a positive, big-endian 64-bit
+Unix timestamp corresponding to the platform timer's zero point.
+Core 0.11.64 consumes and clears the seed in RAM and derives separate
+transport and cryptographic seeds for `netd`.
+
 The standalone Goal Machine launcher can run the packaged RV64
 classifier on this board. Use an approved RV64 bundle and its checksum
 manifest digest.
