@@ -90,11 +90,17 @@ pub(crate) unsafe fn unleashed_sd_controller(blob: *const u8) -> Option<usize> {
     usize::try_from(unsafe { firmware_tree(blob) }?.unleashed_sd_controller()?).ok()
 }
 
+/// Firmware settings for the board's GEM.
+pub(crate) struct UnleashedEthernet {
+    pub(crate) base: usize,
+    pub(crate) check: Option<FrameCheck>,
+    pub(crate) network: bool,
+    pub(crate) interrupt: Option<u32>,
+}
+
 /// # Safety
 /// The boot hart supplies a readable DTB describing accessible Ethernet registers.
-pub(crate) unsafe fn unleashed_ethernet_controller(
-    blob: *const u8,
-) -> Option<(usize, Option<FrameCheck>, bool)> {
+pub(crate) unsafe fn unleashed_ethernet_controller(blob: *const u8) -> Option<UnleashedEthernet> {
     // SAFETY: Firmware provides the readable DTB and its accessible MMIO windows.
     let tree = unsafe { firmware_tree(blob) }?;
     let (base, bytes) = tree.unleashed_ethernet_controller()?;
@@ -122,7 +128,15 @@ pub(crate) unsafe fn unleashed_ethernet_controller(
     let network = bytes >= 0x298
         && check.is_none()
         && enabled(b"clavenar,gem-network", b"clavenar.gem-network");
-    Some((usize::try_from(base).ok()?, check, network))
+    let interrupt = plic::firmware_handle()
+        .and_then(|plic| tree.unleashed_ethernet_interrupt(plic))
+        .filter(|&source| plic::supports_source(source) && source != uart::interrupt_source());
+    Some(UnleashedEthernet {
+        base: usize::try_from(base).ok()?,
+        check,
+        network,
+        interrupt,
+    })
 }
 
 /// # Safety

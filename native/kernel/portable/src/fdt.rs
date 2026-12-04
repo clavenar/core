@@ -266,6 +266,15 @@ impl<'a> DeviceTree<'a> {
         (base == 0x1009_0000 && (0x100..=0x2000).contains(&bytes)).then_some((base, bytes))
     }
 
+    /// Resolve the GEM interrupt on the PLIC already selected by the boot hart.
+    pub fn unleashed_ethernet_interrupt(&self, plic: u32) -> Option<u32> {
+        let controller = b"/soc/ethernet@10090000";
+        if self.interrupt_parent(controller)? != plic {
+            return None;
+        }
+        self.word_property(controller, b"interrupts", None)
+    }
+
     /// Visit enabled VirtIO transports reachable through firmware MMIO buses.
     pub fn virtio_mmio(&self, mut visit: impl FnMut(MmioWindow) -> Option<()>) -> Option<()> {
         self.mmio_nodes(|parent, node| {

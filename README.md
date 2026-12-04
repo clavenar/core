@@ -1435,9 +1435,11 @@ confirmed frame count, byte count and guest time.
 
 Core 0.11.61 starts the native network service on GEM when firmware sets
 `clavenar,gem-network` under `/chosen` or in the boot arguments as
-`clavenar.gem-network`. `netd` owns the frame syscalls, and the kernel
-polls the controller while the service waits for a frame. The emulated
-board passed Ethernet, ARP, ICMP, UDP and TCP checks on a private link.
+`clavenar.gem-network`. `netd` owns the frame syscalls. Core 0.11.62
+wakes the service from the firmware-described PLIC interrupt and uses
+timer polling when firmware supplies no usable interrupt. The
+emulated board passed Ethernet, ARP, ICMP, UDP and TCP checks on a
+private link.
 
 The standalone Goal Machine launcher can run the packaged RV64
 classifier on this board. Use an approved RV64 bundle and its checksum

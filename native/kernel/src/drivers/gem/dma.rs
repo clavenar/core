@@ -4,12 +4,15 @@ use clv_abi::net::{ETHERNET_HEADER_BYTES, MAX_FRAME_BYTES};
 
 use super::{NETWORK_CONFIG, NETWORK_CONTROL, Registers};
 use crate::arch::{monotonic_nanos, order_device_accesses};
+use crate::drivers::plic;
 
 const DMA_CONFIG: usize = 0x10;
 const TX_STATUS: usize = 0x14;
 const RX_QUEUE: usize = 0x18;
 const TX_QUEUE: usize = 0x1c;
 const RX_STATUS: usize = 0x20;
+const INTERRUPT_STATUS: usize = 0x24;
+const INTERRUPT_ENABLE: usize = 0x28;
 const INTERRUPT_DISABLE: usize = 0x2c;
 const STATION_ADDRESS_LOW: usize = 0x88;
 const STATION_ADDRESS_HIGH: usize = 0x8c;
@@ -20,6 +23,7 @@ const RECEIVE_ENABLE: u32 = 1 << 2;
 const TRANSMIT_ENABLE: u32 = 1 << 3;
 const TRANSMIT_START: u32 = 1 << 9;
 const PROMISCUOUS: u32 = 1 << 4;
+const NO_BROADCAST: u32 = 1 << 5;
 const FCS_REMOVE: u32 = 1 << 17;
 const DATA_BUS_WIDTH_MASK: u32 = 3 << 21;
 const PRIORITY_QUEUES_MASK: u32 = 0xfffe;
@@ -33,6 +37,7 @@ const TX_LAST: u32 = 1 << 15;
 const TX_WRAP: u32 = 1 << 30;
 const TX_USED: u32 = 1 << 31;
 const FRAME_LENGTH_MASK: u32 = 0x1fff;
+const FRAME_INTERRUPTS: u32 = (1 << 1) | (1 << 7);
 
 const BUFFER_BYTES: usize = MAX_FRAME_BYTES.next_multiple_of(64);
 const LOOPBACK_NS: u64 = 100_000_000;
@@ -233,14 +238,15 @@ impl LinkError {
 pub(crate) struct Nic {
     registers: Registers,
     mac: [u8; 6],
-    next_poll: u64,
+    interrupt: Option<u32>,
+    next_poll: Option<u64>,
     transmit_deadline: Option<u64>,
 }
 
 impl Nic {
     /// The caller owns the stopped GEM and its coherent DMA storage. Keep its
     /// registers and buffers mapped at their physical addresses until shutdown.
-    pub(crate) unsafe fn attach(base: usize) -> Result<Self, Error> {
+    pub(crate) unsafe fn attach(base: usize, interrupt: Option<u32>) -> Result<Self, Error> {
         let registers = Registers(base);
         let low = registers.read(STATION_ADDRESS_LOW);
         let high = registers.read(STATION_ADDRESS_HIGH) as u16;
@@ -256,12 +262,16 @@ impl Nic {
         registers.write(STATION_ADDRESS_LOW, low);
         registers.write(STATION_ADDRESS_HIGH, u32::from(high));
         let config = registers.read(NETWORK_CONFIG);
-        registers.write(NETWORK_CONFIG, (config & !PROMISCUOUS) | FCS_REMOVE);
+        registers.write(
+            NETWORK_CONFIG,
+            (config & !(PROMISCUOUS | NO_BROADCAST)) | FCS_REMOVE,
+        );
         registers.write(NETWORK_CONTROL, RECEIVE_ENABLE | TRANSMIT_ENABLE);
         Ok(Self {
             registers,
             mac,
-            next_poll: monotonic_nanos(),
+            interrupt,
+            next_poll: interrupt.is_none().then(monotonic_nanos),
             transmit_deadline: None,
         })
     }
@@ -274,12 +284,34 @@ impl Nic {
         self.mac
     }
 
-    pub(crate) fn deadline(&self) -> u64 {
+    pub(crate) fn deadline(&self) -> Option<u64> {
         self.next_poll
-            .min(self.transmit_deadline.unwrap_or(u64::MAX))
+            .into_iter()
+            .chain(self.transmit_deadline)
+            .min()
+    }
+
+    pub(crate) fn interrupt_source(&self) -> Option<u32> {
+        self.interrupt
+    }
+
+    pub(crate) fn enable_interrupt(&self) {
+        if let Some(source) = self.interrupt {
+            self.acknowledge_interrupt();
+            plic::enable(source);
+            self.registers.write(INTERRUPT_ENABLE, FRAME_INTERRUPTS);
+        }
+    }
+
+    pub(crate) fn acknowledge_interrupt(&self) {
+        self.registers.read(INTERRUPT_STATUS);
     }
 
     pub(crate) fn shutdown(self) {
+        self.registers.write(INTERRUPT_DISABLE, u32::MAX);
+        if let Some(source) = self.interrupt {
+            plic::disable(source);
+        }
         self.registers.write(NETWORK_CONTROL, 0);
     }
 
@@ -300,7 +332,10 @@ impl Nic {
     }
 
     pub(crate) fn poll(&mut self) -> Result<(bool, bool), LinkError> {
-        self.next_poll = monotonic_nanos().saturating_add(POLL_NS);
+        self.next_poll = self
+            .interrupt
+            .is_none()
+            .then(|| monotonic_nanos().saturating_add(POLL_NS));
         // SAFETY: Reading the ownership bit does not modify the device's descriptor.
         let receive = unsafe { addr_of!(RX_DESCRIPTOR.address).read_volatile() } & RX_USED != 0;
         Ok((receive, self.transmit_ready()?))

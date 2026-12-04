@@ -69,7 +69,8 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
     }
     let mut gem_nic = None;
     // SAFETY: Firmware provides the board's GEM registers and the timer is running.
-    if let Some((base, check, network)) = unsafe { unleashed_ethernet_controller(dtb) } {
+    if let Some(ethernet) = unsafe { unleashed_ethernet_controller(dtb) } {
+        let base = ethernet.base;
         // SAFETY: The DTB identifies the supported MAC and PHY before paging.
         match unsafe { gem::probe(base) } {
             Ok(phy) => {
@@ -82,14 +83,14 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
                 } else {
                     b" link=down\r\n"
                 });
-                if check == Some(gem::FrameCheck::Peer) && !phy.link_up {
+                if ethernet.check == Some(gem::FrameCheck::Peer) && !phy.link_up {
                     uart::write(b"gem peer check requires an active link\r\n");
-                } else if let Some(check) = check {
+                } else if let Some(check) = ethernet.check {
                     // SAFETY: The firmware opts in with coherent boot DMA, and the MAC is stopped.
                     unsafe { measure_ethernet_frames(base, check) };
-                } else if network && phy.link_up {
+                } else if ethernet.network && phy.link_up {
                     // SAFETY: Firmware admits coherent DMA and the probe stopped the controller.
-                    match unsafe { gem::Nic::attach(base) } {
+                    match unsafe { gem::Nic::attach(base, ethernet.interrupt) } {
                         Ok(nic) => {
                             uart::write(b"gem network attached\r\n");
                             gem_nic = Some(Nic::Gem(nic));
@@ -99,7 +100,7 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
                             uart::write(error.diagnostic());
                         }
                     }
-                } else if network {
+                } else if ethernet.network {
                     uart::write(b"gem network requires an active link\r\n");
                 }
             }

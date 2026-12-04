@@ -57,7 +57,7 @@ impl Nic {
         match self {
             Self::Virtio(nic) => Some(nic.interrupt_source()),
             #[cfg(target_arch = "riscv64")]
-            Self::Gem(_) => None,
+            Self::Gem(nic) => nic.interrupt_source(),
         }
     }
 
@@ -65,7 +65,7 @@ impl Nic {
         match self {
             Self::Virtio(nic) => nic.enable_interrupt(),
             #[cfg(target_arch = "riscv64")]
-            Self::Gem(_) => {}
+            Self::Gem(nic) => nic.enable_interrupt(),
         }
     }
 
@@ -73,7 +73,7 @@ impl Nic {
     pub(crate) fn acknowledge_interrupt(&self) {
         match self {
             Self::Virtio(nic) => nic.acknowledge_interrupt(),
-            Self::Gem(_) => {}
+            Self::Gem(nic) => nic.acknowledge_interrupt(),
         }
     }
 
@@ -81,7 +81,7 @@ impl Nic {
         match self {
             Self::Virtio(nic) => nic.deadline(),
             #[cfg(target_arch = "riscv64")]
-            Self::Gem(nic) => Some(nic.deadline()),
+            Self::Gem(nic) => nic.deadline(),
         }
     }
 
