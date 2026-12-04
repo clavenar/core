@@ -37,6 +37,7 @@ pub const SET_MCP_TOKEN: usize = 8;
 pub const MCP_TOKEN_BYTES: usize = 128;
 pub const MAX_MCP_CATALOG_PAGES: usize = 3;
 pub const MCP_ARGUMENT_VALUE_MAX_BYTES: usize = 64;
+pub const MCP_RESOURCE_URI_MAX_BYTES: usize = 128;
 /// Reserve one reply byte for the newline after a discovered tool name.
 pub const MAX_MCP_TOOL_NAME_BYTES: usize = MESSAGE_MAX_BYTES - 1;
 pub const HTTPS_PROBE_IPV4: [u8; 4] = [192, 0, 2, 3];
@@ -167,13 +168,24 @@ pub enum HttpsRequest {
     McpInit = 1,
     McpList = 2,
     McpCall = 3,
+    McpRead = 4,
 }
 
 impl HttpsRequest {
-    pub const ALL: [Self; 4] = [Self::Probe, Self::McpInit, Self::McpList, Self::McpCall];
+    pub const ALL: [Self; 5] = [
+        Self::Probe,
+        Self::McpInit,
+        Self::McpList,
+        Self::McpCall,
+        Self::McpRead,
+    ];
 
     pub const fn grant_bit(self) -> u8 {
         1 << self as u8
+    }
+
+    pub const fn audits_result(self) -> bool {
+        matches!(self, Self::Probe | Self::McpCall | Self::McpRead)
     }
 
     pub const fn from_raw(value: usize) -> Option<Self> {
@@ -182,6 +194,7 @@ impl HttpsRequest {
             1 => Some(Self::McpInit),
             2 => Some(Self::McpList),
             3 => Some(Self::McpCall),
+            4 => Some(Self::McpRead),
             _ => None,
         }
     }
@@ -450,15 +463,10 @@ impl HttpsAuditWithResult {
             length
                 if length <= MESSAGE_MAX_BYTES as u64
                     && matches!(
-                        (
-                            timing.traffic.exchange.outcome,
-                            timing.traffic.exchange.operation
-                        ),
-                        (
-                            HttpsAuditOutcome::Status(HttpsStatus::Complete),
-                            HttpsRequest::Probe | HttpsRequest::McpCall
-                        )
-                    ) =>
+                        timing.traffic.exchange.outcome,
+                        HttpsAuditOutcome::Status(HttpsStatus::Complete)
+                    )
+                    && timing.traffic.exchange.operation.audits_result() =>
             {
                 Some(HttpsResultDigest {
                     length: length as usize,

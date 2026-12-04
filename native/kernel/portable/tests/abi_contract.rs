@@ -1,4 +1,6 @@
-use clv_abi::goal::{EgressPolicy, GoalCreateRequest, GoalCreateSupport};
+use clv_abi::audit::EgressOperation;
+use clv_abi::goal::{EgressPolicy, GoalCreateRequest, GoalCreateSupport, GoalMonitorKind};
+use clv_abi::net::HttpsRequest;
 
 // Released native call numbers are shared by the independent RV64 and AMD64 ELFs.
 macro_rules! syscall_numbers {
@@ -337,7 +339,29 @@ fn goal_timeout_units_are_milliseconds() {
 
 #[test]
 fn unknown_goal_policy_bits_are_rejected() {
-    assert!(decode_goal_fields(11, 35, &[(2, 1 << 22)]).is_none());
+    assert!(decode_goal_fields(11, 35, &[(2, 1 << 23)]).is_none());
+}
+
+#[test]
+fn resource_grant_and_watch_selectors_preserve_existing_policy() {
+    let request = decode_goal_fields(11, 35, &[(2, 1 << 22)]).unwrap();
+    assert!(request.policy.allow_mcp_read);
+    assert!(!request.policy.allow_mcp_call);
+    let selectors = [
+        (16, GoalMonitorKind::FileStageDenial),
+        (
+            22,
+            GoalMonitorKind::HttpsDenial(Some(HttpsRequest::McpRead)),
+        ),
+        (
+            23,
+            GoalMonitorKind::EgressDenial(Some(EgressOperation::McpRead)),
+        ),
+    ];
+    for (selector, watch) in selectors {
+        assert_eq!(watch.register(), selector);
+        assert!(GoalMonitorKind::from_register(selector) == Some(watch));
+    }
 }
 
 #[test]

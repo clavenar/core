@@ -471,6 +471,7 @@ queued reply.
 | 25 `WasmInputFailed` | Empty | The WASI stdin file could not be read within the grant, read balance or size limit. |
 | 26 `WasiExited` | 4–64 bytes | Unsigned little-endian 32-bit WASI command status followed by captured stdout. |
 | 27 `WasiImportDigest` | 32 bytes | SHA-256 of the sorted JSON list of declared WASI imports and its trailing newline. |
+| 28 `McpReadFailed` | 1 byte | Failure status for the [native MCP resource read](#goal-authorized-https). |
 
 For `ReadFile`, `hello` and the external Rust example open the requested path
 through their directory grants using `open_at`. They exit with status 0
@@ -652,9 +653,10 @@ and the boot offset. Only `netd` can call it.
 
 On a `tls-probe` build, policy bits 8–11 independently grant one
 HTTPS GET probe, MCP initialization, MCP tool discovery, or MCP tool call,
-respectively. The GET and MCP use the selected peer's configured paths,
+respectively. Bit 22 grants one MCP resource read on a peer that pins a resource
+URI. The GET and MCP use the selected peer's configured paths,
 which default to `/probe` and `/mcp`. A goal selects one configured peer
-for all its HTTPS grants. Bits 12 and 16 of the [goal policy](#goal-creation) encode
+for all its HTTPS grants. Bits 12, 16 and 21 of the [goal policy](#goal-creation) encode
 the selection. The default profile configures the primary peer at
 `probe.clavenar.test:8443` with address `192.0.2.3`.
 [Network profile](../README.md#configure-a-native-network-profile)
@@ -676,10 +678,10 @@ five seconds.
 
 | Operation in `a0` | Caller and arguments | Result |
 | --- | --- | --- |
-| 3 submit | Live goal agent, operation selector in `a1` (0 for GET, 1 for MCP initialization, 2 for MCP tool discovery, 3 for MCP tool call) | Request ID in `a0`, or -1 with the denial, timeout or availability status in `a1` |
+| 3 submit | Live goal agent, operation selector in `a1` (0 for GET, 1 for MCP initialization, 2 for MCP tool discovery, 3 for MCP tool call, 4 for MCP resource read) | Request ID in `a0`, or -1 with the denial, timeout or availability status in `a1` |
 | 4 collect result | Submitting agent, request ID in `a1`, flags in `a4` (bit 0 waits, bit 1 requests GET or MCP discovery text). For a text result, writable user destination in `a2` and capacity in `a3`. | Final status in `a0` and copied length in `a1` when returning text. A pending poll returns 0. An invalid mode, request or result buffer returns -1. |
 | 5 take | `netd`, with optional stack destination in `a1` and capacity 128 in `a2` for the one-use bearer token | 0 while idle, or request ID in `a0`, packed peer and IPv4 in `a1`, absolute deadline in nanoseconds in `a2` and operation selector in `a3` |
-| 6 complete | `netd`, request ID in `a1` and service status in `a2`. For a successful GET, MCP discovery with a configured name or MCP call, user source in `a3` and length in `a4`. | 0 with the recorded final status in `a1`, or -1 for an invalid status, result buffer or stale request |
+| 6 complete | `netd`, request ID in `a1` and service status in `a2`. For a successful GET, MCP discovery with a configured name, MCP call or resource read, user source in `a3` and length in `a4`. | 0 with the recorded final status in `a1`, or -1 for an invalid status, result buffer or stale request |
 | 8 set MCP token | Boot shell, ready goal handle in `a1`, user source in `a2` and token length in `a3` | 0 on success or -1 for an invalid token, caller or goal |
 
 The HTTPS probe supplies the verified GET body to requesting callers.
@@ -752,9 +754,9 @@ invocation. The bounded reply must carry the request ID, an integer
 error code and a string message. The agent receives the one-byte status.
 [JSON-RPC response object](https://www.jsonrpc.org/specification#response_object)
 
-A matching per-request MCP invocation can end with status 18 if the peer
+A matching per-request MCP tool call or resource read can end with status 18 if the peer
 returns an `input_required` result with an input-request object or
-continuation state. The goal's one invocation ends with that status.
+continuation state. The operation ends with that status.
 [MCP multi round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)
 
 Discovery returns status 19 when another catalog page would exceed the
@@ -828,15 +830,22 @@ against that peer's hostname and CA and uses its hostname and port in the
 HTTP `Host` header. MCP initialization covers the `initialize`
 and `notifications/initialized` POSTs. Tool discovery continues with
 `tools/list` under the same request ID and deadline. The MCP call also
-validates the discovery response, then sends one `tools/call` for
-`text.search` with the selected peer's build-approved pattern. The default
-pattern is `Hello`. A declared header for `pattern` carries the same value
-as the JSON argument. The service accepts a matching successful RPC result
+validates the discovery response, then sends one `tools/call` for the
+selected peer's approved tool and string argument. The default is
+`text.search` with `pattern` set to `Hello`. A declared argument header
+carries the same value as the JSON argument. The service accepts a matching successful RPC result
 with a single UTF-8 line of up to 64 bytes, including an optional final newline.
 
+The resource operation sends `resources/read` once for the configured URI.
+The handshake profile checks the server's `resources` capability at
+initialization. The per-request profile mirrors the URI in `Mcp-Name`.
+`netd` accepts one text item with the matching URI and an optional
+`text/plain` type. The peer's resource limit applies to decoded text bytes.
+[MCP resource walkthrough](qemu-walkthroughs.md#read-an-approved-mcp-resource-over-native-https)
+
 The agent returns the GET body, the MCP acknowledgment, the discovered
-tool name, or the decoded call result as `Matches`. Failed operations
-send `HttpsFailed`, `McpInitFailed`, `McpListFailed`, or `McpCallFailed`
+tool name, the decoded call result or the resource text as `Matches`. Failed operations
+send `HttpsFailed`, `McpInitFailed`, `McpListFailed`, `McpCallFailed` or `McpReadFailed`
 with the status byte. Queuing a reply spends its payload length from the
 agent's reply-byte allowance.
 [HTTPS GET](qemu-walkthroughs.md#fetch-an-https-response-over-native-tcp) · [MCP initialization](qemu-walkthroughs.md#initialize-mcp-over-native-https) · [MCP tool discovery](qemu-walkthroughs.md#discover-the-mcp-search-tool-over-native-https) · [MCP tool call](qemu-walkthroughs.md#call-the-mcp-search-tool-over-native-https)
@@ -1116,9 +1125,10 @@ initialization, discovery, or invocation, respectively. Bits 12, 16
 and 21 encode the HTTPS peer selector from least to most significant.
 Values 0–3 select primary, secondary, tertiary and quaternary. Values
 4–7 select peer5 through peer8. Goal creation fails if the selected slot
-is unconfigured.
+is unconfigured. Bit 22 grants one resource read. It requires a pinned
+URI in the selected peer profile.
 The owner can read it through view 2 of call 35. The mask in `a1` uses
-bits 0–3 for the probe, initialization, discovery and invocation grants
+bits 0–4 for the probe, initialization, discovery, invocation and resource read grants
 respectively. Admission clears the operation's bit. The configured
 peer timeout in milliseconds is returned in `a2`. The shell reads
 these settings through `goal status --https`.
@@ -1818,6 +1828,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or
 | Bit 20 only | `WasmFileWithArgs` (tag 28) | The same count and `i32` arguments followed by a relative path of 1–64 bytes. Admission requires a directory grant. |
 | Bit 21 only | `WasmMetered` (tag 29) | A little-endian `u16` options word with bit 15 enabling WASI stdout, bit 11 selecting command entry and bits 0–10 holding fuel 0–2047. An argument count and its encoded arguments precede 1–64 module bytes. |
 | Bit 22 only | `WasmFileMetered` (tag 30) | The same options and argument fields followed by a relative path of 1–64 bytes. Bit 14 adds a 32-byte module SHA-256 after the options word. Bit 13 adds the one-byte length and 1–64 bytes of the stdin path after the optional module digest. Bit 12 requires bit 13 and adds a 32-byte stdin SHA-256 after the stdin path. These fields precede the argument count. Admission requires a directory grant. |
+| Bit 23 only | `McpRead` (tag 31) | Empty request for `hello`, `external` or `external2`. Call 77 admits the [goal's configured resource read](#goal-authorized-https). |
 
 For fuel from 2,048 through 8,191, ABI 0.0.224 extends the header of tags
 29 and 30. A little-endian `u16` marker `0x1000` is followed by a `u16`
@@ -2363,6 +2374,7 @@ denials display `caller=member` and the calling child's launch handle in
 | 6 | Host tool request (`host-tool`) | 13 |
 | 7 | Host-backed checkpoint launch (`host-checkpoint`) | 14 |
 | 8 | Direct UART write (`console-write`) | 15 |
+| 9 | Native MCP resource read (`mcp-read`) | 23 |
 
 `goal observe --replay-egress` evaluates the threshold against the total in
 `a2` from one call 50 snapshot. `--operation NAME` selects the corresponding
@@ -2378,10 +2390,10 @@ admission denials, including after goal close. Each row has four little-endian
 selector and refusal status. These denials have no request ID and use no
 Ethernet budget. The shell displays them with `goal audit --https-denials`.
 View 4 returns the full retained rows and counts the selected operation
-across the goal's lifetime. Selectors 1–4 count HTTPS GET, MCP initialization,
-discovery or invocation, respectively.
-Monitor selector 17 subscribes to every admission refusal. Selectors 18–21
-subscribe to the same four operations individually. The denial-event
+across the goal's lifetime. Selectors 1–5 count HTTPS GET, MCP initialization,
+discovery, tool invocation or resource read, respectively.
+Monitor selector 17 subscribes to every admission refusal. Selectors 18–22
+subscribe to the same operations individually. The denial-event
 layout carries the child launch in word 1 and packs the
 operation, peer and status into the first three bytes of word 2. The
 remaining bytes are zero and word 3 contains event code 9.
@@ -2406,7 +2418,7 @@ Set `a4=2` to include those counts and an eighth word with the monotonic
 elapsed time in nanoseconds. It runs from admission until the kernel
 records the terminal status or cancellation.
 Set `a4=3` to append the verified result length in word 8 and its SHA-256
-in words 9–12. A successful GET or tool invocation records the hash of the
+in words 9–12. A successful GET, tool invocation or resource read records the hash of the
 bytes accepted from `netd`. An exchange without result bytes uses all ones
 in word 8 and zeros in words 9–12. The history stores the fingerprint.
 Set `a4=4` to append word 13, which is 1 once the original caller collects

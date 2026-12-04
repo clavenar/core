@@ -95,7 +95,10 @@ impl PendingHttps {
             HttpsStatus::Complete
                 if matches!(
                     self.kind,
-                    HttpsRequest::Probe | HttpsRequest::McpList | HttpsRequest::McpCall
+                    HttpsRequest::Probe
+                        | HttpsRequest::McpList
+                        | HttpsRequest::McpCall
+                        | HttpsRequest::McpRead
                 ) =>
             {
                 output.get(..length).ok_or(HttpsStatus::InvalidResponse)
@@ -113,6 +116,7 @@ pub fn reply_to_https_request(request: RequestKind) -> Option<usize> {
         RequestKind::McpInit => (HttpsRequest::McpInit, ReplyKind::McpInitFailed),
         RequestKind::McpList => (HttpsRequest::McpList, ReplyKind::McpListFailed),
         RequestKind::McpCall => (HttpsRequest::McpCall, ReplyKind::McpCallFailed),
+        RequestKind::McpRead => (HttpsRequest::McpRead, ReplyKind::McpReadFailed),
         _ => return None,
     };
     let mut buffer = [0; MESSAGE_MAX_BYTES];

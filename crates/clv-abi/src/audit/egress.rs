@@ -18,11 +18,12 @@ pub enum EgressOperation {
     HostTool = 6,
     HostCheckpoint = 7,
     ConsoleWrite = 8,
+    McpRead = 9,
 }
 
 impl EgressOperation {
     // The first row is operation code 1.
-    const OPERATIONS: [(Self, &'static [u8]); 8] = [
+    const OPERATIONS: [(Self, &'static [u8]); 9] = [
         (Self::HttpsProbe, b"https-probe"),
         (Self::McpInit, b"mcp-init"),
         (Self::McpList, b"mcp-list"),
@@ -31,6 +32,7 @@ impl EgressOperation {
         (Self::HostTool, b"host-tool"),
         (Self::HostCheckpoint, b"host-checkpoint"),
         (Self::ConsoleWrite, b"console-write"),
+        (Self::McpRead, b"mcp-read"),
     ];
 
     pub const COUNT: usize = Self::OPERATIONS.len();
@@ -64,6 +66,7 @@ impl From<HttpsRequest> for EgressOperation {
             HttpsRequest::McpInit => Self::McpInit,
             HttpsRequest::McpList => Self::McpList,
             HttpsRequest::McpCall => Self::McpCall,
+            HttpsRequest::McpRead => Self::McpRead,
         }
     }
 }

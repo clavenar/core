@@ -33,6 +33,7 @@ pub(crate) struct GoalOptions<'a> {
     pub allow_mcp_init: bool,
     pub allow_mcp_list: bool,
     pub allow_mcp_call: bool,
+    pub allow_mcp_read: bool,
     pub preserve_files: [Option<&'a [u8]>; MAX_GOAL_RENAMES],
     pub required_text: Option<RenameText>,
     pub replacement_bytes: Option<usize>,
@@ -159,6 +160,12 @@ impl<'a> GoalOptions<'a> {
                     if matches!(command, GoalCommand::Create) && !options.allow_mcp_call =>
                 {
                     options.allow_mcp_call = true;
+                    rest
+                }
+                GoalFlag::AllowMcpRead
+                    if matches!(command, GoalCommand::Create) && !options.allow_mcp_read =>
+                {
+                    options.allow_mcp_read = true;
                     rest
                 }
                 GoalFlag::HttpsPeer

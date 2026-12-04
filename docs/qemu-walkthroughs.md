@@ -2952,6 +2952,32 @@ secondary GET, commits a rename and saves a paused checkpoint. After
 reboot, it verifies the saved file and both recovered generations,
 resumes the local search and runs the same HTTPS probe again.
 
+#### Read an approved MCP resource over native HTTPS
+
+The `mcp-peers` check reads a resource from `peer5` with the 2025-11-25
+handshake and from `peer6` with the 2026-07-28 per-request metadata. It tests
+the configured byte limit, a mismatching URI, a binary item, multiple items
+and a response that echoes the bearer token. A missing grant and a
+guest-only goal send zero frames.
+
+On a guest built with a resource on the selected peer, run these shell commands.
+
+```text
+goal create --https-peer peer5 --allow-mcp-read --reply-bytes 18
+goal status --https
+agent run hello --mcp-read
+wait hello
+recv hello
+goal audit --https-results
+goal close
+```
+
+Use the peer selection and reply allowance from your profile. The read
+consumes its own grant. The audit identifies `operation=mcp-read` and
+records the length and SHA-256 of verified text. The peer must serve
+the exact URI from `mcp_resource` at its configured MCP endpoint.
+[Network profile](../README.md#configure-a-native-network-profile)
+
 #### Exercise MCP 2026-07-28
 
 With the same loopback fixture running, run the mixed-version QEMU case

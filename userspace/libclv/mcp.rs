@@ -321,15 +321,17 @@ pub fn is_implementation(value: Value<'_>) -> bool {
 }
 
 pub fn accepts_initialize(result: Value<'_>) -> bool {
+    accepts_initialize_capability(result, b"tools")
+}
+
+pub fn accepts_initialize_capability(result: Value<'_>, capability: &[u8]) -> bool {
     let Some([Some(version), Some(capabilities), Some(server)]) =
         result.fields([b"protocolVersion", b"capabilities", b"serverInfo"])
     else {
         return false;
     };
     version.string_is(VERSION.as_bytes())
-        && capabilities
-            .field(b"tools")
-            .is_some_and(|tools| tools.is_object())
+        && capabilities.field(capability).is_some_and(Value::is_object)
         && is_implementation(server)
 }
 

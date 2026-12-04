@@ -867,6 +867,7 @@ fn agent_run_args<'a>(
                     | GoalFlag::McpInit
                     | GoalFlag::McpList
                     | GoalFlag::McpCall
+                    | GoalFlag::McpRead
                     | GoalFlag::Wasm
                     | GoalFlag::WasmFile
             );
@@ -955,6 +956,7 @@ fn agent_run_args<'a>(
             GoalFlag::McpInit if args.is_empty() => agent::RunRequest::McpInit,
             GoalFlag::McpList if args.is_empty() => agent::RunRequest::McpList,
             GoalFlag::McpCall if args.is_empty() => agent::RunRequest::McpCall,
+            GoalFlag::McpRead if args.is_empty() => agent::RunRequest::McpRead,
             GoalFlag::Wasm | GoalFlag::WasmFile => {
                 let file = matches!(flag, GoalFlag::WasmFile);
                 let (input, rest) = if file {
@@ -1312,7 +1314,8 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
         ReplyKind::HttpsFailed
         | ReplyKind::McpInitFailed
         | ReplyKind::McpListFailed
-        | ReplyKind::McpCallFailed => {
+        | ReplyKind::McpCallFailed
+        | ReplyKind::McpReadFailed => {
             use clv_abi::net::HttpsStatus;
             let status = bytes
                 .first()
@@ -1321,6 +1324,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 ReplyKind::McpInitFailed => b"MCP init",
                 ReplyKind::McpListFailed => b"MCP list",
                 ReplyKind::McpCallFailed => b"MCP call",
+                ReplyKind::McpReadFailed => b"MCP read",
                 _ => b"HTTPS probe",
             };
             let reason = status

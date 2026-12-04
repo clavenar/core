@@ -96,6 +96,7 @@ entries! {
         "  --allow-mcp-init" => "Authorize one native MCP initialization",
         "  --allow-mcp-list" => "Authorize one native MCP tool discovery",
         "  --allow-mcp-call" => "Authorize one call to the peer's approved MCP tool",
+        "  --allow-mcp-read" => "Authorize one read of the peer's approved MCP resource",
         "  --https-peer PEER" => "Select primary (default), secondary, tertiary, quaternary or peer5 through peer8",
         "  --https-tx-bytes N" => "Limit Ethernet bytes sent for all HTTPS grants on this goal",
         "  --https-rx-bytes N" => "Limit Ethernet bytes delivered for all HTTPS grants on this goal",
@@ -227,6 +228,7 @@ entries! {
         "  --mcp-init" => "Initialize the granted native MCP fixture",
         "  --mcp-list" => "Discover the search tool at the granted native MCP fixture",
         "  --mcp-call" => "Search for Hello at the granted native MCP fixture",
+        "  --mcp-read" => "Read the granted peer's approved MCP resource",
         "  --delegate --with-file --reply-bytes N grep -F <pattern>" =>
             "Ask grep to search the file",
     },

@@ -2,7 +2,7 @@ use clv_abi::agent::{
     AGENT_STATUS_CHECKPOINT, AGENT_STATUS_CHECKPOINT_EXECUTABLE, AGENT_STATUS_CHECKPOINT_NATIVE,
     EncodedDefinitionPin, LAUNCH_REQUEST_MAX_BYTES, NATIVE_CHECKPOINT_METADATA_BYTES,
     RECV_CHECKPOINT, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE,
-    RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT,
+    RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_MCP_READ, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT,
     RUN_PROPOSE_REPLACEMENT, RUN_READ_FILE, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
     RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
     RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, RUN_WASM, RUN_WASM_FILE, RUN_WASM_FILE_METERED,
@@ -122,6 +122,7 @@ pub enum RunRequest<'a> {
     McpInit,
     McpList,
     McpCall,
+    McpRead,
     CheckpointMcpCall,
     ReplaceNativeCheckpoint(u64),
     Wasm(&'a [u8]),
@@ -228,6 +229,10 @@ pub fn try_launch(
         }
         RunRequest::McpList => {
             flags |= RUN_MCP_LIST;
+            &[]
+        }
+        RunRequest::McpRead => {
+            flags |= RUN_MCP_READ;
             &[]
         }
         RunRequest::McpCall | RunRequest::CheckpointMcpCall => {

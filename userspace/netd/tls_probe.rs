@@ -133,6 +133,7 @@ fn report(
                 HttpsRequest::McpInit => b"netd MCP initialized\r\n",
                 HttpsRequest::McpList => b"netd MCP discovery complete\r\n",
                 HttpsRequest::McpCall => b"netd MCP call complete\r\n",
+                HttpsRequest::McpRead => b"netd MCP resource read complete\r\n",
             },
         ),
         Err(Failure::EntropyUnavailable) => (
@@ -268,6 +269,7 @@ fn exchange(
         HttpsRequest::McpInit => mcp::initialize(&mut https, &mut response).map(|_| 0),
         HttpsRequest::McpList => mcp::discover(&mut https, &mut response, output),
         HttpsRequest::McpCall => mcp::call_search(&mut https, &mut response, output),
+        HttpsRequest::McpRead => mcp::read_resource(&mut https, &mut response, output),
     })();
     if !token.is_empty() {
         // A peer may echo a credential before a response can be validated.

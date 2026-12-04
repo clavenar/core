@@ -17,7 +17,7 @@ use crate::arch::monotonic_nanos;
 use crate::fs::ramfs::{RamFs, RenameSourceVersion};
 use crate::programs::{NETD_TASK_INDEX, SHELL_TASK_INDEX};
 
-type PeerSettings = ([u8; 4], bool, u64);
+type PeerSettings = ([u8; 4], bool, u64, bool);
 
 const PEER_SETTINGS: [Option<PeerSettings>; HttpsPeer::COUNT] =
     include!(concat!(env!("OUT_DIR"), "/https-peer-settings.rs"));
@@ -126,12 +126,10 @@ impl HttpsExchange {
                 Phase::Finished {
                     status: HttpsStatus::Complete,
                     length,
-                } if matches!(self.kind, HttpsRequest::Probe | HttpsRequest::McpCall) => {
-                    Some(HttpsResultDigest {
-                        length,
-                        sha256: Sha256::digest(&self.result[..length]).into(),
-                    })
-                }
+                } if self.kind.audits_result() => Some(HttpsResultDigest {
+                    length,
+                    sha256: Sha256::digest(&self.result[..length]).into(),
+                }),
                 _ => None,
             };
             goal.audit.https.record(
@@ -204,11 +202,11 @@ impl Scheduler {
                 clv_abi::audit::EgressDenial::Offline => HttpsStatus::Offline,
             });
         }
-        let (ipv4, bearer_required, timeout_ns) =
+        let (ipv4, bearer_required, timeout_ns, resource_enabled) =
             peer_settings(goal.https_peer).ok_or(HttpsStatus::Denied)?;
         let address = goal.https_peer.address_register(ipv4);
         let grant = kind.grant_bit();
-        if goal.https_grants & grant == 0 {
+        if goal.https_grants & grant == 0 || kind == HttpsRequest::McpRead && !resource_enabled {
             return Err(HttpsStatus::Denied);
         }
         let search_source = if kind == HttpsRequest::McpCall && native_organizer {
@@ -242,7 +240,10 @@ impl Scheduler {
         }
         let id = match kind {
             HttpsRequest::Probe => launch,
-            HttpsRequest::McpInit | HttpsRequest::McpList | HttpsRequest::McpCall => {
+            HttpsRequest::McpInit
+            | HttpsRequest::McpList
+            | HttpsRequest::McpCall
+            | HttpsRequest::McpRead => {
                 let id = self.next_handle;
                 self.next_handle = id.checked_add(1).ok_or(HttpsStatus::Unavailable)?;
                 id
@@ -305,7 +306,7 @@ impl Scheduler {
             network_status
         };
         let copied = if status == HttpsStatus::Complete
-            && (exchange.kind == HttpsRequest::McpCall
+            && (matches!(exchange.kind, HttpsRequest::McpCall | HttpsRequest::McpRead)
                 || include_body
                     && matches!(exchange.kind, HttpsRequest::Probe | HttpsRequest::McpList))
         {
@@ -543,10 +544,8 @@ impl Scheduler {
             _ => return None,
         };
         let length = if status == HttpsStatus::Complete
-            && matches!(
-                exchange.kind,
-                HttpsRequest::Probe | HttpsRequest::McpList | HttpsRequest::McpCall
-            ) {
+            && (exchange.kind.audits_result() || exchange.kind == HttpsRequest::McpList)
+        {
             let result = exchange.result.get_mut(..length)?;
             if !copy(result) {
                 return None;

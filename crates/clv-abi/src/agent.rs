@@ -45,6 +45,8 @@ pub const RUN_WASM_WITH_ARGS: usize = 1 << 19;
 pub const RUN_WASM_FILE_WITH_ARGS: usize = 1 << 20;
 pub const RUN_WASM_METERED: usize = 1 << 21;
 pub const RUN_WASM_FILE_METERED: usize = 1 << 22;
+/// Selects an empty request for the peer's approved MCP resource.
+pub const RUN_MCP_READ: usize = 1 << 23;
 /// Selects an owner read of the completed checkpoint in reply receive.
 pub const RECV_CHECKPOINT: usize = 1;
 /// Allows the boot shell to receive a protected reply.

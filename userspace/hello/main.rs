@@ -120,7 +120,8 @@ extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usi
                 kind @ (RequestKind::HttpsProbe
                 | RequestKind::McpInit
                 | RequestKind::McpList
-                | RequestKind::McpCall),
+                | RequestKind::McpCall
+                | RequestKind::McpRead),
             ..
         }) => net::reply_to_https_request(kind).unwrap_or(1),
         Some(LaunchRequest::Received {

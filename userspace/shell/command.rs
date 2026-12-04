@@ -92,6 +92,8 @@ keywords!(GoalFlag {
     McpList => "--mcp-list",
     AllowMcpCall => "--allow-mcp-call",
     McpCall => "--mcp-call",
+    AllowMcpRead => "--allow-mcp-read",
+    McpRead => "--mcp-read",
     Wasm => "--wasm",
     WasmFile => "--wasm-file",
     PreserveFile => "--preserve-file",

@@ -702,6 +702,7 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<(usize, Option<Program>)> {
         allow_mcp_init: options.allow_mcp_init,
         allow_mcp_list: options.allow_mcp_list,
         allow_mcp_call: options.allow_mcp_call,
+        allow_mcp_read: options.allow_mcp_read,
         https_peer: options.https_peer.unwrap_or_default(),
         https_tx_limit: options.https_tx_bytes,
         https_rx_limit: options.https_rx_bytes,
@@ -933,7 +934,13 @@ fn show_https_status(handle: usize) {
     line.write(b"https_peer=");
     line.write(peer.name());
     line.write(b" grants=");
-    let labels: [&[u8]; 4] = [b"https-probe", b"mcp-init", b"mcp-list", b"mcp-call"];
+    let labels: [&[u8]; HttpsRequest::ALL.len()] = [
+        b"https-probe",
+        b"mcp-init",
+        b"mcp-list",
+        b"mcp-call",
+        b"mcp-read",
+    ];
     let mut separator: &[u8] = b"";
     for (operation, label) in HttpsRequest::ALL.into_iter().zip(labels) {
         if grants & operation.grant_bit() != 0 {

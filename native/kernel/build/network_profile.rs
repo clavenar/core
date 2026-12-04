@@ -2,7 +2,8 @@ use clv_abi::MESSAGE_MAX_BYTES;
 use clv_abi::agent::SHA256_BYTES;
 use clv_abi::net::{
     HTTPS_PROBE_BODY, HTTPS_PROBE_IPV4, HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, MAX_MCP_CATALOG_PAGES,
-    MAX_MCP_TOOL_NAME_BYTES, MCP_ARGUMENT_VALUE_MAX_BYTES, MCP_SEARCH_TOOL,
+    MAX_MCP_TOOL_NAME_BYTES, MCP_ARGUMENT_VALUE_MAX_BYTES, MCP_RESOURCE_URI_MAX_BYTES,
+    MCP_SEARCH_TOOL,
 };
 use rustls_pki_types::{CertificateDer, DnsName};
 use serde::Deserialize;
@@ -93,6 +94,7 @@ struct Peer {
     mcp_tool: Option<String>,
     mcp_pattern: Option<String>,
     mcp_argument: Option<McpArgument>,
+    mcp_resource: Option<McpResource>,
     mcp_catalog_pages: Option<usize>,
     mcp_result_max_bytes: Option<usize>,
     #[serde(default)]
@@ -106,6 +108,13 @@ struct Peer {
 struct McpArgument {
     name: String,
     value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpResource {
+    uri: String,
+    max_bytes: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -281,6 +290,32 @@ impl Peer {
                 "network profile {field} MCP argument must be one UTF-8 line within {MCP_ARGUMENT_VALUE_MAX_BYTES} bytes with no leading or trailing whitespace"
             );
         }
+        if let Some(resource) = &self.mcp_resource {
+            let uri = &resource.uri;
+            assert!(
+                uri.len() <= MCP_RESOURCE_URI_MAX_BYTES
+                    && uri.split_once(':').is_some_and(|(scheme, rest)| {
+                        !rest.is_empty()
+                            && scheme
+                                .as_bytes()
+                                .first()
+                                .is_some_and(u8::is_ascii_alphabetic)
+                            && scheme
+                                .bytes()
+                                .all(|byte| byte.is_ascii_alphanumeric() || b"+.-".contains(&byte))
+                    })
+                    && uri.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&byte)
+                    }),
+                "network profile {field}.mcp_resource.uri must be an absolute ASCII URI within {MCP_RESOURCE_URI_MAX_BYTES} bytes"
+            );
+            assert!(
+                resource
+                    .max_bytes
+                    .is_none_or(|limit| (1..=MESSAGE_MAX_BYTES).contains(&limit)),
+                "network profile {field}.mcp_resource.max_bytes must be between 1 and {MESSAGE_MAX_BYTES}"
+            );
+        }
         assert!(
             self.mcp_catalog_pages
                 .is_none_or(|pages| (1..=MAX_MCP_CATALOG_PAGES).contains(&pages)),
@@ -324,6 +359,16 @@ impl Peer {
             _ => String::new(),
         };
         let argument_value = self.mcp_argument_value();
+        let mcp_resource = self
+            .mcp_resource
+            .as_ref()
+            .map_or_else(String::new, |resource| {
+                format!(
+                    " => resource({:?}, {})",
+                    resource.uri,
+                    resource.max_bytes.unwrap_or(MESSAGE_MAX_BYTES)
+                )
+            });
         let pages = self.mcp_catalog_pages.unwrap_or(MAX_MCP_CATALOG_PAGES);
         let mcp_result = self
             .mcp_result_max_bytes
@@ -356,16 +401,17 @@ impl Peer {
             "network profile {field}.leaf_sha256 fingerprints must differ"
         );
         format!(
-            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_response}), {mcp_path:?}, {argument_value:?}, {pages}, {:?}, &{pins:?}{mcp_result}{mcp_tool})",
+            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_response}), {mcp_path:?}, {argument_value:?}, {pages}, {:?}, &{pins:?}{mcp_result}{mcp_tool}{mcp_resource})",
             self.hostname, self.port, self.mcp_version,
         )
     }
 
-    fn kernel_settings(&self) -> ([u8; 4], bool, u64) {
+    fn kernel_settings(&self) -> ([u8; 4], bool, u64, bool) {
         (
             self.ipv4.octets(),
             self.mcp_bearer_required,
             self.https_timeout_ms.unwrap_or(HTTPS_TIMEOUT_MAX_MS) * 1_000_000,
+            self.mcp_resource.is_some(),
         )
     }
 }
@@ -430,7 +476,7 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
         let mut settings = [None; HttpsPeer::COUNT];
         let mut roots = [const { None }; HttpsPeer::COUNT];
         settings[HttpsPeer::Primary as usize] =
-            Some((HTTPS_PROBE_IPV4, false, HTTPS_PROBE_TIMEOUT_NS));
+            Some((HTTPS_PROBE_IPV4, false, HTTPS_PROBE_TIMEOUT_NS, false));
         roots[HttpsPeer::Primary as usize] = env::var_os("CLV_TLS_CA_DER").map(PathBuf::from);
         (default_source, settings, roots)
     };
@@ -456,7 +502,8 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
                 let path = path?;
                 let staged = output.join(format!("{}-ca.der", section.name));
                 let anchor_digest = stage_ca(&path, &staged, expected.as_mut());
-                let (ipv4, bearer_required, timeout_ns) = settings[index].expect("peer settings");
+                let (ipv4, bearer_required, timeout_ns, _) =
+                    settings[index].expect("peer settings");
                 let mut digest = Sha256::new();
                 digest.update(b"clavenar-https-peer-policy-v1\0");
                 digest.update(profile_digest);

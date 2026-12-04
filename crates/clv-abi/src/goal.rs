@@ -1003,6 +1003,8 @@ pub struct CreatePolicy {
     pub allow_mcp_list: bool,
     /// Authorize one MCP search invocation against the native fixture.
     pub allow_mcp_call: bool,
+    /// Authorize one read of the peer's approved MCP resource.
+    pub allow_mcp_read: bool,
     /// Select the peer for all HTTPS grants in this goal.
     pub https_peer: HttpsPeer,
     /// Bound the cumulative request-tagged HTTPS Ethernet frames sent by netd.
@@ -1032,6 +1034,7 @@ impl CreatePolicy {
     const EXTERNAL_REVIEWER: usize = 1 << 17;
     const OFFLINE: usize = 1 << 20;
     const HTTPS_PEER_HIGH: usize = 1 << 21;
+    const ALLOW_MCP_READ: usize = 1 << 22;
 
     pub fn publication_reviewer(&self) -> Option<Program> {
         self.required_reviewer
@@ -1075,6 +1078,9 @@ impl CreatePolicy {
         }
         if self.allow_mcp_call {
             words[1] |= Self::ALLOW_MCP_CALL;
+        }
+        if self.allow_mcp_read {
+            words[1] |= Self::ALLOW_MCP_READ;
         }
         let peer = self.https_peer as usize;
         if peer & 1 != 0 {
@@ -1122,6 +1128,7 @@ impl CreatePolicy {
         let allow_mcp_init = words[1] & Self::ALLOW_MCP_INIT != 0;
         let allow_mcp_list = words[1] & Self::ALLOW_MCP_LIST != 0;
         let allow_mcp_call = words[1] & Self::ALLOW_MCP_CALL != 0;
+        let allow_mcp_read = words[1] & Self::ALLOW_MCP_READ != 0;
         let egress = match words[1] & (Self::GUEST_ONLY | Self::OFFLINE) {
             0 => EgressPolicy::Scoped,
             Self::GUEST_ONLY => EgressPolicy::GuestOnly,
@@ -1156,6 +1163,7 @@ impl CreatePolicy {
             | Self::ALLOW_MCP_INIT
             | Self::ALLOW_MCP_LIST
             | Self::ALLOW_MCP_CALL
+            | Self::ALLOW_MCP_READ
             | Self::HTTPS_PEER_LOW
             | Self::HTTPS_PEER_MIDDLE
             | Self::HTTPS_PEER_HIGH
@@ -1180,6 +1188,7 @@ impl CreatePolicy {
             allow_mcp_init,
             allow_mcp_list,
             allow_mcp_call,
+            allow_mcp_read,
             https_peer,
             https_tx_limit,
             https_rx_limit,
@@ -1648,6 +1657,8 @@ impl GoalMonitorKind {
     const EGRESS_TRIGGER: usize = 7;
     const FILE_STAGE_TRIGGER: usize = 16;
     const HTTPS_DENIAL_TRIGGER: usize = 17;
+    // Selector 16 is already assigned, so resource egress follows the HTTPS range.
+    const MCP_READ_EGRESS_TRIGGER: usize = 23;
 
     pub const fn register(self) -> usize {
         match self {
@@ -1659,6 +1670,7 @@ impl GoalMonitorKind {
             Self::HelperReadBudgetDenial => 5,
             Self::ReplyBudgetDenial => 6,
             Self::EgressDenial(None) => Self::EGRESS_TRIGGER,
+            Self::EgressDenial(Some(EgressOperation::McpRead)) => Self::MCP_READ_EGRESS_TRIGGER,
             Self::EgressDenial(Some(operation)) => Self::EGRESS_TRIGGER + operation as usize,
             Self::FileStageDenial => Self::FILE_STAGE_TRIGGER,
             Self::HttpsDenial(None) => Self::HTTPS_DENIAL_TRIGGER,
@@ -1680,6 +1692,9 @@ impl GoalMonitorKind {
             Self::EGRESS_TRIGGER => Some(Self::EgressDenial(None)),
             Self::FILE_STAGE_TRIGGER => Some(Self::FileStageDenial),
             Self::HTTPS_DENIAL_TRIGGER => Some(Self::HttpsDenial(None)),
+            Self::MCP_READ_EGRESS_TRIGGER => {
+                Some(Self::EgressDenial(Some(EgressOperation::McpRead)))
+            }
             value if value > Self::HTTPS_DENIAL_TRIGGER => {
                 match HttpsRequest::from_raw(value - Self::HTTPS_DENIAL_TRIGGER - 1) {
                     Some(operation) => Some(Self::HttpsDenial(Some(operation))),

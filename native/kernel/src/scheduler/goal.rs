@@ -214,6 +214,7 @@ impl Goal {
             (policy.allow_mcp_init, HttpsRequest::McpInit),
             (policy.allow_mcp_list, HttpsRequest::McpList),
             (policy.allow_mcp_call, HttpsRequest::McpCall),
+            (policy.allow_mcp_read, HttpsRequest::McpRead),
         ]
         .into_iter()
         .filter(|(allowed, _)| *allowed)
@@ -617,7 +618,10 @@ impl Scheduler {
         } else {
             None
         };
-        https::peer_settings(policy.https_peer)?;
+        let (_, _, _, resource_enabled) = https::peer_settings(policy.https_peer)?;
+        if policy.allow_mcp_read && !resource_enabled {
+            return None;
+        }
         for id in policy.allowed_tools.into_iter().flatten() {
             if id != HOST_TEXT_SEARCH_V1 {
                 crate::programs::file_tool(id)?;
@@ -668,7 +672,7 @@ impl Scheduler {
 
     pub(crate) fn goal_https_status(&self, handle: usize) -> Option<(HttpsPeer, u8, usize)> {
         let goal = self.shell_goal(handle)?;
-        let (_, _, timeout_ns) = https::peer_settings(goal.https_peer)?;
+        let (_, _, timeout_ns, _) = https::peer_settings(goal.https_peer)?;
         Some((
             goal.https_peer,
             goal.https_grants,

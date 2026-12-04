@@ -73,7 +73,8 @@ impl MessageKind {
                 | RequestKind::HttpsProbe
                 | RequestKind::McpInit
                 | RequestKind::McpList
-                | RequestKind::McpCall,
+                | RequestKind::McpCall
+                | RequestKind::McpRead,
             ) => length == 0,
             Self::Request(RequestKind::WatchDenials) => {
                 length == size_of::<EncodedDenialWatchRequest>()
@@ -106,7 +107,8 @@ impl MessageKind {
                 | ReplyKind::HttpsFailed
                 | ReplyKind::McpInitFailed
                 | ReplyKind::McpListFailed
-                | ReplyKind::McpCallFailed,
+                | ReplyKind::McpCallFailed
+                | ReplyKind::McpReadFailed,
             ) => length == 1,
             Self::Reply(
                 ReplyKind::Denied

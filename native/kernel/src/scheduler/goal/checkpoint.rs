@@ -786,7 +786,7 @@ impl Scheduler {
                 return Err(Unavailable);
             }
             if super::https::peer_settings(goal.https_peer)
-                .is_some_and(|(_, bearer_required, _)| bearer_required)
+                .is_some_and(|(_, bearer_required, _, _)| bearer_required)
                 && goal.mcp_token.is_none()
             {
                 return Err(AgentLaunchError::CheckpointAuthenticationRequired);
@@ -1494,6 +1494,7 @@ impl Scheduler {
             allow_mcp_init: false,
             allow_mcp_list: false,
             allow_mcp_call: false,
+            allow_mcp_read: false,
             https_peer: Default::default(),
             https_tx_limit: None,
             https_rx_limit: None,

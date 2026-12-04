@@ -108,6 +108,10 @@ value of its single string argument. QEMU verifies the exact invocation
 on both wire revisions and rejects missing, duplicate and mismatched
 descriptors before a call.
 
+A peer can also pin one MCP resource URI and grant a bounded text read to
+a goal. QEMU checks both wire revisions, the exact reply fingerprint and
+zero-frame denials. [Native MCP resources](docs/qemu-walkthroughs.md#read-an-approved-mcp-resource-over-native-https)
+
 Paired deployment qualification requires these peer, response-limit and
 checkpoint checks on each Native profile. Offline verification uses the
 roster measured by the signed release so earlier results remain verifiable.

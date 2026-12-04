@@ -76,6 +76,7 @@ MCP_FIXTURE_BEARERS = {
     "token-in-result": "clavenar-qemu-private-token",
     "redirected-call": "clavenar-qemu-redirect-token",
     "forbidden-call": "clavenar-qemu-forbidden-token",
+    "resource-token-echo": "res-secret",
 }
 
 
@@ -97,6 +98,7 @@ class HttpsFixture(NamedTuple):
     mcp_pattern: str = "Hello"
     mcp_catalog_pages: int | None = None
     mcp_result_max_bytes: int | None = None
+    mcp_resource: tuple[str, int] | None = None
     https_path: str = "/probe"
     https_timeout_ms: int | None = None
     https_body: str = DEFAULT_HTTPS_BODY
@@ -138,6 +140,10 @@ extended_https_peers = tuple(
         mcp_argument={5: "query", 6: "term", 7: "filter"}.get(slot, "pattern"),
         mcp_version="2026-07-28" if slot in (6, 7) else "2025-11-25",
         mcp_pattern={6: 'Znajdź "Łódź" \\ 📚', 7: "=?base64?SGVsbG8=?="}.get(slot, "Hello"),
+        mcp_resource={
+            5: ("catalog://lab/approved-notes", 18),
+            6: ("catalog://lab/" + "x" * 114, 12),
+        }.get(slot),
     )
     for slot in range(5, 9)
 )
@@ -754,9 +760,9 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
                      bearer=None, program="hello", agent_digest=None, checkpoint=False,
                      replace_checkpoint=None):
     if allowance is None:
-        allowance = {"https-probe": 24, "mcp-init": 16, "mcp-list": 12, "mcp-call": 14}[operation]
+        allowance = {"https-probe": 24, "mcp-init": 16, "mcp-list": 12, "mcp-call": 14, "mcp-read": 14}[operation]
     command = f"goal create --reply-bytes {allowance}"
-    other_grant = {"mcp-init": "https-probe", "mcp-list": "mcp-init", "mcp-call": "mcp-list"}
+    other_grant = {"mcp-init": "https-probe", "mcp-list": "mcp-init", "mcp-call": "mcp-list", "mcp-read": "mcp-call"}
     granted_operation = operation if grant else other_grant.get(operation)
     if granted_operation:
         command += f" --allow-{granted_operation}"
@@ -789,7 +795,8 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
             raise RuntimeError("Could not grant the protected file to the HTTPS goal")
         log.extend(granted_file)
     if egress is not None:
-        armed = guest_command(guest, "goal observe --on-egress-denial echo")
+        watch = f" --operation {operation}" if operation == "mcp-read" else ""
+        armed = guest_command(guest, f"goal observe --on-egress-denial echo{watch}")
         if b"goal monitor=0x" not in armed:
             raise RuntimeError("Could not arm the HTTPS goal's egress denial watch")
         log.extend(armed)
@@ -884,7 +891,7 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
     closed = command("goal close")
     if completed is not None and completed != audit_lines(last_closed=True):
         raise RuntimeError("Closing the goal changed its HTTPS exchange audit")
-    if https_outcome is not None and https_outcome[0] == "mcp-call":
+    if https_outcome is not None and https_outcome[0] in ("mcp-call", "mcp-read"):
         results = command("goal audit --https-results --last-closed")
         collection = b"collected=yes" if cancel_reason is None else b"collected=no"
         if collection not in results:
@@ -1545,6 +1552,26 @@ def mcp_header_value(value):
     return value
 
 
+def mcp_resource_reply(profile, message_id, case):
+    uri, _ = profile.mcp_resource
+    content = {"uri": uri, "mimeType": "text/plain", "text": profile.result_text}
+    if case == "resource-wrong-uri":
+        content["uri"] += "/other"
+    elif case == "resource-blob":
+        del content["text"]
+        content["blob"] = "SGVsbG8="
+    elif case == "resource-token-echo":
+        content["text"] = MCP_FIXTURE_BEARERS[case]
+    result = {"contents": [content]}
+    if profile.mcp_version == "2026-07-28":
+        result["resultType"] = "complete"
+        if case == "input-required":
+            result = {"resultType": "input_required", "requestState": MCP_INPUT_STATE}
+    if case == "resource-multiple":
+        result["contents"].append(content)
+    return json.dumps({"jsonrpc": "2.0", "id": message_id, "result": result}).encode()
+
+
 def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=default_https, hold_reply=None):
     head, separator, body = request.partition(b"\r\n\r\n")
     if len(head) > 1024 or len(body) > 1024:
@@ -1566,6 +1593,11 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         [(f"mcp-param-{pattern_header.lower()}", mcp_header_value(profile.mcp_pattern))]
         if pattern_header is not None and method == "tools/call" else []
     )
+    expected_name = []
+    if modern and method == "tools/call":
+        expected_name = [profile.mcp_tool]
+    elif modern and method == "resources/read":
+        expected_name = [profile.mcp_resource[0]]
     bearer = MCP_FIXTURE_BEARERS.get(case)
     expected_auth = [f"Bearer {bearer}"] if bearer is not None else []
     params = [(name.lower(), value) for name, value in headers.items() if name.lower().startswith("mcp-param-")]
@@ -1576,7 +1608,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
             headers.get_all("Accept-Encoding", []) != ["identity"] or
             headers.get_all("MCP-Protocol-Version", []) != ([protocol_header] if protocol_header else []) or
             headers.get_all("Mcp-Method", []) != ([method] if modern else []) or
-            headers.get_all("Mcp-Name", []) != ([profile.mcp_tool] if modern and method == "tools/call" else []) or
+            headers.get_all("Mcp-Name", []) != expected_name or
             params != expected_params or
             headers.get_all("MCP-Session-Id", []) != expected_session):
         raise RuntimeError(f"Unexpected MCP request line or headers for {method}")
@@ -1602,6 +1634,8 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
     elif method == "tools/call":
         message.update(id=3, params={"name": profile.mcp_tool,
                                     "arguments": {profile.mcp_argument: profile.mcp_pattern}})
+    elif method == "resources/read":
+        message.update(id=2, params={"uri": profile.mcp_resource[0]})
     if modern:
         message["params"]["_meta"] = {
             "io.modelcontextprotocol/protocolVersion": version,
@@ -1643,7 +1677,10 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
 
     notification = method == "notifications/initialized"
     custom_tool = (profile.mcp_tool, profile.mcp_argument) != ("text.search", "pattern")
-    if modern:
+    if method == "resources/read":
+        reply = mcp_resource_reply(profile, message["id"], case)
+        status_line, content_type = "HTTP/1.1 200 OK\r\n", "application/json"
+    elif modern:
         reply = modern_mcp_reply(method, message["id"], case)
         status_line = "HTTP/1.1 200 OK\r\n"
         content_type = "application/json"
@@ -1680,6 +1717,11 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
             tools[0] = approved
         else:
             tools.append(approved)
+        reply = json.dumps(result).encode()
+
+    if method == "initialize" and case == "resource-no-capability":
+        result = json.loads(reply)
+        result["result"]["capabilities"].pop("resources", None)
         reply = json.dumps(result).encode()
 
     if method == "initialize" and case in ("wrong-id", "wrong-version"):
@@ -1821,7 +1863,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                    "unicode-result": len(MCP_UNICODE_RESULT.encode())}.get(case)
     if case in ("at-result-limit", "over-result-limit"):
         reply_limit = len(profile.result_text.encode())
-    elif operation == "mcp-call" and case in ("complete", "configured-pattern") and profile.result_text is not None:
+    elif operation in ("mcp-call", "mcp-read") and case in ("complete", "configured-pattern") and profile.result_text is not None:
         reply_limit = len(profile.result_text.encode())
     elif operation == "mcp-list" and case == "complete":
         reply_limit = len(profile.mcp_tool.encode()) + 1
@@ -1845,7 +1887,11 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     else:
         resolve_tls_peer(host, profile=profile, cached=cached)
         context = tls_context(credentials, profile)
-        if profile.mcp_version == "2026-07-28":
+        modern = profile.mcp_version == "2026-07-28"
+        if operation == "mcp-read":
+            methods = ("resources/read",) if modern else ("initialize", "notifications/initialized", "resources/read")
+            count = len(methods)
+        elif modern:
             methods = ("server/discover",) if operation == "mcp-init" else ("tools/list", "tools/call")
             count = 2 if operation == "mcp-call" else 1
         else:
@@ -1855,6 +1901,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             "cancelled": methods[count - 2],
             "wrong-id": "initialize",
             "wrong-version": "initialize",
+            "resource-no-capability": "initialize",
             "duplicate-session": "initialize",
             "session-changed": "notifications/initialized",
             "nonempty-accepted": "notifications/initialized",
@@ -1962,8 +2009,9 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply = {
                 "mcp-init": b"MCP initialized",
                 "mcp-list": profile.mcp_tool.encode(),
-                "mcp-call": (profile.result_text or "Hello from MCP").encode(),
-            }[operation] if case != "max-result" else b"x" * 63
+            }.get(operation, (profile.result_text or "Hello from MCP").encode())
+            if case == "max-result":
+                reply = b"x" * 63
             spent, exit_status = (len(reply) if checkpoint else allowance), 0
         else:
             reply, spent = label + b" invalid response", 1
@@ -1979,10 +2027,18 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
               "forbidden-call": "forbidden by peer",
               "cancelled": "cancelled reason=requested", "late-response": "cancelled reason=requested",
               "catalog-budget": "catalog page limit reached"}.get(case)
+    if operation == "mcp-read":
+        if case.startswith("resource-"):
+            result = "invalid response"
+        elif case == "input-required":
+            result = "input required"
     https_outcome = None if result is None else (operation, profile.selection or "primary", result)
     budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status,
                                cancel_reason=cancel_reason, https_status=https_status,
                                https_outcome=https_outcome, log=log, program=program)
+    if case == "missing-grant":
+        require_transmit_balance(budget, 0, tx_limit)
+        require_receive_balance(budget, 0)
     bearer = MCP_FIXTURE_BEARERS.get(case)
     if bearer is not None and bearer.encode() in log:
         raise RuntimeError("The guest console displayed the MCP credential")
@@ -2004,18 +2060,19 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     return budget
 
 
-def check_mcp_result_limit(host, guest, *, credentials, profile):
-    limit = profile.mcp_result_max_bytes
+def check_mcp_result_limit(host, guest, *, credentials, profile, operation="mcp-call"):
+    limit = profile.mcp_resource[1] if operation == "mcp-read" else profile.mcp_result_max_bytes
     text = "λ" * (limit // 2) + "x" * (limit % 2)
     log = bytearray()
     check_mcp_peer(host, guest, log, credentials=credentials, case="over-result-limit",
-                   profile=profile._replace(result_text=text + "x"), operation="mcp-call", cached=True)
+                   profile=profile._replace(result_text=text + "x"), operation=operation, cached=True)
     if text.encode() in log:
         raise RuntimeError("The guest console displayed an over-limit MCP result")
     check_mcp_peer(host, guest, bytearray(), credentials=credentials, case="at-result-limit",
-                   profile=profile._replace(result_text=text), operation="mcp-call", cached=True)
+                   profile=profile._replace(result_text=text), operation=operation, cached=True)
+    resource = "_resource" if operation == "mcp-read" else ""
     verified(
-        f"mcp_{profile.selection}_result_limit",
+        f"mcp_{profile.selection}{resource}_result_limit",
         f"Host verified {profile.mcp_version} MCP results at and above the peer's byte limit",
     )
 
@@ -2758,10 +2815,14 @@ def profile_endpoint(section, profile, ca):
         argument = "" if profile.mcp_pattern == "Hello" else f"mcp_pattern = {value}\n"
     pages = "" if profile.mcp_catalog_pages is None else f"mcp_catalog_pages = {profile.mcp_catalog_pages}\n"
     result = "" if profile.mcp_result_max_bytes is None else f"mcp_result_max_bytes = {profile.mcp_result_max_bytes}\n"
+    resource = ""
+    if profile.mcp_resource is not None:
+        uri, maximum = profile.mcp_resource
+        resource = f"mcp_resource = {{ uri = {json.dumps(uri)}, max_bytes = {maximum} }}\n"
     return (
         f'\n[{section}]\nhostname = "{profile.hostname}"\nipv4 = "{inet_ntoa(profile.peer_ip)}"\n'
         f'port = {profile.port}\nca_der = "{ca.name}"\n'
-        f'{https_path}{timeout}{response}{path}{version}{bearer}{pin}{tool}{argument}{pages}{result}'
+        f'{https_path}{timeout}{response}{path}{version}{bearer}{pin}{tool}{argument}{pages}{result}{resource}'
     )
 
 
@@ -3615,6 +3676,22 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                         )
                     if peer.mcp_result_max_bytes is not None:
                         check_mcp_result_limit(host, guest, credentials=credentials, profile=peer)
+                    if peer.mcp_resource is not None:
+                        check_mcp_result_limit(host, guest, credentials=credentials, profile=peer, operation="mcp-read")
+                        rejections = ["missing-grant", "guest-only", "resource-wrong-uri",
+                                      "resource-blob", "resource-multiple", "resource-token-echo"]
+                        rejections.append("resource-no-capability" if peer.mcp_version == "2025-11-25" else "input-required")
+                        for rejected in rejections:
+                            check_mcp_peer(host, guest, bytearray(), credentials=credentials, profile=peer,
+                                           operation="mcp-read", case=rejected, cached=True)
+                        verified(
+                            f"mcp_{peer.selection}_resource_scope",
+                            f"Host verified {peer.mcp_version} resource grant, URI, text and credentials",
+                        )
+                if profile.mcp_resource is None:
+                    denied = guest_command(guest, "goal create --allow-mcp-read")
+                    if b"cannot create goal" not in denied.splitlines() or select([host], [], [], 0.1)[0]:
+                        raise RuntimeError("The primary peer admitted a resource read without a configured URI")
 
             boot(image, extra_args=args, verify=check_peers)
             original_peers = 2 + sum(peer.selection in ("tertiary", "quaternary") for peer, _, _ in additional)

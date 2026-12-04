@@ -2450,6 +2450,15 @@ from an approved tool call. Both MCP revisions use the same
 limit. Its default is 64 bytes. A larger result returns an invalid
 response status and the goal's reply allowance applies to accepted text.
 
+Set `mcp_resource = { uri = "catalog://lab/approved-notes", max_bytes = 18 }`
+to authorize a peer profile to serve one MCP resource. The URI is an ASCII
+identifier with a scheme, limited to 128 bytes. `netd` sends the URI to the
+selected peer's MCP endpoint. The resource has a separate decoded text limit
+of 1–64 bytes, defaulting to 64. One result item must identify the same URI
+and supply a UTF-8 line with an optional final newline. If present, its
+media type must be `text/plain`.
+[Native resource walkthrough](docs/qemu-walkthroughs.md#read-an-approved-mcp-resource-over-native-https)
+
 For an MCP peer that requires a bearer token, the boot shell can give the
 ready goal a one-use credential with `goal mcp-token <token>`. The shell
 keeps the input silent and `netd` sends the token in the HTTPS authorization

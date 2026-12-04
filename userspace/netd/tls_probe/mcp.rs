@@ -1,4 +1,4 @@
-//! MCP initialization, tool discovery and search over HTTPS.
+//! MCP initialization, tool discovery, search and resource reads over HTTPS.
 
 use base64ct::{Base64, Encoding};
 use clv::mcp::{self, FRAME_BYTES, Frame, Value};
@@ -29,6 +29,7 @@ enum Method<'a> {
     Discover,
     List,
     Search(Option<&'a str>),
+    ReadResource(&'a str),
 }
 
 impl Method<'_> {
@@ -39,6 +40,7 @@ impl Method<'_> {
             Self::Discover => "server/discover",
             Self::List => "tools/list",
             Self::Search(_) => "tools/call",
+            Self::ReadResource(_) => "resources/read",
         }
     }
 
@@ -149,7 +151,9 @@ impl<'a> McpResponse<'a> {
         if kind.string_is(b"complete") {
             return Ok(result);
         }
-        if matches!(method, Method::Search(_)) && kind.string_is(b"input_required") {
+        if matches!(method, Method::Search(_) | Method::ReadResource(_))
+            && kind.string_is(b"input_required")
+        {
             let [requests, state] = result
                 .fields([b"inputRequests", b"requestState"])
                 .ok_or(Failure::InvalidResponse)?;
@@ -178,7 +182,7 @@ pub(super) fn initialize(
             .then_some(())
             .ok_or(Failure::InvalidResponse);
     }
-    retry_expired_session(|| initialize_once(https, response)).map(|_| ())
+    retry_expired_session(|| initialize_once(https, response, b"tools")).map(|_| ())
 }
 
 fn retry_expired_session<T>(mut prepare: impl FnMut() -> Result<T, Failure>) -> Result<T, Failure> {
@@ -194,12 +198,16 @@ fn retry_expired_session<T>(mut prepare: impl FnMut() -> Result<T, Failure>) -> 
 fn initialize_once(
     https: &mut HttpsConnection<'_, '_>,
     response: &mut [u8; RESPONSE_BYTES],
+    capability: &[u8],
 ) -> Result<Option<SessionId>, Failure> {
     let mut buffer = [0; FRAME_BYTES];
     let mut request = Frame::new(&mut buffer);
     request.initialize_request("clavenar-netd")?;
     let result = https.post(Method::Initialize, request.into_bytes(), None, response)?;
-    if !mcp::accepts_initialize(result.result("1", McpVersion::Handshake, Method::Initialize)?) {
+    if !mcp::accepts_initialize_capability(
+        result.result("1", McpVersion::Handshake, Method::Initialize)?,
+        capability,
+    ) {
         return Err(Failure::InvalidResponse);
     }
     let session = result.session.map(SessionId::copy_from);
@@ -237,7 +245,7 @@ fn prepare_search(
         return find_search(https, None, response);
     }
     retry_expired_session(|| {
-        let session = initialize_once(https, response)?;
+        let session = initialize_once(https, response, b"tools")?;
         find_search(https, session, response)
     })
 }
@@ -348,18 +356,68 @@ pub(super) fn call_search(
         mcp::SearchResult::Text(length) => length,
         mcp::SearchResult::ToolError => return Err(Failure::McpToolFailed),
     };
-    let token = https.token.as_bytes();
-    if !token.is_empty()
-        && output[..length]
-            .windows(token.len())
-            .any(|part| part == token)
+    validate_result_text(https.token.as_bytes(), &output[..length])?;
+    Ok(length)
+}
+
+pub(super) fn read_resource(
+    https: &mut HttpsConnection<'_, '_>,
+    response: &mut [u8; RESPONSE_BYTES],
+    output: &mut [u8; MESSAGE_MAX_BYTES],
+) -> Result<usize, Failure> {
+    let resource = https
+        .endpoint
+        .mcp_resource
+        .ok_or(Failure::InvalidResponse)?;
+    let version = https.endpoint.mcp_version;
+    let method = Method::ReadResource(resource.uri);
+    let mut buffer = [0; FRAME_BYTES];
+    let (mut request, session) = match version {
+        McpVersion::Handshake => {
+            let session = retry_expired_session(|| initialize_once(https, response, b"resources"))?;
+            let mut frame = Frame::new(&mut buffer);
+            frame.write_str(r#"{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"#)?;
+            (frame, session)
+        }
+        McpVersion::PerRequest => {
+            let mut frame = method.per_request(&mut buffer, 2)?;
+            frame.write_char(',')?;
+            (frame, None)
+        }
+    };
+    request.write_str(r#""uri":"#)?;
+    request.string(resource.uri)?;
+    request.write_str("}}")?;
+    let result = https.post(method, request.into_bytes(), session.as_ref(), response)?;
+    let result = result.result("2", version, method)?;
+    let length = decode_resource(result, resource.uri, &mut output[..resource.max_bytes])
+        .ok_or(Failure::InvalidResponse)?;
+    validate_result_text(https.token.as_bytes(), &output[..length])?;
+    Ok(length)
+}
+
+fn decode_resource(result: Value<'_>, expected_uri: &str, output: &mut [u8]) -> Option<usize> {
+    let [uri, mime, text, blob] =
+        result
+            .field(b"contents")?
+            .sole_item()?
+            .fields([b"uri", b"mimeType", b"text", b"blob"])?;
+    if !uri?.string_is(expected_uri.as_bytes())
+        || mime.is_some_and(|value| !value.string_is(b"text/plain"))
+        || blob.is_some()
+    {
+        return None;
+    }
+    text?.decode_string(output)
+}
+
+fn validate_result_text(token: &[u8], text: &[u8]) -> Result<(), Failure> {
+    if !valid_mcp_result_text(text)
+        || (!token.is_empty() && text.windows(token.len()).any(|part| part == token))
     {
         return Err(Failure::InvalidResponse);
     }
-    if !valid_mcp_result_text(&output[..length]) {
-        return Err(Failure::InvalidResponse);
-    }
-    Ok(length)
+    Ok(())
 }
 
 impl HttpsConnection<'_, '_> {
@@ -385,11 +443,19 @@ impl HttpsConnection<'_, '_> {
                     "MCP-Protocol-Version: {PER_REQUEST_VERSION}\r\nMcp-Method: {}\r\n",
                     method.name()
                 )?;
-                if let Method::Search(argument_header) = method {
-                    write!(header, "Mcp-Name: {}\r\n", self.endpoint.mcp_tool)?;
-                    if let Some(name) = argument_header {
-                        write_argument_header(&mut header, name, self.endpoint.mcp_argument_value)?;
+                match method {
+                    Method::Search(argument_header) => {
+                        write!(header, "Mcp-Name: {}\r\n", self.endpoint.mcp_tool)?;
+                        if let Some(name) = argument_header {
+                            write_argument_header(
+                                &mut header,
+                                name,
+                                self.endpoint.mcp_argument_value,
+                            )?;
+                        }
                     }
+                    Method::ReadResource(uri) => write!(header, "Mcp-Name: {uri}\r\n")?,
+                    _ => {}
                 }
             } else if expected != ExpectedResponse::McpInitialize {
                 let version = mcp::VERSION;
