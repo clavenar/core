@@ -370,6 +370,12 @@ launching trials and signs the measured host information with its shard.
 Offline review checks every shard against its assigned distribution and
 retains the reported host information in the merged report.
 
+For an experiment tied to separate Linux boots, add `boot_id_sha256` to
+every executor host entry and sign the plan. On each executor, measure it
+with `sha256sum /proc/sys/kernel/random/boot_id`. Each executor must have a
+distinct digest. The runner checks it before booting a goal and includes it
+in the signed shard. A reboot requires a new plan for the new boot digest.
+
 To authenticate the plan itself, the coordinator signs the exact JSON
 bytes with an Ed25519 key. Set `coordinator_signing_key` to its private
 key and sign after finalizing the trials and executor keys.

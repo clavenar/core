@@ -385,10 +385,15 @@ def parse_plan(data):
     executor_hosts = value.get("executor_hosts", {})
     if "executor_hosts" in value and (
             not isinstance(executor_hosts, dict) or executor_hosts.keys() != executor_keys.keys()
-            or any(not isinstance(host, dict) or host.keys() != {"id", "version_id"}
-                   or any(not isinstance(part, str) or not 1 <= len(part) <= 128 or not part.isprintable()
-                          for part in host.values()) for host in executor_hosts.values())):
+            or any(not isinstance(host, dict) or host.keys() - {"boot_id_sha256"} != {"id", "version_id"}
+                   or any(not isinstance(host[key], str) or not 1 <= len(host[key]) <= 128 or not host[key].isprintable()
+                          for key in ("id", "version_id"))
+                   or "boot_id_sha256" in host and not valid_digest(host["boot_id_sha256"])
+                   for host in executor_hosts.values())):
         raise ValueError("an executor host pin requires a distribution and version for every signed executor")
+    boot_ids = [host["boot_id_sha256"] for host in executor_hosts.values() if "boot_id_sha256" in host]
+    if boot_ids and (len(boot_ids) != len(executor_hosts) or len(set(boot_ids)) != len(boot_ids)):
+        raise ValueError("a host-bound plan requires a different Linux boot pin for each executor")
     if measured:
         admitted = {}
         emulators = {}
@@ -1139,12 +1144,25 @@ def verify_trial_evidence(receipt, pinned_boot, approved_boot):
         raise ValueError("rank report boot inputs differ from the approved release")
 
 
-def verify_executor_host(executor, host, distribution):
-    if (not isinstance(host, dict) or host.keys() != {"system", "kernel_release", "architecture", "distribution"}
+def linux_boot_pin():
+    identifier = read_regular(Path("/proc/sys/kernel/random/boot_id"), 37)
+    if re.fullmatch(rb"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\n", identifier) is None:
+        raise ValueError("expected a Linux boot identifier")
+    return sha256(identifier).hexdigest()
+
+
+def verify_executor_host(executor, host, approved):
+    fields = {"system", "kernel_release", "architecture", "distribution"}
+    distribution = {key: approved[key] for key in ("id", "version_id")}
+    if "boot_id_sha256" in approved:
+        fields.add("boot_id_sha256")
+    if (not isinstance(host, dict) or host.keys() != fields
             or host["system"] != "Linux" or host["distribution"] != distribution
             or any(not isinstance(host[key], str) or not 1 <= len(host[key]) <= 128 or not host[key].isprintable()
                    for key in ("kernel_release", "architecture"))):
         raise ValueError(f"executor {executor} did not confirm the Linux distribution pinned in the experiment")
+    if host.get("boot_id_sha256") != approved.get("boot_id_sha256"):
+        raise ValueError(f"executor {executor} differs from its approved Linux boot")
 
 
 def verify_report_hosts(confirmed, report):
@@ -1157,8 +1175,8 @@ def verify_report_hosts(confirmed, report):
     observed = confirmed.get("executor_verification_hosts")
     if not isinstance(observed, dict) or observed.keys() != expected.keys():
         raise ValueError("the merged experiment lacks an observation for each executor host")
-    for executor, distribution in expected.items():
-        verify_executor_host(executor, observed[executor], distribution)
+    for executor, approval in expected.items():
+        verify_executor_host(executor, observed[executor], approval)
 
 
 def verify_report(confirmed, report, trials, boots=None, source=None):
@@ -1526,6 +1544,8 @@ def main():
         qualified = trials[0].qualification_sha256 is not None
         if qualified and coordinator is None:
             raise ValueError("qualified archive trials require their approved coordinator key")
+        if coordinator is None and any("boot_id_sha256" in host for host in executor_hosts.values()):
+            raise ValueError("Linux boot pins require their approved coordinator key")
         release_options = (options.qualification, options.qualification_publisher_key, options.bundle_publisher_key)
         if options.output is not None and qualified:
             if not all(release_options):
@@ -1634,7 +1654,10 @@ def main():
                     raise ValueError("the Firecracker executable differs from the signed trial plan")
             if executor_hosts:
                 host = verification_host()
-                verify_executor_host(options.executor, host, executor_hosts[options.executor])
+                approval = executor_hosts[options.executor]
+                if "boot_id_sha256" in approval:
+                    host["boot_id_sha256"] = linux_boot_pin()
+                verify_executor_host(options.executor, host, approval)
                 report["verification_host"] = host
             pinned_opensbi = any(trial.opensbi_sha256 is not None for trial in trials)
             if pinned_opensbi != bool(options.opensbi_firmware):
