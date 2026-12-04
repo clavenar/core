@@ -151,7 +151,8 @@ array, including its trailing newline, before invoking the WASI command.
 Extended option bit 1 selects inspection. The request names a WASI
 command with empty arguments and no stdin binding, stdout capture or
 import approval. The worker validates the module and replies with the
-import digest without invoking its entry point.
+import digest without invoking its entry point. The `WasiImportDigest`
+reply tag is 27 and its payload is exactly 32 bytes.
 
 Call 0 with `a0 = 0x434c5647` returns the same marker in `a0`, a bitmap
 of goal creation request layouts in `a1`, a bitmap of accepted egress policies

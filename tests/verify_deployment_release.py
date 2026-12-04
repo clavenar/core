@@ -28,7 +28,7 @@ from boot_bundle import (
     boot_bundle, load_publisher_key,
     portable_fuel_limit,
     native_bundle_directory, portable_launch_limits, read_approved_command, read_approved_stdin, read_limited,
-    resolve_wasi_import_approval, supports_wasi_import_approval,
+    resolve_wasi_import_approval, supports_wasi_import_approval, supports_wasi_import_inspection,
     validate_compatible_abi_versions, verify_wasi_command_imports, verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES, package_archive
@@ -1284,7 +1284,7 @@ def retained_wasi_inputs(inputs, *, worker_refusals=None, measure_worker_imports
             plan["native"][arch] = worker["sha256"]
             if measure_worker_imports and expected_reads and supports_wasi_import_approval(bundle.identity):
                 plan.setdefault("import_approval_architectures", []).append(arch)
-                if bundle.identity.get("native_abi_probe", {}).get("measures_wasi_import_digest") is True:
+                if supports_wasi_import_inspection(bundle.identity):
                     plan.setdefault("import_inspection_architectures", []).append(arch)
     if worker_refusals is not None and not set(worker_refusals) <= workers.keys():
         raise ValueError("a WASI worker refusal requires a retained SDK pair for that ABI")

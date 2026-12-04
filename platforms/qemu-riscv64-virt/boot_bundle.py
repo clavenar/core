@@ -291,6 +291,11 @@ def supports_wasi_import_approval(release):
     return release.get("wasi_command_import_approval") in (1, 2)
 
 
+def supports_wasi_import_inspection(release):
+    probe = release.get("native_abi_probe")
+    return isinstance(probe, dict) and probe.get("measures_wasi_import_digest") is True
+
+
 def resolve_wasi_import_approval(release, module_sha256, requested=None):
     packaged = release.get("approved_wasi_command", {})
     required = packaged.get("imports_sha256") if packaged.get("sha256") == module_sha256 else None

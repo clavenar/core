@@ -10,7 +10,7 @@ import stat
 
 from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
-    portable_fuel_limit, read_limited, resolve_wasi_import_approval,
+    portable_fuel_limit, read_limited, resolve_wasi_import_approval, supports_wasi_import_inspection,
 )
 from host_json import decode_json
 
@@ -750,6 +750,12 @@ def wasi_import_inspection_steps(command):
     )
 
 
+def confirm_wasi_import_audit(audit, goal_id, child_id, digest):
+    if (digest is None or audit["inspected_goal"] != goal_id or audit["inspected_child"] != child_id
+            or audit["inspection_reply_sha256"] != sha256(bytes.fromhex(digest)).hexdigest()):
+        raise ValueError("the WASI import inspection differs from its guest audit")
+
+
 def inspect_wasi_imports(guest, command):
     steps = wasi_import_inspection_steps(command)
     create, created = steps[0]
@@ -762,12 +768,12 @@ def inspect_wasi_imports(guest, command):
         if match is None:
             raise RuntimeError(f"The offline WASI inspection failed at {action!r}")
         fields.update({key: value.decode("ascii") for key, value in match.groupdict().items()})
-    receipt = {"goal_id": fields["inspection_goal_id"], "child_id": fields["inspection_child_id"],
-               "imports_sha256": fields["inspection_digest"], "reply_sha256": fields["inspection_reply_sha256"]}
-    if (fields["inspected_goal"] != receipt["goal_id"] or fields["inspected_child"] != receipt["child_id"]
-            or receipt["reply_sha256"] != sha256(bytes.fromhex(receipt["imports_sha256"])).hexdigest()):
-        raise RuntimeError("The offline WASI inspection differs from its guest audit")
-    return receipt
+    goal_id = fields["inspection_goal_id"]
+    child_id = fields["inspection_child_id"]
+    digest = fields["inspection_digest"]
+    confirm_wasi_import_audit(fields, goal_id, child_id, digest)
+    return {"goal_id": goal_id, "child_id": child_id, "imports_sha256": digest,
+            "reply_sha256": fields["inspection_reply_sha256"]}
 
 
 def wasi_command_steps(spec, release):
@@ -792,7 +798,7 @@ def wasi_command_steps(spec, release):
     inspection = ()
     if imports_pin := resolve_wasi_import_approval(release, pin, spec.get("expected_imports_sha256")):
         measurement["expected_imports_sha256"] = imports_pin
-        if release.get("native_abi_probe", {}).get("measures_wasi_import_digest") is True:
+        if supports_wasi_import_inspection(release):
             inspection = wasi_import_inspection_steps(command)
         options.append(f" --wasi-imports-sha256 {imports_pin}")
         import_audit = rb" expected_imports_sha256=(?P<imports_sha256>[0-9a-f]{64}) imports=matched"
@@ -1050,10 +1056,10 @@ class MachineGoal:
             self.wasi_import_digest = fields.pop("inspection_digest")
         if "inspection_reply_sha256" in fields:
             digest = self.wasi_import_digest
-            if (fields.pop("inspected_goal") != self.receipt["inspection_goal_id"]
-                    or fields.pop("inspected_child") != self.receipt["inspection_child_id"] or digest is None
-                    or fields["inspection_reply_sha256"] != sha256(bytes.fromhex(digest)).hexdigest()):
-                raise ValueError("the WASI import inspection differs from its guest audit")
+            confirm_wasi_import_audit(
+                fields, self.receipt["inspection_goal_id"], self.receipt["inspection_child_id"], digest
+            )
+            del fields["inspected_goal"], fields["inspected_child"]
             fields["inspected_imports_sha256"] = digest
             if digest != self.receipt["expected_imports_sha256"]:
                 self.receipt.update(fields, failure="wasi-import-approval-mismatch")

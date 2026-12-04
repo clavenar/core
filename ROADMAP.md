@@ -538,6 +538,27 @@ journal under delegated cgroup limits.
 [Paired verification](README.md#verify-one-deployment-revision) ·
 [VM recovery](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot)
 
+## Core 0.10.394 paired qualification
+
+Ubuntu 26.04 verified the signed RV64, AMD64 and Hosted archives from
+revision `6729326d` with ABI 0.0.234. RV64 TCG, AMD64 TCG and AMD64 KVM
+each passed 154 policy cases and 222 network cases. Offline review matched
+57 native receipts, all six current and predecessor archives, and the
+requested ABI versions 0.0.216 through 0.0.234. [Ubuntu CI run](https://github.com/clavenar/core/actions/runs/47264366417)
+
+The qualification checked all four upgrade directions from 0.10.371.
+Both packaged WASI models passed import approval and separate inspection
+on the measured execution paths. All eight Virtual profiles recovered
+the inspected imports and typed reply. The device checks verified
+read-only recovery after checkpoint and publication flush timeouts on
+ext4. [Paired verification](README.md#verify-one-deployment-revision)
+
+Core 0.10.399 passed local signed-package checks, including four Native
+upgrade paths and eight VM restores. Its Ubuntu run passed RV64 and AMD64
+KVM. The AMD64 TCG packaged MCP fixture timed out before the paired
+recovery job could run. The same fixture passed a local AMD64 TCG repeat.
+[Ubuntu AMD64 TCG job](https://github.com/clavenar/core/actions/runs/47266332866/job/144817746435)
+
 ## Reference deployment profiles
 
 The paired release gate has exercised these profiles on Debian 13 and
@@ -550,11 +571,6 @@ Hosted Wasm and KVM, and eight VM snapshots. Its artifacts retain the
 runner's Linux version, measured firmware, release archives and VM
 recovery receipts. The deployment verifier checks the same revision and
 case rosters in the RV64 TCG, AMD64 TCG and AMD64 KVM job receipts.
-Core 0.10.335 passed all three Ubuntu native rosters and the paired job.
-Offline review matched the three current archives and the original 0.10.328
-archives, 57 native receipts and eight VM snapshots. It also checked fourteen
-ABI versions from 0.0.216 through 0.0.229 and read-only recovery after a
-checkpoint flush timeout on ext4. [Ubuntu CI run](https://github.com/clavenar/core/actions/runs/47230110927)
 When a native job is retried, it reuses completed receipts from the same
 revision and profile after validating the ABI and case rosters.
 It also runs the reviewed native organizer against an isolated TLS peer

@@ -928,10 +928,12 @@ When a release packages the linear model, the paired snapshot check saves
 and restores its suspended WASI worker on each enabled VM profile.
 If the native execution recorded an import approval, the snapshot check
 uses the same digest and confirms it in the recovered audit.
-Releases with the import digest probe inspect the module in a separate
-offline goal before saving the VM. Restore checks that closed goal's
-audit against the saved `wasi_import_inspection` before resuming execution
-or reading a queued reply.
+A release with the import digest probe and an approved import list
+inspects the module in a separate offline goal before saving the VM.
+During qualified restore, the archive's WASI sample, queued reply handle
+and inspection receipt must match the signed report before QEMU starts.
+The restored guest confirms the inspection audit before resuming the
+command or releasing its queued reply.
 Add `--snapshot-wasi-replies` to retain the sample's completed reply in
 each snapshot. Use the same option in signed offline review to require
 proof of queued reply recovery for every profile.
@@ -947,8 +949,9 @@ in every Virtual profile, including snapshots of the packaged model.
 Use `--require-snapshot-wasi-import-inspection` to also require the audit
 of a separate inspection before each snapshot. Offline review checks
 that the saved and restored receipts agree with the approved import list.
-The paired CI workflow also restores the signed AMD64 KVM USB profile
-through the operator's snapshot command and verifies the exported reply.
+With `require_wasi_import_inspection` enabled, the paired CI workflow also
+restores the signed AMD64 KVM USB profile through the operator's snapshot
+command and verifies the exported reply.
 Repeat `--snapshot-wasi-arg VALUE` to approve the arguments in their
 launch order. Signed offline review can require the same argument list.
 Use `--snapshot-wasi-fuel` and `--snapshot-wasi-reply-bytes` to qualify
@@ -1546,7 +1549,9 @@ trailing newline. The managed launcher encodes
 UTF-8 arguments as hex on releases that advertise that capability.
 On ABI 0.0.234 or later, use `--wasi-inspect-imports` with
 `--wasi-command` to obtain the digest from the native worker.
-Allow 32 reply bytes and retrieve the digest with `recv` after the child exits.
+Use a separate goal with a module grant and a 32-byte reply allowance.
+Use the default fuel and supply only module options for the inspection.
+After the child exits, `recv` prints `WASI imports sha256=<hex>`.
 With `--verify-reproducible`, the two archive builds use the same measured
 module input.
 

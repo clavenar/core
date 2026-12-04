@@ -22,6 +22,7 @@ from boot_bundle import (
     APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, NATIVE_RELEASE_MAX_FILE_BYTES,
     PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES,
     boot_bundle, load_publisher_key, native_bundle_directory, portable_fuel_limit, resolve_wasi_import_approval,
+    supports_wasi_import_inspection,
 )
 from boot_images import digest_argument, snapshot as copy_boot_input
 from bundle_archive import package_archive, unpack_release_archive
@@ -506,8 +507,7 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
             verify_tree_journal(source, journal)
         source.command(f"write /snapshot-marker {MARKER.decode('ascii')}")
         expect_line(source, "cat /snapshot-marker", MARKER)
-        if (sample is not None and "imports_sha256" in sample
-                and release.identity.get("native_abi_probe", {}).get("measures_wasi_import_digest") is True):
+        if sample is not None and "imports_sha256" in sample and supports_wasi_import_inspection(release.identity):
             inspection = inspect_wasi_imports(source, packaged_wasi_command(release.identity, wasi_sample))
             verify_snapshot_wasi_inspection(sample, inspection)
             boot["wasi_import_inspection"] = inspection
@@ -759,7 +759,7 @@ def checked_copy(source, target, digest, limit, *, exact=False):
 
 def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, withdrawals=None,
             verify_only=False, console=False, require_wasi_reply=False, cancel_goal=False, cgroup_fd=None,
-            expected_wasi_inspection=None):
+            expected_wasi=None):
     with open_regular(bundle / "snapshot.json") as source:
         payload = source.read(MAX_MANIFEST_BYTES + 1)
     if len(payload) > MAX_MANIFEST_BYTES or sha256(payload).hexdigest() != pin:
@@ -767,6 +767,8 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     report = json.loads(payload)
     if not isinstance(report, dict) or type(report.get("version")) is not int or report["version"] not in (1, 2, 3, 4, 5):
         raise ValueError("Unsupported snapshot manifest version")
+    if expected_wasi is not None and any(report.get(field) != value for field, value in expected_wasi.items()):
+        raise ValueError("The archived WASI sample differs from its signed snapshot receipt")
     resources = snapshot_resource_receipt(report)
     if verify_only:
         arch = report.get("arch") if arch is None else arch
@@ -851,8 +853,6 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
         sample = verify_snapshot_sample(report["wasi_sample"])
         boot["wasi_sample"] = sample
     inspection = report.get("wasi_import_inspection")
-    if expected_wasi_inspection is not None and inspection != expected_wasi_inspection:
-        raise ValueError("The archived WASI inspection differs from its signed snapshot receipt")
     if "wasi_import_inspection" in report:
         verify_snapshot_wasi_inspection(sample, inspection)
         if inspection["child_id"] == child:
@@ -914,13 +914,13 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
 
 def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL, withdrawals=None,
                   verify_only=False, console=False, require_wasi_reply=False, cancel_goal=False, cgroup_fd=None,
-                  expected_wasi_inspection=None):
+                  expected_wasi=None):
     if source.is_dir():
         if archive_pin is not None:
             raise ValueError("--archive-sha256 requires a compressed snapshot")
         return restore(source, pin, directory, arch=arch, accel=accel, withdrawals=withdrawals,
                        verify_only=verify_only, console=console, require_wasi_reply=require_wasi_reply,
-                       cancel_goal=cancel_goal, cgroup_fd=cgroup_fd, expected_wasi_inspection=expected_wasi_inspection)
+                       cancel_goal=cancel_goal, cgroup_fd=cgroup_fd, expected_wasi=expected_wasi)
     packed = copy_boot_input(source, directory / "snapshot.tar.gz", archive_pin, maximum=MAX_SNAPSHOT_ARCHIVE_BYTES)
     expanded = directory / "archive"
     expanded.mkdir()
@@ -929,7 +929,7 @@ def restore_input(source, pin, directory, archive_pin, *, arch=ARCH, accel=ACCEL
     restored = restore(bundle, pin, directory, arch=arch, accel=accel, archived=True,
                        withdrawals=withdrawals, verify_only=verify_only, console=console,
                        require_wasi_reply=require_wasi_reply, cancel_goal=cancel_goal, cgroup_fd=cgroup_fd,
-                       expected_wasi_inspection=expected_wasi_inspection)
+                       expected_wasi=expected_wasi)
     return restored | {"archive_sha256": packed.digest, "archive_bytes": packed.path.stat().st_size}
 
 
@@ -1001,11 +1001,9 @@ def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawa
     receipts = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
     saved = saved_native_snapshot(receipts, profile)
     require_inspection = snapshot_import_required(report, "inspection")
-    if snapshot_import_required(report, "approval") or require_inspection:
-        sample = verify_snapshot_sample(saved.get("wasi_sample"))
-        if "imports_sha256" not in sample:
-            raise ValueError("the signed snapshot lacks its required WASI import approval")
-        verify_snapshot_wasi_reply(sample, saved.get("wasi_reply"))
+    require_approval = snapshot_import_required(report, "approval") or require_inspection
+    inspection = saved.get("wasi_import_inspection")
+    check_inspection = require_inspection or "wasi_import_inspection" in saved
     native = report.get("native")
     approved = native.get(arch) if isinstance(native, dict) else None
     manifest = saved.get("manifest_sha256")
@@ -1018,11 +1016,16 @@ def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawa
             or (medium is not None and (not isinstance(firmware, dict) or firmware.get("medium") != medium))
             or (medium is None and firmware is not None)):
         raise ValueError("the signed qualification lacks the requested snapshot profile")
-    inspection = saved.get("wasi_import_inspection")
-    if require_inspection or "wasi_import_inspection" in saved:
-        if approved.get("measures_wasi_import_digest") is not True:
-            raise ValueError("the signed snapshot release lacks a WASI import digest probe")
-        verify_snapshot_wasi_inspection(verify_snapshot_sample(saved.get("wasi_sample")), inspection)
+    if require_approval or check_inspection:
+        sample = verify_snapshot_sample(saved.get("wasi_sample"))
+        if require_approval:
+            if "imports_sha256" not in sample:
+                raise ValueError("the signed snapshot lacks its required WASI import approval")
+            verify_snapshot_wasi_reply(sample, saved.get("wasi_reply"))
+        if check_inspection:
+            if approved.get("measures_wasi_import_digest") is not True:
+                raise ValueError("the signed snapshot release lacks a WASI import digest probe")
+            verify_snapshot_wasi_inspection(sample, inspection)
     release = {"manifest_sha256": approved.get("manifest_sha256"), "revision": report.get("revision"),
                "version": report.get("core_version"), "publisher_key_sha256": approved.get("publisher_key_sha256")}
     if (saved.get("release") != release or saved.get("kernel_sha256") != approved.get("kernel_sha256")
@@ -1030,18 +1033,17 @@ def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawa
         raise ValueError("the selected snapshot differs from the signed native release")
     if withdrawals is not None:
         withdrawals.check(release["manifest_sha256"])
+    expected_wasi = {field: saved.get(field) for field in ("wasi_sample", "wasi_reply_child", "wasi_import_inspection")}
     restored = restore_input(snapshots / f"{profile}.tar.gz", manifest, directory,
                              saved["archive_sha256"], arch=arch, accel=accel,
                              withdrawals=withdrawals, verify_only=verify_only, console=console,
                              require_wasi_reply=require_wasi_reply, cancel_goal=cancel_goal, cgroup_fd=cgroup_fd,
-                             expected_wasi_inspection=inspection)
+                             expected_wasi=expected_wasi)
     boot_fields = ("initrd_sha256", "opensbi_sha256", "uboot", "uefi", "tree_journal", "qemu_executable")
     if restored.get("release") != release or any(restored.get(field) != saved.get(field) for field in boot_fields):
         raise ValueError("the restored boot assets differ from the signed snapshot receipt")
     if restored.get("saved_resource_receipt") != snapshot_resource_receipt(saved):
         raise ValueError("the saved resource measurements differ from the signed snapshot receipt")
-    if any(restored.get(field) != saved.get(field) for field in ("wasi_sample", "wasi_reply_child", "wasi_import_inspection")):
-        raise ValueError("the restored WASI sample differs from the signed snapshot receipt")
     if "wasi_reply" in saved:
         verify_snapshot_wasi_reply(restored.get("wasi_sample"), saved["wasi_reply"])
         if restored.get("offline_goal_recovered") and not cancel_goal and restored.get("wasi_reply") != saved["wasi_reply"]:

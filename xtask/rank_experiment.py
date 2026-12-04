@@ -22,7 +22,7 @@ sys.path.insert(0, str(PLATFORM))
 
 from boot_bundle import (
     PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, boot_bundle, command_boot_archive, portable_fuel_limit,
-    resolve_wasi_import_approval,
+    resolve_wasi_import_approval, supports_wasi_import_inspection,
 )
 from host_json import decode_json
 from machine_artifact import approved_tree_seed, export_wasi_result, install_verified
@@ -343,7 +343,7 @@ def approve(trials, bundles, source=None):
                 if resolve_wasi_import_approval(native.identity, pin, requested) != requested:
                     raise ValueError("the signed plan must include the release's WASI import approval")
                 if (command.get("require_import_inspection") is True
-                        and native.identity.get("native_abi_probe", {}).get("measures_wasi_import_digest") is not True):
+                        and not supports_wasi_import_inspection(native.identity)):
                     raise ValueError(f"the {native.arch} release lacks the required WASI import inspection")
             checked[native.arch] = native.identity | {"kernel_sha256": native.kernel_sha256,
                                                      "initrd_sha256": native.initrd_sha256}
@@ -501,7 +501,7 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
         if command.get("require_import_inspection") is True or "inspected_imports_sha256" in goal:
             inspected = goal.get("inspected_imports_sha256")
             if (not valid_digest(inspected) or inspected != command.get("expected_imports_sha256")
-                    or release.get("native_abi_probe", {}).get("measures_wasi_import_digest") is not True
+                    or not supports_wasi_import_inspection(release)
                     or goal.get("inspection_reply_sha256") != sha256(bytes.fromhex(inspected)).hexdigest()):
                 raise ValueError(f"WASI trial {trial.name} differs from its required import inspection")
             workload["inspected_imports_sha256"] = inspected

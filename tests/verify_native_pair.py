@@ -17,8 +17,8 @@ from verify_native_bundle import verify_external_file_grant, verify_external_rev
 from boot_bundle import (
     GOAL_CREATE_SUPPORT_FIELDS, NATIVE_READ_GRANT_ELF, PUBLICATION_PROGRAMS, WASI_IMPORT_DIGEST_PROBE_SHA256,
     WASM_LAUNCH_LIMIT_FIELDS, WASM_MODULE_LIMIT_FIELDS,
-    boot_bundle, command_boot_archive, load_publisher_key, supports_wasi_import_approval, verify_wasi_command_imports,
-    verify_wasm_launch_limits, verify_wasm_module_limits,
+    boot_bundle, command_boot_archive, load_publisher_key, supports_wasi_import_approval, supports_wasi_import_inspection,
+    verify_wasi_command_imports, verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from boot_images import snapshot
 from machine_artifact import EMPTY_TREE
@@ -658,6 +658,9 @@ def verify_retained_wasi_worker(bundle, accel, sdk, *, expect_refusal, result_sh
                 or not all(supports_wasi_import_approval(release.identity) for release in (sdk, bundle))):
             raise ValueError("the retained WASI worker requires a compatible import approval")
         import_option = f" --wasi-imports-sha256 {imports_sha256}"
+    inspect_imports = imports_sha256 is not None and all(
+        supports_wasi_import_inspection(release.identity) for release in (sdk, bundle)
+    )
     sample = sdk.identity["linear_score"]
     stdin = sample["input"]
     payload, command = command_boot_archive(sdk, sdk.directory / sample["name"], sample["sha256"],
@@ -676,10 +679,7 @@ def verify_retained_wasi_worker(bundle, accel, sdk, *, expect_refusal, result_sh
             measured = f"User ELF measured program=external sha256={worker}".encode()
             if banner not in boot or measured not in boot:
                 raise ValueError("the retained WASI worker's boot measurements differ")
-            if imports_sha256 is not None and all(
-                release.identity.get("native_abi_probe", {}).get("measures_wasi_import_digest") is True
-                for release in (sdk, bundle)
-            ):
+            if inspect_imports:
                 inspection = inspect_wasi_imports(guest, command)
                 if inspection["imports_sha256"] != imports_sha256:
                     raise ValueError("the retained WASI worker inspected a different import digest")
