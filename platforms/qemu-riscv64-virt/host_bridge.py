@@ -1149,7 +1149,10 @@ def run_command(parser, lease_options, args, boot_sources):
                 command_initrd, command = command_boot_archive(bundle, args.wasi_command, args.module_sha256,
                                                                args.wasi_stdin_file, args.stdin_sha256)
                 goal_release = release | {"approved_wasi_command": command}
-            goal_inputs = {"tree": tree_source, "bundle": args.bundle, "input_data": input_data}
+            sd_tree = release["unleashed_sd"].get("tree") if sd_firmware is not None else None
+            sd_tree_audit = (release or {}).get("unleashed_tree_audit", 0)
+            goal_inputs = {"tree": tree_source, "bundle": args.bundle, "input_data": input_data,
+                           "sd_tree": sd_tree if sd_tree_audit == 2 else None}
             if args.goal_spec:
                 sd_input = release.get("unleashed_input") if sd_firmware is not None else None
                 goal = read_goal(args.goal_spec, provenance, goal_release, sd_input=sd_input, **goal_inputs)
@@ -1160,9 +1163,8 @@ def run_command(parser, lease_options, args, boot_sources):
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         goal.require_gem_loopback = sd_firmware is not None and release.get("unleashed_gem_loopback", False)
-        if sd_firmware is not None:
-            goal.sd_tree = release["unleashed_sd"].get("tree")
-            goal.sd_tree_audit = release.get("unleashed_tree_audit") == 1
+        goal.sd_tree = sd_tree
+        goal.sd_tree_audit = sd_tree_audit in (1, 2)
         definition = goal.receipt["definition"]
         if args.wasi_result and definition != WASI_COMMAND_GOAL:
             parser.error("--wasi-result requires a wasi-command goal")

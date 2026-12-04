@@ -9,7 +9,8 @@ use clv_abi::audit::{
 use clv_abi::goal::{
     CommitOutcome, CommitResult, DiscardResult, FILE_REPLACEMENT_MAX_BYTES, FileChange,
     FileChangeCounts, FileChangeKind, GoalDeadline, GoalStatus, MAX_GOAL_RENAMES, PublicationError,
-    RenameJournalStatus, RenameReviewReceipt, ReviewToken, TimedRenameReview, TimedReviewToken,
+    RenameJournalFormat, RenameJournalStatus, RenameReviewReceipt, ReviewToken, TimedRenameReview,
+    TimedReviewToken,
 };
 use clv_abi::{
     ChildCancelReason, LaunchParent, PATH_MAX_BYTES, Program, ReplyKind, TaskCompletion,
@@ -426,11 +427,20 @@ impl Scheduler {
     }
 
     pub(crate) fn durable_rename_status(&self) -> Option<RenameJournalStatus> {
-        let disk = self.durable_journal()?;
+        if !self.is_shell() {
+            return None;
+        }
+        if let Some(disk) = &self.durable_disk {
+            return Some(RenameJournalStatus {
+                format: disk.rename_format()?,
+                writable: disk.is_writable(),
+                receipt: disk.latest_record().map(JournalRecord::receipt),
+            });
+        }
         Some(RenameJournalStatus {
-            format: disk.rename_format()?,
-            writable: disk.is_writable(),
-            receipt: disk.latest_record().map(JournalRecord::receipt),
+            format: RenameJournalFormat::ExtendedTree,
+            writable: false,
+            receipt: Some(self.read_only_tree?),
         })
     }
 

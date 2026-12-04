@@ -351,7 +351,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                 receipt = build_unleashed_sd(output / SD_IMAGE, spl, fit, volume, tree=unleashed_tree)
                 metadata["unleashed_sd"] = receipt
                 if unleashed_tree is not None:
-                    metadata["unleashed_tree_audit"] = 1
+                    metadata["unleashed_tree_audit"] = 2
                 if unleashed_gem_loopback:
                     metadata["unleashed_gem_loopback"] = True
                 if unleashed_input is not None:

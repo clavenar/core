@@ -84,7 +84,7 @@ def publication_failure_cause(response, attempt):
     return None
 
 
-def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, input_data=None, sd_input=None):
+def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, input_data=None, sd_input=None, sd_tree=None):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
             raise ValueError("expected a regular goal specification")
@@ -92,7 +92,7 @@ def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, in
     if len(data) > 4096:
         raise ValueError("goal specification exceeds 4096 bytes")
     return MachineGoal(decode_json(data), source=data, provenance=provenance, release=release,
-                       tree=tree, bundle=bundle, input_data=input_data, sd_input=sd_input)
+                       tree=tree, bundle=bundle, input_data=input_data, sd_input=sd_input, sd_tree=sd_tree)
 
 
 def publication(spec, existing_tree=False):
@@ -469,7 +469,7 @@ def native_organizer_steps(network, policy_status, audit, source_name, destinati
     )
 
 
-def inspect_tree(spec, tree):
+def inspect_tree(spec, tree, *, from_sd=False):
     if set(spec) != {"schema", "definition"} or tree is None:
         raise ValueError("inspect-tree requires an approved tree snapshot")
     checkpoint = f"generation={tree['generation']:#018x} checksum={int(tree['checksum'], 16):#018x}"
@@ -477,8 +477,9 @@ def inspect_tree(spec, tree):
         f"durable_format={tree['format']} journal_writes=unavailable {checkpoint} "
         f"batch_sha256={tree['batch_sha256']} revision={tree['revision']}"
     )
+    prefix = b"spi sd tree recovered " if from_sd else b"durable rename recovered "
     return (
-        (None, b"durable rename recovered " + checkpoint.encode("ascii")),
+        (None, prefix + checkpoint.encode("ascii")),
         ("goal status --durable", rb"(?m)^" + re.escape(status.encode("ascii")) + rb"\r?$"),
     )
 
@@ -874,7 +875,7 @@ def wasi_command_steps(spec, release, sd_input=None):
 
 
 def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=None, bundle=None, *,
-                 input_data=None, input_metric=None, private_input=False):
+                 input_data=None, input_metric=None, private_input=False, sd_tree=None):
     spec = {"schema": 1, "definition": name}
     if name == "publish-note":
         spec.update(name="note.txt", text="approved")
@@ -897,7 +898,7 @@ def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=N
     elif name == "local-rank":
         spec.update(greetings=rank_counts[0], farewells=rank_counts[1])
     return MachineGoal(spec, provenance=provenance, release=release, tree=tree,
-                       bundle=bundle, input_data=input_data)
+                       bundle=bundle, input_data=input_data, sd_tree=sd_tree)
 
 
 FILE_UPDATE_KINDS = {"publish-note": "create", "rename-input": "rename",
@@ -918,7 +919,7 @@ def file_update(definition, provenance, output, digest):
 
 class MachineGoal:
     def __init__(self, spec, *, source=None, provenance=None, release=None, tree=None, bundle=None,
-                 input_data=None, sd_input=None):
+                 input_data=None, sd_input=None, sd_tree=None):
         if (not isinstance(spec, dict) or type(spec.get("schema")) is not int or spec["schema"] != 1
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
@@ -944,7 +945,10 @@ class MachineGoal:
         elif spec["definition"] == "delete-input":
             self.steps = delete_input(spec, provenance)
         elif spec["definition"] == "inspect-tree":
-            self.steps = inspect_tree(spec, tree)
+            from_sd = tree is None and sd_tree is not None
+            if from_sd:
+                tree = sd_tree | {"format": "extended-tree"}
+            self.steps = inspect_tree(spec, tree, from_sd=from_sd)
         elif spec["definition"] == MEASURE_INPUT_GOAL:
             self.steps, measurement = measure_input_steps(spec, provenance, tree, release, bundle, input_data)
         elif spec["definition"] == "local-rank":

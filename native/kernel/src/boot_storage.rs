@@ -109,10 +109,11 @@ impl SdTree {
         })
     }
 
-    pub(crate) fn install(self, fs: &mut RamFs) {
+    pub(crate) fn install(self, scheduler: &mut Scheduler, fs: &mut RamFs) {
         let format = RenameJournalFormat::ExtendedTree;
         fs.set_durable_format(format);
         fs.restore_durable_files(self.files, format);
+        scheduler.record_read_only_tree(self.record.receipt());
         let (batch, revision) = fs
             .durable_batch()
             .expect("extended tree records its publication");

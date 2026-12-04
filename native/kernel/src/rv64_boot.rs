@@ -187,7 +187,7 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
     let after_paging = |scheduler: &mut Scheduler, fs: &mut RamFs| {
         scheduler.set_external_elf_digests(measurements);
         if let Some(tree) = sd_tree {
-            tree.install(fs);
+            tree.install(scheduler, fs);
         }
         journals.install(scheduler, fs, &mut assets);
         scheduler.attach_host_bridge(bridge.and_then(probe_bridge));

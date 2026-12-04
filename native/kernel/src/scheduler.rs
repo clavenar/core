@@ -12,7 +12,7 @@ pub(crate) use self::goal::{DelegationTarget, HttpsServiceTimeout};
 use self::pipe::LaunchPipes;
 use clv_abi::agent::{AgentLaunch, AgentLaunchError, ControlResult, SHA256_BYTES};
 use clv_abi::audit::DelegationDenial;
-use clv_abi::goal::GoalMonitorKind;
+use clv_abi::goal::{CommitReceipt, GoalMonitorKind};
 use clv_abi::net::{CRYPTO_SEED_PRESENT, FrameOperation, NETD_RESTARTED, unix_nanos};
 use clv_abi::{
     ChildEvent, CompletionKind, GrantKind, LaunchParent, Program, ReplyKind, RequestKind,
@@ -259,6 +259,7 @@ pub(crate) struct Scheduler {
     goal: Option<Goal>,
     last_closed_audit: Option<ClosedGoalAudit>,
     durable_disk: Option<JournalDisk>,
+    read_only_tree: Option<CommitReceipt>,
     durable_commit: Option<DurableCommit>,
     checkpoint_disk: Option<CheckpointJournal>,
     host_bridge: Option<HostBridge>,
@@ -302,6 +303,7 @@ impl Scheduler {
             goal: None,
             last_closed_audit: None,
             durable_disk: None,
+            read_only_tree: None,
             durable_commit: None,
             checkpoint_disk: None,
             host_bridge: None,
@@ -486,6 +488,11 @@ impl Scheduler {
 
     pub(crate) fn attach_durable_disk(&mut self, disk: Option<JournalDisk>) {
         self.durable_disk = disk;
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) fn record_read_only_tree(&mut self, receipt: CommitReceipt) {
+        self.read_only_tree = Some(receipt);
     }
 
     pub(crate) fn journal_disks(&self) -> impl Iterator<Item = &JournalDisk> {

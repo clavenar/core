@@ -330,6 +330,10 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 if artifact_path:
                     record.data["artifact"] = artifact or {"state": "unavailable", "guest_path": artifact_path}
             if goal and record:
+                sd_tree = goal.receipt.get("sd_tree")
+                if (not scratch and result == "finished" and goal.receipt["definition"] == "inspect-tree"
+                        and sd_tree is not None and sd_tree.get("sha256") == goal.receipt.get("tree_sha256")):
+                    record.data["storage"] = {"state": "unchanged", **sd_tree}
                 if result != "finished":
                     goal.receipt["state"] = result
                 record.data["goal"] = goal.receipt
