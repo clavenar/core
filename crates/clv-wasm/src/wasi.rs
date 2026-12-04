@@ -130,15 +130,21 @@ const fn import_name(name: &[u8]) -> &str {
 }
 
 macro_rules! define_wasi_command_imports {
-    ($($name:literal => $kind:expr),+ $(,)?) => {
+    ($($name:literal => $kind:ident $(($operation:path))?),+ $(,)?) => {
         /// Names recognized by the WASI Preview 1 command parser.
         pub const WASI_COMMAND_IMPORTS: &[&str] = &[$(import_name($name)),+];
 
         impl Import {
             pub(crate) fn named(name: &[u8]) -> Option<Self> {
                 match name {
-                    $($name => Some($kind),)+
+                    $($name => Some(Self::$kind$(($operation))?),)+
                     _ => None,
+                }
+            }
+
+            pub(crate) const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$kind$(($operation))? => import_name($name),)+
                 }
             }
         }
@@ -146,52 +152,52 @@ macro_rules! define_wasi_command_imports {
 }
 
 define_wasi_command_imports! {
-    b"args_get" => Import::Args,
-    b"args_sizes_get" => Import::ArgSizes,
-    b"clock_res_get" => Import::ClockResolution,
-    b"clock_time_get" => Import::ClockTime,
-    b"environ_get" => Import::Env,
-    b"environ_sizes_get" => Import::EnvSizes,
-    b"fd_advise" => Import::Advise,
-    b"fd_allocate" => Import::ChangeDescriptor(DescriptorChange::Allocate),
-    b"fd_close" => Import::Close,
-    b"fd_datasync" => Import::DataSync,
-    b"fd_fdstat_get" => Import::Stat,
-    b"fd_fdstat_set_flags" => Import::SetFlags,
-    b"fd_fdstat_set_rights" => Import::SetRights,
-    b"fd_filestat_get" => Import::FileStat,
-    b"fd_filestat_set_size" => Import::ChangeDescriptor(DescriptorChange::SetSize),
-    b"fd_filestat_set_times" => Import::ChangeDescriptor(DescriptorChange::SetTimes),
-    b"fd_pread" => Import::Pread,
-    b"fd_prestat_dir_name" => Import::PrestatName,
-    b"fd_prestat_get" => Import::Prestat,
-    b"fd_pwrite" => Import::ChangeDescriptor(DescriptorChange::PositionedWrite),
-    b"fd_read" => Import::Read,
-    b"fd_readdir" => Import::ReadDirectory,
-    b"fd_renumber" => Import::Renumber,
-    b"fd_seek" => Import::Seek,
-    b"fd_sync" => Import::Sync,
-    b"fd_tell" => Import::Tell,
-    b"fd_write" => Import::Write,
-    b"path_create_directory" => Import::ChangePath(PathChange::CreateDirectory),
-    b"path_filestat_get" => Import::PathFileStat,
-    b"path_filestat_set_times" => Import::ChangePath(PathChange::SetTimes),
-    b"path_link" => Import::ChangePath(PathChange::Link),
-    b"path_open" => Import::PathOpen,
-    b"path_readlink" => Import::PathReadLink,
-    b"path_remove_directory" => Import::ChangePath(PathChange::RemoveDirectory),
-    b"path_rename" => Import::ChangePath(PathChange::Rename),
-    b"path_symlink" => Import::ChangePath(PathChange::Symlink),
-    b"path_unlink_file" => Import::ChangePath(PathChange::UnlinkFile),
-    b"poll_oneoff" => Import::Poll,
-    b"proc_exit" => Import::Exit,
-    b"proc_raise" => Import::Raise,
-    b"random_get" => Import::Random,
-    b"sched_yield" => Import::Yield,
-    b"sock_accept" => Import::Socket(SocketOperation::Accept),
-    b"sock_recv" => Import::Socket(SocketOperation::Receive),
-    b"sock_send" => Import::Socket(SocketOperation::Send),
-    b"sock_shutdown" => Import::Socket(SocketOperation::Shutdown),
+    b"args_get" => Args,
+    b"args_sizes_get" => ArgSizes,
+    b"clock_res_get" => ClockResolution,
+    b"clock_time_get" => ClockTime,
+    b"environ_get" => Env,
+    b"environ_sizes_get" => EnvSizes,
+    b"fd_advise" => Advise,
+    b"fd_allocate" => ChangeDescriptor(DescriptorChange::Allocate),
+    b"fd_close" => Close,
+    b"fd_datasync" => DataSync,
+    b"fd_fdstat_get" => Stat,
+    b"fd_fdstat_set_flags" => SetFlags,
+    b"fd_fdstat_set_rights" => SetRights,
+    b"fd_filestat_get" => FileStat,
+    b"fd_filestat_set_size" => ChangeDescriptor(DescriptorChange::SetSize),
+    b"fd_filestat_set_times" => ChangeDescriptor(DescriptorChange::SetTimes),
+    b"fd_pread" => Pread,
+    b"fd_prestat_dir_name" => PrestatName,
+    b"fd_prestat_get" => Prestat,
+    b"fd_pwrite" => ChangeDescriptor(DescriptorChange::PositionedWrite),
+    b"fd_read" => Read,
+    b"fd_readdir" => ReadDirectory,
+    b"fd_renumber" => Renumber,
+    b"fd_seek" => Seek,
+    b"fd_sync" => Sync,
+    b"fd_tell" => Tell,
+    b"fd_write" => Write,
+    b"path_create_directory" => ChangePath(PathChange::CreateDirectory),
+    b"path_filestat_get" => PathFileStat,
+    b"path_filestat_set_times" => ChangePath(PathChange::SetTimes),
+    b"path_link" => ChangePath(PathChange::Link),
+    b"path_open" => PathOpen,
+    b"path_readlink" => PathReadLink,
+    b"path_remove_directory" => ChangePath(PathChange::RemoveDirectory),
+    b"path_rename" => ChangePath(PathChange::Rename),
+    b"path_symlink" => ChangePath(PathChange::Symlink),
+    b"path_unlink_file" => ChangePath(PathChange::UnlinkFile),
+    b"poll_oneoff" => Poll,
+    b"proc_exit" => Exit,
+    b"proc_raise" => Raise,
+    b"random_get" => Random,
+    b"sched_yield" => Yield,
+    b"sock_accept" => Socket(SocketOperation::Accept),
+    b"sock_recv" => Socket(SocketOperation::Receive),
+    b"sock_send" => Socket(SocketOperation::Send),
+    b"sock_shutdown" => Socket(SocketOperation::Shutdown),
 }
 
 impl Import {

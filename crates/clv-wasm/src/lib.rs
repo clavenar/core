@@ -488,6 +488,16 @@ impl Module {
         self.requires_float_arithmetic
     }
 
+    /// Lists the validated module's WASI Preview 1 imports in declaration order.
+    pub fn wasi_imports(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.functions[..self.function_count]
+            .iter()
+            .filter_map(|function| match function.kind {
+                FunctionKind::Wasi(import) => Some(import.name()),
+                _ => None,
+            })
+    }
+
     /// Accepts the WASI Preview 1 stdout import in addition to the core profile.
     pub fn parse_with_wasi_stdout(bytes: &[u8]) -> Result<Self, Error> {
         Self::parse_with_wasi(

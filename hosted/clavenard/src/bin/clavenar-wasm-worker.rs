@@ -102,6 +102,15 @@ fn run() -> Result<Outcome, Error> {
         _ => None,
     };
     match mode.as_str() {
+        "command-imports" if values.is_empty() => {
+            let module = Module::parse_wasi_command(&bytes, WasiBindings::default())?;
+            let mut imports: Vec<_> = module.wasi_imports().collect();
+            imports.sort_unstable();
+            Ok(Outcome {
+                status: 0,
+                bytes: format!("{}\n", serde_json::json!(imports)).into_bytes(),
+            })
+        }
         "run" | "run-stdin" | "run-stdio" => {
             let mut capture = [0; MAX_STDOUT_BYTES];
             let stdout = (mode == "run-stdio").then_some(capture.as_mut_slice());

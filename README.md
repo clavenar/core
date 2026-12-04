@@ -1071,6 +1071,9 @@ uses the shared-kernel sandbox. Each native guest runs its own kernel.
 In an extracted Hosted release, `bin/clavenar-wasm-worker --wasi-command-imports`
 prints the Preview 1 import names recognized by its command parser. The
 WASI profile defines each operation's rights and resource requirements.
+For a pinned command mounted at `/module`, the worker arguments
+`--module command-imports` validate the command and return its declared
+WASI imports as a sorted JSON array.
 [WASI command profile](docs/qemu-walkthroughs.md#evaluate-a-webassembly-function-in-an-external-elf)
 
 ### Verify the Hosted KVM Goal Machine
