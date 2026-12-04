@@ -26,7 +26,7 @@ from boot_images import digest_argument, snapshot
 from boot_bundle import (
     APPROVED_WASI_COMMAND, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES, PORTABLE_DEFAULT_FUEL, PORTABLE_SCORE_INPUTS,
     WASI_IMPORT_DIGEST_PROBE_SHA256,
-    boot_bundle, load_publisher_key,
+    boot_bundle, command_boot_archive, load_publisher_key,
     portable_fuel_limit,
     native_bundle_directory, portable_launch_limits, read_approved_command, read_approved_stdin, read_limited,
     resolve_wasi_import_approval, supports_wasi_import_approval, supports_wasi_import_inspection,
@@ -52,7 +52,7 @@ from release_qualification import (
     archive_approval, compare_native_device_io,
     confirm_native_abi_receipt, confirm_native_device_profile, confirm_retained_sdk_result, confirm_retained_wasi_results,
     confirm_rv64_vector_receipts,
-    confirm_wasi_command_import_receipts,
+    confirm_wasi_command_import_receipts, confirm_wasi_file_receipts,
     measured_digest, qualified_unleashed_qemu_digest,
     qualification_bytes, qualification_digest, read_signed_qualification, report_value, require_native_journal_filesystems,
     require_native_journal_retirement, require_native_publication_retirement, require_wasi_command_imports,
@@ -1947,7 +1947,7 @@ def inspect_wasi_command(runtime, daemon, profile, report):
             "policy_sha256": summary["sandbox_sha256"], "imports": names, "reply_sha256": sha256(output).hexdigest()}
 
 
-def approved_packaged_wasi(report, options, arch, code, data, publisher, *, sample=None):
+def approved_packaged_wasi(report, options, arch, code, data, publisher, *, sample=None, input_format=None):
     native = report["native"][arch]
     directory = options.rv64_bundle if arch == "rv64" else options.amd64_bundle
     bundle = boot_bundle(directory, native["manifest_sha256"], verify_files=True, publisher_key=publisher)
@@ -1955,15 +1955,17 @@ def approved_packaged_wasi(report, options, arch, code, data, publisher, *, samp
     if command is None or command["sha256"] != options.module_sha256 or command["bytes"] != len(code):
         raise ValueError(f"the {arch} firmware bundle lacks the approved WASI command")
     packaged_input = command.get("input")
-    actual_input = None if packaged_input is None else (packaged_input["sha256"], packaged_input["bytes"])
-    expected_input = None if data is None else (options.stdin_sha256, len(data))
+    actual_input = (None if packaged_input is None else
+                    (packaged_input["sha256"], packaged_input["bytes"], packaged_input.get("format")))
+    expected_input = None if data is None else (options.stdin_sha256, len(data), input_format)
     if actual_input != expected_input:
-        raise ValueError(f"the {arch} firmware bundle stdin differs from the approved WASI input")
+        raise ValueError(f"the {arch} firmware bundle differs from the approved WASI input")
     return bundle
 
 
-def approved_wasi_uboot(report, options, code, data, publisher, *, sample=None):
-    bundle = approved_packaged_wasi(report, options, "rv64", code, data, publisher, sample=sample)
+def approved_wasi_uboot(report, options, code, data, publisher, *, sample=None, input_format=None):
+    bundle = approved_packaged_wasi(report, options, "rv64", code, data, publisher,
+                                    sample=sample, input_format=input_format)
     media = bundle.identity.get("uboot_media")
     if media is None or options.require_reproducible and bundle.metadata.get("uboot_media_rebuild_verified") is not True:
         raise ValueError("the RV64 release lacks the required U-Boot media")
@@ -1980,8 +1982,16 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
     if import_pin is not None and not can_inspect_imports:
         raise ValueError("approving WASI command imports requires a Hosted package with import inspection")
     code = read_approved_command(options.wasi_command, options.module_sha256)
-    data = (read_approved_stdin(options.wasi_stdin_file, options.stdin_sha256, preopened_files=preopened_files)
-            if options.wasi_stdin_file is not None else None)
+    archive_path = getattr(options, "wasi_files", None)
+    preopened_files = preopened_files or archive_path is not None
+    input_path = archive_path or options.wasi_stdin_file
+    data = (read_approved_stdin(input_path, options.stdin_sha256, preopened_files=preopened_files)
+            if input_path is not None else None)
+    file_receipt = {}
+    if preopened_files:
+        if not data:
+            raise ValueError("a WASI file archive requires an approved nonempty newc input")
+        file_receipt = {"input_format": "newc", "input_sha256": options.stdin_sha256, "input_bytes": len(data)}
     hosted = options.hosted_bundle.resolve()
     daemon = hosted / "bin/clavenard"
     publisher = load_publisher_key(options.hosted_publisher_key) if options.hosted_publisher_key is not None else None
@@ -1989,7 +1999,8 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                         if options.native_publisher_key is not None else None)
     qemu_pins = {"rv64": getattr(options, "rv64_qemu_sha256", None),
                  "amd64": getattr(options, "amd64_qemu_sha256", None)}
-    uboot = (approved_wasi_uboot(report, options, code, data, native_publisher, sample=packaged_sample)
+    uboot = (approved_wasi_uboot(report, options, code, data, native_publisher, sample=packaged_sample,
+                               input_format=file_receipt.get("input_format"))
              if options.rv64_uboot_firmware is not None else None)
     unleashed = None
     sd_qemu = getattr(options, "rv64_unleashed_qemu", None)
@@ -2007,7 +2018,7 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
         uefi_modes = (options.wasi_uefi,)
     if uefi_modes:
         bundle = approved_packaged_wasi(report, options, "amd64", code, data, native_publisher,
-                                        sample=packaged_sample)
+                                        sample=packaged_sample, input_format=file_receipt.get("input_format"))
         media = bundle.identity.get("boot_media")
         if media is None or options.require_reproducible and not media["rebuild_verified"]:
             raise ValueError("the AMD64 release lacks the required UEFI media")
@@ -2080,13 +2091,15 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
         spec.write_bytes(spec_bytes)
         spec_pin = sha256(spec_bytes).hexdigest()
         input_options = []
+        staged_input = None
         if data is not None:
-            stdin = runtime / "input.bin"
-            stdin.write_bytes(data)
-            input_options = ["--wasi-files" if preopened_files else "--wasi-stdin-file", stdin,
+            staged_input = runtime / "input.bin"
+            staged_input.write_bytes(data)
+            input_options = ["--wasi-files" if preopened_files else "--wasi-stdin-file", staged_input,
                              "--stdin-sha256", options.stdin_sha256]
 
         native_results = {}
+        derived_archives = {}
         targets = [("rv64", "rv64", options.rv64_bundle, None), ("amd64", "amd64", options.amd64_bundle, None)]
         if uboot is not None:
             targets.append(("rv64_uboot", "rv64", options.rv64_bundle, uboot))
@@ -2096,6 +2109,12 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
             targets.append((f"amd64_uefi_{medium}", "amd64", options.amd64_bundle, uefi | {"medium": medium}))
         for name, arch, bundle, firmware in targets:
             expected = report["native"][arch]
+            stock_archive = firmware is not None or stock_workload
+            if preopened_files and not stock_archive:
+                release = boot_bundle(bundle, expected["manifest_sha256"], verify_files=True, publisher_key=native_publisher)
+                archive, _ = command_boot_archive(release, module, options.module_sha256, staged_input, options.stdin_sha256,
+                                                  preopened_files=True)
+                derived_archives[arch] = sha256(archive).hexdigest()
             accelerator = "kvm" if arch == "amd64" and options.kvm else "tcg"
             directory = runtime / name
             sd = name == "rv64_unleashed_sd"
@@ -2143,8 +2162,8 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                 raise ValueError(f"the {name} WASI reply SHA-256 {observed} differed from the Hosted result {digest}")
             record = json.loads(record_path.read_bytes())
             guest = record["goal"]
-            stock_archive = firmware is not None or stock_workload
-            initrd = expected["initrd_sha256"] if stock_archive else record.get("derived_initrd_sha256")
+            derived = record.get("derived_initrd_sha256")
+            initrd = expected["initrd_sha256"] if stock_archive else derived
             if arch == "amd64" and firmware is not None:
                 loader = record.get("firmware", {}).get("efi_loader_sha256")
                 if not isinstance(loader, str) or re.fullmatch(r"[0-9a-f]{64}", loader) is None:
@@ -2157,11 +2176,13 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                     or record["kernel_sha256"] != expected["kernel_sha256"]
                     or record["initrd_sha256"] != initrd or record.get("firmware") != firmware
                     or (stock_archive and "derived_initrd_sha256" in record)
+                    or (preopened_files and not stock_archive and derived != derived_archives[arch])
                     or record.get("opensbi_sha256") != opensbi_pin
                     or record.get("qemu_sha256") != qemu_pin
                     or guest["state"] != "completed" or guest["egress_policy"] != "offline" or guest["spec_sha256"] != spec_pin
                     or guest["module_sha256"] != options.module_sha256 or guest.get("input_sha256") != options.stdin_sha256
-                    or guest.get("input_format") != ("newc" if preopened_files else None)
+                    or guest.get("input_format") != file_receipt.get("input_format")
+                    or any(guest.get(field) != value for field, value in file_receipt.items())
                     or guest.get("packaged_sample") != packaged_sample
                     or guest.get("expected_imports_sha256") != native_imports_pin
                     or guest.get("imports_sha256") != native_imports_pin
@@ -2170,7 +2191,7 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                 raise ValueError(f"the {name} WASI receipt differs from the approved command or boot inputs")
             measurement = {"architecture": arch, "accelerator": accelerator,
                            "kernel_sha256": record["kernel_sha256"], "initrd_sha256": record["initrd_sha256"],
-                           "result_sha256": digest, "guest_cpu_ns": guest["cpu_ns"]}
+                           "result_sha256": digest, "guest_cpu_ns": guest["cpu_ns"], **file_receipt}
             if vector_bits is not None:
                 cpu = approved_qemu_cpu(record.get("qemu_cpu"), arch)
                 if cpu.get("rv64_vector_bits") != vector_bits:
@@ -2194,8 +2215,11 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
         result = {"module_sha256": options.module_sha256, "input_sha256": options.stdin_sha256,
                   "arguments": options.wasi_arg, "wasi_status": status, "stdout_bytes": len(output) - 4,
                   "result_sha256": digest, "goal_spec_sha256": spec_pin,
-                  "hosted": {"worker_sha256": summary["worker_sha256"], "policy_sha256": summary["sandbox_sha256"]},
+                  "hosted": {"worker_sha256": summary["worker_sha256"], "policy_sha256": summary["sandbox_sha256"],
+                             **file_receipt},
                   "native": [native_results["rv64"], native_results["amd64"]]}
+        if file_receipt:
+            result["hosted"]["output_sha256"] = digest
         if imports is not None:
             result["import_validation"] = imports
         if runtime_imports_pin is not None:
@@ -2206,8 +2230,7 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
             result["packaged_sample"] = packaged_sample
         if stock_command:
             result["packaged_command"] = True
-        if preopened_files:
-            result["input_format"] = "newc"
+        result.update(file_receipt)
         if options.wasi_fuel is not None:
             result["fuel_limit"] = fuel
         if uboot is not None:
@@ -2243,24 +2266,28 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
             receipt = machine["machine"]
             if (kvm_output != output or receipt["wasi_status"] != status or receipt["output_sha256"] != digest
                     or (preopened_files and receipt.get("input_format") != "newc")
+                    or (preopened_files and not stock_kvm and receipt["initrd_sha256"] != derived_archives["amd64"])
                     or receipt["kernel_sha256"] != expected["kernel_sha256"]
                     or (stock_kvm and receipt["initrd_sha256"] != expected["initrd_sha256"])
                     or receipt["bundle_sha256"] != expected["manifest_sha256"]
                     or receipt["launcher_manifest_sha256"] != report["launcher_manifest_sha256"]
                     or receipt["guest_cpu_ns"] <= 0):
                 raise ValueError("the Hosted KVM WASI reply differs from the approved deployment")
-            if kvm_imports_pin is not None:
+            if kvm_imports_pin is not None or file_receipt:
                 record_path = runtime / "hosted-kvm" / "state" / "machines" / machine["id"] / "machine.json"
                 record = decode_json(read_limited(record_path, 64 * 1024))
                 goal = record["goal"]
                 if (record.get("machine_id") != receipt["machine_id"] or goal.get("spec_sha256") != receipt["spec_sha256"]
-                        or goal.get("expected_imports_sha256") != kvm_imports_pin
+                        or any(goal.get(field) != value for field, value in file_receipt.items())):
+                    raise ValueError("the Hosted KVM WASI execution differs from the approved deployment")
+            if kvm_imports_pin is not None:
+                if (goal.get("expected_imports_sha256") != kvm_imports_pin
                         or goal.get("imports_sha256") != kvm_imports_pin
                         or receipt.get("inspected_imports_sha256") != goal.get("inspected_imports_sha256")
                         or receipt.get("inspected_imports_sha256") not in (None, kvm_imports_pin)):
                     raise ValueError("the Hosted KVM WASI import audit differs from the approved deployment")
                 receipt = receipt | {"runtime_imports_sha256": goal["imports_sha256"]}
-            result["hosted_kvm"] = receipt | {"policy_sha256": machine["sandbox_sha256"]}
+            result["hosted_kvm"] = receipt | {"policy_sha256": machine["sandbox_sha256"]} | file_receipt
         return result
 
 
@@ -2847,7 +2874,9 @@ def main():
     parser.add_argument("--module-sha256", type=digest_argument, help="pin the WASI command module")
     parser.add_argument("--wasi-arg", action="append", default=[], help="append one explicit WASI command argument")
     parser.add_argument("--wasi-fuel", type=int, help="approve the same fuel allowance for each WASI command run")
-    parser.add_argument("--wasi-stdin-file", type=Path, help="supply one sealed input for all three runtimes")
+    wasi_input = parser.add_mutually_exclusive_group()
+    wasi_input.add_argument("--wasi-stdin-file", type=Path, help="supply one sealed stdin for the WASI runs")
+    wasi_input.add_argument("--wasi-files", type=Path, help="supply an approved newc file archive for the WASI runs")
     parser.add_argument("--stdin-sha256", type=digest_argument, help="pin the sealed WASI input")
     parser.add_argument("--wasi-result-sha256", type=digest_argument, help="also require an approved binary reply digest")
     parser.add_argument("--wasi-imports-sha256", type=digest_argument, help="pin the exact sorted JSON import list of the supplied command")
@@ -3045,9 +3074,9 @@ def main():
     if options.wasi_command is not None:
         if options.bubblewrap is None or options.module_sha256 is None:
             parser.error("--wasi-command requires --bubblewrap and --module-sha256")
-        if (options.wasi_stdin_file is None) != (options.stdin_sha256 is None):
-            parser.error("--wasi-stdin-file and --stdin-sha256 are used together")
-    elif options.wasi_fuel is not None or any((options.module_sha256, options.wasi_arg, options.wasi_stdin_file,
+        if (options.wasi_stdin_file is None and options.wasi_files is None) != (options.stdin_sha256 is None):
+            parser.error("a WASI input file and --stdin-sha256 are used together")
+    elif options.wasi_fuel is not None or any((options.module_sha256, options.wasi_arg, options.wasi_stdin_file, options.wasi_files,
                                               options.stdin_sha256, options.wasi_result_sha256)):
         parser.error("portable command options require --wasi-command")
     if not reviewing and (options.rv64_uboot_firmware is None) != (options.rv64_uboot_sha256 is None):
@@ -3345,6 +3374,7 @@ def main():
             }
             if options.qualify_paired:
                 report["qualification"]["profile"] = "paired-qemu-linux"
+                confirm_wasi_file_receipts(report)
                 report["qualification"]["verification_host"] = host
                 report["qualification"]["checks"].extend(("native_device_io", "native_network", "native_policy"))
                 report["qualification"]["checks"].sort()

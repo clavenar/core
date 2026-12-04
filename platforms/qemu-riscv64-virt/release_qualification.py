@@ -6,7 +6,7 @@ import re
 from struct import pack
 
 from boot_bundle import (
-    PORTABLE_SCORE_INPUTS, WASI_IMPORT_DIGEST_PROBE_SHA256, read_limited, validate_compatible_abi_versions,
+    PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES, WASI_IMPORT_DIGEST_PROBE_SHA256, read_limited, validate_compatible_abi_versions,
     verify_wasi_command_imports, verify_wasm_module_limits,
 )
 from boot_images import snapshot
@@ -89,6 +89,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
             confirm_retained_wasi_results(report, acceptance.get(field))
         except (KeyError, TypeError) as error:
             raise ValueError("the signed report has malformed retained WASI evidence") from error
+    confirm_wasi_file_receipts(report)
     confirm_wasi_command_import_receipts(report)
     confirm_signed_native_device_io(report)
     confirm_rv64_vector_receipts(report)
@@ -99,6 +100,29 @@ def verify_wasi_command_import_observation(report, expected):
     acceptance = report.get("acceptance")
     if not isinstance(acceptance, dict) or acceptance.get("hosted_wasi_command_imports") != expected:
         raise ValueError("the signed report lacks the approved Hosted WASI command imports")
+
+
+def confirm_wasi_file_receipts(report):
+    command = report["acceptance"].get("wasi_command")
+    if not isinstance(command, dict):
+        return
+    native = wasi_native_executions(command)
+    hosted = command.get("hosted")
+    if not any(isinstance(run, dict) and "input_format" in run for run in (command, hosted, *native)):
+        return
+    pin, length = command.get("input_sha256"), command.get("input_bytes")
+    result = command.get("result_sha256")
+    expected = {"input_format": "newc", "input_sha256": pin, "input_bytes": length}
+    if (not isinstance(pin, str) or re.fullmatch(r"[a-f0-9]{64}", pin) is None
+            or not isinstance(result, str) or re.fullmatch(r"[a-f0-9]{64}", result) is None
+            or type(length) is not int or not 0 < length <= PORTABLE_STDIN_BYTES
+            or not isinstance(command.get("hosted_kvm"), dict)
+            or [run.get("architecture") for run in command.get("native", [])] != ["rv64", "amd64"]
+            or any(not isinstance(run, dict) or type(run.get("input_bytes")) is not int
+                   or any(run.get(field) != value for field, value in expected.items())
+                   for run in (command, hosted, *native))
+            or any(run.get("result_sha256", run.get("output_sha256")) != result for run in (hosted, *native))):
+        raise ValueError("the signed WASI file archive differs across the qualified runs")
 
 
 def wasi_native_executions(command):
@@ -643,9 +667,13 @@ def confirm_stock_wasi_command(bundle, report):
         return
     command = bundle.identity.get("approved_wasi_command", {})
     imports = command.get("imports_sha256")
+    inputs = command.get("input", {})
+    input_format = inputs.get("format")
     if (proof["packaged_command"] is not True or imports is None
             or proof.get("module_sha256") != command["sha256"]
-            or proof.get("input_sha256") != command.get("input", {}).get("sha256")
+            or proof.get("input_sha256") != inputs.get("sha256")
+            or proof.get("input_format") != input_format
+            or input_format is not None and proof.get("input_bytes") != inputs.get("bytes")
             or proof.get("approved_imports_sha256") != imports
             or proof.get("runtime_imports_sha256") != imports):
         raise ValueError(f"the signed WASI command differs from the {bundle.arch} packaged approval")

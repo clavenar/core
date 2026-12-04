@@ -572,6 +572,9 @@ command across the two native guests and the Hosted Linux worker. Use
 --stdin-sha256 SHA256` for one input shared by all three runs. An optional
 `--wasi-result-sha256` pins the expected status and stdout bytes. The
 report records the matching reply digest and measured boot inputs.
+Use `--wasi-files FILE --stdin-sha256 SHA256` to compare the same command
+with an approved read-only `newc` archive. The signed paired report binds
+the format, digest and byte count for every run.
 With `--hosted-kvm`, the daemon runs the same command in its delegated
 AMD64 Goal Machine and the report includes its matching receipt.
 Supply `--rv64-qemu-sha256` or `--amd64-qemu-sha256` to pin the emulator
