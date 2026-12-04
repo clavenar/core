@@ -2,6 +2,7 @@ use crate::{
     Error, Execution, F32, F64, I32, I64, Module, OperandType, Reader, V128, memory_offset,
 };
 
+mod floating;
 mod integer;
 
 const VECTOR_BYTES: usize = 16;
@@ -119,6 +120,7 @@ pub(super) enum Instruction {
     DotI16,
     Arithmetic(integer::Arithmetic),
     Conversion(integer::Conversion),
+    Floating(floating::Lanes),
 }
 
 impl Instruction {
@@ -265,13 +267,19 @@ impl Instruction {
             _ => {
                 if let Some((arithmetic, inputs)) = integer::Arithmetic::decode(opcode) {
                     (Self::Arithmetic(arithmetic), inputs, Some(V128))
-                } else {
-                    let (conversion, inputs) =
-                        integer::Conversion::decode(opcode).ok_or(Error::UnsupportedModule)?;
+                } else if let Some((conversion, inputs)) = integer::Conversion::decode(opcode) {
                     (Self::Conversion(conversion), inputs, Some(V128))
+                } else {
+                    let (floating, inputs) =
+                        floating::Lanes::decode(opcode).ok_or(Error::UnsupportedModule)?;
+                    (Self::Floating(floating), inputs, Some(V128))
                 }
             }
         })
+    }
+
+    pub(super) fn requires_float_arithmetic(self) -> bool {
+        matches!(self, Self::Floating(lanes) if lanes.requires_float_arithmetic())
     }
 
     pub(super) fn execute(
@@ -442,6 +450,7 @@ impl Instruction {
             }
             Self::Arithmetic(arithmetic) => arithmetic.execute(operands, depth, execution)?,
             Self::Conversion(conversion) => conversion.execute(operands, depth, execution)?,
+            Self::Floating(lanes) => lanes.execute(operands, depth, execution)?,
         }
         Ok(())
     }

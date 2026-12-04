@@ -2085,6 +2085,7 @@ fn parse_sequence(
             }
             0xfd => {
                 let (operation, inputs, output) = simd::Instruction::decode(body, module)?;
+                module.requires_float_arithmetic |= operation.requires_float_arithmetic();
                 (Instruction::Simd(operation), inputs, output)
             }
             _ => return Err(Error::UnsupportedModule),
@@ -3945,6 +3946,43 @@ mod tests {
         let parsed = Module::parse(&module(&instructions)).unwrap();
         let mut fuel = Fuel::new(20).unwrap();
         assert_eq!(parsed.run_i32_metered(&[], &mut fuel), Ok(0x7fff_000f));
+        assert_eq!(fuel.remaining(), 0);
+    }
+
+    #[test]
+    fn simd_float_operations_observe_nan_zero_and_cpu_requirements() {
+        let mut instructions = std::vec![0xfd, 0x0c];
+        instructions.extend(
+            [0_u32, 0x7fc0_1234, 3.0_f32.to_bits(), 0]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        );
+        instructions.extend([0xfd, 0x0c]);
+        instructions.extend(
+            [
+                (-0.0_f32).to_bits(),
+                1.0_f32.to_bits(),
+                2.0_f32.to_bits(),
+                0,
+            ]
+            .map(u32::to_le_bytes)
+            .as_flattened(),
+        );
+        instructions.extend([0xfd, 0xe8, 1, 0xfd, 0x1b, 0, 0x0b]); // f32x4.min
+        let minimum = Module::parse(&module(&instructions)).unwrap();
+        assert!(!minimum.requires_float_arithmetic());
+        assert_eq!(minimum.run_i32(), Ok(i32::MIN));
+
+        instructions[37] = 0xea; // f32x4.pmin
+        assert_eq!(eval_i32(&module(&instructions)), Ok(0));
+        instructions[41] = 1;
+        assert_eq!(eval_i32(&module(&instructions)), Ok(0x7fc0_1234));
+
+        instructions[37] = 0xe4; // f32x4.add
+        let addition = Module::parse(&module(&instructions)).unwrap();
+        assert!(addition.requires_float_arithmetic());
+        let mut fuel = Fuel::new(8).unwrap();
+        assert_eq!(addition.run_i32_metered(&[], &mut fuel), Ok(0x7fc0_0000));
         assert_eq!(fuel.remaining(), 0);
     }
 

@@ -1538,6 +1538,10 @@ saturating byte and halfword sums and differences. The quantized
 operations also include rounded unsigned averages and signed Q15 products.
 Lane conversion supports saturating narrowing, signed and unsigned
 widening, widening products and widening sums of adjacent pairs.
+Floating-point SIMD lanes support ordered comparisons, arithmetic, min
+and max, rounding and square root with the scalar interpreter's rules
+for NaNs and signed zero. Native workers check CPU support before
+running SIMD addition, subtraction, multiplication or division.
 Vector memory operations charge one fuel unit per byte and the dot
 product charges eight lane operations, in addition to the instruction charge.
 The four signed dot-product lanes use SSE2 on AMD64 and RVV on enabled
