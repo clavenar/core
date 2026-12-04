@@ -806,6 +806,9 @@ and execution both match the approved import list.
 Use `--require-wasi-import-approval` to require runtime enforcement for
 both packaged scores and every supplied or retained command in a paired
 qualification. Signed review can require this evidence from the saved runs.
+Use `--require-wasi-import-inspection` to also require a matching
+pre-execution inspection on each Native and Hosted KVM run. That
+requirement is kept in the signed qualification for offline review.
 If both native releases package the same command with an import approval,
 paired qualification runs that workload by default with its packaged
 input, default fuel and empty argument list.

@@ -246,6 +246,8 @@ def verify_additional_qualifications(primary, identity, archives, options, *,
             )
         if options.require_wasi_import_approval:
             result["verified_wasi_import_approval"] = True
+        if options.require_wasi_import_inspection:
+            result["verified_wasi_import_inspection"] = True
         if options.require_snapshot_wasi_import_approval:
             result["verified_snapshot_wasi_import_approval"] = True
         if scoped_pins:
@@ -585,7 +587,7 @@ def verify_snapshot_resource_receipts(snapshots, *, required=False):
             raise ValueError(f"the {profile} {error}") from error
 
 
-def check_wasi_import_approval_bundles(report, options):
+def check_wasi_import_approval_bundles(report, options, *, require_native_inspection=False):
     build = verify_bundle(options.hosted_bundle, report["hosted_manifest_sha256"])["build"]
     if build.get("wasi_command_import_approval") != 1 or build.get("native_wasi_import_approval") not in (1, 2):
         raise ValueError("the packaged Hosted sandbox and Goal Machine must support WASI import approval")
@@ -593,11 +595,14 @@ def check_wasi_import_approval_bundles(report, options):
         release = boot_bundle(bundle, report["native"][arch]["manifest_sha256"])
         if not supports_wasi_import_approval(release.identity):
             raise ValueError(f"the packaged {arch} worker must support WASI import approval")
+        if require_native_inspection and report["native"][arch].get("measures_wasi_import_digest") is not True:
+            raise ValueError(f"the packaged {arch} worker must support WASI import inspection")
 
 
 def verify_saved_boot_pins(report, options):
-    if getattr(options, "require_wasi_import_approval", False):
-        confirm_wasi_command_import_receipts(report, require_runtime_approval=True)
+    inspection = getattr(options, "require_wasi_import_inspection", False)
+    if inspection or getattr(options, "require_wasi_import_approval", False):
+        confirm_wasi_command_import_receipts(report, require_runtime_approval=True, require_native_inspection=inspection)
     if expected_imports := getattr(options, "wasi_imports_sha256", None):
         if report.get("hosted_wasi_command_import_probe") != 1:
             raise ValueError("the signed release lacks measured WASI command import inspection")
@@ -2502,6 +2507,8 @@ def main():
                         help="require a named WASI import in the measured Native and Hosted command inventories")
     parser.add_argument("--require-wasi-import-approval", action="store_true",
                         help="require the measured command imports to be enforced across the paired runtimes")
+    parser.add_argument("--require-wasi-import-inspection", action="store_true",
+                        help="require a separate pre-execution inspection on each Native and Hosted KVM WASI run")
     parser.add_argument("--policy-receipt", metavar=("FILE", "SHA256"), nargs=2, action="append",
                         help="bind qualified native policy evidence to this deployment")
     parser.add_argument("--require-policy-kvm", action="store_true", help="require an AMD64 KVM policy receipt")
@@ -2693,6 +2700,8 @@ def main():
             parser.error(str(error))
     if options.require_wasi_import_approval and not (options.qualify_paired or reviewing):
         parser.error("--require-wasi-import-approval requires --qualify-paired or --verify-qualification")
+    if options.require_wasi_import_inspection and not (options.qualify_paired or reviewing):
+        parser.error("--require-wasi-import-inspection requires --qualify-paired or --verify-qualification")
     if options.require_retained_wasi and (not (options.qualify_paired or reviewing) or not options.retained_native_sdk):
         parser.error("--require-retained-wasi requires retained native SDKs and paired qualification or signed review")
     if reviewing:
@@ -2858,9 +2867,10 @@ def main():
                                                   if options.hosted_publisher_key is not None else None))
         if options.cargo_lock_sha256 is not None and report.get("cargo_lock_sha256") != options.cargo_lock_sha256:
             raise ValueError("the packaged workspace Cargo.lock differs from the approved source")
-        if options.require_wasi_import_approval or (
-                qualified is not None and qualified["qualification"].get("required_wasi_import_approval") is True):
-            check_wasi_import_approval_bundles(report, options)
+        requirements = qualified["qualification"] if qualified is not None else {}
+        inspection = options.require_wasi_import_inspection or requirements.get("required_wasi_import_inspection") is True
+        if inspection or options.require_wasi_import_approval or requirements.get("required_wasi_import_approval") is True:
+            check_wasi_import_approval_bundles(report, options, require_native_inspection=inspection)
         required_abi = require_abi_versions(report, options.require_abi_version) if options.require_abi_version else []
         required_imports = (require_wasi_command_imports(report, options.required_wasi_command_imports)
                             if options.required_wasi_command_imports else [])
@@ -2934,6 +2944,8 @@ def main():
                 result["verified_wasi_command_imports"] = required_imports
             if options.require_wasi_import_approval:
                 result["verified_wasi_import_approval"] = True
+            if options.require_wasi_import_inspection:
+                result["verified_wasi_import_inspection"] = True
             if options.require_snapshot_wasi_import_approval:
                 result["verified_snapshot_wasi_import_approval"] = True
             if options.required_journal_filesystems:
@@ -3031,6 +3043,9 @@ def main():
                     report["qualification"]["required_wasi_command_imports"] = required_imports
                 if options.require_wasi_import_approval:
                     report["qualification"]["required_wasi_import_approval"] = True
+                if options.require_wasi_import_inspection:
+                    report["qualification"]["required_wasi_import_inspection"] = True
+                if options.require_wasi_import_approval or options.require_wasi_import_inspection:
                     confirm_wasi_command_import_receipts(report)
                 if options.require_snapshot_wasi_import_approval:
                     report["qualification"]["required_snapshot_wasi_import_approval"] = True

@@ -110,13 +110,18 @@ def wasi_native_executions(command):
 
 
 def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_approval=None,
-                                         require_runtime_approval=False):
+                                         require_runtime_approval=False, require_native_inspection=False):
     qualification = report.get("qualification")
     checks = qualification.get("checks", ()) if isinstance(qualification, dict) else ()
     if isinstance(qualification, dict) and "required_wasi_import_approval" in qualification:
         if qualification["required_wasi_import_approval"] is not True:
             raise ValueError("the signed WASI import approval requirement is invalid")
         require_runtime_approval = True
+    if isinstance(qualification, dict) and "required_wasi_import_inspection" in qualification:
+        if qualification["required_wasi_import_inspection"] is not True:
+            raise ValueError("the signed WASI import inspection requirement is invalid")
+        require_native_inspection = True
+    require_runtime_approval = require_runtime_approval or require_native_inspection
     if "hosted_wasi_command_import_probe" not in report:
         if require_runtime_approval:
             raise ValueError("WASI import approval requires measured Hosted command imports")
@@ -157,13 +162,13 @@ def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_
             if ("runtime_imports_sha256" in execution and (
                     command.get("runtime_imports_sha256") != reply or execution["runtime_imports_sha256"] != reply)):
                 raise ValueError(f"the signed {label} native WASI import approval differs from the measured digest")
-            if "inspected_imports_sha256" in execution:
+            if require_native_inspection or "inspected_imports_sha256" in execution:
                 arch = execution.get("architecture", "amd64")
                 native = report.get("native")
                 approved = native.get(arch) if isinstance(native, dict) and isinstance(arch, str) else None
                 if (not isinstance(approved, dict) or approved.get("measures_wasi_import_digest") is not True
                         or execution.get("runtime_imports_sha256") != reply
-                        or execution["inspected_imports_sha256"] != reply):
+                        or execution.get("inspected_imports_sha256") != reply):
                     raise ValueError(f"the signed {label} native WASI inspection differs from its approval")
         if require_runtime_approval:
             direct = command.get("native", [])
