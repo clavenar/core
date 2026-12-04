@@ -6,6 +6,8 @@ from subprocess import run
 
 TARGETS = {"rv64": "riscv64gc-unknown-none-elf", "amd64": "x86_64-unknown-none"}
 RV64_VECTOR_WIDTHS = (128, 256)
+UNLEASHED_SD_HARTS = 5
+UNLEASHED_SD_MEMORY_MIB = 8192
 QEMU_SANDBOX_ARGS = ("-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny")
 UEFI_OPTICAL_BOOT_INDEX = 1
 UEFI_OPTICAL_CONTROLLER = "virtio-scsi"
@@ -27,8 +29,10 @@ def kernel_path(arch):
     return Path("target") / TARGETS[arch] / "release" / "clavenar-kernel"
 
 
-def machine(arch, accel="tcg", *, board=None, opensbi=None, rv64_vector_bits=None):
+def machine(arch, accel="tcg", *, board=None, opensbi=None, rv64_vector_bits=None, sd_spl=None):
     bios = str(opensbi) if opensbi is not None else "default"
+    if sd_spl is not None and (board != "sifive_u" or opensbi is not None):
+        raise ValueError("the SD SPL requires the HiFive Unleashed firmware profile")
     if rv64_vector_bits is not None and (
         (arch, accel, board) != ("rv64", "tcg", None)
         or type(rv64_vector_bits) is not int or rv64_vector_bits not in RV64_VECTOR_WIDTHS
@@ -37,6 +41,9 @@ def machine(arch, accel="tcg", *, board=None, opensbi=None, rv64_vector_bits=Non
     if board is not None:
         if (arch, accel, board) != ("rv64", "tcg", "sifive_u"):
             raise ValueError(f"unsupported native board {arch}/{accel}/{board}")
+        if sd_spl is not None:
+            board = "sifive_u,msel=11"
+            bios = str(sd_spl)
         return ["qemu-system-riscv64", "-machine", board, "-accel", accel, "-bios", bios]
     if arch == "amd64":
         return ["qemu-system-x86_64", "-machine", "pc", "-accel", accel, "-no-reboot"]
@@ -84,11 +91,16 @@ def uefi_arguments(image, code, variables, medium, *, optical_boot_index=UEFI_OP
     return (*drive, "-device", "ich9-usb-ehci1,id=ehci", "-device", "usb-storage,bus=ehci.0,drive=uefiusb,bootindex=1")
 
 
+def sd_arguments(volume):
+    path = str(volume).replace(",", ",,")
+    # The SD controller needs a writable backend. QEMU discards its temporary overlay.
+    return ("-drive", f"if=sd,file={path},format=raw,snapshot=on")
+
+
 def uboot_arguments(volume, firmware, *, board=None):
-    path = str(volume.resolve()).replace(",", ",,")
     if board == "sifive_u":
-        # The SD controller needs a writable backend. QEMU discards its temporary overlay.
-        return ("-kernel", str(firmware), "-drive", f"if=sd,file={path},format=raw,snapshot=on")
+        return ("-kernel", str(firmware), *sd_arguments(volume.resolve()))
+    path = str(volume.resolve()).replace(",", ",,")
     return ("-kernel", str(firmware),
             "-drive", f"if=none,id=uboot,file={path},format=raw,readonly=on",
             "-device", virtio("rv64", "blk", "drive=uboot"))

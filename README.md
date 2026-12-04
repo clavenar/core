@@ -1460,6 +1460,18 @@ qemu-system-riscv64 -machine sifive_u,msel=11 -smp 5 -m 8G \
   -drive if=sd,format=raw,snapshot=on,file=clavenar-sifive-unleashed-sd.img
 ```
 
+With Mtools available, the managed launcher can boot an approved SD bundle
+under a lease. Its receipt includes the SD image, SPL and FIT digests.
+
+```sh
+sd_machine=$(mktemp -d)/job
+python3 -B "$bridge" --unleashed-sd --standalone \
+  --bundle "$unleashed_bundle" --bundle-sha256 "$unleashed_bundle_pin" \
+  --qemu-executable "$sd_qemu" --qemu-sha256 "$sd_qemu_pin" \
+  --lease-ms 75000 --machine-dir "$sd_machine" --run-goal local-rank
+python3 -B "$bridge" --machine-status "$sd_machine"
+```
+
 ### Launch an RV64 user program from the boot archive
 
 To launch a separately compiled program on the same kernel, pass its raw

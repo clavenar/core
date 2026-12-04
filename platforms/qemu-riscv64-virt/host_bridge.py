@@ -45,7 +45,10 @@ from ollama_backend import (
     COMBINED_MESSAGES, GREETING_MESSAGES, MAX_TOKENS, ORGANIZER_MCP_MESSAGES, ORGANIZER_MESSAGES,
     TokenUsage, choose_action,
 )
-from qemu_native import RV64_VECTOR_WIDTHS, TARGETS, kernel_path, machine, uboot_arguments, uefi_arguments, virtio, worker_console
+from qemu_native import (
+    RV64_VECTOR_WIDTHS, TARGETS, UNLEASHED_SD_HARTS, UNLEASHED_SD_MEMORY_MIB,
+    kernel_path, machine, sd_arguments, uboot_arguments, uefi_arguments, virtio, worker_console,
+)
 from qemu_monitor import qemu_cpu_measurement, qmp_connection
 from release_qualification import (
     qualified_qemu_cpu, qualified_qemu_digest, qualified_snapshot_digest, read_signed_qualification, stage_qualified_archive,
@@ -54,6 +57,7 @@ from release_qualification import (
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot
 from uefi_media import verify_payloads
+from unleashed_sd import SD_BYTES, SD_SPL, SPL_MAX_BYTES, verify_image as verify_unleashed_sd
 from replay_backend import ReplayJournal, journal_files, load_goal_replay
 
 KERNEL = kernel_path("rv64")
@@ -494,6 +498,7 @@ def run_qemu(
     qemu_cpu_sha256=None,
     opensbi_firmware=None,
     rv64_vector_bits=None,
+    sd_spl=None,
 ) -> int:
     if boot_files is None:
         boot_files = ["-kernel", str(kernel)]
@@ -511,7 +516,11 @@ def run_qemu(
             "-device", virtio(arch, "blk", f"drive={drive_id}"),
         ])
     harts = "2" if board == "sifive_u" else "1"
-    emulator, *platform = machine(arch, accel, board=board, opensbi=opensbi_firmware, rv64_vector_bits=rv64_vector_bits)
+    if sd_spl is not None:
+        harts = str(UNLEASHED_SD_HARTS)
+        memory_mib = UNLEASHED_SD_MEMORY_MIB
+    emulator, *platform = machine(arch, accel, board=board, opensbi=opensbi_firmware,
+                                  rv64_vector_bits=rv64_vector_bits, sd_spl=sd_spl)
     command = [str(qemu_executable) if qemu_executable is not None else emulator, *platform,
                "-m", f"{memory_mib}M", "-smp", harts, *worker_console(restricted),
                "-nic", "none", *boot_files, *drives]
@@ -734,6 +743,7 @@ def main() -> int:
     parser.add_argument("--opensbi-firmware", type=Path, help="use a measured RV64 OpenSBI firmware image")
     parser.add_argument("--opensbi-sha256", type=digest_argument, help="pin the RV64 OpenSBI firmware")
     parser.add_argument("--board", choices=("sifive_u",), help="emulated board for a standalone RV64 guest")
+    parser.add_argument("--unleashed-sd", action="store_true", help="boot the packaged HiFive Unleashed SPL and SD image")
     parser.add_argument("--qemu-executable", type=Path, help="use this executable with the approved QEMU SHA-256")
     parser.add_argument("--uefi-boot", choices=("optical", "usb"), help="boot measured AMD64 UEFI media offline")
     parser.add_argument("--uefi-code", type=Path, help="OVMF read-only code image")
@@ -786,6 +796,8 @@ def qualified_firmware_pins(args, report, profile):
 
 
 def run_command(parser, lease_options, args, boot_sources):
+    if args.unleashed_sd:
+        args.board = "sifive_u"
     if (args.qualification is None) != (args.qualification_publisher_key is None):
         parser.error("--qualification and --qualification-publisher-key are used together")
     if args.qualification_sha256 is not None and args.qualification is None:
@@ -813,11 +825,16 @@ def run_command(parser, lease_options, args, boot_sources):
             args.release_withdrawals, args.release_withdrawals_publisher_key, args.release_withdrawals_sha256)):
         parser.error("release withdrawal checks require --bundle")
     pinned_bundle = args.bundle is not None and (args.bundle_sha256 is not None or args.qualification is not None)
+    if args.unleashed_sd:
+        if not (pinned_bundle and args.standalone):
+            parser.error("--unleashed-sd requires standalone boot and a pinned RV64 bundle")
+        if any((args.opensbi_firmware, args.uboot_firmware, args.uefi_boot)):
+            parser.error("--unleashed-sd supplies the packaged boot firmware")
     if bool(args.wasi_command) != bool(args.module_sha256) or bool(args.wasi_stdin_file) != bool(args.stdin_sha256):
         parser.error("per-run WASI files require their corresponding SHA-256 pins")
     per_run_wasi = args.wasi_command is not None or args.wasi_stdin_file is not None
     if per_run_wasi and not (pinned_bundle and args.standalone and not args.native_tap
-                            and not args.uefi_boot and not args.uboot_firmware
+                            and not args.uefi_boot and not args.uboot_firmware and not args.unleashed_sd
                             and (args.run_goal == WASI_COMMAND_GOAL or args.goal_spec)):
         parser.error("per-run WASI files require direct standalone boot, a pinned bundle and a wasi-command goal")
     firmware_inputs = (args.uefi_code, args.uefi_vars, args.uefi_code_sha256, args.uefi_vars_sha256)
@@ -992,7 +1009,7 @@ def run_command(parser, lease_options, args, boot_sources):
     if args.machine_status is not None:
         print(json.dumps(owner_status(args.machine_status), sort_keys=True))
         return 0
-    release = None
+    release = sd_media = sd_firmware = None
     qualification_sha256 = None
     qualified_archive = None
     firmware_pins = {}
@@ -1060,6 +1077,17 @@ def run_command(parser, lease_options, args, boot_sources):
             parser.error("--uefi-boot requires packaged AMD64 UEFI media")
         if args.uboot_firmware and (bundle.arch != "rv64" or "uboot_media" not in release):
             parser.error("--uboot-firmware requires packaged RV64 U-Boot media")
+        if args.unleashed_sd:
+            sd_media = release.get("unleashed_sd")
+            if sd_media is None:
+                parser.error("--unleashed-sd requires a bundle with packaged HiFive Unleashed SD media")
+            sd_firmware = {
+                "medium": "unleashed-sd",
+                "code_sha256": sd_media["spl_sha256"],
+                "fit_sha256": sd_media["fit_sha256"],
+                "image_sha256": sd_media["sha256"],
+                "kernel_image_sha256": release["uboot_media"]["kernel_image_sha256"],
+            }
         args.arch = bundle.arch
         args.kernel, args.kernel_sha256 = bundle.kernel, bundle.kernel_sha256
         args.initrd, args.initrd_sha256 = bundle.initrd, bundle.initrd_sha256
@@ -1282,7 +1310,7 @@ def run_command(parser, lease_options, args, boot_sources):
             worker_args.extend(["--rv64-vector-bits", str(args.rv64_vector_bits)])
         for option, pin in firmware_pins.items():
             worker_args.extend(["--" + option.replace("_", "-"), pin])
-        if args.native_tap is not None or args.uefi_boot or args.uboot_firmware:
+        if args.native_tap is not None or args.uefi_boot or args.uboot_firmware or args.unleashed_sd:
             worker_args.extend(["--bundle", str(args.bundle), "--bundle-sha256", args.bundle_sha256])
             if args.bundle_publisher_key is not None:
                 worker_args.extend(["--bundle-publisher-key", str(args.bundle_publisher_key)])
@@ -1325,6 +1353,8 @@ def run_command(parser, lease_options, args, boot_sources):
                 "medium": "uboot-extlinux", "image_sha256": media["sha256"],
                 "code_sha256": args.uboot_firmware_sha256, "kernel_image_sha256": media["kernel_image_sha256"],
             })
+        if record and sd_firmware is not None:
+            record.update("starting", firmware_request=sd_firmware)
         if checkpoint_source:
             record.update("starting", checkpoint_source=checkpoint_source)
             if definition in READ_ONLY_RECOVERY_GOALS:
@@ -1397,7 +1427,7 @@ def run_command(parser, lease_options, args, boot_sources):
     # Resolve release inputs before creating a journal session or checkpoint disk.
     with TemporaryDirectory(prefix="clavenar-boot-inputs-") as directory:
         root = Path(directory)
-        boot_files = firmware = qemu = opensbi = None
+        boot_files = firmware = qemu = opensbi = sd_spl = None
         restricted = os.getenv("CLV_LEASED_WORKER") == "1"
         try:
             if args.qemu_sha256 is not None:
@@ -1440,6 +1470,18 @@ def run_command(parser, lease_options, args, boot_sources):
                     "code_sha256": code.digest, "kernel_image_sha256": media["kernel_image_sha256"],
                 }
                 boot_files = uboot_arguments(image.path, code.path, board=args.board)
+            if sd_firmware is not None:
+                image = snapshot(args.bundle / sd_media["file"], root / sd_media["file"],
+                                 sd_media["sha256"], maximum=SD_BYTES)
+                sd_spl = snapshot(args.bundle / SD_SPL, root / SD_SPL,
+                                  sd_media["spl_sha256"], maximum=SPL_MAX_BYTES)
+                media = release["uboot_media"]
+                volume = snapshot(args.bundle / media["file"], root / media["file"],
+                                  media["sha256"], maximum=VOLUME_BYTES)
+                verify_uboot(volume.path, media["kernel_image_sha256"], initrd.digest)
+                verify_unleashed_sd(image.path, sd_media)
+                firmware = sd_firmware
+                boot_files = sd_arguments(image.path)
         except (OSError, ValueError) as error:
             parser.error(str(error))
         identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None,
@@ -1454,6 +1496,7 @@ def run_command(parser, lease_options, args, boot_sources):
                        qemu_executable=qemu.path if qemu else None,
                        qemu_cpu_sha256=args.qemu_cpu_sha256,
                        rv64_vector_bits=args.rv64_vector_bits,
+                       sd_spl=sd_spl.path if sd_spl else None,
                        opensbi_firmware=opensbi.path if opensbi else None,
                        on_ready=partial(notify_ready, identity, journal=path))
         if args.standalone:

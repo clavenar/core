@@ -35,7 +35,7 @@ from ssh_signatures import sign as sign_ssh
 from native_sdk import build_score_module, build_sdk
 from release_archive import publish_bundle
 from rv64_image import build_rv64_image, build_uboot_media
-from qemu_native import TARGETS, machine, virtio
+from qemu_native import TARGETS, UNLEASHED_SD_HARTS, UNLEASHED_SD_MEMORY_MIB, machine, sd_arguments, virtio
 from unleashed_sd import FDT_MAGIC, FIT_MAX_BYTES, SD_IMAGE, SD_SPL, SPL_MAX_BYTES, build_image as build_unleashed_sd
 from qemu_artifacts import (
     build_cargo_example, build_wasm_fixture, build_wasm_module, native_abi_sha256,
@@ -449,9 +449,9 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                 "See Boot the RV64 U-Boot volume in the Core README for a QEMU command.\n"
             )
         if unleashed_firmware is not None:
-            sd_launch = join(["qemu-system-riscv64", "-machine", "sifive_u,msel=11", "-smp", "5", "-m", "8G",
-                              "-nographic", "-nic", "none", "-bios", SD_SPL,
-                              "-drive", f"if=sd,format=raw,snapshot=on,file={SD_IMAGE}"])
+            sd_launch = join([*machine("rv64", board="sifive_u", sd_spl=SD_SPL),
+                              "-smp", str(UNLEASHED_SD_HARTS), "-m", f"{UNLEASHED_SD_MEMORY_MIB}M",
+                              "-nographic", "-nic", "none", *sd_arguments(SD_IMAGE)])
             instructions += f"\nBoot the HiFive Unleashed SD image with QEMU 10.2.2.\n{sd_launch}\n"
         if network is not None:
             instructions += (
