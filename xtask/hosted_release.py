@@ -283,6 +283,10 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
         verify_wasm_module_limits(metadata["portable_module_limits"])
     if "wasi_command_imports" in metadata:
         verify_wasi_command_imports(metadata["wasi_command_imports"])
+    if "wasi_command_import_probe" in metadata and (
+            type(metadata["wasi_command_import_probe"]) is not int or metadata["wasi_command_import_probe"] != 1
+            or not {"wasi_command_imports", "portable_module_limits"} <= metadata.keys()):
+        raise ValueError("invalid Hosted WASI command import probe capability")
     if "portable_launch_limits_probe" in metadata and (
             type(metadata["portable_launch_limits_probe"]) is not int or metadata["portable_launch_limits_probe"] != 1):
         raise ValueError("invalid Hosted Wasm launch limits probe capability")
@@ -390,6 +394,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "portable_module_limits": module_limits,
                 "portable_launch_limits_probe": 1,
                 "wasi_command_imports": wasi_command_imports,
+                "wasi_command_import_probe": 1,
                 "native_tree_input": 1,
                 "offline_goal_policy": 1,
                 "native_publisher_key": 1,
@@ -722,6 +727,8 @@ def verify_hosted_qualification(release, report, *, worker_sha256):
         imports = build["wasi_command_imports"]
         approved["hosted_wasi_command_imports"] = imports
         verify_wasi_command_import_observation(report, imports)
+    if "wasi_command_import_probe" in build:
+        approved["hosted_wasi_command_import_probe"] = build["wasi_command_import_probe"]
     if "retained_wasi" in report:
         approved["retained_wasi_worker_sha256"] = worker_sha256
     if any(report.get(field) != value for field, value in approved.items()):

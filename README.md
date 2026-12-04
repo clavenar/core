@@ -782,6 +782,10 @@ versions against the native compatibility evidence.
 Repeat `--require-wasi-command-import NAME` to require specific imports in
 the measured Native and Hosted WASI command inventories. Paired qualification
 and offline review check those names on all three native profiles and Hosted.
+When a package advertises command import inspection, qualification validates
+each supplied or packaged WASI command in the Hosted sandbox before running
+it. The receipt binds the declared import names to the approved module,
+worker and inspection policy.
 Repeat `--retained-hosted-migration BUNDLE SHA256` to check packages with
 earlier ledger schemas alongside the preceding release. The signed report
 records each direct migration, the approved backup used for rollback and

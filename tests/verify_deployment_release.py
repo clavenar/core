@@ -775,6 +775,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         report["hosted_wasm_launch_limits"] = launch_limits
     if "wasi_command_imports" in build:
         report["hosted_wasi_command_imports"] = build["wasi_command_imports"]
+    if "wasi_command_import_probe" in build:
+        report["hosted_wasi_command_import_probe"] = build["wasi_command_import_probe"]
     for name, model in score_models.items():
         sdk_checks = {f"native_sdk_{name}_rebuild_verified" in item for item in identities.values()}
         if len(sdk_checks) != 1:
@@ -1597,7 +1599,8 @@ def check_standalone_results(report):
             raise ValueError("the standalone organizer did not confirm both publication refusals")
 
 
-def run_hosted_wasi(runtime, daemon, backend, profile, module_pin, data, input_pin, *, qemu_pin=None):
+def run_hosted_wasi(runtime, daemon, backend, profile, module_pin, data, input_pin, *,
+                    qemu_pin=None, output_sizes=range(4, 65)):
     from test_clavenard import await_outcome, create, require, serve
     from verify_hosted_wasm import confirm_portable_audit
 
@@ -1618,7 +1621,7 @@ def run_hosted_wasi(runtime, daemon, backend, profile, module_pin, data, input_p
                 or summary["sandbox_sha256"] != measured["policy_sha256"]):
             raise ValueError("the Hosted worker did not confirm the approved WASI command")
         output = bytes.fromhex(require(runtime, "goal-result", "goal-result", id=goal)["stdout_hex"])
-        if not 4 <= len(output) <= 64:
+        if len(output) not in output_sizes:
             raise ValueError("the Hosted WASI reply exceeds the portable command limits")
         audit = confirm_portable_audit(runtime, goal, summary)
         if data is not None and (audit["record"]["input"]["sha256"] != input_pin
@@ -1633,6 +1636,23 @@ def run_hosted_wasi(runtime, daemon, backend, profile, module_pin, data, input_p
                 raise ValueError("the Hosted Goal Machine differs from the approved QEMU executable")
             summary["machine"] = machine | {"qemu_sha256": qemu_pin}
         return summary, output
+
+
+def inspect_wasi_command(runtime, daemon, profile, report):
+    inspection = {key: value for key, value in profile.items() if key != "input_max_bytes"}
+    inspection["arguments"] = ["--module", "command-imports"]
+    module_pin = profile["module"]["sha256"]
+    summary, output = run_hosted_wasi(runtime, daemon, "--sandbox", inspection, module_pin, None, None,
+                                     output_sizes=range(3, 2049))
+    names = decode_json(output)
+    if names != []:
+        verify_wasi_command_imports(names)
+    if (len(names) > report["hosted_wasm_module_limits"]["imports"]
+            or not set(names) <= set(report["hosted_wasi_command_imports"])
+            or output != qualification_bytes(names) + b"\n"):
+        raise ValueError("the approved WASI command imports differ from the measured runtime profile")
+    return {"module_sha256": module_pin, "worker_sha256": summary["worker_sha256"],
+            "policy_sha256": summary["sandbox_sha256"], "imports": names, "reply_sha256": sha256(output).hexdigest()}
 
 
 def approved_packaged_wasi(report, options, arch, code, data, publisher, *, sample=None):
@@ -1705,8 +1725,12 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
                                command=module, command_pin=options.module_sha256, command_args=options.wasi_arg,
                                command_stdin=data is not None, command_result=True,
                                command_fuel=options.wasi_fuel, publisher_key=publisher)
+        imports = (inspect_wasi_command(runtime / "imports", daemon, profile, report)
+                   if report.get("hosted_wasi_command_import_probe") == 1 else None)
         summary, output = run_hosted_wasi(runtime / "hosted", daemon, "--sandbox", profile,
                                           options.module_sha256, data, options.stdin_sha256)
+        if imports is not None and imports["worker_sha256"] != summary["worker_sha256"]:
+            raise ValueError("the WASI command inspection and execution used different Hosted workers")
         digest = sha256(output).hexdigest()
         if options.wasi_result_sha256 not in (None, digest):
             raise ValueError("the Hosted WASI reply differs from its approval")
@@ -1813,6 +1837,8 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
                   "result_sha256": digest, "goal_spec_sha256": spec_pin,
                   "hosted": {"worker_sha256": summary["worker_sha256"], "policy_sha256": summary["sandbox_sha256"]},
                   "native": [native_results["rv64"], native_results["amd64"]]}
+        if imports is not None:
+            result["import_validation"] = imports
         if packaged_sample is not None:
             result["packaged_sample"] = packaged_sample
         if options.wasi_fuel is not None:
