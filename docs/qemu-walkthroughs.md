@@ -492,6 +492,12 @@ its boot medium. Each executor can pin its own firmware and variable
 template for that release image. Timing ranges identify firmware pins
 when they vary between executors using the same medium.
 
+For an AMD64 microVM trial, set `"board": "microvm"` and add
+`qboot_code_sha256` alongside `qemu_sha256` in its `boot` object. Pass
+`--qboot-firmware PATH` to the executor. The signed report checks the ROM
+from the managed launch receipt and reports microVM timing separately
+from the PC profile.
+
 Plan version 7 runs an external module with a stock bundle that contains
 the measured `portable-worker.elf`. Keep the version 6 command and add
 `derived_initrd_sha256` to each trial's `boot` object. To measure that

@@ -32,7 +32,7 @@ from machine_goal import (
 )
 from machine_record import read_status, sync_directory
 from qemu_monitor import approved_qemu_cpu
-from qemu_native import RV64_VECTOR_WIDTHS, UNLEASHED_SD_TCG_THREAD, verification_host
+from qemu_native import MAX_QBOOT_BYTES, RV64_VECTOR_WIDTHS, UNLEASHED_SD_TCG_THREAD, verification_host
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, sign as sign_ssh, valid_public_key, verify as verify_ssh
 from unleashed_sd import boot_firmware as unleashed_sd_firmware, valid_gem_loopback
 
@@ -60,8 +60,10 @@ UEFI_BOOT_PINS = {"uefi_image_sha256": "image_sha256", "uefi_code_sha256": "code
 UNLEASHED_SD_BOOT_PINS = {"unleashed_sd_sha256": "image_sha256", "unleashed_spl_sha256": "code_sha256",
                           "unleashed_fit_sha256": "fit_sha256", "unleashed_kernel_image_sha256": "kernel_image_sha256"}
 UNLEASHED_TCG_PIN = "unleashed_tcg_thread"
-FIRMWARE_BOOT_PINS = UBOOT_BOOT_PINS.keys() | UEFI_BOOT_PINS.keys() | UNLEASHED_SD_BOOT_PINS.keys() | {UNLEASHED_TCG_PIN}
-FIRMWARE_RUNTIME_PINS = {"uboot_code_sha256", "uefi_code_sha256", "uefi_vars_sha256"}
+QBOOT_PIN = "qboot_code_sha256"
+FIRMWARE_BOOT_PINS = (UBOOT_BOOT_PINS.keys() | UEFI_BOOT_PINS.keys() | UNLEASHED_SD_BOOT_PINS.keys()
+                      | {UNLEASHED_TCG_PIN, QBOOT_PIN})
+FIRMWARE_RUNTIME_PINS = {"uboot_code_sha256", "uefi_code_sha256", "uefi_vars_sha256", QBOOT_PIN}
 FIRMWARE_MEDIA_PINS = FIRMWARE_BOOT_PINS - FIRMWARE_RUNTIME_PINS - {"uefi_medium"}
 OPTIONAL_BOOT_PINS = (WORKER_BOOT_PINS | CPU_BOOT_PINS | FIRMWARE_BOOT_PINS
                       | {"unleashed_input_sha256", "unleashed_gem_loopback"})
@@ -130,6 +132,12 @@ class Trial:
             return None
         return {field: self.boot[pin] for pin, field in UEFI_BOOT_PINS.items()}
 
+    @property
+    def qboot(self):
+        if self.boot is None or QBOOT_PIN not in self.boot:
+            return None
+        return {"medium": "qboot", "code_sha256": self.boot[QBOOT_PIN]}
+
     @classmethod
     def from_json(cls, value, *, rank_counts=True, pinned_boot=False, named_executor=False, board_allowed=True,
                   derived_initrd=False, firmware_allowed=False, cpu_allowed=False):
@@ -154,7 +162,8 @@ class Trial:
         if (arch, accel) not in (("rv64", "tcg"), ("amd64", "tcg"), ("amd64", "kvm")):
             raise ValueError("unsupported rank trial platform")
         board = value.get("board")
-        if "board" in value and (arch, accel, board) != ("rv64", "tcg", "sifive_u"):
+        if "board" in value and (arch, accel, board) not in (
+                ("rv64", "tcg", "sifive_u"), ("amd64", "tcg", "microvm"), ("amd64", "kvm", "microvm")):
             raise ValueError("unsupported rank trial board")
         if rank_counts and not valid_counts(counts):
             raise ValueError("two integer counts from zero through 127 are required")
@@ -168,9 +177,14 @@ class Trial:
             raise ValueError("a measured trial requires kernel and initrd SHA-256 pins")
         if pinned_boot and "opensbi_sha256" in boot and arch != "rv64":
             raise ValueError("an OpenSBI pin requires an RV64 trial")
+        if board == "microvm" and (not pinned_boot or not {QBOOT_PIN, "qemu_sha256"} <= boot.keys()
+                                   or boot.keys() & (FIRMWARE_BOOT_PINS - {QBOOT_PIN})):
+            raise ValueError("a microvm trial requires a direct boot with pinned qboot and QEMU")
+        if pinned_boot and QBOOT_PIN in boot and board != "microvm":
+            raise ValueError("a qboot pin requires an AMD64 microvm trial")
         if pinned_boot and boot.keys() & CPU_BOOT_PINS:
-            if not cpu_allowed or board is not None or not {"qemu_sha256", "qemu_cpu_sha256"} <= boot.keys():
-                raise ValueError("a trial CPU pin requires a signed reference trial with pinned QEMU")
+            if not cpu_allowed or board not in (None, "microvm") or not {"qemu_sha256", "qemu_cpu_sha256"} <= boot.keys():
+                raise ValueError("a trial CPU pin requires a signed virt, PC or microvm trial with pinned QEMU")
             if "rv64_vector_bits" in boot:
                 width = boot["rv64_vector_bits"]
                 if arch != "rv64" or type(width) is not int or width not in RV64_VECTOR_WIDTHS:
@@ -362,7 +376,7 @@ def parse_plan(data):
             if media and images.setdefault((trial.arch, sd), media) != media:
                 raise ValueError("firmware trials on one architecture and boot path require identical release media pins")
             pins = {name: pin for name, pin in trial.boot.items() if name in FIRMWARE_RUNTIME_PINS}
-            if pins and firmware.setdefault(worker, pins) != pins:
+            if pins and firmware.setdefault((*worker, trial.board == "microvm"), pins) != pins:
                 raise ValueError("firmware trials for one executor and architecture require identical firmware pins")
     return sha256(data).hexdigest(), trials, declared, selected, measured, executor_keys, command, executor_hosts
 
@@ -488,6 +502,8 @@ def measure(trial, bundle, module, directory, resources, boot, source, boot_path
         command.extend(["--uefi-boot", uefi["medium"], "--uefi-code", boot_paths["uefi_code"],
                         "--uefi-vars", boot_paths["uefi_vars"], "--uefi-code-sha256", uefi["code_sha256"],
                         "--uefi-vars-sha256", uefi["variables_sha256"]])
+    if (qboot := trial.qboot) is not None:
+        command.extend(["--qboot-firmware", boot_paths["qboot"], "--qboot-sha256", qboot["code_sha256"]])
     if source is None:
         command.extend(["--run-goal", "local-rank", "--rank-result", "--rank-counts", *map(str, trial.counts)])
     elif "command" in source:
@@ -658,7 +674,7 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
     elif "qemu_cpu" in receipt or "rv64_vector_bits" in receipt:
         raise ValueError(f"rank trial {trial.name} recorded a CPU outside its approval")
     uefi = trial.uefi
-    firmware = trial.unleashed_sd or trial.uboot or uefi
+    firmware = trial.unleashed_sd or trial.uboot or uefi or trial.qboot
     measured_firmware = firmware
     if uefi is not None:
         measured_firmware = receipt.get("firmware")
@@ -742,6 +758,8 @@ def repeated_measurements(entries):
             medium = "unleashed-sd"
         elif "uboot_code_sha256" in entry:
             medium = "uboot-extlinux-sd" if entry.get("board") == "sifive_u" else "uboot-extlinux"
+        elif QBOOT_PIN in entry:
+            medium = "microvm"
         else:
             medium = entry.get("uefi_medium", "direct-elf")
         pins = (WORKER_BOOT_PINS | CPU_BOOT_PINS | FIRMWARE_RUNTIME_PINS) & entry.keys()
@@ -760,7 +778,7 @@ def repeated_measurements(entries):
         result = {"architecture": arch, "accelerator": accel, "trials": [trial["name"] for trial in trials],
                   "guest_cpu_ns": [min(guest), max(guest)], "lease_elapsed_ns": [min(lease), max(lease)],
                   "host_cpu_usec": [min(host), max(host)]}
-        if medium in ("unleashed-sd", "uboot-extlinux-sd") or len(boot_media[arch, accel]) > 1:
+        if medium in ("unleashed-sd", "uboot-extlinux-sd", "microvm") or len(boot_media[arch, accel]) > 1:
             result["boot_medium"] = medium
         if input_source is not None:
             result["input_source"] = input_source
@@ -880,7 +898,7 @@ def run_experiment(options, report, trials, bundles, module, boots, source):
                 write_record(directory, "wasi-sd-goal.json", sd_spec["spec"])
                 source["sd_goal"] = sd_spec | {"spec_path": directory / "wasi-sd-goal.json"}
         approved = report.copy()
-        boot_paths = {"opensbi": options.opensbi_firmware, "uboot": options.uboot_firmware,
+        boot_paths = {"opensbi": options.opensbi_firmware, "uboot": options.uboot_firmware, "qboot": options.qboot_firmware,
                       "uefi_code": options.uefi_code, "uefi_vars": options.uefi_vars,
                       "rv64_qemu": options.rv64_qemu_executable, "amd64_qemu": options.amd64_qemu_executable}
         report.update(execute(trials, bundles, module, directory, options.workers, options.resources,
@@ -1326,6 +1344,7 @@ def main():
     parser.add_argument("--amd64-qemu-executable", type=Path, help="supply the pinned QEMU binary for selected AMD64 trials")
     parser.add_argument("--opensbi-firmware", type=Path, help="supply the pinned firmware for selected RV64 trials")
     parser.add_argument("--uboot-firmware", type=Path, help="supply the pinned U-Boot ELF for selected RV64 trials")
+    parser.add_argument("--qboot-firmware", type=Path, help="supply the pinned qboot ROM for selected microvm trials")
     parser.add_argument("--uefi-code", type=Path, help="supply the pinned OVMF code for selected AMD64 trials")
     parser.add_argument("--uefi-vars", type=Path, help="supply the pinned initial OVMF variables for selected AMD64 trials")
     parser.add_argument("--rv64-bundle", type=Path)
@@ -1370,6 +1389,8 @@ def main():
         parser.error("--opensbi-firmware applies to local trial execution")
     if options.uboot_firmware is not None and options.output is None:
         parser.error("--uboot-firmware applies to local trial execution")
+    if options.qboot_firmware is not None and options.output is None:
+        parser.error("--qboot-firmware applies to local trial execution")
     if bool(options.uefi_code) != bool(options.uefi_vars) or options.uefi_code is not None and options.output is None:
         parser.error("--uefi-code and --uefi-vars are used together for local trial execution")
     if options.resume and options.output is None:
@@ -1510,6 +1531,13 @@ def main():
                 contents = read_regular(options.uboot_firmware, 8 * 1024 * 1024)
                 if sha256(contents).hexdigest() != uboot["code_sha256"]:
                     raise ValueError("the U-Boot firmware differs from the signed trial plan")
+            qboot = next((trial.qboot for trial in trials if trial.qboot is not None), None)
+            if bool(qboot) != bool(options.qboot_firmware):
+                raise ValueError("--qboot-firmware is used exactly when selected trials pin a qboot ROM")
+            if qboot is not None:
+                options.qboot_firmware = options.qboot_firmware.resolve()
+                if sha256(read_regular(options.qboot_firmware, MAX_QBOOT_BYTES)).hexdigest() != qboot["code_sha256"]:
+                    raise ValueError("the qboot ROM differs from the signed trial plan")
             uefi = next((trial.uefi for trial in trials if trial.uefi is not None), None)
             if bool(uefi) != bool(options.uefi_code):
                 raise ValueError("--uefi-code and --uefi-vars are used exactly when selected AMD64 trials have UEFI pins")
