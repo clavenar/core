@@ -18,8 +18,8 @@ from tempfile import TemporaryDirectory
 from test_clavenard import ROOT
 from machine_snapshot import (
     approved_qemu_cpu, approved_qemu_libraries, measure_snapshot_archive, packaged_snapshot_sample, saved_native_snapshot,
-    snapshot_import_approval_required, snapshot_resource_receipt, verify_snapshot_collection, verify_snapshot_sample,
-    verify_snapshot_wasi_reply,
+    snapshot_import_required, snapshot_resource_receipt, verify_snapshot_collection, verify_snapshot_sample,
+    verify_snapshot_wasi_inspection, verify_snapshot_wasi_reply,
 )
 from boot_images import digest_argument, snapshot
 from boot_bundle import (
@@ -250,6 +250,8 @@ def verify_additional_qualifications(primary, identity, archives, options, *,
             result["verified_wasi_import_inspection"] = True
         if options.require_snapshot_wasi_import_approval:
             result["verified_snapshot_wasi_import_approval"] = True
+        if options.require_snapshot_wasi_import_inspection:
+            result["verified_snapshot_wasi_import_inspection"] = True
         if scoped_pins:
             result["verified_boot_pins"] = scoped_pins
         if path in coverage_directories:
@@ -488,8 +490,9 @@ def snapshot_model_import_pin(report, model, arch):
 
 
 def verify_wasi_snapshot_receipts(report, snapshots, *, require_queued=False, command_samples=None,
-                                  require_import_approval=False):
-    require_import_approval = snapshot_import_approval_required(report) or require_import_approval
+                                  require_import_approval=False, require_import_inspection=False):
+    require_import_inspection = snapshot_import_required(report, "inspection") or require_import_inspection
+    require_import_approval = snapshot_import_required(report, "approval") or require_import_approval or require_import_inspection
     if not isinstance(snapshots, dict) or not snapshots:
         if command_samples is not None:
             raise ValueError("the deployment lacks snapshots of the approved WASI command")
@@ -503,6 +506,10 @@ def verify_wasi_snapshot_receipts(report, snapshots, *, require_queued=False, co
         saved = saved_native_snapshot(snapshots, profile)
         restored = entry.get("restored") if isinstance(entry, dict) else None
         restored_sample = restored.get("wasi_sample") if isinstance(restored, dict) else None
+        inspection = saved.get("wasi_import_inspection")
+        restored_inspection = restored.get("wasi_import_inspection") if isinstance(restored, dict) else None
+        has_inspection = ("wasi_import_inspection" in saved
+                          or isinstance(restored, dict) and "wasi_import_inspection" in restored)
         child = saved.get("wasi_reply_child")
         if require_queued or "wasi_reply_child" in saved:
             if (not isinstance(child, str) or re.fullmatch(r"0x[0-9a-f]{16}", child) is None
@@ -510,7 +517,7 @@ def verify_wasi_snapshot_receipts(report, snapshots, *, require_queued=False, co
                 raise ValueError(f"the {profile} snapshot lacks a verified queued WASI reply")
         has_reply = "wasi_reply" in saved or isinstance(restored, dict) and "wasi_reply" in restored
         if ("wasi_sample" not in saved and restored_sample is None and not has_reply
-                and command_samples is None and not require_import_approval):
+                and command_samples is None and not require_import_approval and not has_inspection):
             continue
         sample = verify_snapshot_sample(saved.get("wasi_sample"))
         if (not isinstance(restored, dict) or sample != restored_sample or restored.get("offline_goal_recovered") is not True
@@ -518,6 +525,14 @@ def verify_wasi_snapshot_receipts(report, snapshots, *, require_queued=False, co
             raise ValueError(f"the {profile} snapshot differs from its measured WASI sample")
         if require_import_approval and "imports_sha256" not in sample:
             raise ValueError(f"the {profile} snapshot lacks a required WASI import approval")
+        if require_import_inspection or has_inspection:
+            arch = profile.partition("-")[0]
+            if (report["native"][arch].get("measures_wasi_import_digest") is not True
+                    or inspection != restored_inspection):
+                raise ValueError(f"the {profile} snapshot differs from its saved WASI inspection")
+            verify_snapshot_wasi_inspection(sample, inspection)
+            if inspection["child_id"] == saved.get("suspended_child", child):
+                raise ValueError(f"the {profile} snapshot reused its WASI inspection child")
         if command_samples is not None:
             arch = profile.split("-", 1)[0]
             if sample != command_samples.get(arch) or saved.get("arch") != arch or restored.get("arch") != arch:
@@ -627,7 +642,8 @@ def verify_saved_boot_pins(report, options):
     snapshots = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
     verify_wasi_snapshot_receipts(report, snapshots, require_queued=options.snapshot_wasi_replies,
                                   command_samples=snapshot_command_samples(report, options),
-                                  require_import_approval=getattr(options, "require_snapshot_wasi_import_approval", False))
+                                  require_import_approval=getattr(options, "require_snapshot_wasi_import_approval", False),
+                                  require_import_inspection=getattr(options, "require_snapshot_wasi_import_inspection", False))
     verify_snapshot_library_receipts(snapshots, required=options.pin_snapshot_qemu_libraries)
     verify_snapshot_cpu_receipts(snapshots, required=options.pin_snapshot_qemu_cpu)
     verify_snapshot_resource_receipts(snapshots, required=options.snapshot_systemd_resources)
@@ -2093,8 +2109,15 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
     if options.snapshot_wasi_replies and not samples:
         raise ValueError("queued WASI replies require an approved offline WASI command")
     require_import_approval = getattr(options, "require_snapshot_wasi_import_approval", False)
-    if require_import_approval and any("imports_sha256" not in samples.get(arch, {}) for arch in bundles):
+    require_import_inspection = getattr(options, "require_snapshot_wasi_import_inspection", False)
+    if (require_import_approval or require_import_inspection) and any(
+        "imports_sha256" not in samples.get(arch, {}) for arch in bundles
+    ):
         raise ValueError("paired snapshots require a WASI import approval from both native releases")
+    if require_import_inspection and any(
+        report["native"][arch].get("measures_wasi_import_digest") is not True for arch in bundles
+    ):
+        raise ValueError("paired snapshots require a WASI import digest probe on both native releases")
     profiles = [(arch, accel, None) for arch, accel in native_qemu_profiles(options.kvm)]
     if options.rv64_uboot_firmware is not None:
         profiles.append(("rv64", "tcg", "uboot"))
@@ -2205,7 +2228,8 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
     if options.tree_journal is not None:
         verify_snapshot_tree_receipts(results, options.tree_journal_sha256)
     verify_wasi_snapshot_receipts(report, results, require_queued=options.snapshot_wasi_replies,
-                                  command_samples=command_samples, require_import_approval=require_import_approval)
+                                  command_samples=command_samples, require_import_approval=require_import_approval,
+                                  require_import_inspection=require_import_inspection)
     verify_snapshot_library_receipts(results, required=options.pin_snapshot_qemu_libraries)
     verify_snapshot_cpu_receipts(results, required=options.pin_snapshot_qemu_cpu)
     verify_snapshot_resource_receipts(results, required=options.snapshot_systemd_resources)
@@ -2546,6 +2570,8 @@ def main():
                         help="approve the import digest of the command restored in each snapshot")
     parser.add_argument("--require-snapshot-wasi-import-approval", action="store_true",
                         help="require an enforced WASI import approval in each snapshot recovery receipt")
+    parser.add_argument("--require-snapshot-wasi-import-inspection", action="store_true",
+                        help="require an audited WASI import inspection before saving every Virtual snapshot")
     parser.add_argument("--snapshot-wasi-arg", action="append", default=[],
                         help="pass or require a literal argument for the approved WASI snapshot command")
     parser.add_argument("--snapshot-wasi-fuel", type=int, help="approve the WASI snapshot command's instruction fuel")
@@ -2674,6 +2700,8 @@ def main():
         parser.error("--snapshot-wasi-imports-sha256 requires approved command snapshots or signed review")
     if options.require_snapshot_wasi_import_approval and not (options.native_snapshots or reviewing):
         parser.error("--require-snapshot-wasi-import-approval requires native snapshots or signed review")
+    if options.require_snapshot_wasi_import_inspection and not (options.native_snapshots or reviewing):
+        parser.error("--require-snapshot-wasi-import-inspection requires native snapshots or signed review")
     snapshot_limits = requested_snapshot_limits(options)
     if (options.snapshot_wasi_arg or snapshot_limits) and options.snapshot_wasi_command_result_sha256 is None:
         parser.error("WASI snapshot arguments and limits require --snapshot-wasi-command-result-sha256")
@@ -2948,6 +2976,8 @@ def main():
                 result["verified_wasi_import_inspection"] = True
             if options.require_snapshot_wasi_import_approval:
                 result["verified_snapshot_wasi_import_approval"] = True
+            if options.require_snapshot_wasi_import_inspection:
+                result["verified_snapshot_wasi_import_inspection"] = True
             if options.required_journal_filesystems:
                 result["verified_native_journal_filesystems"] = require_native_journal_filesystems(
                     qualified["native_device_io"], options.required_journal_filesystems
@@ -3049,6 +3079,8 @@ def main():
                     confirm_wasi_command_import_receipts(report)
                 if options.require_snapshot_wasi_import_approval:
                     report["qualification"]["required_snapshot_wasi_import_approval"] = True
+                if options.require_snapshot_wasi_import_inspection:
+                    report["qualification"]["required_snapshot_wasi_import_inspection"] = True
                 if options.required_journal_filesystems:
                     report["qualification"]["required_native_journal_filesystems"] = options.required_journal_filesystems
                 if options.require_native_journal_retirement:
