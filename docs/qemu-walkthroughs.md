@@ -1902,6 +1902,25 @@ Core 0.11.4 bundles a single-vector run as `simd_score`. Select it with
 `--wasi-sample simd_score` in the Hosted KVM profile generator. The
 packaged command reads the approved input and returns `159`.
 
+The integer builds in Core 0.11.115 also accept a two-layer quantized
+model and one feature vector in a 700-byte sealed stdin packet. Pack
+each field in the order shown, with little-endian numeric values.
+
+| Field | Encoding |
+| --- | --- |
+| Format | Eight ASCII bytes `CLVQNN01` |
+| Features | 64 signed 16-bit values |
+| Hidden weights | Four rows of 64 signed 16-bit values |
+| Hidden biases | Four signed 32-bit values |
+| Class weights | Three rows of four signed 16-bit values |
+| Class biases | Three signed 32-bit values |
+
+Each layer adds its dot product and bias with wrapping signed 32-bit
+arithmetic. Each hidden unit shifts its score right by eight and clamps
+it to the range 0 through 32,767. Use the same per-run command with the
+new input digest and a `4096` fuel allowance. Decode the status and the
+three class scores with `unpack("<Iiii", ...)`.
+
 For a floating-point model, add `--cfg float_model` to the same `rustc`
 command. The compiled command accepts 32 or 64 `f32` weights followed by
 the same number of `f32` features. Pack them with
