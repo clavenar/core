@@ -844,6 +844,11 @@ Supply the digest of the expected four-byte little-endian exit status
 followed by stdout. The offline goal uses the packaged module and any
 packaged sealed stdin. Its typed reply can include a nonzero exit status.
 Both suspended and queued recovery check the approved result.
+Add `--wasi-imports-sha256 SHA256` when saving either workload to approve
+its exact sorted JSON import list with the trailing newline. The verifier
+checks the import audit before saving a queued reply and again when it
+collects the reply after restore. The recovered `wasi_reply` includes the
+confirmed `imports_sha256`.
 Repeat `--wasi-arg VALUE` when the command takes arguments. The approved
 snapshot records up to four arguments within 64 bytes including their
 terminators. The result digest covers the reply from those arguments.
