@@ -1519,7 +1519,9 @@ Commands without a bound input receive an empty preopen table.
 `fd_prestat_get` and `fd_prestat_dir_name` return `BADF` without copying
 anything into linear memory.
 An open descriptor returns `NOTCAPABLE` for positioned writes, allocation,
-resizing and timestamp changes. Missing and closed descriptors return `BADF`.
+resizing and timestamp changes. WASI socket imports return `NOTSOCK` on the
+same descriptors. These calls return `BADF` for missing or closed descriptors
+and leave result buffers untouched.
 Commands can import `fd_read`, `fd_pread` and `fd_write` before the caller
 chooses stream bindings. A call on an unbound stream returns `BADF`, so the
 command can handle the missing descriptor. A granted input or output keeps

@@ -46,6 +46,7 @@ const BADF: i32 = 8;
 const FAULT: i32 = 21;
 const INVAL: i32 = 28;
 const NOSPC: i32 = 51;
+const NOTSOCK: i32 = 57;
 const NOTSUP: i32 = 58;
 const NOTCAPABLE: i32 = 76;
 
@@ -75,6 +76,14 @@ pub(crate) enum DescriptorChange {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SocketOperation {
+    Accept,
+    Receive,
+    Send,
+    Shutdown,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Import {
     Read,
     Pread,
@@ -91,6 +100,7 @@ pub(crate) enum Import {
     Sync,
     DataSync,
     ChangeDescriptor(DescriptorChange),
+    Socket(SocketOperation),
     Prestat,
     PrestatName,
     PathOpen,
@@ -130,6 +140,10 @@ impl Import {
             b"fd_allocate" => Self::ChangeDescriptor(DescriptorChange::Allocate),
             b"fd_filestat_set_size" => Self::ChangeDescriptor(DescriptorChange::SetSize),
             b"fd_filestat_set_times" => Self::ChangeDescriptor(DescriptorChange::SetTimes),
+            b"sock_accept" => Self::Socket(SocketOperation::Accept),
+            b"sock_recv" => Self::Socket(SocketOperation::Receive),
+            b"sock_send" => Self::Socket(SocketOperation::Send),
+            b"sock_shutdown" => Self::Socket(SocketOperation::Shutdown),
             b"fd_prestat_get" => Self::Prestat,
             b"fd_prestat_dir_name" => Self::PrestatName,
             b"path_open" => Self::PathOpen,
@@ -191,6 +205,15 @@ impl Import {
                 },
                 Some(I32),
             ),
+            Self::Socket(operation) => (
+                match operation {
+                    SocketOperation::Accept => &[I32; 3],
+                    SocketOperation::Receive => &[I32; 6],
+                    SocketOperation::Send => &[I32; 5],
+                    SocketOperation::Shutdown => &[I32; 2],
+                },
+                Some(I32),
+            ),
             Self::Stat
             | Self::SetFlags
             | Self::FileStat
@@ -217,6 +240,7 @@ impl Import {
                 | Self::DataSync
                 | Self::ChangeDescriptor(_)
                 | Self::ChangePath(_)
+                | Self::Socket(_)
                 | Self::ClockResolution
                 | Self::ClockTime
                 | Self::Random
@@ -276,6 +300,7 @@ impl Import {
             | Self::Prestat
             | Self::PrestatName
             | Self::ChangeDescriptor(_)
+            | Self::Socket(_)
             | Self::PathOpen
             | Self::ReadDirectory
             | Self::PathFileStat
@@ -390,14 +415,14 @@ impl Import {
                 };
                 sync_stdout(arguments[0], stdout.as_ref(), right)
             }
-            Self::ChangeDescriptor(_) => {
+            Self::ChangeDescriptor(_) | Self::Socket(_) => {
                 // Open descriptors refer to sealed input, a read-only directory or an append-only capture.
-                if descriptor_mut(fd, stdin.as_mut(), stdout.as_mut(), preopen.as_mut())
-                    .is_some_and(|descriptor| !descriptor.closed)
-                {
-                    NOTCAPABLE
-                } else {
-                    BADF
+                let open = descriptor_mut(fd, stdin.as_mut(), stdout.as_mut(), preopen.as_mut())
+                    .is_some_and(|descriptor| !descriptor.closed);
+                match (open, self) {
+                    (true, Self::Socket(_)) => NOTSOCK,
+                    (true, _) => NOTCAPABLE,
+                    (false, _) => BADF,
                 }
             }
             Self::Prestat
