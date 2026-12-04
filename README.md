@@ -804,7 +804,8 @@ their guest audits. Offline review checks each reported runtime approval
 against the command's measured import list.
 When a run records `inspected_imports_sha256`, offline review checks that
 the Native package advertises the digest probe and that the inspection
-and execution both match the approved import list.
+and execution both match the approved import list. Review also checks the
+approved kernel, the Hosted KVM bundle and the stock initrd where used.
 Use `--require-wasi-import-approval` to require runtime enforcement for
 both packaged scores and every supplied or retained command in a paired
 qualification. Signed review can require this evidence from the saved runs.

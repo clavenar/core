@@ -584,6 +584,10 @@ the running guest and read-only recovery after a held checkpoint flush.
 Enable `require_publication_retirement` to verify the last confirmed tree
 and recovery of the attempted publication after a held flush. The paired
 job verifies these requirements again from the signed report.
+Enable `require_wasi_import_inspection` to require separate Native and
+Hosted KVM inspections and to match the recovered audits on every Virtual
+profile. The job restores the signed AMD64 KVM USB snapshot and checks the
+exported bytes against the original reply.
 Set `uefi_replay_run` to the ID of a completed main deployment run to
 replay its signed AMD64 package on Ubuntu with the original optical and
 USB WASI samples. The replay retains the launch state, timing and reply

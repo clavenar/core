@@ -137,6 +137,7 @@ def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_
     commands = {name: acceptance.get(name) for name in ("wasi_command", *PORTABLE_SCORE_INPUTS)
                 if name in acceptance or name in report or name in checks}
     commands.update({f"retained ABI {abi}": result for abi, result in acceptance.get("retained_wasi", {}).items()})
+    native = report.get("native")
     if require_runtime_approval and not PORTABLE_SCORE_INPUTS.keys() <= commands.keys():
         raise ValueError("WASI import approval requires both packaged scoring commands")
     for label, command in commands.items():
@@ -163,13 +164,23 @@ def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_
                     command.get("runtime_imports_sha256") != reply or execution["runtime_imports_sha256"] != reply)):
                 raise ValueError(f"the signed {label} native WASI import approval differs from the measured digest")
             if require_native_inspection or "inspected_imports_sha256" in execution:
-                arch = execution.get("architecture", "amd64")
-                native = report.get("native")
+                hosted_kvm = execution is command.get("hosted_kvm")
+                arch = "amd64" if hosted_kvm else execution.get("architecture")
                 approved = native.get(arch) if isinstance(native, dict) and isinstance(arch, str) else None
                 if (not isinstance(approved, dict) or approved.get("measures_wasi_import_digest") is not True
                         or execution.get("runtime_imports_sha256") != reply
                         or execution.get("inspected_imports_sha256") != reply):
                     raise ValueError(f"the signed {label} native WASI inspection differs from its approval")
+                kernel = measured_digest(approved, f"approved {arch} WASI inspection kernel", "kernel_sha256")
+                initrd = measured_digest(execution, f"signed {label} WASI inspection boot archive", "initrd_sha256")
+                sample = command.get("packaged_sample")
+                stock = (command.get("packaged_command") is True or "firmware" in execution
+                         or (isinstance(sample, str) and sample in PORTABLE_SCORE_INPUTS
+                             and (not hosted_kvm or report.get("hosted_native_wasi_sample") == 1)))
+                if (execution.get("kernel_sha256") != kernel
+                        or hosted_kvm and execution.get("bundle_sha256") != approved.get("manifest_sha256")
+                        or stock and initrd != approved.get("initrd_sha256")):
+                    raise ValueError(f"the signed {label} WASI inspection differs from its approved boot assets")
         if require_runtime_approval:
             direct = command.get("native", [])
             if (command.get("runtime_imports_sha256") != reply or len(direct) != 2 or "hosted_kvm" not in command
