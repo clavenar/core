@@ -15,7 +15,7 @@ const QUALIFICATION_KEY: &str = "qualification.pub";
 const WITHDRAWALS_RECORD: &str = "release-withdrawals.json";
 const WITHDRAWALS_KEY: &str = "release-withdrawals.pub";
 const MAX_FILE_BYTES: u64 = 128 * 1024;
-const MAX_LAUNCHER_BYTES: usize = 512 * 1024;
+const MAX_LAUNCHER_BYTES: usize = 640 * 1024;
 const MAX_FILES: usize = 32;
 
 pub(super) struct LauncherFiles(Vec<(String, Vec<u8>)>);

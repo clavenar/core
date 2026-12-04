@@ -93,6 +93,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     confirm_wasi_command_import_receipts(report)
     confirm_signed_native_device_io(report)
     confirm_rv64_vector_receipts(report)
+    confirm_firecracker_wasi_receipts(report)
     verify_snapshot_qboot_receipts(report_value(report, "acceptance", "native_snapshots"),
                                    qualification.get("qboot_sha256"))
     return report
@@ -133,10 +134,49 @@ def wasi_native_executions(command):
     if not isinstance(direct, list) or not isinstance(media, dict):
         raise ValueError("the signed WASI result has malformed native runs")
     runs = [*direct, *media.values()]
-    runs.extend(command[name] for name in ("rv64_uboot", "rv64_unleashed_sd", "amd64_uefi", "hosted_kvm") if name in command)
+    runs.extend(command[name] for name in
+                ("rv64_uboot", "rv64_unleashed_sd", "amd64_uefi", "amd64_firecracker", "hosted_kvm")
+                if name in command)
     if any(not isinstance(run, dict) for run in runs):
         raise ValueError("the signed WASI result has malformed native runs")
     return runs
+
+
+def confirm_firecracker_wasi_receipts(report, expected=None):
+    pin = report_value(report, "qualification", "firecracker_sha256")
+    if expected not in (None, pin):
+        raise ValueError("the deployment differs from the approved Firecracker executable")
+    acceptance = report.get("acceptance")
+    names = (*PORTABLE_SCORE_INPUTS, "wasi_command")
+    receipts = {name: report_value(acceptance, name, "amd64_firecracker") for name in names}
+    if pin is None and not any(receipt is not None for receipt in receipts.values()):
+        return
+    amd64 = report_value(report, "native", "amd64")
+    if (not isinstance(pin, str) or re.fullmatch(r"[a-f0-9]{64}", pin) is None
+            or not isinstance(amd64, dict) or not isinstance(acceptance, dict)
+            or not isinstance(acceptance.get("simd_score"), dict)):
+        raise ValueError("the deployment lacks approved Firecracker WASI measurements")
+    boot = {field: measured_digest(amd64, f"AMD64 {field}", field)
+            for field in ("manifest_sha256", "kernel_sha256", "initrd_sha256")}
+    for name in names:
+        command = acceptance.get(name)
+        run = receipts[name]
+        stock = isinstance(command, dict) and (name in PORTABLE_SCORE_INPUTS or command.get("packaged_command") is True)
+        if not stock:
+            if run is not None:
+                raise ValueError("the deployment has an unexpected Firecracker WASI measurement")
+            continue
+        for field in ("module_sha256", "result_sha256"):
+            measured_digest(command, f"{name} {field}", field)
+        workload = {field: command.get(field) for field in
+                    ("module_sha256", "input_sha256", "input_format", "result_sha256", "runtime_imports_sha256")}
+        workload["inspected_imports_sha256"] = (command.get("runtime_imports_sha256")
+                                               if amd64.get("measures_wasi_import_digest") is True else None)
+        approved = boot | workload | {"architecture": "amd64", "accelerator": "kvm", "vmm": "firecracker",
+                                      "firecracker_sha256": pin, "egress_policy": "offline"}
+        if (not isinstance(run, dict) or any(run.get(key) != value for key, value in approved.items())
+                or type(run.get("guest_cpu_ns")) is not int or run["guest_cpu_ns"] <= 0):
+            raise ValueError(f"the Firecracker {name} receipt differs from the approved release or result")
 
 
 def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_approval=None,
@@ -706,6 +746,10 @@ def confirm_stock_wasi_command(bundle, report):
             raise ValueError("the signed WASI file archive differs from the stock Unleashed SD boot")
         runs.append(sd)
     if bundle.arch == "amd64":
+        if "amd64_firecracker" in proof:
+            if bundle.identity.get("firecracker_pvh") is not True:
+                raise ValueError("the signed WASI command requires a release with Firecracker PVH support")
+            runs.append(proof["amd64_firecracker"])
         kvm = proof.get("hosted_kvm")
         uefi = proof.get("amd64_uefi_media")
         if (not isinstance(kvm, dict) or kvm.get("bundle_sha256") != bundle.identity["manifest_sha256"]

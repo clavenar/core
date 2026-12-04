@@ -50,7 +50,8 @@ from native_release import release_signer
 from release_qualification import (
     NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE, RETAINED_WASI_RESULT_SHA256, STORAGE_FILESYSTEM,
     archive_approval, compare_native_device_io,
-    confirm_native_abi_receipt, confirm_native_device_profile, confirm_retained_sdk_result, confirm_retained_wasi_results,
+    confirm_firecracker_wasi_receipts, confirm_native_abi_receipt, confirm_native_device_profile,
+    confirm_retained_sdk_result, confirm_retained_wasi_results,
     confirm_rv64_vector_receipts,
     confirm_wasi_command_import_receipts, confirm_wasi_file_receipts,
     measured_digest, qualified_unleashed_qemu_digest,
@@ -768,6 +769,11 @@ def verify_saved_boot_pins(report, options):
     if getattr(options, "qboot_sha256", None) not in (None, qboot_pin):
         raise ValueError("the signed deployment differs from the approved qboot ROM")
     verify_snapshot_qboot_receipts(snapshots, qboot_pin)
+    confirm_firecracker_wasi_receipts(report, expected=getattr(options, "firecracker_sha256", None))
+    if report_value(report, "qualification", "firecracker_sha256") is not None:
+        amd64 = boot_bundle(options.amd64_bundle, report["native"]["amd64"]["manifest_sha256"])
+        if amd64.identity.get("firecracker_pvh") is not True:
+            raise ValueError("the AMD64 release does not provide Firecracker PVH support")
     verify_wasi_snapshot_receipts(report, snapshots, require_queued=options.snapshot_wasi_replies,
                                   command_samples=snapshot_command_samples(report, options),
                                   require_import_approval=getattr(options, "require_snapshot_wasi_import_approval", False),
@@ -2022,6 +2028,7 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
             raise ValueError("the RV64 release lacks the required HiFive Unleashed SD media")
     uefi_modes = ()
     stock_workload = stock_command or packaged_sample is not None
+    firecracker = getattr(options, "firecracker_executable", None) if stock_workload else None
     if stock_workload and options.qualify_paired:
         uefi_modes = ("optical", "usb")
     elif options.wasi_uefi is not None:
@@ -2111,6 +2118,8 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
         native_results = {}
         derived_archives = {}
         targets = [("rv64", "rv64", options.rv64_bundle, None), ("amd64", "amd64", options.amd64_bundle, None)]
+        if firecracker is not None:
+            targets.append(("amd64_firecracker", "amd64", options.amd64_bundle, None))
         if uboot is not None:
             targets.append(("rv64_uboot", "rv64", options.rv64_bundle, uboot))
         if unleashed is not None:
@@ -2128,13 +2137,18 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
             accelerator = "kvm" if arch == "amd64" and options.kvm else "tcg"
             directory = runtime / name
             sd = name == "rv64_unleashed_sd"
+            firecracker_run = name == "amd64_firecracker"
+            firecracker_pin = options.firecracker_sha256 if firecracker_run else None
             lease_ms = 75000 if sd else 12000
             launch = [sys.executable, "-B", ROOT / "platforms/qemu-riscv64-virt/host_bridge.py",
                       "--arch", arch, "--accel", accelerator, "--standalone", "--bundle", bundle.resolve(),
                       "--bundle-sha256", expected["manifest_sha256"], "--lease-ms", str(lease_ms), "--machine-dir", directory,
                       "--wasi-result", "--goal-spec", spec, "--goal-sha256", spec_pin]
             qemu_pin = options.rv64_unleashed_qemu_sha256 if sd else qemu_pins[arch]
-            if qemu_pin is not None:
+            if firecracker_run:
+                qemu_pin = None
+                launch.extend(["--firecracker-executable", firecracker.resolve(), "--firecracker-sha256", firecracker_pin])
+            elif qemu_pin is not None:
                 launch.extend(["--qemu-sha256", qemu_pin])
             vector_bits = getattr(options, "rv64_vector_bits", None) if arch == "rv64" and not sd else None
             if vector_bits is not None:
@@ -2189,6 +2203,9 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                     or (preopened_files and not stock_archive and derived != derived_archives[arch])
                     or record.get("opensbi_sha256") != opensbi_pin
                     or record.get("qemu_sha256") != qemu_pin
+                    or record.get("vmm") != ("firecracker" if firecracker_run else None)
+                    or record.get("firecracker_sha256") != firecracker_pin
+                    or record.get("firecracker_request_sha256") != firecracker_pin
                     or guest["state"] != "completed" or guest["egress_policy"] != "offline" or guest["spec_sha256"] != spec_pin
                     or guest["module_sha256"] != options.module_sha256 or guest.get("input_sha256") != options.stdin_sha256
                     or guest.get("input_format") != file_receipt.get("input_format")
@@ -2217,6 +2234,11 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                 measurement["firmware"] = firmware
             if sd:
                 measurement.update(board=record["board"], egress_policy=guest["egress_policy"])
+            if firecracker_run:
+                measurement.update(vmm=record["vmm"], firecracker_sha256=firecracker_pin,
+                                   manifest_sha256=record["release"]["manifest_sha256"],
+                                   module_sha256=guest["module_sha256"], input_sha256=guest.get("input_sha256"),
+                                   egress_policy=guest["egress_policy"])
             if opensbi_pin is not None:
                 measurement["opensbi_sha256"] = opensbi_pin
             if qemu_pin is not None:
@@ -2247,6 +2269,8 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
             result["rv64_uboot"] = native_results["rv64_uboot"]
         if unleashed is not None:
             result["rv64_unleashed_sd"] = native_results["rv64_unleashed_sd"]
+        if firecracker is not None:
+            result["amd64_firecracker"] = native_results["amd64_firecracker"]
         if options.wasi_uefi is not None:
             result["amd64_uefi"] = native_results[f"amd64_uefi_{options.wasi_uefi}"]
         elif uefi_modes:
@@ -2794,7 +2818,8 @@ def additional_evidence_paths(parser, qualifications, inputs, flag):
 
 
 def additional_boot_pins(parser, qualifications, inputs):
-    names = {"rv64-qemu", "amd64-qemu", "rv64-unleashed-qemu", "rv64-opensbi", "rv64-uboot", "uefi-code", "uefi-vars"}
+    names = {"rv64-qemu", "amd64-qemu", "rv64-unleashed-qemu", "rv64-opensbi", "rv64-uboot", "uefi-code",
+             "uefi-vars", "qboot", "firecracker"}
     approved = {}
     for location, name, value in inputs:
         report = Path(location).resolve()
@@ -2889,10 +2914,12 @@ def main():
                         help="require matching QEMU CPU measurements for every snapshot")
     parser.add_argument("--snapshot-systemd-resources", action="store_true",
                         help="run or require snapshots with delegated QEMU resource limits")
-    parser.add_argument("--tree-journal", type=Path, help="attach an approved read-only journal to the reference snapshots")
+    parser.add_argument("--tree-journal", type=Path, help="attach an approved read-only journal to the selected snapshots")
     parser.add_argument("--tree-journal-sha256", type=digest_argument, help="pin the tree journal used by the snapshots")
     parser.add_argument("--qboot-firmware", type=Path, help="include AMD64 microvm snapshots with this measured qboot ROM")
     parser.add_argument("--qboot-sha256", type=digest_argument, help="pin the qboot ROM for AMD64 microvm snapshots")
+    parser.add_argument("--firecracker-executable", type=Path, help="include Firecracker in packaged WASI qualification")
+    parser.add_argument("--firecracker-sha256", type=digest_argument, help="pin the qualified Firecracker executable")
     parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
@@ -3056,7 +3083,7 @@ def main():
         if any((options.bubblewrap, options.qualify_paired, options.qualify_standalone,
                 options.measure_native_devices, options.native_snapshots,
                 options.uefi_code, options.uefi_vars, options.rv64_uboot_firmware, options.rv64_opensbi_firmware,
-                options.rv64_unleashed_qemu, options.tree_journal, options.qboot_firmware)):
+                options.rv64_unleashed_qemu, options.tree_journal, options.qboot_firmware, options.firecracker_executable)):
             parser.error("--verify-qualification checks the saved report without live execution inputs")
         if not (options.revision and options.native_publisher_key and options.hosted_publisher_key):
             parser.error("--verify-qualification requires the revision and bundle publisher keys")
@@ -3075,6 +3102,9 @@ def main():
         parser.error("--qboot-firmware and --qboot-sha256 are used together")
     if options.qboot_firmware is not None and not (options.native_snapshots or options.qualify_paired):
         parser.error("qboot firmware requires native snapshots")
+    if not reviewing and ((options.firecracker_executable is None) != (options.firecracker_sha256 is None)
+                          or options.firecracker_executable is not None and not options.qualify_paired):
+        parser.error("--firecracker-executable and --firecracker-sha256 require paired qualification")
     if options.qualify_paired:
         required = {
             "--native-publisher-key": options.native_publisher_key,
@@ -3426,6 +3456,9 @@ def main():
                     report["qualification"]["required_snapshot_wasi_import_inspection"] = True
                 if options.qboot_sha256 is not None:
                     report["qualification"]["qboot_sha256"] = options.qboot_sha256
+                if options.firecracker_sha256 is not None:
+                    report["qualification"]["firecracker_sha256"] = options.firecracker_sha256
+                    confirm_firecracker_wasi_receipts(report)
                 if options.required_journal_filesystems:
                     report["qualification"]["required_native_journal_filesystems"] = options.required_journal_filesystems
                 if options.require_native_journal_retirement:
