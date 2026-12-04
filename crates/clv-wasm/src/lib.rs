@@ -15,8 +15,8 @@ mod wasi;
 use core::{fmt, ops::Range};
 use memory::Memory;
 pub use wasi::{
-    MAX_COMMAND_ARGUMENT_BYTES, MAX_COMMAND_ARGUMENTS, MAX_STDIN_BYTES, MAX_STDOUT_BYTES,
-    WASI_COMMAND_IMPORTS, WasiBindings,
+    MAX_COMMAND_ARGUMENT_BYTES, MAX_COMMAND_ARGUMENTS, MAX_PREOPEN_BYTES, MAX_PREOPEN_FILES,
+    MAX_STDIN_BYTES, MAX_STDOUT_BYTES, WASI_COMMAND_IMPORTS, WasiBindings, WasiInputFile,
 };
 use wasi::{SealedInput, Stdout};
 
@@ -953,6 +953,7 @@ impl Module {
             fuel,
             stdin,
             stdout,
+            None,
         )?;
         let FunctionOutcome::Returned([value, ..]) = outcome else {
             unreachable!("only a WASI command can call proc_exit");
@@ -978,11 +979,34 @@ impl Module {
         stdin: Option<&[u8]>,
         stdout: Option<&mut [u8]>,
     ) -> Result<(u32, usize), Error> {
+        self.run_command(arguments, fuel, stdin, stdout, None)
+    }
+
+    /// Runs a command with an explicit read-only directory and optional separate stdin.
+    pub fn run_wasi_command_with_files(
+        &self,
+        arguments: &[&[u8]],
+        fuel: &mut Fuel,
+        stdin: Option<&[u8]>,
+        stdout: Option<&mut [u8]>,
+        files: &[WasiInputFile<'_>],
+    ) -> Result<(u32, usize), Error> {
+        self.run_command(arguments, fuel, stdin, stdout, Some(files))
+    }
+
+    fn run_command(
+        &self,
+        arguments: &[&[u8]],
+        fuel: &mut Fuel,
+        stdin: Option<&[u8]>,
+        stdout: Option<&mut [u8]>,
+        files: Option<&[WasiInputFile<'_>]>,
+    ) -> Result<(u32, usize), Error> {
         if self.entry_kind != EntryKind::Command {
             return Err(Error::EntryKind);
         }
         let arguments = wasi::ArgumentList::new(arguments)?;
-        self.evaluate(&[], arguments, fuel, stdin, stdout)
+        self.evaluate(&[], arguments, fuel, stdin, stdout, files)
             .map(|(outcome, length)| {
                 let status = match outcome {
                     FunctionOutcome::Returned(_) => 0,
@@ -999,6 +1023,7 @@ impl Module {
         fuel: &mut Fuel,
         stdin: Option<&[u8]>,
         stdout: Option<&mut [u8]>,
+        files: Option<&[WasiInputFile<'_>]>,
     ) -> Result<(FunctionOutcome, usize), Error> {
         if self.required_streams.stdout && stdout.is_none() {
             return Err(Error::MissingStdout);
@@ -1010,6 +1035,7 @@ impl Module {
         if arguments.len() != usize::from(function.signature.arity) {
             return Err(Error::ArgumentCount);
         }
+        let directory = files.map(wasi::Preopen::from_files).transpose()?;
         let mut execution = Execution {
             fuel,
             globals: self.globals.map(|global| global.initial),
@@ -1023,9 +1049,15 @@ impl Module {
                 .filter(|_| self.bindings.stdin)
                 .map(SealedInput::new)
                 .transpose()?,
-            preopen: stdin
-                .filter(|_| self.bindings.stdin && self.preopens_input)
-                .map(wasi::Preopen::new),
+            preopen: if self.preopens_input {
+                directory.or_else(|| {
+                    stdin
+                        .filter(|_| self.bindings.stdin)
+                        .map(wasi::Preopen::new)
+                })
+            } else {
+                None
+            },
             command_arguments,
             dropped_data: 0,
             dropped_elements: 0,

@@ -1589,6 +1589,13 @@ An open descriptor returns `NOTCAPABLE` for positioned writes, allocation,
 resizing and timestamp changes. WASI socket imports return `NOTSOCK` on the
 same descriptors. These calls return `BADF` for missing or closed descriptors
 and leave result buffers untouched.
+
+Core 0.11.67 adds `Module::run_wasi_command_with_files` for callers of
+`clv-wasm`. The interpreter exposes up to four explicitly named files
+with a combined 4 KiB limit in the read-only directory. A command can
+enumerate the files, open them with independent cursors and read a
+separately bound stdin stream.
+
 Commands can import `fd_read`, `fd_pread` and `fd_write` before the caller
 chooses stream bindings. A call on an unbound stream returns `BADF`, so the
 command can handle the missing descriptor. A granted input or output keeps

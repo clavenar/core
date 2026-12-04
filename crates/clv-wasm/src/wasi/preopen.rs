@@ -1,9 +1,9 @@
 use crate::{Error, Fuel, Memory};
 
 use super::{
-    BADF, Descriptor, FAULT, FD_FILESTAT_GET, FDFLAG_NONBLOCK, FILETYPE_DIRECTORY,
-    FILETYPE_REGULAR_FILE, INPUT_INODE, INVAL, NOTCAPABLE, STDIN_RIGHTS, SUCCESS, SealedInput,
-    implied_rights, write_descriptor_result, write_filestat,
+    BADF, DIRECTORY_INODE, Descriptor, FAULT, FD_FILESTAT_GET, FDFLAG_NONBLOCK, FILETYPE_DIRECTORY,
+    FILETYPE_REGULAR_FILE, INPUT_INODE, INVAL, MAX_STDIN_BYTES, NOTCAPABLE, STDIN_RIGHTS, SUCCESS,
+    SealedInput, implied_rights, write_descriptor_result, write_filestat,
 };
 
 const DIRECTORY_FD: i32 = 3;
@@ -26,11 +26,22 @@ const MAX_PATH_BYTES: usize = 64;
 const DIRECTORY_NAME: &[u8] = b".";
 const INPUT_NAME: &[u8] = b"input";
 const DIRENT_BYTES: usize = 24;
-const END_COOKIE: u64 = 1;
+const MAX_DIRECTORY_BYTES: usize = (DIRENT_BYTES + MAX_PATH_BYTES) * MAX_PREOPEN_FILES;
 
-/// One immutable file over the goal's existing sealed input bytes.
+pub const MAX_PREOPEN_FILES: usize = 4;
+pub const MAX_PREOPEN_BYTES: usize = MAX_STDIN_BYTES;
+
+/// One immutable file at the root of the command's read-only directory.
+#[derive(Clone, Copy)]
+pub struct WasiInputFile<'a> {
+    pub name: &'a [u8],
+    pub bytes: &'a [u8],
+}
+
 pub(crate) struct Preopen<'a> {
-    bytes: &'a [u8],
+    files: [WasiInputFile<'a>; MAX_PREOPEN_FILES],
+    file_count: usize,
+    first_inode: u64,
     descriptor: Descriptor,
     opened: [Option<Opened<'a>>; MAX_OPEN_DESCRIPTORS],
 }
@@ -51,13 +62,60 @@ impl Opened<'_> {
 
 impl<'a> Preopen<'a> {
     pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self::with_files(
+            &[WasiInputFile {
+                name: INPUT_NAME,
+                bytes,
+            }],
+            INPUT_INODE,
+        )
+    }
+
+    pub(crate) fn from_files(files: &[WasiInputFile<'a>]) -> Result<Self, Error> {
+        if files.len() > MAX_PREOPEN_FILES {
+            return Err(Error::LimitExceeded);
+        }
+        let mut bytes = 0usize;
+        for (index, file) in files.iter().enumerate() {
+            if file.name.is_empty()
+                || file.name.len() > MAX_PATH_BYTES
+                || matches!(file.name, b"." | b"..")
+                || file.name.contains(&b'/')
+                || file.name.contains(&0)
+                || files[..index].iter().any(|other| other.name == file.name)
+            {
+                return Err(Error::InvalidArgument);
+            }
+            bytes = bytes
+                .checked_add(file.bytes.len())
+                .ok_or(Error::LimitExceeded)?;
+            if bytes > MAX_PREOPEN_BYTES {
+                return Err(Error::LimitExceeded);
+            }
+        }
+        // Explicit files are independent of stdin and have their own inode numbers.
+        Ok(Self::with_files(files, INPUT_INODE + 1))
+    }
+
+    fn with_files(files: &[WasiInputFile<'a>], first_inode: u64) -> Self {
         let mut descriptor = Descriptor::new(DIRECTORY_RIGHTS);
         descriptor.inheriting = STDIN_RIGHTS | DIRECTORY_RIGHTS;
+        let mut entries = [WasiInputFile {
+            name: b"",
+            bytes: b"",
+        }; MAX_PREOPEN_FILES];
+        entries[..files.len()].copy_from_slice(files);
         Self {
-            bytes,
+            files: entries,
+            file_count: files.len(),
+            first_inode,
             descriptor,
             opened: [const { None }; MAX_OPEN_DESCRIPTORS],
         }
+    }
+
+    fn files(&self) -> &[WasiInputFile<'a>] {
+        &self.files[..self.file_count]
     }
 
     fn index(fd: i32) -> Option<usize> {
@@ -211,11 +269,13 @@ impl<'a> Preopen<'a> {
         {
             return Ok(NOTCAPABLE);
         }
-        let is_directory = match lookup_path(path as u32, length as u32, memory, fuel)? {
-            PathLookup::Input if flags != 0 => return Ok(NOTDIR),
-            PathLookup::Input => false,
+        let file = match lookup_path(self.files(), path as u32, length as u32, memory, fuel)? {
+            PathLookup::File(_) if flags != 0 => return Ok(NOTDIR),
+            PathLookup::File(index) => {
+                Some((self.first_inode + index as u64, self.files[index].bytes))
+            }
             PathLookup::Directory if flags == 0 => return Ok(ISDIR),
-            PathLookup::Directory => true,
+            PathLookup::Directory => None,
             PathLookup::Rejected(error) => return Ok(error),
         };
         let Some((index, slot)) = self.opened.iter_mut().enumerate().find(|(_, slot)| {
@@ -227,23 +287,24 @@ impl<'a> Preopen<'a> {
         let fd = FIRST_OPEN_FD + index as i32;
         let status = write_descriptor_result(result as i32, &fd.to_le_bytes(), memory, fuel)?;
         if status == SUCCESS {
-            let applicable_rights = if is_directory {
-                DIRECTORY_RIGHTS
-            } else {
+            let applicable_rights = if file.is_some() {
                 STDIN_RIGHTS
+            } else {
+                DIRECTORY_RIGHTS
             };
             let mut descriptor = Descriptor::new(rights & applicable_rights);
             descriptor.flags = fd_flags as u16;
-            *slot = Some(if is_directory {
-                descriptor.inheriting = inheriting;
-                Opened::Directory(descriptor)
-            } else {
+            *slot = Some(if let Some((inode, bytes)) = file {
                 Opened::File(SealedInput {
                     fd,
-                    bytes: self.bytes,
+                    inode,
+                    bytes,
                     position: 0,
                     descriptor,
                 })
+            } else {
+                descriptor.inheriting = inheriting;
+                Opened::Directory(descriptor)
             });
         }
         Ok(status)
@@ -266,21 +327,30 @@ impl<'a> Preopen<'a> {
         {
             return Ok(FAULT);
         }
-        let mut entry = [0; DIRENT_BYTES + INPUT_NAME.len()];
-        let count = match cookie {
-            0 => {
-                entry[..8].copy_from_slice(&END_COOKIE.to_le_bytes());
-                entry[8..16].copy_from_slice(&INPUT_INODE.to_le_bytes());
-                entry[16..20].copy_from_slice(&(INPUT_NAME.len() as u32).to_le_bytes());
-                entry[20] = FILETYPE_REGULAR_FILE;
-                entry[DIRENT_BYTES..].copy_from_slice(INPUT_NAME);
-                length.min(entry.len())
-            }
-            END_COOKIE => 0,
-            _ => return Ok(INVAL),
+        let Ok(start) = usize::try_from(cookie) else {
+            return Ok(INVAL);
         };
+        if start > self.file_count {
+            return Ok(INVAL);
+        }
+        let mut directory = [0; MAX_DIRECTORY_BYTES];
+        let mut end = 0;
+        for (index, file) in self.files().iter().enumerate().skip(start) {
+            if end >= length {
+                break;
+            }
+            let next = end + DIRENT_BYTES + file.name.len();
+            let entry = &mut directory[end..next];
+            entry[..8].copy_from_slice(&(index as u64 + 1).to_le_bytes());
+            entry[8..16].copy_from_slice(&(self.first_inode + index as u64).to_le_bytes());
+            entry[16..20].copy_from_slice(&(file.name.len() as u32).to_le_bytes());
+            entry[20] = FILETYPE_REGULAR_FILE;
+            entry[DIRENT_BYTES..].copy_from_slice(file.name);
+            end = next;
+        }
+        let count = end.min(length);
         fuel.charge(count + size_of::<u32>())?;
-        memory.write(buffer as u32, 0, &entry[..count])?;
+        memory.write(buffer as u32, 0, &directory[..count])?;
         memory.write(result as u32, 0, &(count as u32).to_le_bytes())?;
         Ok(SUCCESS)
     }
@@ -292,19 +362,14 @@ impl<'a> Preopen<'a> {
         memory: &mut Memory,
         fuel: &mut Fuel,
     ) -> Result<i32, Error> {
-        let Some((file_type, descriptor)) = self.descriptor(fd) else {
-            return Ok(BADF);
-        };
-        let status = descriptor.status(FD_FILESTAT_GET);
+        if let Some(file) = self.input(fd) {
+            return file.filestat(result, memory, fuel);
+        }
+        let status = self.status(fd, FD_FILESTAT_GET);
         if status != SUCCESS {
             return Ok(status);
         }
-        let size = if file_type == FILETYPE_DIRECTORY {
-            0
-        } else {
-            self.bytes.len()
-        };
-        write_filestat(file_type, size, result, memory, fuel)
+        write_filestat(FILETYPE_DIRECTORY, DIRECTORY_INODE, 0, result, memory, fuel)
     }
 
     pub(super) fn path_filestat(
@@ -320,15 +385,18 @@ impl<'a> Preopen<'a> {
         if i64::from(flags) & !SYMLINK_FOLLOW != 0 {
             return Ok(NOTCAPABLE);
         }
-        match lookup_path(path as u32, length as u32, memory, fuel)? {
-            PathLookup::Input => write_filestat(
+        match lookup_path(self.files(), path as u32, length as u32, memory, fuel)? {
+            PathLookup::File(index) => write_filestat(
                 FILETYPE_REGULAR_FILE,
-                self.bytes.len(),
+                self.first_inode + index as u64,
+                self.files[index].bytes.len(),
                 result,
                 memory,
                 fuel,
             ),
-            PathLookup::Directory => write_filestat(FILETYPE_DIRECTORY, 0, result, memory, fuel),
+            PathLookup::Directory => {
+                write_filestat(FILETYPE_DIRECTORY, DIRECTORY_INODE, 0, result, memory, fuel)
+            }
             PathLookup::Rejected(error) => Ok(error),
         }
     }
@@ -351,8 +419,8 @@ impl<'a> Preopen<'a> {
             return Ok(FAULT);
         }
         Ok(
-            match lookup_path(path as u32, length as u32, memory, fuel)? {
-                PathLookup::Input | PathLookup::Directory => INVAL,
+            match lookup_path(self.files(), path as u32, length as u32, memory, fuel)? {
+                PathLookup::File(_) | PathLookup::Directory => INVAL,
                 PathLookup::Rejected(error) => error,
             },
         )
@@ -360,12 +428,13 @@ impl<'a> Preopen<'a> {
 }
 
 enum PathLookup {
-    Input,
+    File(usize),
     Directory,
     Rejected(i32),
 }
 
 fn lookup_path(
+    files: &[WasiInputFile<'_>],
     path: u32,
     length: u32,
     memory: &Memory,
@@ -385,10 +454,12 @@ fn lookup_path(
         name = tail;
     }
     Ok(match name {
-        INPUT_NAME => PathLookup::Input,
         DIRECTORY_NAME => PathLookup::Directory,
         b"" if length != 0 => PathLookup::Directory,
-        _ => PathLookup::Rejected(NOENT),
+        _ => files
+            .iter()
+            .position(|file| file.name == name)
+            .map_or(PathLookup::Rejected(NOENT), PathLookup::File),
     })
 }
 

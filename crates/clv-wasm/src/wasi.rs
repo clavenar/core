@@ -2,6 +2,7 @@ mod poll;
 mod preopen;
 
 pub(crate) use preopen::Preopen;
+pub use preopen::{MAX_PREOPEN_BYTES, MAX_PREOPEN_FILES, WasiInputFile};
 
 use crate::memory::Memory;
 use crate::{
@@ -807,17 +808,12 @@ fn write_descriptor_result(
 
 fn write_filestat(
     file_type: u8,
+    inode: u64,
     size: usize,
     result: i32,
     memory: &mut Memory,
     fuel: &mut Fuel,
 ) -> Result<i32, Error> {
-    // The sealed input and its directory have one stable identity per evaluation.
-    let inode = match file_type {
-        FILETYPE_DIRECTORY => DIRECTORY_INODE,
-        FILETYPE_REGULAR_FILE => INPUT_INODE,
-        _ => 0,
-    };
     let mut stat = [0; FILESTAT_BYTES];
     stat[8..16].copy_from_slice(&inode.to_le_bytes());
     stat[16] = file_type;
@@ -862,6 +858,7 @@ fn read_iovecs(
 
 pub(crate) struct SealedInput<'a> {
     fd: i32,
+    inode: u64,
     bytes: &'a [u8],
     position: u64,
     descriptor: Descriptor,
@@ -874,6 +871,7 @@ impl<'a> SealedInput<'a> {
         }
         Ok(Self {
             fd: STDIN_FD,
+            inode: INPUT_INODE,
             bytes,
             position: 0,
             descriptor: Descriptor::new(STDIN_RIGHTS),
@@ -887,6 +885,7 @@ impl<'a> SealedInput<'a> {
         }
         write_filestat(
             FILETYPE_REGULAR_FILE,
+            self.inode,
             self.bytes.len(),
             result,
             memory,
@@ -1012,7 +1011,7 @@ impl Stdout {
         if status != SUCCESS {
             return Ok(status);
         }
-        write_filestat(FILETYPE_UNKNOWN, 0, result, memory, fuel)
+        write_filestat(FILETYPE_UNKNOWN, 0, 0, result, memory, fuel)
     }
 
     fn write(
