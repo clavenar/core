@@ -740,12 +740,17 @@ def wasi_command_steps(spec, release):
     if "expected_result_sha256" in spec:
         measurement["expected_result_sha256"] = spec["expected_result_sha256"]
     import_audit = b""
+    import_check = ()
     if imports_pin := spec.get("expected_imports_sha256"):
         if release.get("wasi_command_import_approval") != 1:
             raise ValueError("the native release does not support a WASI import approval")
         measurement["expected_imports_sha256"] = imports_pin
         options.append(f" --wasi-imports-sha256 {imports_pin}")
         import_audit = rb" expected_imports_sha256=(?P<imports_sha256>[0-9a-f]{64}) imports=matched"
+        import_check = (("goal audit --wasm",
+                         rb"(?m)^agent=" + HANDLE + rb" child=(?P<import_child>" + HANDLE + rb") "
+                         + rb"[^\r\n]* expected_imports_sha256=(?P<import_digest>[0-9a-f]{64}) "
+                         + rb"imports=(?P<import_status>matched|mismatch|unchecked)\r?$"),)
     reads = length
     stdin_audit = b""
     if stdin := command.get("input"):
@@ -768,6 +773,7 @@ def wasi_command_steps(spec, release):
         (f"agent run external --wasm-file {command['name']} --module-sha256 {pin} --fuel {fuel} "
          "--wasi-command --wasi-stdout" + "".join(options), LAUNCHED),
         ("wait external", rb"(?m)^external exited 0x000000000000000(?P<worker_exit_status>[01])\r?$"),
+        *import_check,
         ("recv external", WASI_REPLY_LINE),
         ("goal audit --reads", rb"(?m)^.*\bread_bytes=(?P<read_bytes>[0-9]+)\b"),
         ("goal budget --cpu-ns", rb"(?m)^cpu_ns=(?P<cpu_ns>[1-9][0-9]*) "),
@@ -983,6 +989,14 @@ class MachineGoal:
                 and b"agent native MCP checkpoint saved (pending)" not in response.splitlines()):
             raise ValueError("the managed native search was dispatched without a confirmed checkpoint")
         fields = {key: value.decode("ascii") for key, value in match.groupdict().items() if value is not None}
+        if "import_status" in fields:
+            if (fields.pop("import_child") != self.receipt["child_id"]
+                    or fields.pop("import_digest") != self.receipt["expected_imports_sha256"]):
+                raise ValueError("the WASI import audit differs from the admitted approval")
+            status = fields.pop("import_status")
+            if status != "matched":
+                self.receipt["failure"] = f"wasi-import-approval-{status}"
+                raise ValueError(f"the guest reported an import approval {status}")
         if "checkpoint_failure" in fields and fields["checkpoint_failure"] != self.receipt["expected_failure"]:
             raise ValueError("the guest reports a different saved native failure")
         if "reviewer_id" in fields and (fields.pop("review_goal") != self.receipt["goal_id"]
