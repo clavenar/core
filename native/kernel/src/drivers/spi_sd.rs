@@ -1,6 +1,7 @@
 //! SD sector access over the HiFive Unleashed's SiFive SPI controller.
 
 use core::ptr::without_provenance_mut;
+use core::task::Poll;
 
 use crate::arch::{monotonic_nanos, order_device_accesses};
 
@@ -19,11 +20,13 @@ const FIFO_NOT_READY: u32 = 1 << 31;
 const INIT_NS: u64 = 1_500_000_000;
 const READ_NS: u64 = 1_000_000_000;
 const WRITE_NS: u64 = 1_000_000_000;
+const SECTOR_TRANSFER_NS: u64 = 50_000_000;
 const SECTOR_BYTES: usize = 512;
 const DUMMY: u8 = 0xff;
 const IDLE: u8 = 1;
 const HIGH_CAPACITY: u32 = 1 << 30;
 const CSD_WRITE_PROTECT: u8 = 0x30;
+const STATUS_WRITE_PROTECT: u8 = 0x20;
 
 pub(crate) enum Error {
     Timeout,
@@ -32,6 +35,7 @@ pub(crate) enum Error {
     Checksum,
     WriteProtected,
     ReadBack,
+    Busy,
 }
 
 impl Error {
@@ -43,6 +47,7 @@ impl Error {
             Self::Checksum => b"spi sd sector checksum mismatch\r\n",
             Self::WriteProtected => b"spi sd card is write-protected\r\n",
             Self::ReadBack => b"spi sd written sector does not match readback\r\n",
+            Self::Busy => b"spi sd already has a write in progress\r\n",
         }
     }
 }
@@ -82,11 +87,19 @@ impl Spi {
         deadline: u64,
         operation: impl FnOnce() -> Result<T, Error>,
     ) -> Result<T, Error> {
+        let result = self.select(deadline).and_then(|()| operation());
+        let trailing_clocks = self.deselect(deadline);
+        result.and_then(|value| trailing_clocks.map(|()| value))
+    }
+
+    fn select(&self, deadline: u64) -> Result<(), Error> {
         self.write(CSMODE, CS_HOLD);
-        let result = self.exchange(DUMMY, deadline).and_then(|_| operation());
+        self.exchange(DUMMY, deadline).map(|_| ())
+    }
+
+    fn deselect(&self, deadline: u64) -> Result<(), Error> {
         self.write(CSMODE, CS_OFF);
-        let trailing_clocks = self.exchange(DUMMY, deadline);
-        result.and_then(|value| trailing_clocks.map(|_| value))
+        self.exchange(DUMMY, deadline).map(|_| ())
     }
 
     fn command(&self, opcode: u8, argument: u32, deadline: u64) -> Result<u8, Error> {
@@ -129,20 +142,87 @@ impl Spi {
                     _ => return Err(Error::Response),
                 }
             }
-            let mut data = [0; N];
-            for byte in &mut data {
-                *byte = self.exchange(DUMMY, deadline)?;
-            }
-            let check = u16::from_be_bytes([
-                self.exchange(DUMMY, deadline)?,
-                self.exchange(DUMMY, deadline)?,
-            ]);
-            if check != data_crc(&data) {
-                return Err(Error::Checksum);
-            }
-            Ok(data)
+            self.read_payload(deadline)
         })
     }
+
+    fn read_payload<const N: usize>(&self, deadline: u64) -> Result<[u8; N], Error> {
+        let mut data = [0; N];
+        for byte in &mut data {
+            *byte = self.exchange(DUMMY, deadline)?;
+        }
+        let check = u16::from_be_bytes([
+            self.exchange(DUMMY, deadline)?,
+            self.exchange(DUMMY, deadline)?,
+        ]);
+        if check != data_crc(&data) {
+            return Err(Error::Checksum);
+        }
+        Ok(data)
+    }
+
+    fn advance_write(&self, write: &mut SectorWrite, deadline: u64) -> Result<Poll<()>, Error> {
+        let byte = self.exchange(DUMMY, deadline)?;
+        match write.phase {
+            WritePhase::Response if byte == DUMMY => {}
+            WritePhase::Response => match byte & 0x1f {
+                0x05 => write.phase = WritePhase::Programming,
+                0x0b => return Err(Error::Checksum),
+                _ => return Err(Error::Response),
+            },
+            // The card holds its data line low while it programs the block.
+            WritePhase::Programming if byte == DUMMY => {
+                self.deselect(deadline)?;
+                self.check_write_status(deadline)?;
+                self.select(deadline)?;
+                if self.command(17, write.address, deadline)? != 0 {
+                    return Err(Error::Response);
+                }
+                write.phase = WritePhase::Readback;
+                write.deadline = monotonic_nanos().saturating_add(READ_NS);
+            }
+            WritePhase::Programming => {}
+            WritePhase::Readback if byte == DUMMY => {}
+            WritePhase::Readback => {
+                if byte != 0xfe {
+                    return Err(Error::Response);
+                }
+                if self.read_payload(deadline)? != write.expected {
+                    return Err(Error::ReadBack);
+                }
+                self.deselect(deadline)?;
+                return Ok(Poll::Ready(()));
+            }
+        }
+        Ok(Poll::Pending)
+    }
+
+    fn check_write_status(&self, deadline: u64) -> Result<(), Error> {
+        self.selected(deadline, || {
+            let first = self.command(13, 0, deadline)?;
+            let second = self.exchange(DUMMY, deadline)?;
+            if second & STATUS_WRITE_PROTECT != 0 {
+                return Err(Error::WriteProtected);
+            }
+            if first != 0 || second != 0 {
+                return Err(Error::Response);
+            }
+            Ok(())
+        })
+    }
+}
+
+enum WritePhase {
+    Response,
+    Programming,
+    Readback,
+}
+
+struct SectorWrite {
+    phase: WritePhase,
+    address: u32,
+    deadline: u64,
+    expected: [u8; SECTOR_BYTES],
 }
 
 pub(crate) struct Card {
@@ -150,6 +230,7 @@ pub(crate) struct Card {
     block_addressing: bool,
     sectors: u64,
     write_protected: bool,
+    write: Option<SectorWrite>,
 }
 
 impl Card {
@@ -217,6 +298,7 @@ impl Card {
             block_addressing,
             sectors,
             write_protected: csd[14] & CSD_WRITE_PROTECT != 0,
+            write: None,
         })
     }
 
@@ -225,6 +307,9 @@ impl Card {
     }
 
     pub(crate) fn read_sector(&self, sector: u32) -> Result<[u8; SECTOR_BYTES], Error> {
+        if self.write.is_some() {
+            return Err(Error::Busy);
+        }
         let address = self.address(sector)?;
         let deadline = monotonic_nanos().saturating_add(READ_NS);
         self.spi.read_data(17, address, deadline)
@@ -235,18 +320,36 @@ impl Card {
         sector: u32,
         data: &[u8; SECTOR_BYTES],
     ) -> Result<(), Error> {
+        self.begin_write(sector, data)?;
+        loop {
+            if let Poll::Ready(result) = self.poll_write() {
+                return result;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    pub(crate) fn begin_write(
+        &mut self,
+        sector: u32,
+        data: &[u8; SECTOR_BYTES],
+    ) -> Result<(), Error> {
+        if self.write.is_some() {
+            return Err(Error::Busy);
+        }
         if self.write_protected {
             return Err(Error::WriteProtected);
         }
         let address = self.address(sector)?;
-        let deadline = monotonic_nanos().saturating_add(WRITE_NS);
+        let now = monotonic_nanos();
+        let deadline = now.saturating_add(SECTOR_TRANSFER_NS);
         self.spi.selected(deadline, || {
             if self.spi.command(59, 1, deadline)? != 0 {
                 return Err(Error::Response);
             }
             Ok(())
         })?;
-        self.spi.selected(deadline, || {
+        let submitted = self.spi.select(deadline).and_then(|()| {
             if self.spi.command(24, address, deadline)? != 0 {
                 return Err(Error::Response);
             }
@@ -256,36 +359,38 @@ impl Card {
             for byte in data.iter().copied().chain(data_crc(data).to_be_bytes()) {
                 self.spi.exchange(byte, deadline)?;
             }
-            loop {
-                let response = self.spi.exchange(DUMMY, deadline)?;
-                if response == DUMMY {
-                    continue;
-                }
-                match response & 0x1f {
-                    0x05 => break,
-                    0x0b => return Err(Error::Checksum),
-                    _ => return Err(Error::Response),
-                }
-            }
-            // The card holds the SPI data line low while it programs the block.
-            while self.spi.exchange(DUMMY, deadline)? != DUMMY {}
             Ok(())
-        })?;
-        self.spi.selected(deadline, || {
-            let first = self.spi.command(13, 0, deadline)?;
-            let second = self.spi.exchange(DUMMY, deadline)?;
-            if second & 0x20 != 0 {
-                return Err(Error::WriteProtected);
-            }
-            if first != 0 || second != 0 {
-                return Err(Error::Response);
-            }
-            Ok(())
-        })?;
-        if self.read_sector(sector)? != *data {
-            return Err(Error::ReadBack);
+        });
+        if let Err(error) = submitted {
+            let _ = self.spi.deselect(deadline);
+            return Err(error);
         }
+        self.write = Some(SectorWrite {
+            phase: WritePhase::Response,
+            address,
+            deadline: now.saturating_add(WRITE_NS),
+            expected: *data,
+        });
         Ok(())
+    }
+
+    pub(crate) fn poll_write(&mut self) -> Poll<Result<(), Error>> {
+        let Some(write) = &mut self.write else {
+            return Poll::Pending;
+        };
+        let deadline = write
+            .deadline
+            .min(monotonic_nanos().saturating_add(SECTOR_TRANSFER_NS));
+        match self.spi.advance_write(write, deadline) {
+            Ok(Poll::Pending) => Poll::Pending,
+            result => {
+                if result.is_err() {
+                    let _ = self.spi.deselect(deadline);
+                }
+                self.write = None;
+                Poll::Ready(result.map(|_| ()))
+            }
+        }
     }
 
     fn address(&self, sector: u32) -> Result<u32, Error> {
