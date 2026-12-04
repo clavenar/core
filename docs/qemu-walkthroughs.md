@@ -400,6 +400,18 @@ The reviewer checks the package pins and signatures, reconstructs the
 report from the machine records, and checks its exact bytes against the
 approved report.
 
+To run a signed plan from qualified release archives, add
+`qualification_report_sha256`, `release_archive_sha256`,
+`release_archive_bytes` and `release_publisher_key_sha256` to each trial's
+`boot` object. Use one deployment report for the entire plan and take the
+archive and publisher measurements from the report for the trial's architecture.
+Pass the compressed archive to `--rv64-bundle` or `--amd64-bundle` and give
+each executor the same report with `--qualification FILE`,
+`--qualification-publisher-key PUBLIC_KEY` and
+`--bundle-publisher-key PUBLIC_KEY`. The launcher verifies the original
+archive before boot. Shard review checks the recorded archive identity
+against the plan.
+
 ### Compare a packaged WASI command in signed shards
 
 A signed trial can pin `qemu_cpu_sha256` in its `boot` object together

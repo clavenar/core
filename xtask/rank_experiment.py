@@ -3,6 +3,7 @@
 import argparse
 from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass
 from hashlib import sha256
 from fcntl import LOCK_EX, LOCK_NB, flock
@@ -21,9 +22,11 @@ PLATFORM = ROOT / "platforms/qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
 
 from boot_bundle import (
-    PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, boot_bundle, command_boot_archive, portable_fuel_limit,
+    PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, boot_bundle, command_boot_archive, load_publisher_key,
+    native_bundle_directory, portable_fuel_limit,
     resolve_wasi_import_approval, supports_wasi_import_inspection,
 )
+from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from firecracker_native import MAX_FIRECRACKER_BYTES
 from host_json import decode_json
 from machine_artifact import approved_tree_seed, export_wasi_result, install_verified
@@ -34,6 +37,7 @@ from machine_goal import (
 from machine_record import read_status, sync_directory
 from qemu_monitor import approved_qemu_cpu
 from qemu_native import MAX_QBOOT_BYTES, RV64_VECTOR_WIDTHS, UNLEASHED_SD_TCG_THREAD, verification_host
+from release_qualification import read_signed_qualification, stage_qualified_archive
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, sign as sign_ssh, valid_public_key, verify as verify_ssh
 from unleashed_sd import boot_firmware as unleashed_sd_firmware, valid_gem_loopback
 
@@ -52,6 +56,8 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 MACHINE_ID = re.compile(r"[a-f0-9]{32}")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 BUNDLE_BOOT_PINS = {"kernel_sha256", "initrd_sha256"}
+ARCHIVE_BOOT_PINS = {"qualification_report_sha256", "release_archive_sha256", "release_archive_bytes",
+                     "release_publisher_key_sha256"}
 FIRECRACKER_PIN = "firecracker_sha256"
 WORKER_BOOT_PINS = {"qemu_sha256", "opensbi_sha256", FIRECRACKER_PIN}
 CPU_BOOT_PINS = {"qemu_cpu_sha256", "rv64_vector_bits"}
@@ -67,8 +73,9 @@ FIRMWARE_BOOT_PINS = (UBOOT_BOOT_PINS.keys() | UEFI_BOOT_PINS.keys() | UNLEASHED
                       | {UNLEASHED_TCG_PIN, QBOOT_PIN})
 FIRMWARE_RUNTIME_PINS = {"uboot_code_sha256", "uefi_code_sha256", "uefi_vars_sha256", QBOOT_PIN}
 FIRMWARE_MEDIA_PINS = FIRMWARE_BOOT_PINS - FIRMWARE_RUNTIME_PINS - {"uefi_medium"}
-OPTIONAL_BOOT_PINS = (WORKER_BOOT_PINS | CPU_BOOT_PINS | FIRMWARE_BOOT_PINS
-                      | {"unleashed_input_sha256", "unleashed_gem_loopback"})
+RUNTIME_BOOT_PINS = (WORKER_BOOT_PINS | CPU_BOOT_PINS | FIRMWARE_BOOT_PINS
+                     | {"unleashed_input_sha256", "unleashed_gem_loopback"})
+OPTIONAL_BOOT_PINS = RUNTIME_BOOT_PINS | ARCHIVE_BOOT_PINS
 UEFI_MEDIA = ("optical", "usb")
 RETRYABLE_TRIAL_STATES = {"cancelled", "expired", "failed", "interrupted"}
 
@@ -104,6 +111,14 @@ class Trial:
     @property
     def firecracker_sha256(self):
         return self.boot.get(FIRECRACKER_PIN) if self.boot is not None else None
+
+    @property
+    def qualification_sha256(self):
+        return (self.boot or {}).get("qualification_report_sha256")
+
+    @property
+    def release_archive(self):
+        return {"sha256": self.boot["release_archive_sha256"], "bytes": self.boot["release_archive_bytes"]}
 
     @property
     def opensbi_sha256(self):
@@ -179,8 +194,14 @@ class Trial:
         required_boot = BUNDLE_BOOT_PINS | ({"derived_initrd_sha256"} if derived_initrd else set())
         if pinned_boot and (not isinstance(boot, dict) or set(boot) - OPTIONAL_BOOT_PINS != required_boot
                             or not all(valid_digest(pin) for key, pin in boot.items()
-                                       if key not in ("uefi_medium", "rv64_vector_bits", "unleashed_gem_loopback", UNLEASHED_TCG_PIN))):
+                                       if key not in ("uefi_medium", "rv64_vector_bits", "release_archive_bytes",
+                                                      "unleashed_gem_loopback", UNLEASHED_TCG_PIN))):
             raise ValueError("a measured trial requires kernel and initrd SHA-256 pins")
+        if pinned_boot and (archive_pins := boot.keys() & ARCHIVE_BOOT_PINS):
+            size = boot.get("release_archive_bytes")
+            if (not signed_plan or archive_pins != ARCHIVE_BOOT_PINS
+                    or type(size) is not int or not 0 < size <= MAX_RELEASE_ARCHIVE_BYTES):
+                raise ValueError("a qualified trial requires the report, archive and publisher pins in a signed plan")
         if pinned_boot and "opensbi_sha256" in boot and arch != "rv64":
             raise ValueError("an OpenSBI pin requires an RV64 trial")
         if pinned_boot and FIRECRACKER_PIN in boot and (
@@ -350,6 +371,8 @@ def parse_plan(data):
             command["compare_input_transports"] = True
     if len({trial.name for trial in trials}) != len(trials):
         raise ValueError("rank trial names must be distinct")
+    if len({trial.qualification_sha256 for trial in trials}) != 1:
+        raise ValueError("all trials must use the same deployment qualification")
     if named and len(executor_names(trials)) < 2:
         raise ValueError("a worker-assigned plan requires at least two executors")
     executor_keys = {}
@@ -373,7 +396,7 @@ def parse_plan(data):
         images = {}
         firmware = {}
         for trial in trials:
-            base_boot = {name: pin for name, pin in trial.boot.items() if name not in OPTIONAL_BOOT_PINS}
+            base_boot = {name: pin for name, pin in trial.boot.items() if name not in RUNTIME_BOOT_PINS}
             inputs = (trial.bundle_sha256, base_boot)
             if admitted.setdefault(trial.arch, inputs) != inputs:
                 raise ValueError("measured trials on one architecture require identical release and base boot pins")
@@ -394,7 +417,29 @@ def parse_plan(data):
     return sha256(data).hexdigest(), trials, declared, selected, measured, executor_keys, command, executor_hosts
 
 
-def approve(trials, bundles, source=None):
+def stage_release_archives(trials, bundles, options, stack):
+    publisher = load_publisher_key(options.bundle_publisher_key)
+    publisher_pin = sha256(publisher.encode("ascii")).hexdigest()
+    qualifier = load_publisher_key(options.qualification_publisher_key)
+    qualification = read_signed_qualification(options.qualification, qualifier,
+                                             expected_sha256=trials[0].qualification_sha256)
+    directory = Path(stack.enter_context(TemporaryDirectory(prefix="clv-rank-release-")))
+    archives, extracted = {}, {}
+    for trial in trials:
+        arch = trial.arch
+        if arch in archives:
+            continue
+        if arch not in bundles or trial.boot["release_publisher_key_sha256"] != publisher_pin:
+            raise ValueError(f"{arch} trials require their approved compressed release and publisher")
+        archive, _, proof = stage_qualified_archive(bundles[arch], directory / f"{arch}.tar.gz", qualification, (arch,))
+        if proof != trial.release_archive:
+            raise ValueError(f"the {arch} release archive differs from the signed trial plan")
+        archives[arch] = archive
+        extracted[arch] = stack.enter_context(native_bundle_directory(archive, expected=trial.bundle_sha256))
+    return extracted, archives, publisher
+
+
+def approve(trials, bundles, source=None, *, publisher_key=None):
     checked = {}
     modules = set()
     command = source["command"] if source is not None else None
@@ -403,7 +448,7 @@ def approve(trials, bundles, source=None):
         if bundle is None:
             raise ValueError(f"{trial.arch} trials require a native bundle")
         if trial.arch not in checked:
-            native = boot_bundle(bundle, trial.bundle_sha256, verify_files=True)
+            native = boot_bundle(bundle, trial.bundle_sha256, publisher_key=publisher_key, verify_files=True)
             if native.arch != trial.arch:
                 raise ValueError("trial bundle architecture differs")
             if command is not None:
@@ -495,6 +540,11 @@ def measure(trial, bundle, module, directory, resources, boot, source, boot_path
                "--arch", trial.arch, "--accel", trial.accel, "--standalone",
                "--bundle", bundle, "--bundle-sha256", trial.bundle_sha256,
                "--lease-ms", str(lease_ms), "--machine-dir", record]
+    if trial.qualification_sha256 is not None:
+        command.extend(["--qualification", boot_paths["qualification"],
+                        "--qualification-sha256", trial.qualification_sha256,
+                        "--qualification-publisher-key", boot_paths["qualification_publisher"],
+                        "--bundle-publisher-key", boot_paths["bundle_publisher"], "--require-archive-digest"])
     if sd:
         command.append("--unleashed-sd")
     elif trial.board is not None:
@@ -683,6 +733,16 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
     if (receipt.get("vmm") != ("firecracker" if trial.firecracker_sha256 is not None else None)
             or receipt.get(FIRECRACKER_PIN) != trial.firecracker_sha256):
         raise ValueError(f"rank trial {trial.name} differs from the admitted VMM")
+    if trial.qualification_sha256 is not None:
+        archive = receipt.get("qualified_archive")
+        publisher = receipt["release"].get("publisher_key_sha256")
+        if (archive != trial.release_archive or type(archive["bytes"]) is not int
+                or receipt.get("qualification_report_sha256") != trial.qualification_sha256
+                or publisher != trial.boot["release_publisher_key_sha256"]):
+            raise ValueError(f"rank trial {trial.name} differs from the approved release archive")
+        runtime.update(qualification_report_sha256=receipt["qualification_report_sha256"],
+                       release_archive_sha256=archive["sha256"], release_archive_bytes=archive["bytes"],
+                       release_publisher_key_sha256=publisher)
     cpu_pins = {name: pin for name, pin in (trial.boot or {}).items() if name in CPU_BOOT_PINS}
     if cpu_pins:
         cpu = approved_qemu_cpu(receipt.get("qemu_cpu"), trial.arch)
@@ -924,6 +984,8 @@ def run_experiment(options, report, trials, bundles, module, boots, source):
         approved = report.copy()
         boot_paths = {"opensbi": options.opensbi_firmware, "uboot": options.uboot_firmware, "qboot": options.qboot_firmware,
                       "firecracker": options.firecracker_executable,
+                      "qualification": options.qualification, "qualification_publisher": options.qualification_publisher_key,
+                      "bundle_publisher": options.bundle_publisher_key,
                       "uefi_code": options.uefi_code, "uefi_vars": options.uefi_vars,
                       "rv64_qemu": options.rv64_qemu_executable, "amd64_qemu": options.amd64_qemu_executable}
         report.update(execute(trials, bundles, module, directory, options.workers, options.resources,
@@ -1138,6 +1200,8 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
             raise ValueError("the rank report contains an unplanned Firecracker measurement")
         if receipt.keys() & FIRMWARE_BOOT_PINS != (trial.boot or {}).keys() & FIRMWARE_BOOT_PINS:
             raise ValueError("the rank report contains unplanned firmware measurements")
+        if receipt.keys() & ARCHIVE_BOOT_PINS != (trial.boot or {}).keys() & ARCHIVE_BOOT_PINS:
+            raise ValueError("the rank report contains unplanned release archive measurements")
         sd_input = trial.unleashed_input_sha256 is not None
         if (("unleashed_input_sha256" in receipt) != sd_input
                 or receipt.get("input_source") != ("unleashed-sd" if sd_input else None)):
@@ -1377,6 +1441,9 @@ def main():
     parser.add_argument("--uefi-vars", type=Path, help="supply the pinned initial OVMF variables for selected AMD64 trials")
     parser.add_argument("--rv64-bundle", type=Path)
     parser.add_argument("--amd64-bundle", type=Path)
+    parser.add_argument("--qualification", type=Path, help="supply the signed deployment report for qualified archive execution")
+    parser.add_argument("--qualification-publisher-key", type=Path, help="trusted Ed25519 public key for the deployment report")
+    parser.add_argument("--bundle-publisher-key", type=Path, help="trusted Ed25519 public key for the qualified release archives")
     parser.add_argument("--output", type=Path, help="execute into a new private experiment directory")
     parser.add_argument("--tree-from-machine", type=Path, help="use a re-approved native tree in a file experiment")
     parser.add_argument("--wasi-command", type=Path, help="supply the pinned command for an external WASI plan")
@@ -1448,6 +1515,7 @@ def main():
         ("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle),
     ) if path is not None}
     input_directory = None
+    archive_sources = ExitStack()
     try:
         plan_bytes = read_regular(options.plan, MAX_PLAN_BYTES)
         coordinator = (confirm_coordinator(options.plan, plan_bytes, options.coordinator_key)
@@ -1455,6 +1523,15 @@ def main():
         plan_sha256, trials, declared, selected, measured, executor_keys, command, executor_hosts = parse_plan(plan_bytes)
         if any(trial.firecracker_sha256 is not None for trial in trials) and coordinator is None:
             raise ValueError("a Firecracker trial requires its approved coordinator key")
+        qualified = trials[0].qualification_sha256 is not None
+        if qualified and coordinator is None:
+            raise ValueError("qualified archive trials require their approved coordinator key")
+        release_options = (options.qualification, options.qualification_publisher_key, options.bundle_publisher_key)
+        if options.output is not None and qualified:
+            if not all(release_options):
+                raise ValueError("qualified archive execution requires its report and both publisher keys")
+        elif any(release_options):
+            raise ValueError("qualification options apply to local execution of qualified archives")
         if options.export_wasi_result and (command is None or not executor_keys):
             raise ValueError("exporting a WASI reply requires a WASI plan with signed shards")
         if executor_keys and options.merge_report:
@@ -1587,10 +1664,14 @@ def main():
                     if sha256(read_regular(path, 8 * 1024 * 1024)).hexdigest() != uefi[key]:
                         raise ValueError(f"the OVMF {key} differs from the signed trial plan")
         boots = {}
+        launch_bundles = bundles
+        publisher = None
+        if options.output is not None and qualified:
+            bundles, launch_bundles, publisher = stage_release_archives(trials, bundles, options, archive_sources)
         if options.verify_report is not None and declared is not None and not bundles:
             module = declared
         else:
-            module, boots = approve(trials, bundles, command)
+            module, boots = approve(trials, bundles, command, publisher_key=publisher)
         if declared is not None and declared != module:
             raise ValueError("native release module SHA-256 differs from the rank plan")
         report["module_sha256"] = module
@@ -1618,11 +1699,12 @@ def main():
         elif options.output is None:
             report["trials"] = [trial.name for trial in trials]
         else:
-            run_experiment(options, report, trials, bundles, module, boots, source)
+            run_experiment(options, report, trials, launch_bundles, module, boots, source)
         print(json.dumps(report, sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, RecursionError, TimeoutExpired) as error:
         parser.error(str(error))
     finally:
+        archive_sources.close()
         if input_directory is not None:
             input_directory.cleanup()
 
