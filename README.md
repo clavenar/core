@@ -1498,6 +1498,9 @@ Add `--unleashed-gem-loopback` to the SD bundle build to enable the local
 Ethernet DMA check after firmware boot. The signed bundle records the
 setting, and the verifier uses Mtools to check the Extlinux argument. The
 guest prints its `gem loopback` measurements before the shell starts.
+With Core 0.11.41, a managed goal launched with `--unleashed-sd` requires
+that report when the signed bundle enables loopback. The machine record
+saves its frame count, byte count and guest time under `goal.gem_loopback`.
 
 To provide a read-only input file of up to 4 KiB, add
 `--unleashed-input "$board_input" --unleashed-input-sha256 "$board_input_pin"`

@@ -33,6 +33,18 @@ REVIEW = (rb"(?ms)^reviewed by supervisor=(?P<reviewer_id>" + HANDLE + rb") goal
 COMMIT_REVIEWED_BATCH = "goal commit --digest {batch_sha256}"
 
 
+def unleashed_gem_loopback(response):
+    rows = [line for line in response.splitlines() if line.startswith(b"gem loopback ")]
+    if len(rows) == 1:
+        match = re.fullmatch(rb"gem loopback frames=(" + HANDLE + rb") bytes=(" + HANDLE
+                             + rb") elapsed_ns=(" + HANDLE + rb")", rows[0])
+        if match:
+            frames, count, elapsed = (int(value, 16) for value in match.groups())
+            if (frames, count) == (4, 2213) and elapsed > 0:
+                return {"frames": frames, "bytes": count, "elapsed_ns": elapsed}
+    raise ValueError("the guest did not confirm the admitted Unleashed Ethernet loopback")
+
+
 def unconfirmed_publication(response):
     outcome = rb"(?m)^(?:\x1b\[33m)?durable commit outcome unknown(?:\x1b\[0m)?\r?$"
     if re.search(outcome, response) is None:
@@ -903,6 +915,7 @@ class MachineGoal:
         self.expected_tree_files = self.output_data = None
         self.wasi_reply = None
         self.wasi_import_digest = None
+        self.require_gem_loopback = False
         self.publication_attempt = None
         self.publication_status_requested = False
         if spec["definition"] == "publish-note":
@@ -1065,6 +1078,12 @@ class MachineGoal:
             if measured != [expected]:
                 raise ValueError("the guest did not confirm the admitted SD boot input")
             self.receipt["boot_input_sha256"] = expected.decode("ascii")
+        if self.index == 0 and self.require_gem_loopback:
+            try:
+                self.receipt["gem_loopback"] = unleashed_gem_loopback(response)
+            except ValueError:
+                self.receipt["failure"] = "gem-loopback-unconfirmed"
+                raise
         if (self.receipt["definition"] == NATIVE_CHECKPOINT_GOAL and pattern == LAUNCHED
                 and b"agent native MCP checkpoint saved (pending)" not in response.splitlines()):
             raise ValueError("the managed native search was dispatched without a confirmed checkpoint")
