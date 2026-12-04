@@ -6030,11 +6030,14 @@ class GuestOnlyShellTest(unittest.TestCase):
         })
         self.assertEqual(journal.read_bytes()[offset:], b"Z" * 512)
 
-    def expect_checkpoint_waiting_for_storage(self, trace, peer, qmp, *, submitted_writes):
+    def expect_checkpoint_write_submitted(self, trace, writes):
         deadline = monotonic() + 1
-        while trace.read_bytes().count(b"virtio_blk_handle_write") < submitted_writes:
+        while trace.read_bytes().count(b"virtio_blk_handle_write") < writes:
             self.assertLess(monotonic(), deadline, "The guest did not submit the checkpoint write")
             sleep(0.001)
+
+    def expect_checkpoint_waiting_for_storage(self, trace, peer, qmp, *, submitted_writes):
+        self.expect_checkpoint_write_submitted(trace, submitted_writes)
         self.expect_journal_wait_idle(trace)
         check_ethernet_echo(peer)
         stats = self.journal_stats(qmp)
@@ -6052,7 +6055,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             launched = self.shell.command(LOCAL_CHECKPOINT_COMMAND)
             self.agent_child_handle(launched)
             self.assertNotIn(b"agent checkpoint saved (paused)", launched.splitlines())
-            self.expect_checkpoint_waiting_for_storage(trace, nic, qmp, submitted_writes=1)
+            # Measure idle time once, after the shell command whose storage wait is under test.
+            self.expect_checkpoint_write_submitted(trace, 1)
             self.assertEqual(journal.read_bytes(), original)
             yield trace, nic, qmp
 
@@ -6116,7 +6120,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_shell(journal):
                 self.expect_line("goal cancel --checkpoint", b"agent checkpoint cancelled")
 
-            with self.boot_with_held_checkpoint_pause(journal):
+            with self.boot_with_held_checkpoint_pause(journal) as (trace, nic, qmp):
+                self.expect_checkpoint_waiting_for_storage(trace, nic, qmp, submitted_writes=1)
                 result = self.expect_line("wait --show-protected hello", b"hello exited 0x0000000000000002")
                 self.assertRegex(
                     result,
