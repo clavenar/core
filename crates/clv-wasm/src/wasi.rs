@@ -34,6 +34,7 @@ const FD_WRITE: u64 = 1 << 6;
 const FD_ADVISE: u64 = 1 << 7;
 const FD_FILESTAT_GET: u64 = 1 << 21;
 const FD_POLL: u64 = 1 << 27;
+const FDFLAG_APPEND: i32 = 1;
 const FDFLAG_NONBLOCK: i32 = 1 << 2;
 const FDFLAGS_MASK: i32 = 0x1f;
 const STDIN_RIGHTS: u64 =
@@ -117,6 +118,7 @@ pub(crate) enum Import {
     ClockTime,
     Random,
     Yield,
+    Raise,
     Exit,
 }
 
@@ -167,6 +169,7 @@ impl Import {
             b"clock_time_get" => Self::ClockTime,
             b"random_get" => Self::Random,
             b"sched_yield" => Self::Yield,
+            b"proc_raise" => Self::Raise,
             b"proc_exit" => Self::Exit,
             _ => return None,
         })
@@ -197,7 +200,7 @@ impl Import {
             Self::SetRights => (&[I32, I64, I64], Some(I32)),
             Self::PrestatName => (&[I32; 3], Some(I32)),
             Self::PathOpen => (&[I32, I32, I32, I32, I32, I64, I64, I32, I32], Some(I32)),
-            Self::Close | Self::Sync | Self::DataSync => (&[I32], Some(I32)),
+            Self::Close | Self::Sync | Self::DataSync | Self::Raise => (&[I32], Some(I32)),
             Self::ChangeDescriptor(change) => (
                 match change {
                     DescriptorChange::PositionedWrite => &[I32, I32, I32, I64, I32],
@@ -249,6 +252,7 @@ impl Import {
                 | Self::ClockTime
                 | Self::Random
                 | Self::Yield
+                | Self::Raise
                 | Self::Exit
         )
     }
@@ -301,6 +305,7 @@ impl Import {
             | Self::ClockTime
             | Self::Random
             | Self::Yield
+            | Self::Raise
             | Self::Prestat
             | Self::PrestatName
             | Self::Renumber
@@ -504,6 +509,11 @@ impl Import {
             Self::Random if arguments[1] == 0 => SUCCESS,
             Self::Random => NOTSUP,
             Self::Yield => SUCCESS, // The interpreter executes one bounded command at a time.
+            Self::Raise => match arguments[0] {
+                0 => SUCCESS,
+                1..=30 => NOTSUP,
+                _ => INVAL,
+            },
             Self::Exit => return Ok(FunctionOutcome::Exited(arguments[0] as u32)),
         };
         Ok(FunctionOutcome::returned_i32(result))
@@ -649,7 +659,12 @@ impl Descriptor {
         if flags & !FDFLAGS_MASK != 0 {
             return INVAL;
         }
-        if flags & !FDFLAG_NONBLOCK != 0 {
+        // Captured stdout already appends. Sealed descriptors have no write right.
+        let mut allowed = FDFLAG_NONBLOCK;
+        if self.rights & FD_WRITE != 0 {
+            allowed |= FDFLAG_APPEND;
+        }
+        if flags & !allowed != 0 {
             return NOTSUP;
         }
         self.flags = flags as u16;
@@ -1077,7 +1092,7 @@ mod tests {
         let mut fuel = Fuel::new(24).unwrap();
         let mut input = SealedInput::new(b"A").unwrap();
         assert_eq!(input.descriptor.set_flags(FDFLAG_NONBLOCK), SUCCESS);
-        assert_eq!(input.descriptor.set_flags(1), NOTSUP);
+        assert_eq!(input.descriptor.set_flags(FDFLAG_APPEND), NOTSUP);
         assert_eq!(input.descriptor.set_flags(32), INVAL);
         assert_eq!(input.descriptor.advise(0, 0, 1), SUCCESS);
         assert_eq!(input.descriptor.advise(0, 0, 6), INVAL);
@@ -1111,6 +1126,18 @@ mod tests {
             fdstat([0, 8], Some(&input), None, None, &mut memory, &mut fuel),
             Ok(BADF)
         );
+    }
+
+    #[test]
+    fn append_flag_requires_a_writable_capture() {
+        let mut output = Stdout::new(3);
+        let flags = FDFLAG_APPEND | FDFLAG_NONBLOCK;
+        assert_eq!(output.descriptor.set_flags(flags), SUCCESS);
+        assert_eq!(output.descriptor.flags, flags as u16);
+        assert_eq!(output.descriptor.attenuate(FD_SET_FLAGS, 0), SUCCESS);
+        assert_eq!(output.descriptor.set_flags(FDFLAG_APPEND), NOTSUP);
+        assert_eq!(output.descriptor.flags, flags as u16);
+        assert_eq!(output.descriptor.set_flags(0), SUCCESS);
     }
 
     #[test]

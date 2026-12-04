@@ -1473,6 +1473,8 @@ imports report `NOTSUP` for defined clock IDs and `INVAL` for unknown IDs.
 WASI commands can call `random_get`. Empty requests succeed. A request for
 random bytes returns `NOTSUP` and leaves the destination untouched.
 `sched_yield` returns success within the single-threaded interpreter.
+`proc_raise` accepts the zero signal as a no-op. It returns `NOTSUP` for
+defined signals and `INVAL` for unknown signal numbers.
 `fd_sync` and `fd_datasync` return success on open, bound stdout because
 writes reach the capture buffer synchronously. An unbound, closed or
 other descriptor returns `BADF`. The capture stays inside the evaluation
@@ -1529,7 +1531,8 @@ chooses stream bindings. A call on an unbound stream returns `BADF`, so the
 command can handle the missing descriptor. A granted input or output keeps
 the same byte limits and fuel charges.
 `fd_fdstat_set_flags` allows the nonblocking flag on granted input and
-output descriptors, and `fd_fdstat_get` reports the descriptor's flags.
+output descriptors and the append flag on writable captured stdout.
+`fd_fdstat_get` reports the selected flags.
 `fd_advise` accepts standard file access hints for granted sealed inputs.
 Input bytes are already resident, so advice leaves the read position intact.
 Modules can use up to 12 imports within the 16-function limit.
