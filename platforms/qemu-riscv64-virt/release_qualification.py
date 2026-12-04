@@ -13,10 +13,11 @@ from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
 from machine_artifact import EMPTY_EXTENDED_TREE, SECTOR_BYTES, latest_tree, tree_receipt
-from machine_checkpoint import MIN_BYTES as LOCAL_CHECKPOINT_BYTES
+from machine_checkpoint import MIN_BYTES as LOCAL_CHECKPOINT_BYTES, native_checkpoint_receipt
+from machine_checkpoint_backup import native_backup_bytes
 from qemu_artifacts import newc_archive
 from qemu_monitor import approved_qemu_cpu
-from qemu_native import RV64_VECTOR_WIDTHS
+from qemu_native import NETWORK_PEERS, RV64_VECTOR_WIDTHS
 from ssh_signatures import MAX_SIGNATURE_BYTES, verify as verify_ssh
 from unleashed_sd import boot_firmware as unleashed_sd_firmware
 
@@ -102,6 +103,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     confirm_wasi_command_import_receipts(report)
     confirm_hosted_outcome_retry(report)
     confirm_hosted_workspace_review(report)
+    confirm_native_mcp_checkpoint(report)
     confirm_native_wasi_reuse(report)
     confirm_signed_native_device_io(report)
     confirm_rv64_vector_receipts(report)
@@ -193,6 +195,78 @@ def confirm_hosted_workspace_review(report):
             or measured["producer_audit_sha256"] == measured["consumer_audit_sha256"]
             or qualification_bytes(evidence) != qualification_bytes(expected)):
         raise ValueError("the signed report lacks the approved Hosted workspace review and handoff")
+
+
+def confirm_native_mcp_checkpoint(report):
+    field = "native_mcp_checkpoint"
+    acceptance = report["acceptance"]
+    checks = report["qualification"]["checks"]
+    if field not in report and field not in acceptance and field not in checks:
+        return
+    requested = report_value(report, field)
+    peer = report_value(requested, "peer")
+    reply = measured_digest(requested, "native MCP reply digest", "reply_sha256")
+    rows = acceptance.get(field)
+    if (not isinstance(requested, dict) or set(requested) != {"peer", "reply_sha256"}
+            or not isinstance(peer, str) or peer not in NETWORK_PEERS
+            or field not in checks or not isinstance(rows, list) or len(rows) != 2):
+        raise ValueError("the signed report lacks approved paired native MCP recovery")
+
+    directions = {("rv64", "amd64"), ("amd64", "rv64")}
+    machines = set()
+    for row in rows:
+        producer, consumer = (report_value(row, name) for name in ("producer", "consumer"))
+        if not isinstance(producer, str) or not isinstance(consumer, str) or (producer, consumer) not in directions:
+            raise ValueError("unexpected native MCP recovery direction")
+        directions.remove((producer, consumer))
+        release = report_value(report, "native", producer)
+        target = report_value(report, "native", consumer)
+        network = report_value(release, "network")
+        profile = measured_digest(network, "native MCP profile digest", "profile_sha256")
+        if (row.get("producer_manifest_sha256") != measured_digest(release, "producer manifest", "manifest_sha256")
+                or row.get("consumer_manifest_sha256") != measured_digest(target, "consumer manifest", "manifest_sha256")
+                or row.get("profile_sha256") != profile or target.get("network") != network):
+            raise ValueError("native MCP recovery differs from the signed bundles")
+
+        journal_hex = row.get("journal_hex")
+        if (not isinstance(journal_hex, str) or len(journal_hex) != 2 * LOCAL_CHECKPOINT_BYTES
+                or re.fullmatch(r"[a-f0-9]+", journal_hex) is None):
+            raise ValueError("invalid measured native MCP journal")
+        journal = bytes.fromhex(journal_hex)
+        receipt = native_checkpoint_receipt(journal)
+        if receipt["peer"] != peer or receipt.get("reply_sha256") != reply:
+            raise ValueError("the native MCP journal differs from the approved reply")
+
+        inspection = report_value(row, "inspection")
+        source = report_value(inspection, "checkpoint_source")
+        goal = report_value(inspection, "goal")
+        refused = report_value(row, "transmit_refusal")
+        if not all(isinstance(value, dict) for value in (inspection, source, goal, refused)):
+            raise ValueError("invalid native MCP inspection or refusal receipt")
+        ids = (row.get("producer_machine_id"), inspection.get("machine_id"), source.get("machine_id"),
+               refused.get("machine_id"))
+        if (any(not isinstance(value, str) or re.fullmatch(r"[a-f0-9]{32}", value) is None for value in ids)
+                or len(set(ids)) != 4 or machines.intersection(ids)):
+            raise ValueError("native MCP recovery requires distinct machine identities")
+        machines.update(ids)
+
+        anchor = measured_digest(network, "native MCP trust anchor", "trust_anchor_sha256", NETWORK_PEERS[peer])
+        origin = {"machine_id": ids[0], "architecture": producer, "trust_anchor_sha256": anchor}
+        backup = origin | {"backup_sha256": sha256(native_backup_bytes(journal, origin)).hexdigest()}
+        expected_source = receipt | {"machine_id": ids[2], "architecture": producer,
+                                     "trust_anchor_sha256": anchor, "restored_from": backup}
+        expected_goal = {"definition": "inspect-native-search", "state": "completed",
+                         "checkpoint_peer": peer, "checkpoint_policy": receipt["peer_policy_sha256"],
+                         "checkpoint_generation": f"{receipt['generation']:#018x}",
+                         "checkpoint_tx": str(receipt["network_tx"]), "checkpoint_rx": str(receipt["network_rx"]),
+                         "reply_sha256": reply}
+        if (row.get("backup") != backup or qualification_bytes(source) != qualification_bytes(expected_source)
+                or inspection.get("checkpoint") != {"state": "discarded", "phase": "read-only-inspection"}
+                or inspection.get("transport") != "standalone" or inspection.get("broker_session") is not None
+                or any(goal.get(key) != value for key, value in expected_goal.items())
+                or refused.get("state") != "failed" or type(refused.get("tx_limit")) is not int
+                or refused["tx_limit"] != 1):
+            raise ValueError("native MCP recovery lacks the verified read-only result and transmit refusal")
 
 
 def verify_wasi_command_import_observation(report, expected):

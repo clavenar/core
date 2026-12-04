@@ -3065,6 +3065,13 @@ python3 -B tests/verify_native_tap.py --tap "$native_tap" \
   --amd64 "$to_bundle" --amd64-sha256 "$to_pin"
 ```
 
+Use `--peer PEER --reply REPLY --recover-backup --json` to record both
+directions for a configured peer. In a paired deployment qualification,
+`--native-mcp-checkpoint PEER REPLY` includes those observations in the
+signed report. The verifier parses each retained journal, reconstructs
+its backup digest and checks the cold read-only recovery and transmit
+refusal against the signed bundles.
+
 ### Run and recover a native organizer publication
 
 Use the paired TLS bundles and the MCP peer from the managed native call

@@ -354,7 +354,7 @@ jobs:
           basicConstraints=critical,CA:FALSE
           keyUsage=critical,digitalSignature
           extendedKeyUsage=serverAuth
-          subjectAltName=DNS:mcp.lab.clavenar.test
+          subjectAltName=DNS:mcp.lab.clavenar.test,DNS:lookup.lab.clavenar.test
           EOF
           openssl x509 -req -sha256 -days 1 -in "$fixture/peer.csr" -CA "$fixture/ca.pem" \
             -CAkey "$fixture/ca.key" -set_serial 1 -extfile "$fixture/peer.ext" -out "$fixture/peer.pem"
@@ -369,6 +369,14 @@ jobs:
           port = 8443
           ipv4 = "203.0.113.8"
           ca_der = "ca.der"
+
+          [https_secondary]
+          hostname = "lookup.lab.clavenar.test"
+          port = 8443
+          ipv4 = "203.0.113.8"
+          ca_der = "ca.der"
+          mcp_tool = "workspace.lookup"
+          mcp_argument = { name = "query", value = "approved workspace" }
           EOF
       - name: Build and verify the paired release
         env:
@@ -670,7 +678,8 @@ jobs:
           sudo ip -n "$network" link set clvtest0 up
           sudo ip netns exec "$network" dnsmasq --conf-file=/dev/null --keep-in-foreground \
             --user="$(id -un)" --no-resolv --no-hosts --bind-interfaces --listen-address=192.0.2.1 \
-            --host-record=mcp.lab.clavenar.test,203.0.113.8 --pid-file= > "$output/dns.log" 2>&1 &
+            --host-record=mcp.lab.clavenar.test,203.0.113.8 \
+            --host-record=lookup.lab.clavenar.test,203.0.113.8 --pid-file= > "$output/dns.log" 2>&1 &
           sudo ip netns exec "$network" setpriv --reuid "$runner_uid" --regid "$runner_gid" --init-groups \
             env PYTHONPATH="$RUNNER_TEMP/mcp-deps:$PWD/platforms/qemu-riscv64-virt" \
             "$(command -v python3)" -Bu - "$fixture" > "$output/https.log" 2>&1 <<'PY' &
@@ -680,8 +689,17 @@ jobs:
           import uvicorn
           from mcp_fixture import server
 
+          @server.tool(name="workspace.lookup", structured_output=False)
+          def lookup(query: str) -> str:
+              if query != "approved workspace":
+                  raise ValueError("the fixture only accepts the approved query")
+              print("tools/call workspace.lookup", flush=True)
+              return "Hello from approved lookup"
+
           fixture = Path(sys.argv[1])
-          server.settings.transport_security.allowed_hosts.append("mcp.lab.clavenar.test:8443")
+          server.settings.transport_security.allowed_hosts.extend(
+              ("mcp.lab.clavenar.test:8443", "lookup.lab.clavenar.test:8443")
+          )
           uvicorn.run(server.streamable_http_app(), host="203.0.113.8", port=8443,
                       ssl_certfile=fixture / "peer.pem", ssl_keyfile=fixture / "peer.key")
           PY
@@ -704,6 +722,7 @@ jobs:
             python3 -Bu tests/verify_deployment_release.py --qualify-paired --require-native-coverage-host \
             "${releases[@]}" "${receipts[@]}" "${snapshots[@]}" "${sd_live[@]}" "${snapshot_live[@]}" "${firecracker_live[@]}" \
             --bubblewrap /usr/bin/bwrap --native-tap clvtest0 --uefi-code "$code" --uefi-vars "$vars" \
+            --native-mcp-checkpoint secondary 'Hello from approved lookup' \
             --rv64-opensbi-firmware "$opensbi" --rv64-uboot-firmware "$uboot" \
             --sign-qualification "$qualifier" > "$output/deployment-signed.json"
           network_calls=2
@@ -711,6 +730,7 @@ jobs:
             network_calls=3
           fi
           test "$(grep -c '^tools/call text.search$' "$output/https.log")" -eq "$network_calls"
+          test "$(grep -c '^tools/call workspace.lookup$' "$output/https.log")" -eq 2
           python3 -Bu tests/verify_deployment_release.py "${releases[@]}" "${snapshots[@]}" \
             --native-coverage-directory "$output/native-coverage" --require-native-coverage-host \
             --require-archive-digests \

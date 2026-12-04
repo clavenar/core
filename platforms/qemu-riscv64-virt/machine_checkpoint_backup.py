@@ -68,9 +68,7 @@ def verify_native_backup(path, pin):
     return {"backup_sha256": pin, "source": source, "checkpoint": checkpoint}
 
 
-def backup_native_checkpoint(directory, digest, output):
-    image, source = native_checkpoint_seed(directory, digest)
-    origin = source.get("restored_from", source)
+def native_backup_bytes(image, origin):
     document = {
         "schema": 1,
         "kind": "native-mcp-checkpoint",
@@ -78,7 +76,13 @@ def backup_native_checkpoint(directory, digest, output):
         "checkpoint": native_checkpoint_receipt(image),
         "image_base64": b64encode(image).decode("ascii"),
     }
-    encoded = (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+    return (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+
+
+def backup_native_checkpoint(directory, digest, output):
+    image, source = native_checkpoint_seed(directory, digest)
+    origin = source.get("restored_from", source)
+    encoded = native_backup_bytes(image, origin)
 
     pin = sha256(encoded).hexdigest()
     if "restored_from" in source and source["restored_from"]["backup_sha256"] != pin:

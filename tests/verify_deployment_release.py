@@ -41,7 +41,7 @@ from machine_checkpoint import MIN_BYTES as LOCAL_CHECKPOINT_BYTES
 from machine_goal import NATIVE_MAX_TRAFFIC, packaged_wasi_command
 from machine_record import sync_directory
 from native_policy import verification_host
-from qemu_native import RV64_VECTOR_WIDTHS, machine
+from qemu_native import NETWORK_PEERS, RV64_VECTOR_WIDTHS, machine
 from ssh_signatures import sign as sign_ssh
 
 sys.path.insert(0, str(ROOT / "xtask"))
@@ -58,7 +58,7 @@ from release_qualification import (
     confirm_firecracker_checkpoint, confirm_firecracker_publication, confirm_firecracker_snapshot,
     confirm_firecracker_wasi_receipts,
     confirm_hosted_outcome_retry, confirm_hosted_workspace_review,
-    confirm_native_abi_receipt, confirm_native_device_profile,
+    confirm_native_abi_receipt, confirm_native_device_profile, confirm_native_mcp_checkpoint,
     confirm_retained_sdk_result, confirm_retained_wasi_results,
     confirm_rv64_vector_receipts,
     confirm_wasi_command_import_receipts, confirm_wasi_file_receipts,
@@ -2951,6 +2951,13 @@ def run_acceptance(report, options, snapshot_directory=None):
             organizer=True, hosted=(hosted, options.manifest_sha256, options.bubblewrap.resolve()),
             progress=False,
         )
+        if options.native_mcp_checkpoint:
+            peer, reply = options.native_mcp_checkpoint
+            acceptance["native_mcp_checkpoint"] = verify_pair(
+                rv64, amd64, tap=options.native_tap, reply=reply, peer=peer,
+                accel="kvm" if options.kvm else "tcg", revision=report["revision"],
+                recover_backup=True, progress=False,
+            )
     if options.native_recovery:
         acceptance["native_recovery"] = verify_native_recovery(report, options)
     if options.native_snapshots:
@@ -3117,6 +3124,8 @@ def main():
     parser.add_argument("--firecracker-executable", type=Path, help="include Firecracker in packaged WASI qualification")
     parser.add_argument("--firecracker-sha256", type=digest_argument, help="pin the qualified Firecracker executable")
     parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
+    parser.add_argument("--native-mcp-checkpoint", nargs=2, metavar=("PEER", "REPLY"),
+                        help="qualify an approved MCP checkpoint and cold recovery in both directions")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
     parser.add_argument("--wasi-command", type=Path, help="compare one approved WASI command across the three runtimes")
@@ -3415,6 +3424,10 @@ def main():
         parser.error("--native-snapshots requires deployment execution with --bubblewrap")
     if options.native_tap is not None and options.bubblewrap is None:
         parser.error("native organizer acceptance requires deployment execution with --bubblewrap")
+    if options.native_mcp_checkpoint:
+        peer, reply = options.native_mcp_checkpoint
+        if not options.qualify_standalone or peer not in NETWORK_PEERS or not re.fullmatch(r"[ -~]{1,63}", reply):
+            parser.error("--native-mcp-checkpoint requires standalone qualification, a configured peer and a printable reply of 1–63 bytes")
     if options.hosted_kvm and options.bubblewrap is None:
         parser.error("--hosted-kvm requires deployment execution with --bubblewrap")
     if options.kvm and options.bubblewrap is None and not options.measure_native_devices:
@@ -3630,6 +3643,10 @@ def main():
                 "amd64_accelerator": "kvm" if options.kvm else "tcg",
                 "checks": sorted(report["acceptance"]),
             }
+            if options.native_mcp_checkpoint:
+                peer, reply = options.native_mcp_checkpoint
+                report["native_mcp_checkpoint"] = {"peer": peer, "reply_sha256": sha256(reply.encode("ascii")).hexdigest()}
+                confirm_native_mcp_checkpoint(report)
             if options.qualify_paired:
                 report["qualification"]["profile"] = "paired-qemu-linux"
                 confirm_wasi_file_receipts(report)

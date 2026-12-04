@@ -46,6 +46,8 @@ def verify_tiny_allowance(options, directory, request, tap, peer, reply, definit
         assert not (request / "tree.img").exists() and not (request / "candidate.bin").exists()
         return {"machine_id": record["machine_id"], "state": record["state"],
                 "storage": record["storage"]["state"], "artifact": record["artifact"]["state"], "tx_limit": 1}
+    return {"machine_id": record["machine_id"], "state": record["state"],
+            "tx_limit": record["goal"]["tx_limit"]}
 
 
 def verify_local_miss(options, request, tap, workload):
@@ -316,6 +318,7 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             inspected = status("--machine-status", consumer)
             assert inspected["state"] == "finished" and inspected["transport"] == "standalone", inspected
             assert inspected["broker_session"] is None and not (consumer / "checkpoint.img").exists()
+            assert inspected["checkpoint"] == {"state": "discarded", "phase": "read-only-inspection"}
             assert inspected["checkpoint_source"]["machine_id"] == source_record["machine_id"]
             if recover_backup:
                 assert inspected["checkpoint_source"]["restored_from"] == source_record["restored_from"]
@@ -327,8 +330,20 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             assert (source_directory / "checkpoint.img").read_bytes() == saved
             assert status("--cancel-machine", source_directory)["checkpoint"]["state"] == "revoked"
             assert not (source_directory / "checkpoint.img").exists()
-            verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}",
-                                  tap, peer, reply, definition, persistence)
+            allowance = verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}",
+                                              tap, peer, reply, definition, persistence)
+            reports.append({
+                "producer": arch, "consumer": target_arch,
+                "producer_machine_id": machine["machine_id"],
+                "producer_manifest_sha256": release["manifest_sha256"],
+                "consumer_manifest_sha256": target_release["manifest_sha256"],
+                "profile_sha256": machine["network"]["profile_sha256"],
+                "journal_hex": saved.hex(), "backup": source_record.get("restored_from"),
+                "inspection": {key: inspected[key] for key in (
+                    "machine_id", "transport", "broker_session", "checkpoint", "checkpoint_source", "goal",
+                )},
+                "transmit_refusal": allowance,
+            })
             if progress:
                 print(f"Verified one native MCP call on {arch} and offline recovery on {target_arch}", flush=True)
     return reports
@@ -349,7 +364,7 @@ if __name__ == "__main__":
     parser.add_argument("--organizer", action="store_true", help="recover a reviewed native organizer tree")
     parser.add_argument("--recover-backup", action="store_true", help="restore and inspect an exact backup after revoking its producer")
     parser.add_argument("--revision")
-    parser.add_argument("--json", action="store_true", help="print the organizer deployment receipts as JSON")
+    parser.add_argument("--json", action="store_true", help="print the native paired receipts as JSON")
     parser.add_argument("--hosted-bundle", type=Path, help="also measure the approved file in Hosted")
     parser.add_argument("--hosted-sha256", help="pin the Hosted checksum manifest")
     parser.add_argument("--bubblewrap", type=Path, help="absolute executable path for the Hosted sandbox")
@@ -357,8 +372,6 @@ if __name__ == "__main__":
     hosted = args.hosted_bundle, args.hosted_sha256, args.bubblewrap
     if any(value is not None for value in hosted) and (None in hosted or not args.organizer):
         parser.error("Hosted verification needs --organizer, --hosted-bundle, --hosted-sha256 and --bubblewrap")
-    if args.json and not args.organizer:
-        parser.error("--json requires --organizer")
     report = verify_pair((args.rv64, args.rv64_sha256), (args.amd64, args.amd64_sha256),
                 tap=args.tap, reply=args.reply, peer=args.peer, accel=args.accel, revision=args.revision,
                 failure=args.expected_failure, recover_backup=args.recover_backup, organizer=args.organizer,

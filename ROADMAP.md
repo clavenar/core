@@ -119,6 +119,12 @@ and both typed failures. Inspection attaches a read-only journal to an
 offline guest and confirms the same peer policy and traffic totals.
 [Archive and inspect a native result](docs/qemu-walkthroughs.md#run-and-recover-a-managed-native-mcp-call)
 
+Paired deployment can verify that path for one explicitly approved peer
+and reply. The official TAP fixture uses the secondary profile's named
+tool and argument. The signed report includes both journals and checks
+their backup digests, cold offline recovery and transmit refusals.
+[Paired native checkpoints](docs/qemu-walkthroughs.md#run-and-recover-a-managed-native-mcp-call)
+
 The managed standalone organizer uses a scoped local search and a native
 MCP call on Linux TAP. An independent reviewer and monitor verify the
 committed rename. Both architectures recover each other's approved tree
