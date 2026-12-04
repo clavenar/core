@@ -39,6 +39,10 @@ on:
           - scalar
           - '128'
           - '256'
+      unleashed_sd:
+        description: Qualify the packaged HiFive Unleashed SPL and SD boot
+        default: false
+        type: boolean
       required_journal_filesystems:
         description: Space-separated filesystem types approved for native journal measurements
         required: false
@@ -60,7 +64,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.uefi_replay_run || inputs.previous_deployment_run || inputs.previous_revision || 'parent' }}-${{ inputs.rv64_vector_bits || 'scalar' }}
+  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.uefi_replay_run || inputs.previous_deployment_run || inputs.previous_revision || 'parent' }}-${{ inputs.rv64_vector_bits || 'scalar' }}-${{ inputs.unleashed_sd && 'unleashed' || 'reference' }}
   cancel-in-progress: true
 
 jobs:
@@ -264,6 +268,23 @@ jobs:
           sudo systemctl restart "user@$(id -u).service"
           rustup show
           python3 -m pip --disable-pip-version-check install --target "$RUNNER_TEMP/mcp-deps" 'mcp==1.26.0'
+      - name: Build the HiFive Unleashed boot firmware
+        if: ${{ inputs.unleashed_sd }}
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex gcc-riscv64-linux-gnu libgnutls28-dev libssl-dev \
+            python3-dev python3-pkg-resources python3-pyelftools python3-setuptools swig
+          firmware="$RUNNER_TEMP/hifive-unleashed"
+          git clone --quiet --depth 1 --branch v2024.01 https://github.com/u-boot/u-boot.git "$firmware"
+          test "$(git -C "$firmware" rev-parse HEAD)" = '866ca972d6c3cabeaf6dbac431e8e08bb30b3c8e'
+          export PATH="/usr/bin:/bin:$PATH"
+          export SOURCE_DATE_EPOCH="$(git -C "$firmware" show -s --format=%ct HEAD)"
+          export CROSS_COMPILE=riscv64-linux-gnu-
+          export OPENSBI=/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin
+          make -s -C "$firmware" sifive_unleashed_defconfig
+          make -s -C "$firmware" -j2
+          test -s "$firmware/spl/u-boot-spl.bin"
+          test -s "$firmware/u-boot.itb"
       - name: Confirm KVM access in the delegated service
         run: |
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -324,6 +345,7 @@ jobs:
           REQUIRE_WASI_IMPORT_INSPECTION: ${{ inputs.require_wasi_import_inspection }}
           SNAPSHOT_WASI_SAMPLE: ${{ inputs.snapshot_wasi_sample }}
           RV64_VECTOR_BITS: ${{ inputs.rv64_vector_bits }}
+          UNLEASHED_SD: ${{ inputs.unleashed_sd }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
           REQUIRE_JOURNAL_RETIREMENT: ${{ inputs.require_journal_retirement }}
           REQUIRE_PUBLICATION_RETIREMENT: ${{ inputs.require_publication_retirement }}
@@ -347,7 +369,8 @@ jobs:
           }
           build_pair() (
             cd "$1" || return
-            bundle xtask/native_release.py --arch rv64 --uboot-media --network-profile "$fixture/network.toml" || return
+            shift
+            bundle xtask/native_release.py --arch rv64 --uboot-media --network-profile "$fixture/network.toml" "$@" || return
             bundle xtask/native_release.py --arch amd64 --uefi-media --network-profile "$fixture/network.toml" || return
             bundle xtask/hosted_release.py
           )
@@ -356,13 +379,14 @@ jobs:
           if [[ -n "$PREVIOUS_DEPLOYMENT_RUN" ]]; then
             retained_inputs=$(PYTHONPATH="$PWD/platforms/qemu-riscv64-virt" python3 -B - \
               "$RUNNER_TEMP/earlier-deployment" "$output" "$PREVIOUS_REVISION" <<'PY'
+          from hashlib import file_digest
           from pathlib import Path
           import re
           from shutil import copyfile
           import sys
 
           from boot_bundle import load_publisher_key
-          from release_qualification import measured_digest, qualification_digest, read_signed_qualification
+          from release_qualification import archive_approval, measured_digest, qualification_digest, read_signed_qualification
 
           earlier, output = map(Path, sys.argv[1:3])
           report_path = earlier / "deployment-signed.json"
@@ -371,10 +395,20 @@ jobs:
           if report["revision"] != sys.argv[3]:
               raise SystemExit("The earlier qualification has a different revision")
           version, hosted = report["core_version"], report["hosted_version"]
-          if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", hosted) is None:
-              raise SystemExit("The earlier qualification has an invalid Hosted version")
+          if any(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", item) is None for item in (version, hosted)):
+              raise SystemExit("The earlier qualification has an invalid release version")
+          approval = archive_approval(report.get("release_archives"), "rv64")
+          rv64 = []
+          for medium in ("uboot", "unleashed-sd"):
+              candidate = earlier / f"clavenar-riscv64-{version}-tls-{medium}.tar.gz"
+              if candidate.is_file() and candidate.stat().st_size == approval["bytes"]:
+                  with candidate.open("rb") as source:
+                      if file_digest(source, "sha256").hexdigest() == approval["sha256"]:
+                          rv64.append(candidate.name)
+          if len(rv64) != 1:
+              raise SystemExit("The earlier workflow must provide its exact signed RV64 archive")
           packages = (
-              (f"clavenar-riscv64-{version}-tls-uboot.tar.gz", ("native", "rv64", "manifest_sha256")),
+              (rv64[0], ("native", "rv64", "manifest_sha256")),
               (f"clavenar-amd64-{version}-tls-uefi.tar.gz", ("native", "amd64", "manifest_sha256")),
               (f"clavenar-hosted-{hosted}-core-{version}-linux-amd64.tar.gz", ("hosted_manifest_sha256",)),
           )
@@ -405,7 +439,14 @@ jobs:
               previous+=("$directory.tar.gz" "$(pin "$directory/SHA256SUMS")")
             done
           fi
-          current_bundles=$(build_pair "$PWD")
+          sd_media=()
+          if [[ "$UNLEASHED_SD" == true ]]; then
+            spl="$RUNNER_TEMP/hifive-unleashed/spl/u-boot-spl.bin"
+            fit="$RUNNER_TEMP/hifive-unleashed/u-boot.itb"
+            sd_media=(--unleashed-spl "$spl" --unleashed-spl-sha256 "$(pin "$spl")"
+                      --unleashed-fit "$fit" --unleashed-fit-sha256 "$(pin "$fit")")
+          fi
+          current_bundles=$(build_pair "$PWD" "${sd_media[@]}")
           cargo_lock=$(git show "$GITHUB_SHA:Cargo.lock" | sha256sum | cut -d ' ' -f 1)
           mapfile -t current <<< "$current_bundles"
           releases=(
@@ -465,6 +506,12 @@ jobs:
           fi
           if [[ -n "$RV64_VECTOR_BITS" && "$RV64_VECTOR_BITS" != scalar ]]; then
             snapshots+=(--rv64-vector-bits "$RV64_VECTOR_BITS")
+          fi
+          sd_live=()
+          if [[ "$UNLEASHED_SD" == true ]]; then
+            sd_qemu=$(command -v qemu-system-riscv64)
+            sd_live=(--rv64-unleashed-qemu "$sd_qemu")
+            releases+=(--rv64-unleashed-qemu-sha256 "$(pin "$sd_qemu")")
           fi
           receipts=()
           for profile in rv64-tcg amd64-tcg amd64-kvm; do
@@ -537,7 +584,7 @@ jobs:
             env PATH="$PATH" TMPDIR="$TMPDIR" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" CARGO_NET_OFFLINE=true \
             DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
             python3 -Bu tests/verify_deployment_release.py --qualify-paired --require-native-coverage-host \
-            "${releases[@]}" "${receipts[@]}" "${snapshots[@]}" \
+            "${releases[@]}" "${receipts[@]}" "${snapshots[@]}" "${sd_live[@]}" \
             --bubblewrap /usr/bin/bwrap --native-tap clvtest0 --uefi-code "$code" --uefi-vars "$vars" \
             --rv64-opensbi-firmware "$opensbi" --rv64-uboot-firmware "$uboot" \
             --sign-qualification "$qualifier" > "$output/deployment-signed.json"
@@ -547,6 +594,33 @@ jobs:
             --require-archive-digests \
             --verify-qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
             > "$output/deployment.json"
+
+          if [[ "$UNLEASHED_SD" == true ]]; then
+            sd_goal="$RUNNER_TEMP/unleashed-goal.json"
+            qualification_pin=$(python3 -B - "$output/deployment.json" "$sd_goal" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+
+          report = json.loads(Path(sys.argv[1]).read_bytes())
+          sample = report["acceptance"]["simd_score"]
+          spec = {"schema": 1, "definition": "wasi-command", "packaged_sample": "simd_score",
+                  "expected_imports_sha256": sample["runtime_imports_sha256"],
+                  "expected_result_sha256": sample["result_sha256"]}
+          Path(sys.argv[2]).write_text(json.dumps(spec, sort_keys=True), encoding="ascii")
+          print(report["qualification_report_sha256"])
+          PY
+            )
+            python3 -Bu platforms/qemu-riscv64-virt/host_bridge.py --unleashed-sd --standalone \
+              --bundle "${current[0]}.tar.gz" --bundle-publisher-key "$output/publisher.pub" \
+              --qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
+              --qualification-sha256 "$qualification_pin" --require-archive-digest \
+              --qemu-from-qualification --qemu-executable "$sd_qemu" \
+              --lease-ms 75000 --machine-dir "$RUNNER_TEMP/qualified-unleashed" \
+              --goal-spec "$sd_goal" --goal-sha256 "$(pin "$sd_goal")" --wasi-result \
+              > "$output/qualified-unleashed-reply.bin"
+            cp "$RUNNER_TEMP/qualified-unleashed/machine.json" "$output/qualified-unleashed.json"
+          fi
 
           if [[ "$REQUIRE_WASI_IMPORT_INSPECTION" == true ]]; then
             qualification_pin=$(python3 -B -c 'import json,sys; print(json.load(sys.stdin)["qualification_report_sha256"])' \
@@ -599,6 +673,16 @@ jobs:
               assert replay["wasi_import_inspection"] == expected["wasi_import_inspection"]
               assert replay["wasi_reply"] == expected["wasi_reply"]
               assert sha256((output / "qualified-wasi-reply.bin").read_bytes()).hexdigest() == replay["wasi_reply"]["result_sha256"]
+          if os.environ["UNLEASHED_SD"] == "true":
+              sample = report["acceptance"]["simd_score"]
+              sd = sample["rv64_unleashed_sd"]
+              fresh = json.loads((output / "qualified-unleashed.json").read_bytes())
+              assert sd["board"] == fresh["board"] == "sifive_u"
+              assert sd["firmware"] == fresh["firmware"] and sd["qemu_sha256"] == fresh["qemu_sha256"]
+              assert fresh["qualification_report_sha256"] == report["qualification_report_sha256"]
+              assert fresh["qualified_archive"]["sha256"] == report["release_archives"]["rv64"]["sha256"]
+              assert fresh["goal"]["inspected_imports_sha256"] == sample["runtime_imports_sha256"]
+              assert sha256((output / "qualified-unleashed-reply.bin").read_bytes()).hexdigest() == sample["result_sha256"]
           if filesystems := sorted(set(os.environ["REQUIRED_JOURNAL_FILESYSTEMS"].split())):
               assert report["qualification"]["required_native_journal_filesystems"] == filesystems
               observed = {sample["storage_filesystem"] for sample in report["native_device_io"]}

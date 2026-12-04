@@ -1510,6 +1510,11 @@ checks the SD, SPL and FIT measurements before taking the emulator digest
 from the signed report. Use `--qemu-executable` to locate that executable
 when it is outside the normal search path.
 
+Set `unleashed_sd` when dispatching the paired deployment workflow to
+build and qualify the SD image on Ubuntu. The workflow retains the signed
+RV64 archive and the receipt and reply from a fresh qualified SD boot.
+[Paired deployment workflow](.github/workflows/deployment.yml)
+
 ### Launch an RV64 user program from the boot archive
 
 To launch a separately compiled program on the same kernel, pass its raw
