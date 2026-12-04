@@ -4,9 +4,23 @@ from hashlib import sha256
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import verify_native_network as network
+
+
+class SerialTest(unittest.TestCase):
+    def test_wait_matches_message_started_in_the_previous_read(self):
+        serial = object()
+        guest = SimpleNamespace(stdout=serial)
+        log = bytearray(network.fixture.prompt + b"netd TLS probe entro")
+        marker = b"netd TLS probe entropy unavailable"
+        with (patch.object(network.fixture, "select", return_value=([serial], [], [])),
+              patch.object(network.fixture, "read_serial", side_effect=[b"py unavail", b"able\r\n"])):
+            self.assertIs(network.fixture.wait_for_serial(guest, marker, log=log), log)
+        self.assertEqual(log, network.fixture.prompt + marker + b"\r\n")
 
 
 class ReceiptTest(unittest.TestCase):

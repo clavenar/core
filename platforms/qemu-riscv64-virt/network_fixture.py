@@ -397,8 +397,9 @@ def read_serial(guest):
     return chunk
 
 
-def wait_for_serial(guest, expected, timeout=5):
-    serial = bytearray()
+def wait_for_serial(guest, expected, timeout=5, *, log=None):
+    # A previous read can include the prompt and the beginning of a later message.
+    serial = bytearray() if log is None else log
     deadline = monotonic() + timeout
     while expected not in serial:
         remaining = deadline - monotonic()
@@ -1235,8 +1236,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         context.set_alpn_protocols(["h2", "http/1.1"])
     peer = TlsPeer(host, context, profile)
     peer.exchange(guest, log, respond, terminal=None if case == "complete" else expected)
-    if expected not in log:
-        log.extend(wait_for_serial(guest, expected))
+    wait_for_serial(guest, expected, log=log)
 
     authenticated = case != "rejected"
     if peer.authenticated != authenticated or (authenticated and peer.server.version() != "TLSv1.3"):
@@ -1314,8 +1314,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
 def check_tls_prerequisite(host, guest, log, *, reason):
     start_https_goal(guest, log)
     expected = f"netd TLS probe {reason} unavailable".encode()
-    if expected not in log:
-        wait_for_serial(guest, expected)
+    wait_for_serial(guest, expected, log=log)
     if select([host], [], [], 0.1)[0]:
         raise RuntimeError(f"Unexpected guest traffic without {reason}")
     finish_https_goal(guest, b"HTTPS probe unavailable")
@@ -1812,8 +1811,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                 break
         if case in MCP_SESSION_RESTARTS:
             marker = b"netd renewing expired MCP session"
-            if marker not in log:
-                log.extend(wait_for_serial(guest, marker))
+            wait_for_serial(guest, marker, log=log)
             if log.count(marker) != 1:
                 raise RuntimeError("Expected one MCP session renewal")
 
