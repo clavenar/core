@@ -1464,11 +1464,15 @@ def verify_policy_receipts(report, options):
 def verify_network_receipts(report, options):
     from verify_native_network import qualify
 
+    roster = report["native_network_cases_sha256"]
+    if roster is None:
+        raise ValueError("network qualification requires a measured network case roster")
     identity = {"revision": report["revision"], "core_version": report["core_version"],
                 "abi_version": report["core_abi_version"], "abi_source_sha256": report["abi_source_sha256"]}
+    expected = roster if options.verify_qualification else None
     measured = qualify(((Path(path), pin) for path, pin in options.native_network_receipt),
-                       identity, require_kvm=options.require_network_kvm)
-    if measured["roster_sha256"] != report["native_network_cases_sha256"]:
+                       identity, require_kvm=options.require_network_kvm, expected_roster=expected)
+    if measured["roster_sha256"] != roster:
         raise ValueError("the verified network case roster differs from the approved deployment")
     return measured
 

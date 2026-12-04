@@ -19,19 +19,31 @@ from qemu_artifacts import policy_cases_sha256, valid_policy_case_names
 from verify_native_policy import IDENTITY, verified_report
 
 CASE_FILE = ROOT / "tests/native_network_cases.txt"
+ARCHIVED_ROSTERS = ROOT / "tests/native_network_rosters"
 TCG_MATRIX = {("rv64", "tcg"), ("amd64", "tcg")}
 MATRIX = TCG_MATRIX | {("amd64", "kvm")}
 
 
-def load_roster():
+def load_roster(expected_sha256=None):
     raw = CASE_FILE.read_bytes()
+    digest = sha256(raw).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
+        if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+            raise ValueError("invalid measured network case roster digest")
+        try:
+            raw = (ARCHIVED_ROSTERS / f"{expected_sha256}.txt").read_bytes()
+        except FileNotFoundError as error:
+            raise ValueError("the measured network case roster is unavailable") from error
+        digest = sha256(raw).hexdigest()
+        if digest != expected_sha256:
+            raise ValueError("the archived network case roster differs from its measured digest")
     rows = {mode: [] for mode in fixture.MODES}
     for line in raw.decode("ascii").splitlines():
         mode, case = line.split()
         rows[mode].append(case)
     if not any(rows.values()) or any(cases and not valid_policy_case_names(cases) for cases in rows.values()):
         raise ValueError("the native network roster contains invalid case names")
-    return {mode: set(cases) for mode, cases in rows.items()}, sha256(raw).hexdigest()
+    return {mode: set(cases) for mode, cases in rows.items()}, digest
 
 
 def pinned_observation(path, pin, identity, roster, roster_sha256):
@@ -70,8 +82,8 @@ def pinned_observation(path, pin, identity, roster, roster_sha256):
     return (mode, *profile), observation
 
 
-def qualify(receipts, identity, *, require_kvm=False):
-    roster, roster_sha256 = load_roster()
+def qualify(receipts, identity, *, require_kvm=False, expected_roster=None):
+    roster, roster_sha256 = load_roster(expected_roster)
     observations = {}
     for path, pin in receipts:
         key, observation = pinned_observation(path, pin, identity, roster, roster_sha256)

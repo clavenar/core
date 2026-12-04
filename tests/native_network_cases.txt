@@ -102,8 +102,11 @@ mcp-packaged checkpoint_mcp_goal_deadline
 mcp-packaged checkpoint_requires_original_trust_anchor
 mcp-packaged checkpoint_write_failure_withholds_reply
 mcp-packaged packaged_review_and_checkpoint
+mcp-peers checkpoint_eighth_peer
 mcp-peers https_4_peers_after_exhaustion
+mcp-peers https_eight_peer_scopes
 mcp-peers https_primary_and_secondary_paths
+mcp-peers https_quaternary_text_response_limit
 mcp-peers https_secondary_body_mismatch
 mcp-peers https_secondary_deadline_cleanup
 mcp-peers https_tertiary_configured_body
@@ -111,10 +114,15 @@ mcp-peers https_tx_charge_matches_link
 mcp-peers https_tx_limit_blocks_frame
 mcp-peers https_with_both_journals
 mcp-peers mcp_catalog_page_limit_blocks_invocation
+mcp-peers mcp_eighth_peer_rejects_primary_address_and_ca
 mcp-peers mcp_fourth_peer_rejects_primary_address_and_ca
+mcp-peers mcp_peer5_requires_pinned_tool
+mcp-peers mcp_peer6_requires_pinned_tool
+mcp-peers mcp_quaternary_result_limit
 mcp-peers mcp_secondary_rejects_primary_address
 mcp-peers mcp_secondary_rejects_primary_ca
 mcp-peers mcp_secondary_requires_grant
+mcp-peers mcp_tertiary_result_limit
 mcp-modern checkpoint_hello_bearer
 mcp-modern https_2_peers_after_exhaustion
 mcp-modern https_primary_and_secondary_paths

@@ -108,6 +108,11 @@ single-string search contract. QEMU verifies the exact invocation on
 both wire revisions and rejects missing, duplicate and mismatched
 descriptors before a call.
 
+Paired deployment qualification requires these peer, response-limit and
+checkpoint checks on each Native profile. Offline verification uses the
+roster measured by the signed release so earlier results remain verifiable.
+[Native network fixture receipts](docs/qemu-walkthroughs.md#verify-native-network-fixture-receipts)
+
 A settled native MCP result can be backed up, restored, and inspected
 after revoking its producer. RV64 and AMD64 verify successful replies
 and both typed failures. Inspection attaches a read-only journal to an

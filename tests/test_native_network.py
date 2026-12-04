@@ -79,6 +79,23 @@ class ReceiptTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "appear more than once"):
             network.qualify(tcg + kvm + tcg[:1], self.identity, require_kvm=True)
 
+    def test_archived_roster_cannot_satisfy_current_peer_coverage(self):
+        archived = "47fee01c79c8859573e1ddb10e4adfc6e4eb1e73e8bacf7de97be881a1d2b0ac"
+        roster, digest = network.load_roster(archived)
+        self.assertEqual(digest, archived)
+        self.assertLess(roster["mcp-peers"], self.roster["mcp-peers"])
+        self.assertIn("mcp_peer6_requires_pinned_tool", self.roster["mcp-peers"] - roster["mcp-peers"])
+        old = [self.observation(mode, arch, cases=sorted(cases), roster_sha256=digest)
+               for mode, cases in roster.items() if cases for arch in ("rv64", "amd64")]
+        self.assertEqual(network.qualify(old, self.identity, expected_roster=archived)["required_cases"], 222)
+        with self.assertRaisesRegex(ValueError, "different case roster"):
+            network.qualify(old, self.identity)
+        path, pin = self.observation("mcp-peers", cases=sorted(roster["mcp-peers"]))
+        with self.assertRaisesRegex(ValueError, "missing or invalid"):
+            network.pinned_observation(path, pin, self.identity, self.roster, self.roster_sha256)
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            network.load_roster("0" * 64)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1362,6 +1362,10 @@ def check_bounded_https_text(host, guest, *, credentials, profile):
         if b"x\x1b[y" in log:
             raise RuntimeError("The guest console displayed an invalid HTTPS reply")
     exchange("complete", profile._replace(https_body="Fresh result\n"))
+    verified(
+        f"https_{profile.selection}_text_response_limit",
+        f"Host verified {profile.selection} bounded plain-text replies with both HTTP framings",
+    )
 
 
 def check_tls_prerequisite(host, guest, log, *, reason):
@@ -1973,6 +1977,10 @@ def check_mcp_result_limit(host, guest, *, credentials, profile):
         raise RuntimeError("The guest console displayed an over-limit MCP result")
     check_mcp_peer(host, guest, bytearray(), credentials=credentials, case="at-result-limit",
                    profile=profile._replace(result_text=text), operation="mcp-call", cached=True)
+    verified(
+        f"mcp_{profile.selection}_result_limit",
+        f"Host verified {profile.mcp_version} MCP results at and above the peer's byte limit",
+    )
 
 
 def check_mcp_renewal(host, guest, log, *, credentials, operation):
@@ -3566,7 +3574,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             original_peers = 2 + sum(peer.selection in ("tertiary", "quaternary") for peer, _, _ in additional)
             verified(
                 f"https_{original_peers}_peers_after_exhaustion",
-                f"Host verified {2 + len(additional)} peers and a fresh goal after exhaustion in one QEMU boot",
+                f"Host verified the original {original_peers} peer scopes and a fresh goal after exhaustion",
             )
             if 2 + len(additional) == len(NETWORK_PEERS):
                 verified("https_eight_peer_scopes", "Host verified all eight configured peer scopes")

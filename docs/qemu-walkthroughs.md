@@ -8963,6 +8963,9 @@ on both TCG targets for full network qualification. Start the loopback MCP
 fixture before collecting the MCP modes. Add an AMD64 KVM receipt for each
 mode and `--require-network-kvm` to check all three profiles. The deployment
 verifier checks the receipt pins, case coverage and shared release identity.
+New qualifications use the current roster. Offline verification of a
+signed release uses the current or archived roster matching the digest
+in its measured packages.
 [Start the loopback MCP fixture](#search-a-host-mcp-fixture)
 
 ## Measure native journal device work
