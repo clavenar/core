@@ -523,6 +523,12 @@ jobs:
 
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          delegated=(
+            systemd-run --user --pipe --wait --collect --working-directory="$GITHUB_WORKSPACE"
+            -p Delegate=yes -p DelegateSubgroup=manager
+            --setenv="PATH=$PATH" --setenv="TMPDIR=$TMPDIR" --setenv="XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
+            --setenv="DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS"
+          )
           code=/usr/share/OVMF/OVMF_CODE_4M.fd
           vars=/usr/share/OVMF/OVMF_VARS_4M.fd
           opensbi=/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin
@@ -543,7 +549,8 @@ jobs:
             test -r "$qboot"
             microvm_tree="$RUNNER_TEMP/microvm-tree"
             qboot_pin=$(pin "$qboot")
-            python3 -Bu platforms/qemu-riscv64-virt/host_bridge.py --arch amd64 --accel kvm --board microvm --standalone \
+            "${delegated[@]}" python3 -Bu platforms/qemu-riscv64-virt/host_bridge.py \
+              --arch amd64 --accel kvm --board microvm --standalone --systemd-resources \
               --bundle "${current[1]}.tar.gz" --bundle-sha256 "$(pin "${current[1]}/SHA256SUMS")" \
               --bundle-publisher-key "$output/publisher.pub" --qemu-sha256 "$(pin "$amd64_qemu")" \
               --qboot-firmware "$qboot" --qboot-sha256 "$qboot_pin" --lease-ms 12000 \
@@ -636,8 +643,7 @@ jobs:
             sleep 0.1
           done
           # Keep the delegated cgroup mount visible inside the TAP network namespace.
-          systemd-run --user --pipe --wait --collect --working-directory="$GITHUB_WORKSPACE" \
-            -p Delegate=yes -p DelegateSubgroup=manager \
+          "${delegated[@]}" \
             sudo -n --preserve-env=HOME nsenter --net="/run/netns/$network" -- \
             setpriv --reuid "$runner_uid" --regid "$runner_gid" --init-groups \
             env PATH="$PATH" TMPDIR="$TMPDIR" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" CARGO_NET_OFFLINE=true \
@@ -686,11 +692,7 @@ jobs:
           fi
 
           if [[ "$REQUIRE_WASI_IMPORT_INSPECTION" == true ]]; then
-            systemd-run --user --pipe --wait --collect --working-directory="$GITHUB_WORKSPACE" \
-              -p Delegate=yes -p DelegateSubgroup=manager \
-              env PATH="$PATH" TMPDIR="$TMPDIR" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
-              DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
-              python3 -Bu platforms/qemu-riscv64-virt/host_bridge.py snapshot \
+            "${delegated[@]}" python3 -Bu platforms/qemu-riscv64-virt/host_bridge.py snapshot \
               --restore "$output/native-snapshots.tar.gz" --snapshot-profile "$snapshot_profile" \
               --qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
               --qualification-sha256 "$qualification_pin" --systemd-resources \
@@ -700,8 +702,8 @@ jobs:
           if [[ "$MICROVM_SNAPSHOTS" == true ]]; then
             for accel in tcg kvm; do
               machine="$RUNNER_TEMP/qualified-microvm-$accel"
-              python3 -Bu platforms/qemu-riscv64-virt/host_bridge.py \
-                --arch amd64 --accel "$accel" --board microvm --standalone \
+              "${delegated[@]}" python3 -Bu platforms/qemu-riscv64-virt/host_bridge.py \
+                --arch amd64 --accel "$accel" --board microvm --standalone --systemd-resources \
                 --bundle "${current[1]}.tar.gz" --bundle-publisher-key "$output/publisher.pub" \
                 --qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
                 --qualification-sha256 "$qualification_pin" --require-archive-digest \
@@ -797,6 +799,7 @@ jobs:
               producer = json.loads((output / "microvm-tree-source.json").read_bytes())
               assert producer["tree"]["sha256"] == tree and producer["tree"]["state"] == "approved"
               assert producer["storage"]["medium"] == "virtio-mmio"
+              assert producer["cgroup"]["state"] == "released" and producer["resource_usage"]["cpu_usec"] > 0
               for accel in ("tcg", "kvm"):
                   profile = f"amd64-{accel}-microvm"
                   entry = report["acceptance"]["native_snapshots"][profile]
@@ -815,6 +818,7 @@ jobs:
                   assert fresh["qemu_sha256"] == runtime["qemu_sha256"] and fresh["qemu_cpu"] == runtime["qemu_cpu"]
                   assert fresh["input_tree"]["sha256"] == tree and fresh["storage"]["state"] == "unchanged"
                   assert fresh["storage"]["medium"] == "virtio-mmio"
+                  assert fresh["cgroup"]["state"] == "released" and fresh["resource_usage"]["cpu_usec"] > 0
           assert set(report["acceptance"]["native_snapshots"]) == expected_snapshots
           assert report["qualification"]["profile"] == "paired-qemu-linux"
           assert len(report["acceptance"]["native_upgrade"]) == 4
