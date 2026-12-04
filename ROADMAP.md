@@ -165,6 +165,12 @@ to the blank signed journal and restore it read-only in a fresh SD boot.
 The signed report contains the exported journal bytes and both machine
 receipts for offline verification. [Paired verification](tests/verify_deployment_release.py)
 
+The emulated board also runs native HTTPS and MCP goals over GEM. The
+paired check boots the signed SD image with the measured TLS profile,
+calls `text.search` on a private TAP, and records the result digest and
+traffic counts. Offline verification binds that receipt to the emulator,
+SD image and trust anchors. [HiFive networking](README.md#boot-the-emulated-sifive-hifive-unleashed)
+
 ## Standalone release qualification
 
 The Phase 15 check covers RV64 TCG and AMD64 TCG and KVM on an

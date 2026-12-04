@@ -447,7 +447,8 @@ jobs:
             spl="$RUNNER_TEMP/hifive-unleashed/spl/u-boot-spl.bin"
             fit="$RUNNER_TEMP/hifive-unleashed/u-boot.itb"
             sd_media=(--unleashed-spl "$spl" --unleashed-spl-sha256 "$(pin "$spl")"
-                      --unleashed-fit "$fit" --unleashed-fit-sha256 "$(pin "$fit")" --unleashed-writable-tree)
+                      --unleashed-fit "$fit" --unleashed-fit-sha256 "$(pin "$fit")"
+                      --unleashed-writable-tree --unleashed-gem-network)
           fi
           current_bundles=$(build_pair "$PWD" "${sd_media[@]}")
           cargo_lock=$(git show "$GITHUB_SHA:Cargo.lock" | sha256sum | cut -d ' ' -f 1)
@@ -591,7 +592,11 @@ jobs:
             --bubblewrap /usr/bin/bwrap --native-tap clvtest0 --uefi-code "$code" --uefi-vars "$vars" \
             --rv64-opensbi-firmware "$opensbi" --rv64-uboot-firmware "$uboot" \
             --sign-qualification "$qualifier" > "$output/deployment-signed.json"
-          test "$(grep -c '^tools/call text.search$' "$output/https.log")" -eq 2
+          network_calls=2
+          if [[ "$UNLEASHED_SD" == true ]]; then
+            network_calls=3
+          fi
+          test "$(grep -c '^tools/call text.search$' "$output/https.log")" -eq "$network_calls"
           python3 -Bu tests/verify_deployment_release.py "${releases[@]}" "${snapshots[@]}" \
             --native-coverage-directory "$output/native-coverage" --require-native-coverage-host \
             --require-archive-digests \

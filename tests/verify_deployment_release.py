@@ -35,7 +35,7 @@ from boot_bundle import (
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES, package_archive
 from host_json import decode_json
 from machine_artifact import latest_tree
-from machine_goal import packaged_wasi_command
+from machine_goal import NATIVE_MAX_TRAFFIC, packaged_wasi_command
 from machine_record import sync_directory
 from native_policy import verification_host
 from qemu_native import RV64_VECTOR_WIDTHS
@@ -68,6 +68,8 @@ from unleashed_sd import (
 
 SNAPSHOT_RESTORE_FIELDS = ("arch", "accel", "uefi", "uboot", "release", "tree_journal", "manifest_sha256",
                            "archive_sha256", "archive_bytes", "opensbi_sha256")
+UNLEASHED_MCP_GOAL = json.dumps({"schema": 1, "definition": "native-search", "peer": "primary",
+                                "reply": "Hello from MCP", "timeout_ms": 12000}).encode("ascii")
 ABI_REGISTER_SELECTORS = {
     "lib.rs": (rb"PROBE_[A-Z0-9_]+|READ_CONSOLE_WAIT|SPAWN_STDIO|WAIT_SHOW_PROTECTED|"
                rb"NO_CHILD_HANDLE|NO_RAMFS_HANDLE|SYSCALL_ERROR|OPEN_[A-Z0-9_]+|"
@@ -630,7 +632,8 @@ def check_wasi_import_approval_bundles(report, options, *, require_native_inspec
 
 def verify_unleashed_boot_receipt(report, options):
     qemu_pin = getattr(options, "rv64_unleashed_qemu_sha256", None)
-    if qemu_pin is None and report_value(report, "acceptance", "simd_score", "rv64_unleashed_sd") is None:
+    if (qemu_pin is None and report_value(report, "acceptance", "simd_score", "rv64_unleashed_sd") is None
+            and report_value(report, "acceptance", "unleashed_network") is None):
         return
     native = report["native"]["rv64"]
     publisher = load_publisher_key(options.native_publisher_key) if options.native_publisher_key is not None else None
@@ -639,6 +642,42 @@ def verify_unleashed_boot_receipt(report, options):
     if qemu_pin not in (None, approved):
         raise ValueError("the signed Unleashed SD boot differs from the approved QEMU executable")
     verify_unleashed_publication_receipt(report, bundle, approved)
+    verify_unleashed_network_receipt(report, bundle, approved)
+
+
+def verify_unleashed_network_receipt(report, bundle, qemu_pin):
+    observed = report_value(report, "acceptance", "unleashed_network")
+    release = bundle.identity
+    if "unleashed_gem_boot_data" not in release and observed is None:
+        return
+    if release.get("unleashed_gem_boot_data") is not True or not isinstance(observed, dict):
+        raise ValueError("the approved GEM SD release requires a measured native MCP call")
+    firmware = unleashed_sd_firmware(release)
+    expected = {"architecture": "rv64", "accelerator": "tcg", "board": "sifive_u", "transport": "native-network",
+                "state": "finished", "readiness": "guest-shell", "qemu_sha256": qemu_pin, "broker_session": None,
+                "kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256,
+                "firmware": firmware, "firmware_request": firmware}
+    network = observed.get("network")
+    if (any(observed.get(key) != value for key, value in expected.items())
+            or observed.get("release") != release
+            or not isinstance(network, dict)
+            or not isinstance(network.get("interface"), str)
+            or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,14}", network["interface"]) is None
+            or network != release["native_network"] | {"interface": network["interface"],
+                                                        "controller": "gem", "boot_data": "host-ram"}):
+        raise ValueError("the signed GEM network receipt differs from the approved SD boot or TLS profile")
+    goal = observed.get("goal")
+    reply = b"Hello from MCP"
+    pin = sha256(reply).hexdigest()
+    result = {"definition": "native-search", "operation": "mcp-call", "peer": "primary", "state": "completed",
+              "spec_sha256": sha256(UNLEASHED_MCP_GOAL).hexdigest(), "expected_reply_sha256": pin,
+              "reply_sha256": pin, "network_reply_sha256": pin, "network_reply_bytes": len(reply),
+              "reply_bytes": len(reply), "timeout_ms": 12000,
+              "tx_limit": NATIVE_MAX_TRAFFIC, "rx_limit": NATIVE_MAX_TRAFFIC}
+    if (not isinstance(goal, dict) or any(goal.get(key) != value for key, value in result.items())
+            or any(type(goal.get(f"network_{kind}")) is not int or not 1 <= goal[f"network_{kind}"] <= goal[f"{kind}_limit"]
+                   for kind in ("tx", "rx"))):
+        raise ValueError("the signed GEM network receipt lacks a completed MCP call with measured traffic")
 
 
 def verify_unleashed_publication_receipt(report, bundle, qemu_pin):
@@ -1605,6 +1644,34 @@ def verify_native_recovery(report, options):
     return evidence
 
 
+def unleashed_bridge_command(phase, args, timeout, *, machine=None):
+    bridge = [sys.executable, "-Bu", ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"]
+    result = run([*bridge, *args], capture_output=True, timeout=timeout)
+    if result.returncode:
+        detail = result.stderr.decode(errors="replace").strip()[-4096:]
+        state = ""
+        if machine is not None:
+            path = machine / "machine.json"
+            if path.is_file():
+                receipt = decode_json(read_limited(path, 64 * 1024))
+                summary = {"state": receipt.get("state"), "readiness": receipt.get("readiness"),
+                           "steps": report_value(receipt, "goal", "steps_completed"),
+                           "failure": report_value(receipt, "goal", "failure"), "storage": receipt.get("storage")}
+                state = "\n" + json.dumps(summary, sort_keys=True)
+        raise ValueError(f"the Unleashed SD {phase} exited with status {result.returncode}{state}\n{detail}")
+
+
+def unleashed_goal(phase, bundle, options, machine, *args):
+    launch = ["--unleashed-sd", "--standalone", "--bundle", bundle.directory.resolve(),
+              "--bundle-sha256", bundle.identity["manifest_sha256"],
+              "--qemu-executable", options.rv64_unleashed_qemu.resolve(), "--qemu-sha256", options.rv64_unleashed_qemu_sha256,
+              "--lease-ms", "75000", "--machine-dir", machine]
+    if options.native_publisher_key is not None:
+        launch.extend(("--bundle-publisher-key", options.native_publisher_key.resolve()))
+    unleashed_bridge_command(phase, [*launch, *args], 79, machine=machine)
+    return decode_json(read_limited(machine / "machine.json", 64 * 1024))
+
+
 def qualify_unleashed_publication(report, options):
     manifest = report["native"]["rv64"]["manifest_sha256"]
     publisher = load_publisher_key(options.native_publisher_key) if options.native_publisher_key is not None else None
@@ -1614,34 +1681,36 @@ def qualify_unleashed_publication(report, options):
         return None
     if sd["writable_tree"] != EMPTY_TREE_RECEIPT:
         raise ValueError("Unleashed publication qualification requires a blank writable SD journal")
-    bridge = [sys.executable, "-Bu", ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"]
-    launch = ["--unleashed-sd", "--standalone", "--bundle", options.rv64_bundle.resolve(), "--bundle-sha256", manifest,
-              "--qemu-executable", options.rv64_unleashed_qemu.resolve(), "--qemu-sha256", options.rv64_unleashed_qemu_sha256,
-              "--lease-ms", "75000"]
-    if options.native_publisher_key is not None:
-        launch.extend(("--bundle-publisher-key", options.native_publisher_key.resolve()))
-
-    def invoke(phase, args, timeout):
-        result = run([*bridge, *args], capture_output=True, timeout=timeout)
-        if result.returncode:
-            detail = result.stderr.decode(errors="replace").strip()[-4096:]
-            raise ValueError(f"the Unleashed SD {phase} exited with status {result.returncode}\n{detail}")
-
     with TemporaryDirectory(prefix="clv-unleashed-publication-") as temporary:
         directory = Path(temporary)
         producer, reader = directory / "producer", directory / "reader"
-        producer_record = producer / "machine.json"
-        invoke("publication", [*launch, "--machine-dir", producer, "--run-goal", "publish-note", "--retain-tree"], 79)
-        saved = decode_json(read_limited(producer_record, 64 * 1024))
+        saved = unleashed_goal("publication", bundle, options, producer, "--run-goal", "publish-note", "--retain-tree")
         pin = measured_digest(saved, "retained SD tree", "tree", "sha256")
-        invoke("tree approval", ["--approve-tree", producer, "--tree-sha256", pin], 8)
+        unleashed_bridge_command("tree approval", ["--approve-tree", producer, "--tree-sha256", pin], 8, machine=producer)
         exported = directory / "tree.img"
-        invoke("tree export", ["--export-tree", producer, "--tree-sha256", pin, "--output", exported], 8)
-        invoke("read-only handoff", [*launch, "--machine-dir", reader, "--run-goal", "inspect-tree",
-                                     "--tree-from-machine", producer, "--tree-sha256", pin], 79)
-        return {"published": decode_json(read_limited(producer_record, 64 * 1024)),
-                "restored": decode_json(read_limited(reader / "machine.json", 64 * 1024)),
+        unleashed_bridge_command("tree export", ["--export-tree", producer, "--tree-sha256", pin, "--output", exported], 8,
+                                  machine=producer)
+        restored = unleashed_goal("read-only handoff", bundle, options, reader, "--run-goal", "inspect-tree",
+                                  "--tree-from-machine", producer, "--tree-sha256", pin)
+        return {"published": decode_json(read_limited(producer / "machine.json", 64 * 1024)),
+                "restored": restored,
                 "journal_hex": read_limited(exported, TREE_BYTES).hex()}
+
+
+def qualify_unleashed_network(report, options):
+    manifest = report["native"]["rv64"]["manifest_sha256"]
+    publisher = load_publisher_key(options.native_publisher_key) if options.native_publisher_key is not None else None
+    bundle = boot_bundle(options.rv64_bundle, manifest, publisher_key=publisher, verify_files=True)
+    if bundle.identity.get("unleashed_gem_boot_data") is not True:
+        return None
+    if options.native_tap is None:
+        raise ValueError("GEM SD qualification requires the configured native TAP fixture")
+    with TemporaryDirectory(prefix="clv-unleashed-network-") as temporary:
+        directory = Path(temporary)
+        goal = directory / "mcp.json"
+        goal.write_bytes(UNLEASHED_MCP_GOAL)
+        return unleashed_goal("native MCP call", bundle, options, directory / "machine",
+                              "--native-tap", options.native_tap, "--goal-spec", goal)
 
 
 def confirm_native_upgrade_receipt(report, observed, source, target, accelerator, native_abi):
@@ -2584,6 +2653,8 @@ def run_acceptance(report, options, snapshot_directory=None):
         acceptance["simd_score"] = verify_packaged_linear_score(report, options, name="simd_score")
     if sd_qemu is not None and (publication := qualify_unleashed_publication(report, options)) is not None:
         acceptance["unleashed_publication"] = publication
+    if sd_qemu is not None and (network := qualify_unleashed_network(report, options)) is not None:
+        acceptance["unleashed_network"] = network
     if options.qualify_paired and "float_score" in report:
         fuel_limit = portable_fuel_limit(verify_bundle(hosted, options.manifest_sha256)["build"])
         acceptance["float_score"] = verify_packaged_linear_score(
