@@ -102,7 +102,7 @@ Call 0 with `a0 = 0x434c5657` returns the same marker in `a0`, the maximum
 file-backed Wasm module size in `a1` and the sealed stdin size limit in
 `a2`, both in bytes. Bits 0–15 of `a3` hold the default fuel allowance,
 bits 16–31 hold the maximum and higher bits are zero. The current kernel
-returns 8,192 module bytes, 8,192 stdin bytes and a fuel word of
+returns 16,384 module bytes, 8,192 stdin bytes and a fuel word of
 `0x3fff0400` for the packaged worker. The query is silent. The SDK
 exposes it as `clv::wasm::running_limits()` and returns `None` if the
 running kernel lacks the marker.
@@ -1805,7 +1805,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or
 | Bit 15 only | `StageDeletion` (tag 24) | Empty request for `hello`, `external` or `external2`. The agent uses call 64 mode 8 with its granted file handle. |
 | Bit 16 only | `ReadFile` (tag 2) | A path of 1–64 bytes for `hello`, `external` or `external2`. Admission requires a directory grant. The agent resolves the path with call 17 and reads using its goal budget. |
 | Bit 17 only | `Wasm` (tag 25) | An inline module of 1–64 bytes for `hello`, `external` or `external2`. The built-in worker evaluates the import-free module in user mode and sends its typed result under the reply budget. |
-| Bit 18 only | `WasmFile` (tag 26) | A relative path of 1–64 bytes for `hello`, `external` or `external2`. Admission requires a directory grant. The built-in worker accepts up to 8,192 module bytes under the read scope and budget before evaluating them. |
+| Bit 18 only | `WasmFile` (tag 26) | A relative path of 1–64 bytes for `hello`, `external` or `external2`. Admission requires a directory grant. The built-in worker accepts up to 16,384 module bytes under the read scope and budget before evaluating them. |
 | Bit 19 only | `WasmWithArgs` (tag 27) | A one-byte argument count from 1 to 4, that many little-endian `i32` arguments and 1–64 module bytes. |
 | Bit 20 only | `WasmFileWithArgs` (tag 28) | The same count and `i32` arguments followed by a relative path of 1–64 bytes. Admission requires a directory grant. |
 | Bit 21 only | `WasmMetered` (tag 29) | A little-endian `u16` options word with bit 15 enabling WASI stdout, bit 11 selecting command entry and bits 0–10 holding fuel 0–2047. An argument count and its encoded arguments precede 1–64 module bytes. |

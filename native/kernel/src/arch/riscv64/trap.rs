@@ -107,6 +107,12 @@ static mut KERNEL_STATE: KernelState = KernelState {
     network: Network::new(None, None),
 };
 
+/// Only the boot hart may stage assets, before the scheduler accesses RamFS.
+pub(crate) unsafe fn boot_assets() -> &'static mut crate::fs::ramfs::InitrdAssets {
+    // SAFETY: The caller has exclusive access to RamFS for the duration of the borrow.
+    unsafe { (&mut *(&raw mut KERNEL_STATE)).ramfs.boot_assets() }
+}
+
 unsafe extern "C" {
     fn enter_user(frame: &TrapFrame) -> !;
 }

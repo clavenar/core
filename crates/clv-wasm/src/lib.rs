@@ -20,7 +20,7 @@ pub use wasi::{
 };
 use wasi::{SealedInput, Stdout};
 
-pub const MAX_MODULE_BYTES: usize = 8_192;
+pub const MAX_MODULE_BYTES: usize = 16_384;
 pub const MAX_PARAMETERS: usize = 4;
 pub const DEFAULT_EXECUTION_STEPS: usize = 1_024;
 pub const MAX_EXECUTION_STEPS: usize = 16_383;
@@ -94,8 +94,8 @@ pub fn eval_i32_with_args(bytes: &[u8], arguments: &[i32]) -> Result<i32, Error>
     Module::parse(bytes)?.run_i32_with_args(arguments)
 }
 
-/// A validated, allocation-free module that can be run more than once.
-pub struct Module {
+/// A validated, allocation-free module that borrows its passive data from the binary.
+pub struct Module<'a> {
     instructions: [Instruction; MAX_INSTRUCTIONS],
     length: usize,
     functions: [Function; MAX_FUNCTIONS],
@@ -115,8 +115,7 @@ pub struct Module {
     globals: [Global; MAX_GLOBALS],
     global_count: usize,
     memory: Option<Memory>,
-    passive_data: [u8; MAX_MODULE_BYTES],
-    passive_ranges: [[u16; 2]; MAX_DATA_SEGMENTS],
+    passive_data: [&'a [u8]; MAX_DATA_SEGMENTS],
     requires_float_arithmetic: bool,
     #[cfg(all(target_arch = "riscv64", target_os = "none"))]
     riscv_vector: bool,
@@ -488,8 +487,8 @@ enum Instruction {
     },
 }
 
-impl Module {
-    pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
+impl<'a> Module<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
         Self::parse_with_wasi(bytes, WasiBindings::default())
     }
 
@@ -543,7 +542,7 @@ impl Module {
     }
 
     /// Accepts the WASI Preview 1 stdout import in addition to the core profile.
-    pub fn parse_with_wasi_stdout(bytes: &[u8]) -> Result<Self, Error> {
+    pub fn parse_with_wasi_stdout(bytes: &'a [u8]) -> Result<Self, Error> {
         Self::parse_with_wasi(
             bytes,
             WasiBindings {
@@ -554,17 +553,17 @@ impl Module {
     }
 
     /// Validates a module against separately authorized WASI stdin and stdout.
-    pub fn parse_with_wasi(bytes: &[u8], bindings: WasiBindings) -> Result<Self, Error> {
+    pub fn parse_with_wasi(bytes: &'a [u8], bindings: WasiBindings) -> Result<Self, Error> {
         Self::parse_entry(bytes, bindings, EntryKind::Function)
     }
 
     /// Validates a WASI command with a parameterless and resultless `_start`.
-    pub fn parse_wasi_command(bytes: &[u8], bindings: WasiBindings) -> Result<Self, Error> {
+    pub fn parse_wasi_command(bytes: &'a [u8], bindings: WasiBindings) -> Result<Self, Error> {
         Self::parse_entry(bytes, bindings, EntryKind::Command)
     }
 
     fn parse_entry(
-        bytes: &[u8],
+        bytes: &'a [u8],
         bindings: WasiBindings,
         entry_kind: EntryKind,
     ) -> Result<Self, Error> {
@@ -688,8 +687,7 @@ impl Module {
             globals: [Global::default(); MAX_GLOBALS],
             global_count: 0,
             memory: None,
-            passive_data: [0; MAX_MODULE_BYTES],
-            passive_ranges: [[0; 2]; MAX_DATA_SEGMENTS],
+            passive_data: [&[]; MAX_DATA_SEGMENTS],
             requires_float_arithmetic,
             #[cfg(all(target_arch = "riscv64", target_os = "none"))]
             riscv_vector: false,
@@ -795,17 +793,11 @@ impl Module {
         let mut data_count = 0;
         if let Some(mut data) = module.optional_section(11)? {
             data_count = data.count(MAX_DATA_SEGMENTS)?;
-            let mut used = 0;
-            for range in &mut decoded.passive_ranges[..data_count] {
+            for segment in &mut decoded.passive_data[..data_count] {
                 match data.leb32(false)? {
                     0 => {}
                     1 => {
-                        let bytes = data.vector()?;
-                        let end = used + bytes.len();
-                        // The total passive payload fits within the bounded module.
-                        decoded.passive_data[used..end].copy_from_slice(bytes);
-                        *range = [used as u16, end as u16];
-                        used = end;
+                        *segment = data.vector()?;
                         continue;
                     }
                     2 if data.leb32(false)? == 0 => {}
@@ -1209,9 +1201,8 @@ impl Module {
                     let destination = operands[depth] as u32;
                     let source = operands[depth + 1] as u32 as usize;
                     let count = operands[depth + 2] as u32 as usize;
-                    let [start, end] = self.passive_ranges[usize::from(segment)];
                     let data = if execution.dropped_data & (1 << segment) == 0 {
-                        &self.passive_data[usize::from(start)..usize::from(end)]
+                        self.passive_data[usize::from(segment)]
                     } else {
                         &[]
                     };
@@ -1666,7 +1657,7 @@ impl Label {
         &self.carried[..usize::from(self.count)]
     }
 
-    fn branch(&mut self, module: &mut Module, conditional: bool) -> Result<(), Error> {
+    fn branch(&mut self, module: &mut Module<'_>, conditional: bool) -> Result<(), Error> {
         // Until the label closes, each branch links to the previous one.
         let branch = module.push_instruction(Instruction::Branch {
             target: self.continue_at.unwrap_or(self.first_branch),
@@ -1680,7 +1671,7 @@ impl Label {
         Ok(())
     }
 
-    fn resolve(self, module: &mut Module) {
+    fn resolve(self, module: &mut Module<'_>) {
         let mut branch = self.first_branch;
         while branch != Self::NO_BRANCH {
             let Instruction::Branch { target, .. } = &mut module.instructions[usize::from(branch)]
@@ -1694,7 +1685,7 @@ impl Label {
 
 fn parse_sequence(
     body: &mut Reader<'_>,
-    module: &mut Module,
+    module: &mut Module<'_>,
     locals: &[OperandType],
     labels: &mut [Label; MAX_NESTING + 1],
     nesting: usize,
@@ -2147,7 +2138,7 @@ fn parse_sequence(
     }
 }
 
-fn memory_offset(body: &mut Reader<'_>, module: &Module, width: u8) -> Result<u32, Error> {
+fn memory_offset(body: &mut Reader<'_>, module: &Module<'_>, width: u8) -> Result<u32, Error> {
     if module.memory.is_none() || body.leb32(false)? > width.trailing_zeros() {
         return Err(Error::InvalidModule);
     }
@@ -2841,7 +2832,8 @@ mod tests {
             0x41, 0, 0x20, 0, 0x26, 0, // clear slot 0 with the local
             0x41, 0, 0x25, 0, 0xd1, 0x6a, 0x0b, // add its null status
         ];
-        let parsed = Module::parse(&build(&copy_and_clear)).unwrap();
+        let binary = build(&copy_and_clear);
+        let parsed = Module::parse(&binary).unwrap();
         assert_eq!(parsed.run_i32(), Ok(43));
         assert_eq!(parsed.run_i32(), Ok(43));
 
@@ -2921,7 +2913,8 @@ mod tests {
             bytes
         };
         entry.extend_from_slice(&tail);
-        let module = Module::parse(&build(&entry, 5)).unwrap();
+        let binary = build(&entry, 5);
+        let module = Module::parse(&binary).unwrap();
         assert_eq!(module.run_i32_with_args(&[1]), Ok(42));
         assert_eq!(module.run_i32_with_args(&[0]), Err(Error::Trap));
         assert_eq!(module.run_i32_with_args(&[1]), Ok(42));
@@ -3000,7 +2993,8 @@ mod tests {
 
     #[test]
     fn validates_a_complete_body_and_reuses_the_decoded_instructions() {
-        let compiled = Module::parse(&module(&[0x41, 40, 0x41, 2, 0x6a, 0x0b])).unwrap();
+        let binary = module(&[0x41, 40, 0x41, 2, 0x6a, 0x0b]);
+        let compiled = Module::parse(&binary).unwrap();
         assert_eq!(compiled.run_i32(), Ok(42));
         assert_eq!(compiled.run_i32(), Ok(42));
         let trailing = module(&[0x41, 42, 0x0b, 0x01]);
@@ -3029,7 +3023,8 @@ mod tests {
             body.push(0x43);
             body.extend(u32::to_le_bytes(right));
             body.extend([opcode, 0xbc, 0x0b]);
-            let compiled = Module::parse(&module(&body)).unwrap();
+            let binary = module(&body);
+            let compiled = Module::parse(&binary).unwrap();
             assert_eq!(
                 compiled.requires_float_arithmetic(),
                 (0x92..=0x95).contains(&opcode)
@@ -3104,7 +3099,8 @@ mod tests {
             body.extend([opcode, 0xbd, 0x44]);
             body.extend(expected.to_le_bytes());
             body.extend([0xbd, 0x51, 0x0b]);
-            let compiled = Module::parse(&module(&body)).unwrap();
+            let binary = module(&body);
+            let compiled = Module::parse(&binary).unwrap();
             assert_eq!(
                 compiled.requires_float_arithmetic(),
                 (0xa0..=0xa3).contains(&opcode)
@@ -3159,7 +3155,8 @@ mod tests {
             let mut body = std::vec![0x43];
             body.extend(u32::to_le_bytes(bits));
             body.extend([opcode, 0xbc, 0x0b]);
-            let parsed = Module::parse(&module(&body)).unwrap();
+            let binary = module(&body);
+            let parsed = Module::parse(&binary).unwrap();
             assert!(!parsed.requires_float_arithmetic());
             assert_eq!(parsed.run_i32(), Ok(expected as i32));
         }
@@ -3188,7 +3185,8 @@ mod tests {
             body.extend([opcode, 0xbd, 0x44]);
             body.extend(expected.to_le_bytes());
             body.extend([0xbd, 0x51, 0x0b]);
-            let parsed = Module::parse(&module(&body)).unwrap();
+            let binary = module(&body);
+            let parsed = Module::parse(&binary).unwrap();
             assert!(!parsed.requires_float_arithmetic());
             assert_eq!(parsed.run_i32(), Ok(1));
         }
@@ -3248,7 +3246,8 @@ mod tests {
             let mut body = std::vec![constant, 0x7f, operation, 0x44];
             body.extend(expected.to_le_bytes());
             body.extend([0x61, 0x0b]);
-            let compiled = Module::parse(&module(&body)).unwrap();
+            let binary = module(&body);
+            let compiled = Module::parse(&binary).unwrap();
             assert!(!compiled.requires_float_arithmetic());
             assert_eq!(compiled.run_i32(), Ok(1));
         }
@@ -3302,7 +3301,8 @@ mod tests {
             body.extend([0xbb, 0xbd, 0x44]);
             body.extend(expected.to_le_bytes());
             body.extend([0xbd, 0x51, 0x0b]);
-            let compiled = Module::parse(&module(&body)).unwrap();
+            let binary = module(&body);
+            let compiled = Module::parse(&binary).unwrap();
             assert!(!compiled.requires_float_arithmetic());
             assert_eq!(compiled.run_i32(), Ok(1));
         }
@@ -3793,7 +3793,8 @@ mod tests {
             0xfd, 0xae, 1, // i32x4.add
             0xfd, 0x1b, 3, 0x0b, // i32x4.extract_lane
         ]);
-        let parsed = Module::parse(&with_memory(&code)).unwrap();
+        let binary = with_memory(&code);
+        let parsed = Module::parse(&binary).unwrap();
         let mut fuel = Fuel::new(51).unwrap();
         assert_eq!(parsed.run_i32_metered(&[], &mut fuel), Ok(i32::MIN + 3));
         assert_eq!(fuel.remaining(), 0);
@@ -3841,7 +3842,8 @@ mod tests {
                 .as_flattened(),
         );
         code.extend([0xfd, 0x5a, 2, 0, 3, 0x41, 30, 0x28, 0, 0, 0x0b]);
-        let verified = Module::parse(&with_memory(&code)).unwrap();
+        let binary = with_memory(&code);
+        let verified = Module::parse(&binary).unwrap();
         let mut fuel = Fuel::new(9).unwrap();
         assert_eq!(verified.run_i32_metered(&[], &mut fuel), Ok(0x0007_0800));
         assert_eq!(fuel.remaining(), 0);
@@ -3856,7 +3858,8 @@ mod tests {
         splat.extend([0x41, 0x7f, 0x3a, 0, 0]); // store one byte at the page end
         splat.extend(last);
         splat.extend([0xfd, 0x07, 0, 0, 0xfd, 0x1b, 3, 0x0b]);
-        let module = Module::parse(&with_memory(&splat)).unwrap();
+        let binary = with_memory(&splat);
+        let module = Module::parse(&binary).unwrap();
         let mut fuel = Fuel::new(7).unwrap();
         assert_eq!(module.run_i32_metered(&[], &mut fuel), Ok(-1));
         assert_eq!(fuel.remaining(), 0);
@@ -3909,7 +3912,8 @@ mod tests {
         instructions.extend([0xfd, 0x0c, 3, 0xff, 0, 1]);
         instructions.extend([16; 12]);
         instructions.extend([0xfd, 0x0e, 0xfd, 0x1b, 0, 0x0b]);
-        let parsed = Module::parse(&module(&instructions)).unwrap();
+        let binary = module(&instructions);
+        let parsed = Module::parse(&binary).unwrap();
         let mut fuel = Fuel::new(38).unwrap();
         assert_eq!(parsed.run_i32_metered(&[], &mut fuel), Ok(0x01af_0010));
         assert_eq!(fuel.remaining(), 0);
@@ -3940,7 +3944,8 @@ mod tests {
         instructions.extend([0xfd, 0x0c]);
         instructions.extend([0_i32, 0, 0, 1].map(i32::to_le_bytes).as_flattened());
         instructions.extend([0xfd, 0x39, 0xfd, 0xa4, 1, 0x0b]); // i32x4.lt_s and bitmask
-        let parsed = Module::parse(&module(&instructions)).unwrap();
+        let binary = module(&instructions);
+        let parsed = Module::parse(&binary).unwrap();
         let mut fuel = Fuel::new(12).unwrap();
         assert_eq!(parsed.run_i32_metered(&[], &mut fuel), Ok(0b1001));
         assert_eq!(fuel.remaining(), 0);
@@ -3966,7 +3971,8 @@ mod tests {
             instructions.push(0xfd);
             append_leb_count(&mut instructions, opcode);
             instructions.extend([0xfd, 0x1b, 0, 0x0b]);
-            let parsed = Module::parse(&module(&instructions)).unwrap();
+            let binary = module(&instructions);
+            let parsed = Module::parse(&binary).unwrap();
             let mut fuel = Fuel::new(4 + lanes).unwrap();
             assert_eq!(parsed.run_i32_metered(&[], &mut fuel), Ok(expected as i32));
             assert_eq!(fuel.remaining(), 0);
@@ -3992,7 +3998,8 @@ mod tests {
         instructions[37] = 0x66;
         assert_eq!(eval_i32(&module(&instructions)), Ok(0xffc8_0000_u32 as i32));
         instructions[40] = 2;
-        let parsed = Module::parse(&module(&instructions)).unwrap();
+        let binary = module(&instructions);
+        let parsed = Module::parse(&binary).unwrap();
         let mut fuel = Fuel::new(20).unwrap();
         assert_eq!(parsed.run_i32_metered(&[], &mut fuel), Ok(0x7fff_000f));
         assert_eq!(fuel.remaining(), 0);
@@ -4018,7 +4025,8 @@ mod tests {
             .as_flattened(),
         );
         instructions.extend([0xfd, 0xe8, 1, 0xfd, 0x1b, 0, 0x0b]); // f32x4.min
-        let minimum = Module::parse(&module(&instructions)).unwrap();
+        let binary = module(&instructions);
+        let minimum = Module::parse(&binary).unwrap();
         assert!(!minimum.requires_float_arithmetic());
         assert_eq!(minimum.run_i32(), Ok(i32::MIN));
 
@@ -4028,7 +4036,8 @@ mod tests {
         assert_eq!(eval_i32(&module(&instructions)), Ok(0x7fc0_1234));
 
         instructions[37] = 0xe4; // f32x4.add
-        let addition = Module::parse(&module(&instructions)).unwrap();
+        let binary = module(&instructions);
+        let addition = Module::parse(&binary).unwrap();
         assert!(addition.requires_float_arithmetic());
         let mut fuel = Fuel::new(8).unwrap();
         assert_eq!(addition.run_i32_metered(&[], &mut fuel), Ok(0x7fc0_0000));
@@ -4050,7 +4059,8 @@ mod tests {
         instructions[23] = 1;
         assert_eq!(eval_i32(&module(&instructions)), Ok(i32::MIN));
         instructions[23] = 3;
-        let parsed = Module::parse(&module(&instructions)).unwrap();
+        let binary = module(&instructions);
+        let parsed = Module::parse(&binary).unwrap();
         assert!(!parsed.requires_float_arithmetic());
         let mut fuel = Fuel::new(5).unwrap();
         assert_eq!(parsed.run_i32_metered(&[], &mut fuel), Ok(0));

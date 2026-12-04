@@ -147,12 +147,13 @@ extern "C" fn kernel_main(hart: usize, dtb: *mut u8) -> ! {
     let bridge = unsafe { Console::discover() };
     // SAFETY: The single boot hart claims the frame pool here once.
     let mut frames = unsafe { boot_pool() };
-    let mut assets = InitrdAssets::empty();
+    // SAFETY: The boot hart stages assets before the scheduler owns RamFS.
+    let assets = unsafe { trap::boot_assets() };
     // SAFETY: OpenSBI passes a readable DTB and QEMU loads the admitted payload in RAM.
     let external = unsafe { boot_payload(dtb, MAX_BOOT_PAYLOAD_BYTES) }.map_or_else(
         || NO_EXTERNAL_FILES,
         |bytes| {
-            boot_files::parse(bytes, &mut assets).unwrap_or_else(|| {
+            boot_files::parse(bytes, assets).unwrap_or_else(|| {
                 uart::write(b"User initramfs archive invalid\r\n");
                 NO_EXTERNAL_FILES
             })
@@ -162,7 +163,7 @@ extern "C" fn kernel_main(hart: usize, dtb: *mut u8) -> ! {
     let sd_tree = unsafe { unleashed_sd_controller(dtb) }.and_then(|base| {
         // SAFETY: The boot hart accesses the validated physical registers before paging.
         match unsafe { spi_sd::Card::initialize(base) } {
-            Ok(card) => read_sd_boot_data(card, &mut assets, !journals.has_tree_journal()),
+            Ok(card) => read_sd_boot_data(card, assets, !journals.has_tree_journal()),
             Err(error) => {
                 uart::write(error.diagnostic());
                 None
@@ -217,7 +218,7 @@ extern "C" fn kernel_main(hart: usize, dtb: *mut u8) -> ! {
         if let Some(tree) = sd_tree {
             tree.install(scheduler, fs);
         }
-        journals.install(scheduler, fs, &mut assets);
+        journals.install(scheduler, fs);
         scheduler.attach_host_bridge(bridge.and_then(probe_bridge));
     };
     // SAFETY: The boot hart installed the trap vector and built every task's address space.

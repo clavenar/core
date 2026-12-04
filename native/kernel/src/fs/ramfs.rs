@@ -73,8 +73,8 @@ impl InitrdAssets {
         })
     }
 
-    fn is_mounted(&self) -> bool {
-        self.0.iter().any(Option::is_some)
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(Option::is_none)
     }
 }
 
@@ -240,6 +240,7 @@ impl Revision {
 
 pub(crate) struct RamFs {
     initrd: InitrdAssets,
+    initrd_mounted: bool,
     directories: [Option<Directory>; DIRECTORY_COUNT],
     writable_file_limit: usize,
     writable: [Option<WritableFile>; WRITABLE_FILE_COUNT],
@@ -254,6 +255,7 @@ impl RamFs {
     pub(crate) const fn new() -> Self {
         Self {
             initrd: InitrdAssets::empty(),
+            initrd_mounted: false,
             directories: [const { None }; DIRECTORY_COUNT],
             writable_file_limit: LEGACY_FILE_COUNT,
             writable: [const { None }; WRITABLE_FILE_COUNT],
@@ -265,18 +267,22 @@ impl RamFs {
         }
     }
 
-    pub(crate) fn mount_initrd(&mut self, assets: &mut InitrdAssets) -> bool {
-        if assets.is_mounted()
-            && self
-                .lookup(DirectoryId::Root, INITRD_DIRECTORY_NAME)
-                .is_some()
+    pub(crate) fn boot_assets(&mut self) -> &mut InitrdAssets {
+        &mut self.initrd
+    }
+
+    pub(crate) fn mount_initrd(&mut self) -> bool {
+        if self.initrd_mounted || self.initrd.is_empty() {
+            return true;
+        }
+        if self
+            .lookup(DirectoryId::Root, INITRD_DIRECTORY_NAME)
+            .is_some()
         {
+            self.initrd.clear();
             return false;
         }
-        // Move each file into RamFS without an extra archive-sized stack value.
-        for (destination, source) in self.initrd.0.iter_mut().zip(&mut assets.0) {
-            *destination = source.take();
-        }
+        self.initrd_mounted = true;
         true
     }
 
@@ -528,10 +534,13 @@ impl RamFs {
 
     fn lookup(&self, parent: DirectoryId, name: &[u8]) -> Option<Node> {
         if parent == DirectoryId::Initrd {
-            return self.initrd.index(name).map(Node::InitrdFile);
+            return self
+                .initrd
+                .index(name)
+                .filter(|_| self.initrd_mounted)
+                .map(Node::InitrdFile);
         }
-        if parent == DirectoryId::Root && name == INITRD_DIRECTORY_NAME && self.initrd.is_mounted()
-        {
+        if parent == DirectoryId::Root && name == INITRD_DIRECTORY_NAME && self.initrd_mounted {
             return Some(Node::Directory(DirectoryId::Initrd));
         }
         if parent == DirectoryId::Root
@@ -653,10 +662,12 @@ impl RamFs {
             let dir = slot.as_ref().filter(|dir| dir.parent == parent)?;
             Some(dir.name.as_bytes())
         });
-        let mount = (parent == DirectoryId::Root && self.initrd.is_mounted())
-            .then_some(INITRD_DIRECTORY_NAME);
+        let mount =
+            (parent == DirectoryId::Root && self.initrd_mounted).then_some(INITRD_DIRECTORY_NAME);
         let initrd_names = self.initrd.0.iter().map(|file| {
-            let file = file.as_ref().filter(|_| parent == DirectoryId::Initrd)?;
+            let file = file
+                .as_ref()
+                .filter(|_| parent == DirectoryId::Initrd && self.initrd_mounted)?;
             Some(file.name.as_bytes())
         });
         // Keep cursor positions tied to slots across removals.

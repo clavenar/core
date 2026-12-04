@@ -25,7 +25,7 @@ from unleashed_sd import (
 RELEASE_SIGNATURE = "SHA256SUMS.sig"
 RELEASE_SIGNATURE_NAMESPACE = "native-release-v1@clavenar.com"
 RELEASE_SIGNER = "clavenar-native-release"
-PORTABLE_MODULE_BYTES = 8192
+PORTABLE_MODULE_BYTES = 16384
 PORTABLE_STDIN_BYTES = 8192
 PORTABLE_DEFAULT_FUEL = 1024
 PORTABLE_MAX_FUEL = 16383
@@ -178,7 +178,7 @@ def boot_media_metadata(arch, metadata, sums):
 
 def portable_module_limit(metadata):
     limit = metadata.get("portable_module_max_bytes", 512)
-    if type(limit) is not int or limit not in (512, 1024, 2048, 4096, PORTABLE_MODULE_BYTES):
+    if type(limit) is not int or limit not in (512, 1024, 2048, 4096, 8192, PORTABLE_MODULE_BYTES):
         raise ValueError("unrecognized portable module size limit")
     return limit
 

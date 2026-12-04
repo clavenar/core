@@ -1984,8 +1984,10 @@ python3 -B xtask/native_release.py --arch rv64 --bundle-dir target/release-bundl
 ```
 
 Use `--arch amd64` to package the same module for AMD64. The module can be
-up to 8 KiB. Each evaluation can use up to 8 KiB of live linear memory,
+up to 16 KiB. Each evaluation can use up to 8 KiB of live linear memory,
 allocated in 32-byte chunks across the 2 MiB logical address space.
+Large lookup tables can stay in passive data segments. `memory.init` copies
+the selected bytes into live memory and charges fuel for each byte.
 The packager retains the pinned bytes as
 `approved-command.wasm` and installs them under `/initrd` in the boot archive.
 Pass `--wasi-imports-sha256 SHA256` to bind an import approval to that

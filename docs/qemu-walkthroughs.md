@@ -1432,7 +1432,7 @@ The example passes 1 to an exported function that adds 41. The module's
 result of 42 appears as exit status `0x000000000000002a`.
 
 The example links the allocation-free `clv-wasm` interpreter into the worker.
-An agent launch accepts up to 64 module bytes inline or 8 KiB from a
+An agent launch accepts up to 64 module bytes inline or 16 KiB from a
 file under a directory grant. The launch selects one of two entry points.
 
 | Entry | Arguments | Outcome |
@@ -1441,8 +1441,8 @@ file under a directory grant. The launch selects one of two entry points.
 | `_start` (`--wasi-command`) | No function parameters. WASI exposes the explicit command arguments through `args_get`. | Unsigned 32-bit exit status, zero on a normal return |
 
 The loader validates every function body before execution. A module can
-have up to twelve signatures, eight named exports and sixteen functions total.
-Up to nine of those functions can be imports. The launch
+have up to sixteen signatures, eight named exports and thirty-two functions total.
+Up to twenty of those functions can be imports. The launch
 controls which streams the module can use.
 An optional Wasm start function with no parameters or results initializes
 the instance before either entry point runs. Its instructions share the

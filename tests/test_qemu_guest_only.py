@@ -1177,7 +1177,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             for invalid in (
                 files[:1] + ((b"./wasm/const-v2.wasm", module),),
                 (files[0], (b"wasm/stdin.bin", bytes(PORTABLE_MODULE_BYTES + 1))),
-                files + tuple((f"wasm/overflow-{index}.bin".encode("ascii"), b"extra") for index in range(5)),
+                files + tuple((f"wasm/overflow-{index}.bin".encode("ascii"), b"extra") for index in range(10)),
                 (files[0], (b"wasm/nested/module.wasm", module)),
                 (files[0], (b"wasm/control\x1b.bin", b"bad name")),
             ):

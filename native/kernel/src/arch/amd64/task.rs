@@ -21,11 +21,16 @@ static mut STATE: State = State {
     network: Network::new(None, None),
 };
 
+/// Only the boot CPU may stage assets, before the scheduler accesses RamFS.
+pub(super) unsafe fn boot_assets() -> &'static mut InitrdAssets {
+    // SAFETY: The caller has exclusive access to RamFS for the duration of the borrow.
+    unsafe { (&mut *(&raw mut STATE)).ramfs.boot_assets() }
+}
+
 pub(super) fn start(
     tasks: [UserEntry; TASK_COUNT],
     digests: [Option<[u8; SHA256_BYTES]>; EXTERNAL_IMAGE_COUNT],
     direct: bool,
-    assets: &mut InitrdAssets,
     rtc_present: bool,
 ) -> ! {
     // Boot owns all task frames and the kernel state until the first IRET.
@@ -41,7 +46,7 @@ pub(super) fn start(
         Scheduler::new(tasks.map(|task| (task.space, task.ip)), 0, unix_time_offset)
     });
     let scheduler = state.scheduler.as_mut().unwrap();
-    disks.install(scheduler, &mut state.ramfs, assets);
+    disks.install(scheduler, &mut state.ramfs);
     for disk in scheduler.journal_disks() {
         disk.enable_interrupt();
     }

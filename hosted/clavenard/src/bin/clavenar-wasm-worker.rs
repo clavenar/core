@@ -63,7 +63,7 @@ fn import_approval_option(arguments: &[String]) -> Result<(Option<&str>, &[Strin
     }
 }
 
-fn command_import_output(module: &Module) -> Vec<u8> {
+fn command_import_output(module: &Module<'_>) -> Vec<u8> {
     let mut output = String::new();
     module
         .write_wasi_imports(&mut output)

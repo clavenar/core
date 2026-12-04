@@ -1,7 +1,7 @@
 //! Boot-time journal selection, recovery and RamFS publication for native guests.
 use crate::console::write_hex;
 use crate::drivers::{uart, virtio::block};
-use crate::fs::ramfs::{InitrdAssets, RamFs, RenameJournalFormat, SavedFiles};
+use crate::fs::ramfs::{RamFs, RenameJournalFormat, SavedFiles};
 use crate::scheduler::Scheduler;
 
 #[cfg(target_arch = "riscv64")]
@@ -36,12 +36,7 @@ impl Storage {
             .any(|disk| disk.rename_format().is_some())
     }
 
-    pub(crate) fn install(
-        self,
-        scheduler: &mut Scheduler,
-        fs: &mut RamFs,
-        assets: &mut InitrdAssets,
-    ) {
+    pub(crate) fn install(self, scheduler: &mut Scheduler, fs: &mut RamFs) {
         for disk in self.0.into_iter().flatten() {
             if disk.is_checkpoint() {
                 scheduler.attach_checkpoint_disk(disk);
@@ -49,7 +44,7 @@ impl Storage {
                 scheduler.attach_durable_disk(recover_durable_disk(disk, fs));
             }
         }
-        if !fs.mount_initrd(assets) {
+        if !fs.mount_initrd() {
             uart::write(b"User initramfs assets conflict with the recovered /initrd path\r\n");
         }
     }

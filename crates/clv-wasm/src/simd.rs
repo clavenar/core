@@ -134,7 +134,7 @@ pub(super) enum Instruction {
 impl Instruction {
     pub(super) fn decode(
         body: &mut Reader<'_>,
-        module: &Module,
+        module: &Module<'_>,
     ) -> Result<(Self, &'static [OperandType], Option<OperandType>), Error> {
         let opcode = body.leb32(false)?;
         Ok(match opcode {

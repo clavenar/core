@@ -301,7 +301,11 @@ impl fmt::Write for ImportList<'_> {
     }
 }
 
-fn import_digest_probe(module: &clv_wasm::Module, selector: usize, digest_address: usize) -> bool {
+fn import_digest_probe(
+    module: &clv_wasm::Module<'_>,
+    selector: usize,
+    digest_address: usize,
+) -> bool {
     let mut buffer = [0; MAX_WASI_IMPORT_JSON_BYTES];
     let mut list = ImportList {
         bytes: &mut buffer,

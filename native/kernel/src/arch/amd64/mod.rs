@@ -17,7 +17,6 @@ pub(super) mod timer;
 pub(super) mod trap;
 
 use crate::boot_files::{self, NO_EXTERNAL_FILES};
-use crate::fs::ramfs::InitrdAssets;
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
 use core::panic::PanicInfo;
@@ -50,9 +49,10 @@ extern "C" fn amd64_main(start_info: usize, protocol: u32) -> ! {
     // A standalone ELF is the direct-boot workload. An archive registers programs
     // for explicit launch under the shell or a goal, just as on RV64.
     let direct = matches!(module, Ok(Some(bytes)) if bytes.starts_with(b"\x7fELF"));
-    let mut assets = InitrdAssets::empty();
+    // SAFETY: The boot CPU stages assets before the scheduler owns RamFS.
+    let assets = unsafe { task::boot_assets() };
     let external = module.ok().and_then(|bytes| match bytes {
-        Some(bytes) => boot_files::parse(bytes, &mut assets),
+        Some(bytes) => boot_files::parse(bytes, assets),
         None => Some(NO_EXTERNAL_FILES),
     });
     let external = external.unwrap_or_else(|| {
@@ -115,7 +115,7 @@ extern "C" fn amd64_main(start_info: usize, protocol: u32) -> ! {
     }
     #[cfg(not(feature = "qemu-stack-guard-test"))]
     {
-        task::start(tasks, digests, direct, &mut assets, map.rtc_present)
+        task::start(tasks, digests, direct, map.rtc_present)
     }
 }
 
