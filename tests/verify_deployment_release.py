@@ -1741,11 +1741,13 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
         imports = (inspect_wasi_command(runtime / "imports", daemon, profile, report)
                    if can_inspect_imports else None)
         runtime_imports_pin = None
+        kvm_supports_imports = False
         if imports is not None:
             measured_imports_pin = imports["reply_sha256"]
             if import_pin is not None and import_pin != measured_imports_pin:
                 raise ValueError("the supplied WASI command imports differ from their approved digest")
             build = verify_bundle(hosted, options.manifest_sha256, publisher_key=publisher)["build"]
+            kvm_supports_imports = build.get("native_wasi_import_approval") == 1
             if build.get("wasi_command_import_approval") == 1:
                 runtime_imports_pin = measured_imports_pin
                 profile = wasm_profile(*profile_args, command_imports_pin=runtime_imports_pin, **profile_options)
@@ -1764,6 +1766,15 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
         fuel = wasi_goal.get("fuel", PORTABLE_DEFAULT_FUEL)
         spec = runtime / "goal.json"
         native_goal = {"schema": 1, "definition": "wasi-command", **wasi_goal}
+        native_imports_pin = None
+        if runtime_imports_pin is not None:
+            releases = (
+                boot_bundle(bundle, report["native"][arch]["manifest_sha256"], publisher_key=native_publisher)
+                for arch, bundle in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle))
+            )
+            if all(release.identity.get("wasi_command_import_approval") == 1 for release in releases):
+                native_imports_pin = runtime_imports_pin
+                native_goal["expected_imports_sha256"] = native_imports_pin
         if packaged_sample is not None:
             native_goal["packaged_sample"] = packaged_sample
         spec_bytes = json.dumps(native_goal, sort_keys=True).encode("ascii")
@@ -1841,12 +1852,16 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
                     or guest["state"] != "completed" or guest["egress_policy"] != "offline" or guest["spec_sha256"] != spec_pin
                     or guest["module_sha256"] != options.module_sha256 or guest.get("input_sha256") != options.stdin_sha256
                     or guest.get("packaged_sample") != packaged_sample
+                    or guest.get("expected_imports_sha256") != native_imports_pin
+                    or guest.get("imports_sha256") != native_imports_pin
                     or guest.get("fuel_limit") != fuel
                     or guest["result_sha256"] != digest or guest["read_bytes"] != len(code) + len(data or b"")):
                 raise ValueError(f"the {name} WASI receipt differs from the approved command or boot inputs")
             measurement = {"architecture": arch, "accelerator": accelerator,
                            "kernel_sha256": record["kernel_sha256"], "initrd_sha256": record["initrd_sha256"],
                            "result_sha256": digest, "guest_cpu_ns": guest["cpu_ns"]}
+            if native_imports_pin is not None:
+                measurement["runtime_imports_sha256"] = guest["imports_sha256"]
             if firmware is not None:
                 measurement["firmware"] = firmware
             if opensbi_pin is not None:
@@ -1878,7 +1893,13 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
         if options.hosted_kvm:
             expected = report["native"]["amd64"]
             stock_sample = packaged_sample is not None and report.get("hosted_native_wasi_sample") == 1
-            kvm_goal = wasi_goal | {"packaged_sample": packaged_sample} if stock_sample else wasi_goal
+            kvm_goal = wasi_goal.copy()
+            if stock_sample:
+                kvm_goal["packaged_sample"] = packaged_sample
+            kvm_imports_pin = None
+            if native_imports_pin is not None and kvm_supports_imports:
+                kvm_imports_pin = native_imports_pin
+                kvm_goal["expected_imports_sha256"] = kvm_imports_pin
             sealed_input = None if stock_sample else data
             profile = machine_profile(hosted, options.manifest_sha256, options.amd64_bundle, expected["manifest_sha256"],
                                       publisher_key=native_publisher, wasi_stdin=sealed_input is not None,
@@ -1896,6 +1917,15 @@ def verify_wasi_command(report, options, *, packaged_sample=None):
                     or receipt["launcher_manifest_sha256"] != report["launcher_manifest_sha256"]
                     or receipt["guest_cpu_ns"] <= 0):
                 raise ValueError("the Hosted KVM WASI reply differs from the approved deployment")
+            if kvm_imports_pin is not None:
+                record_path = runtime / "hosted-kvm" / "state" / "machines" / machine["id"] / "machine.json"
+                record = decode_json(read_limited(record_path, 64 * 1024))
+                goal = record["goal"]
+                if (record.get("machine_id") != receipt["machine_id"] or goal.get("spec_sha256") != receipt["spec_sha256"]
+                        or goal.get("expected_imports_sha256") != kvm_imports_pin
+                        or goal.get("imports_sha256") != kvm_imports_pin):
+                    raise ValueError("the Hosted KVM WASI import audit differs from the approved deployment")
+                receipt = receipt | {"runtime_imports_sha256": goal["imports_sha256"]}
             result["hosted_kvm"] = receipt | {"policy_sha256": machine["sandbox_sha256"]}
         return result
 

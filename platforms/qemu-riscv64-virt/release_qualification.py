@@ -97,6 +97,18 @@ def verify_wasi_command_import_observation(report, expected):
         raise ValueError("the signed report lacks the approved Hosted WASI command imports")
 
 
+def wasi_native_executions(command):
+    direct = command.get("native", [])
+    media = command.get("amd64_uefi_media", {})
+    if not isinstance(direct, list) or not isinstance(media, dict):
+        raise ValueError("the signed WASI result has malformed native runs")
+    runs = [*direct, *media.values()]
+    runs.extend(command[name] for name in ("rv64_uboot", "amd64_uefi", "hosted_kvm") if name in command)
+    if any(not isinstance(run, dict) for run in runs):
+        raise ValueError("the signed WASI result has malformed native runs")
+    return runs
+
+
 def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_approval=None):
     if "hosted_wasi_command_import_probe" not in report:
         return
@@ -131,6 +143,10 @@ def confirm_wasi_command_import_receipts(report, *, worker_sha256=None, runtime_
             raise ValueError(f"the signed {label} WASI import inspection differs from its approved module or worker")
         if "runtime_imports_sha256" in command and (runtime_approval is False or command["runtime_imports_sha256"] != reply):
             raise ValueError(f"the signed {label} WASI runtime import approval differs from its inspection or worker")
+        for execution in wasi_native_executions(command):
+            if ("runtime_imports_sha256" in execution and (
+                    command.get("runtime_imports_sha256") != reply or execution["runtime_imports_sha256"] != reply)):
+                raise ValueError(f"the signed {label} native WASI import approval differs from the measured digest")
         if label in PORTABLE_SCORE_INPUTS and label in report:
             if module != measured_digest(report, f"packaged {label} module digest", label, "module_sha256"):
                 raise ValueError(f"the signed {label} import inspection differs from its approved sample")

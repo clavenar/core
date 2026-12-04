@@ -790,6 +790,9 @@ against the published inventory and binds each receipt to the exact packaged
 worker.
 When the worker supports import approval, qualification passes the measured
 digest into the execution profile and records it as `runtime_imports_sha256`.
+Compatible native releases and Hosted KVM record the same digest from
+their guest audits. Offline review checks each reported runtime approval
+against the command's measured import list.
 Use `--wasi-imports-sha256` to approve the exact sorted JSON import list of
 the supplied command, including the output's trailing newline in the digest.
 Qualification checks the pin before executing that command. Offline review
