@@ -108,6 +108,8 @@ pub struct MachineInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_max_bytes: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_format: Option<WasiInputFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_spec_sha256: Option<String>,
 }
 
@@ -132,6 +134,8 @@ struct Build {
     approved_wasi_command_imports_sha256: Option<String>,
     approved_wasi_input: Option<String>,
     approved_wasi_input_sha256: Option<String>,
+    approved_wasi_input_format: Option<WasiInputFormat>,
+    portable_command_files: Option<u8>,
 }
 
 struct MeasuredBoot {
@@ -321,10 +325,17 @@ impl WasiGoalLimits {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WasiInputFormat {
+    Newc,
+}
+
 #[derive(Deserialize, PartialEq, Eq)]
 struct MeasuredInput {
     sha256: String,
     bytes: usize,
+    format: Option<WasiInputFormat>,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -366,6 +377,7 @@ impl MeasuredWasiCommand {
             input: Some(MeasuredInput {
                 sha256: (*input_pin).into(),
                 bytes: data.len(),
+                format: None,
             }),
         })
     }
@@ -391,16 +403,26 @@ impl MeasuredWasiCommand {
             build.approved_wasi_input.as_deref(),
             build.approved_wasi_input_sha256.as_deref(),
             sums.get(input_name),
+            build.approved_wasi_input_format,
         ) {
-            (None, None, None) => None,
-            (Some(name), Some(pin), Some(&expected)) if name == input_name && pin == expected => {
+            (None, None, None, None) => None,
+            (Some(name), Some(pin), Some(&expected), format)
+                if name == input_name && pin == expected =>
+            {
                 let data = read_regular(&bundle.join(name), build.portable_stdin_max_bytes as u64)?;
                 if sha256(&data) != pin {
-                    return Err(invalid("the WASI stdin differs from its measured release"));
+                    return Err(invalid("the WASI input differs from its measured release"));
+                }
+                if format.is_some() && (build.portable_command_files != Some(1) || data.is_empty())
+                {
+                    return Err(invalid(
+                        "the native release cannot mount its WASI file archive",
+                    ));
                 }
                 Some(MeasuredInput {
                     sha256: pin.into(),
                     bytes: data.len(),
+                    format,
                 })
             }
             _ => return Err(invalid("inconsistent native WASI input metadata")),
@@ -730,6 +752,12 @@ impl MachinePlan {
             .map_or(build.local_rank_model_sha256, |command| {
                 command.sha256.clone()
             });
+        let input_format = if self.wasi_stdin {
+            None
+        } else {
+            wasi.as_ref()
+                .and_then(|command| command.input.as_ref()?.format)
+        };
         Ok(Admission {
             info: MachineInfo {
                 profile: format!("amd64-kvm-{workload}-v{}", self.version),
@@ -744,6 +772,7 @@ impl MachinePlan {
                 worker_sha256: build.portable_worker_sha256,
                 module_sha256,
                 input_max_bytes: self.wasi_stdin.then_some(build.portable_stdin_max_bytes),
+                input_format,
                 goal_spec_sha256: self
                     .wasi_command
                     .then(|| sha256(wasi_spec.as_deref().unwrap_or(DEFAULT_WASI_GOAL))),
@@ -786,6 +815,8 @@ pub struct MachineReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wasi_status: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_format: Option<WasiInputFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inspected_imports_sha256: Option<String>,
 }
 
@@ -812,6 +843,7 @@ impl MachineReceipt {
                 .is_none_or(digest_valid)
             && self.guest_cpu_ns > 0
             && valid_size
+            && (self.input_format.is_none() || self.wasi_status.is_some())
             && self
                 .inspected_imports_sha256
                 .as_deref()
@@ -882,6 +914,7 @@ struct NativeGoal {
     worker_sha256: Option<String>,
     input_sha256: Option<String>,
     input_bytes: Option<usize>,
+    input_format: Option<WasiInputFormat>,
     expected_imports_sha256: Option<String>,
     imports_sha256: Option<String>,
     inspected_imports_sha256: Option<String>,
@@ -1006,6 +1039,7 @@ impl Machine {
             })
             || goal.state != "completed"
             || goal.reply_bytes != output.len()
+            || goal.input_format != self.info.input_format
             || goal.cpu_ns == 0
             || sha256(output) != goal.result_sha256
         {
@@ -1101,6 +1135,7 @@ impl Machine {
             guest_cpu_ns: goal.cpu_ns,
             output_sha256: goal.result_sha256,
             wasi_status,
+            input_format: goal.input_format,
             inspected_imports_sha256,
         })
     }

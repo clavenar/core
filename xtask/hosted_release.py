@@ -266,6 +266,10 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
             type(metadata["native_wasi_stdin"]) is not int or metadata["native_wasi_stdin"] != 1
             or metadata.get("native_wasi_command") != 1):
         raise ValueError("invalid Hosted native WASI stdin capability")
+    if "native_wasi_files" in metadata and (
+            type(metadata["native_wasi_files"]) is not int or metadata["native_wasi_files"] != 1
+            or metadata.get("native_wasi_command") != 1):
+        raise ValueError("invalid Hosted native WASI file archive capability")
     if "native_wasi_goal" in metadata and (
             type(metadata["native_wasi_goal"]) is not int or metadata["native_wasi_goal"] not in (1, 2)
             or metadata.get("native_wasi_command") != 1):
@@ -418,6 +422,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "native_release_withdrawals": 1,
                 "native_wasi_command": 1,
                 "native_wasi_stdin": 1,
+                "native_wasi_files": 1,
                 "native_wasi_goal": 2,
                 "native_wasi_import_approval": 2,
                 "native_wasi_sample": 1,
@@ -923,6 +928,9 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
             raise ValueError("expected an AMD64 native bundle and an approved WASI command")
         if receipt["build"].get("native_wasi_command") != 1:
             raise ValueError("the packaged Goal Machine does not support WASI commands")
+        packaged_files = command_release.get("approved_wasi_command", {}).get("input", {}).get("format") == "newc"
+        if packaged_files and not (wasi_stdin or sample_selected) and receipt["build"].get("native_wasi_files") != 1:
+            raise ValueError("the packaged Goal Machine does not verify WASI file archives")
         if wasi_stdin and (receipt["build"].get("native_wasi_stdin") != 1 or "portable_worker" not in release.identity):
             raise ValueError("per-goal WASI stdin requires a compatible Hosted launcher and native portable worker")
         if wasi_goal:

@@ -2240,6 +2240,7 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                                                    qemu_pin=qemu_pins["amd64"])
             receipt = machine["machine"]
             if (kvm_output != output or receipt["wasi_status"] != status or receipt["output_sha256"] != digest
+                    or (preopened_files and receipt.get("input_format") != "newc")
                     or receipt["kernel_sha256"] != expected["kernel_sha256"]
                     or (stock_kvm and receipt["initrd_sha256"] != expected["initrd_sha256"])
                     or receipt["bundle_sha256"] != expected["manifest_sha256"]

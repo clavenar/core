@@ -381,11 +381,13 @@ uses a private copy of the measured launcher for the life of the runtime.
 
 For a native bundle built with `--wasi-command`, add
 `--packaged-wasi-command` to the `--machine-profile` command. The daemon
-runs the packaged command with its sealed stdin when present. `goal result`
-returns four little-endian status bytes followed by captured stdout, and
-the machine receipt also records the WASI status. A completed command can
-return a nonzero WASI status. Add `--native-publisher-key PATH` to pin the
-native bundle's signer.
+runs the packaged command with its sealed stdin or `--wasi-files` archive
+when present. With a file archive, the daemon checks the guest input
+digest, byte count and format, and retains `input_format: newc` in the
+machine receipt. `goal result` returns four little-endian status bytes
+followed by captured stdout. The machine receipt records the WASI status,
+which can be nonzero on completion. Add `--native-publisher-key PATH` to
+pin the native bundle's signer.
 
 Use `--wasi-sample linear_score` to select the measured quantized model
 from the native boot archive. For the floating-point model, use
