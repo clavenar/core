@@ -20,7 +20,7 @@ const FIFO_NOT_READY: u32 = 1 << 31;
 const INIT_NS: u64 = 1_500_000_000;
 const READ_NS: u64 = 1_000_000_000;
 const WRITE_NS: u64 = 1_000_000_000;
-const SECTOR_TRANSFER_NS: u64 = 50_000_000;
+const FIFO_WAIT_NS: u64 = 50_000_000;
 const SECTOR_BYTES: usize = 512;
 const DUMMY: u8 = 0xff;
 const IDLE: u8 = 1;
@@ -73,13 +73,21 @@ impl Spi {
     }
 
     fn ready(&self, offset: usize, deadline: u64) -> Result<u32, Error> {
-        while monotonic_nanos() < deadline {
+        let now = monotonic_nanos();
+        if now >= deadline {
+            return Err(Error::Timeout);
+        }
+        // Bound each stalled FIFO without charging the entire sector to that wait.
+        let wait_until = deadline.min(now.saturating_add(FIFO_WAIT_NS));
+        loop {
             let value = self.read(offset);
             if value & FIFO_NOT_READY == 0 {
                 return Ok(value);
             }
+            if monotonic_nanos() >= wait_until {
+                return Err(Error::Timeout);
+            }
         }
-        Err(Error::Timeout)
     }
 
     fn selected<T>(
@@ -174,12 +182,13 @@ impl Spi {
             WritePhase::Programming if byte == DUMMY => {
                 self.deselect(deadline)?;
                 self.check_write_status(deadline)?;
+                let deadline = monotonic_nanos().saturating_add(READ_NS);
                 self.select(deadline)?;
                 if self.command(17, write.address, deadline)? != 0 {
                     return Err(Error::Response);
                 }
                 write.phase = WritePhase::Readback;
-                write.deadline = monotonic_nanos().saturating_add(READ_NS);
+                write.deadline = deadline;
             }
             WritePhase::Programming => {}
             WritePhase::Readback if byte == DUMMY => {}
@@ -349,8 +358,7 @@ impl Card {
             return Err(Error::WriteProtected);
         }
         let address = self.address(sector)?;
-        let now = monotonic_nanos();
-        let deadline = now.saturating_add(SECTOR_TRANSFER_NS);
+        let deadline = monotonic_nanos().saturating_add(WRITE_NS);
         self.spi.selected(deadline, || {
             if self.spi.command(59, 1, deadline)? != 0 {
                 return Err(Error::Response);
@@ -376,7 +384,7 @@ impl Card {
         self.write = Some(SectorWrite {
             phase: WritePhase::Response,
             address,
-            deadline: now.saturating_add(WRITE_NS),
+            deadline,
             expected: *data,
         });
         Ok(())
@@ -386,9 +394,7 @@ impl Card {
         let Some(write) = &mut self.write else {
             return Poll::Pending;
         };
-        let deadline = write
-            .deadline
-            .min(monotonic_nanos().saturating_add(SECTOR_TRANSFER_NS));
+        let deadline = write.deadline;
         match self.spi.advance_write(write, deadline) {
             Ok(Poll::Pending) => Poll::Pending,
             result => {
