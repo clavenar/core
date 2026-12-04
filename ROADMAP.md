@@ -136,6 +136,12 @@ Current paired releases check model and MCP settlement after stopping
 the daemon while those writes are held. The verifier checks the result
 and charge for each call and binds the evidence to the packaged broker.
 
+Hosted ledger schema 18 also saves a finished worker's captured result,
+execution receipt and measured usage before publishing its terminal
+state. The daemon can commit that outcome after restart using the saved
+bytes. A worker interrupted before that save retains the interrupted
+outcome. The ledger removes the saved result in the terminal transaction.
+
 The Hosted MCP server uses the official Rust SDK for one owner-approved
 audit summary over stdio. It rechecks the goal and its audit digest
 through the local control socket on each read. [MCP audit resource](README.md#read-an-approved-hosted-audit-through-mcp)

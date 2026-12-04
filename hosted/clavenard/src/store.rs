@@ -16,6 +16,7 @@ use crate::reflex::{self, ActionState, GrantObservation, Metrics, Rule, Watch, W
 use crate::sandbox::InputReceipt;
 use crate::tool_ledger::{self, ToolBudget, ToolReceipt, ToolResult};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
@@ -23,13 +24,61 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-pub const SCHEMA_VERSION: u32 = 17;
+pub const SCHEMA_VERSION: u32 = 18;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
     pub output: Option<Vec<u8>>,
     pub input: Option<InputReceipt>,
     pub usage: Option<ResourceUsage>,
+}
+
+#[derive(Eq, PartialEq)]
+pub struct StoredWorkerOutcome {
+    pub summary: GoalSummary,
+    pub output: Option<Vec<u8>>,
+    pub usage: Option<ResourceUsage>,
+}
+
+impl StoredWorkerOutcome {
+    fn validate(&self, admitted: &GoalSummary) -> io::Result<()> {
+        let state = self.summary.state;
+        let mut expected = admitted.clone();
+        expected.state = state;
+        expected.outcome = Some(state);
+        expected.exit_code = self.summary.exit_code;
+        expected.machine.clone_from(&self.summary.machine);
+        let valid_result = match state {
+            GoalState::Succeeded => expected.exit_code == Some(0) && self.output.is_some(),
+            GoalState::Failed => expected.exit_code != Some(0),
+            GoalState::CpuLimit
+            | GoalState::MemoryLimit
+            | GoalState::TimedOut
+            | GoalState::OutputLimit => expected.exit_code.is_none() && self.output.is_none(),
+            _ => false,
+        };
+        let valid_machine = self.summary.machine.as_ref().is_none_or(|machine| {
+            state == GoalState::Succeeded
+                && self.output.as_ref().is_some_and(|output| {
+                    machine.validates(&format!("{:x}", Sha256::digest(output)), output.len())
+                })
+        });
+        if admitted.state != GoalState::Running
+            || expected != self.summary
+            || !valid_result
+            || !valid_machine
+            || self
+                .output
+                .as_ref()
+                .is_some_and(|output| output.len() > OUTPUT_LIMIT)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid staged worker outcome",
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub struct Store {
@@ -362,12 +411,78 @@ impl Store {
             params![summary.id.as_str(), owner, text, stdout, usage, input]).map_err(io::Error::other)?;
         verify_change(changed)?;
         delete_worker_domain(&tx, &summary.id)?;
+        tx.execute(
+            "DELETE FROM pending_worker_outcomes WHERE goal_id=?1",
+            [summary.id.as_str()],
+        )
+        .map_err(io::Error::other)?;
         ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
         tool_ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
         if summary.state == GoalState::Cancelled {
             checkpoint::cancel_pending(&tx, &summary.id)?;
         }
         tx.commit().map_err(io::Error::other)
+    }
+
+    pub fn stage_worker_outcome(
+        &self,
+        owner: libc::uid_t,
+        admitted: &GoalSummary,
+        outcome: &StoredWorkerOutcome,
+    ) -> io::Result<()> {
+        outcome.validate(admitted)?;
+        let summary = serde_json::to_string(&outcome.summary)?;
+        let usage = outcome
+            .usage
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let admitted_summary = serde_json::to_string(admitted)?;
+        let changed = self
+            .connection
+            .execute(
+                "INSERT INTO pending_worker_outcomes (goal_id, summary, output, usage)
+             SELECT id, ?3, ?4, ?5 FROM goals WHERE id=?1 AND owner=?2 AND summary=?6
+             ON CONFLICT(goal_id) DO NOTHING",
+                params![
+                    admitted.id.as_str(),
+                    owner,
+                    summary,
+                    outcome.output,
+                    usage,
+                    admitted_summary
+                ],
+            )
+            .map_err(io::Error::other)?;
+        if changed == 0 && self.worker_outcome(admitted)?.as_ref() == Some(outcome) {
+            return Ok(());
+        }
+        verify_change(changed)
+    }
+
+    pub fn worker_outcome(
+        &self,
+        admitted: &GoalSummary,
+    ) -> io::Result<Option<StoredWorkerOutcome>> {
+        let row: Option<(String, Option<Vec<u8>>, Option<String>)> = self
+            .connection
+            .query_row(
+                "SELECT summary, output, usage FROM pending_worker_outcomes WHERE goal_id=?1",
+                [admitted.id.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(io::Error::other)?;
+        let Some((summary, output, usage)) = row else {
+            return Ok(None);
+        };
+        let outcome = StoredWorkerOutcome {
+            summary: serde_json::from_str(&summary)?,
+            output,
+            usage: usage.as_deref().map(serde_json::from_str).transpose()?,
+        };
+        outcome.validate(admitted)?;
+        Ok(Some(outcome))
     }
 
     pub fn cancel_model(
@@ -746,7 +861,10 @@ pub(crate) fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if (identity, version) == (APPLICATION_ID, SCHEMA_VERSION) {
         return Ok(());
     }
-    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=16)) {
+    if !matches!(
+        (identity, version),
+        (0, 0) | (APPLICATION_ID, 1..SCHEMA_VERSION)
+    ) {
         return Err(rusqlite::Error::InvalidQuery);
     }
 
@@ -813,6 +931,16 @@ pub(crate) fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
             ALTER TABLE tool_operations ADD COLUMN pending_result TEXT CHECK(
                 pending_result IS NULL OR (state='dispatched' AND length(CAST(pending_result AS BLOB)) BETWEEN 1 AND 256)
             );",
+        )?;
+    }
+    if version < 18 {
+        tx.execute_batch(
+            "CREATE TABLE pending_worker_outcomes (
+                goal_id TEXT PRIMARY KEY NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+                summary TEXT NOT NULL CHECK(length(CAST(summary AS BLOB)) BETWEEN 1 AND 8192),
+                output BLOB CHECK(output IS NULL OR length(output) <= 4096),
+                usage TEXT CHECK(usage IS NULL OR length(CAST(usage AS BLOB)) BETWEEN 1 AND 1024)
+            ) STRICT;",
         )?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;

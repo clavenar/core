@@ -585,6 +585,7 @@ class ControlPlaneTest(unittest.TestCase):
             database.execute("DROP TABLE goal_checkpoints")
             database.execute("DROP TABLE goal_reflexes")
             database.execute("DROP TABLE worker_domains")
+            database.execute("DROP TABLE pending_worker_outcomes")
             database.execute("ALTER TABLE model_operations DROP COLUMN pending_result")
             database.execute("ALTER TABLE tool_operations DROP COLUMN pending_result")
             database.execute("PRAGMA user_version=9")
@@ -1579,7 +1580,7 @@ class McpTest(unittest.TestCase):
                 release.set()
 
 
-def verify_worker_outcome_retry(runtime, profile, expected, *, daemon, stdin=None):
+def verify_worker_outcome_retry(runtime, profile, expected, *, daemon, stdin=None, restart_before_commit=False):
     state = runtime / "state"
     with serve(runtime, "--sandbox", profile, "--state", state, daemon=daemon) as process:
         goal = create(runtime, egress="offline")
@@ -1601,29 +1602,59 @@ def verify_worker_outcome_retry(runtime, profile, expected, *, daemon, stdin=Non
         require(runtime, "goal-result", "error", id=goal)
         close = require(runtime, "goal-close", "error", id=goal)
         assert close["code"] == "unavailable", close
-        with ledger_connection(state / "goals.sqlite3") as database:
-            database.execute("DROP TRIGGER hold_worker_outcome")
-        deadline = monotonic() + 4
-        while True:
+        if restart_before_commit:
             with ledger_connection(state / "goals.sqlite3") as database:
-                summary, output = database.execute(
-                    "SELECT summary,output FROM goals WHERE id=?", (goal,)
+                staged = database.execute(
+                    "SELECT summary, output, usage FROM pending_worker_outcomes WHERE goal_id=?", (goal,)
                 ).fetchone()
-            if json.loads(summary)["state"] == "succeeded":
-                break
-            assert monotonic() < deadline, "the daemon did not retry the outcome commit while idle"
-            sleep(0.02)
-        assert output == expected, output
+            assert staged is not None and json.loads(staged[0])["state"] == "succeeded" and staged[1] == expected, staged
+            if json.loads(profile.read_text()).get("limits") is not None:
+                assert staged[2] is not None, staged
+        else:
+            with ledger_connection(state / "goals.sqlite3") as database:
+                database.execute("DROP TRIGGER hold_worker_outcome")
+            deadline = monotonic() + 4
+            while True:
+                with ledger_connection(state / "goals.sqlite3") as database:
+                    summary, output = database.execute(
+                        "SELECT summary,output FROM goals WHERE id=?", (goal,)
+                    ).fetchone()
+                if json.loads(summary)["state"] == "succeeded":
+                    break
+                assert monotonic() < deadline, "the daemon did not retry the outcome commit while idle"
+                sleep(0.02)
+            assert output == expected, output
         process.kill()
         process.wait(timeout=3)
     with serve(runtime, "--state", state, daemon=daemon):
-        after = require(runtime, "goal-status", "goal", id=goal)["goal"]["state"]
+        restarted = require(runtime, "goal-status", "goal", id=goal)["goal"]["state"]
+        if restart_before_commit:
+            assert restarted == "running", restarted
+            require(runtime, "goal-result", "error", id=goal)
+            pending = require(runtime, "goal-cancel", "error", id=goal)
+            assert pending["code"] == "unavailable", pending
+            with ledger_connection(state / "goals.sqlite3") as database:
+                database.execute("DROP TRIGGER hold_worker_outcome")
+        after = await_outcome(runtime, goal)["state"]
         assert after == "succeeded", after
         result = require(runtime, "goal-result", "goal-result", id=goal)
         recovered = bytes.fromhex(result["stdout_hex"])
         assert recovered == expected, recovered
-    return {"state_before_commit": before, "state_after_restart": after, "result_visible_before_commit": False,
-            "bytes": len(recovered), "result_sha256": sha256(recovered).hexdigest()}
+        if restart_before_commit:
+            with ledger_connection(state / "goals.sqlite3") as database:
+                assert database.execute("SELECT count(*) FROM pending_worker_outcomes").fetchone()[0] == 0
+                assert database.execute("SELECT count(*) FROM worker_domains").fetchone()[0] == 0
+            if staged[2] is not None:
+                usage = require(runtime, "goal-usage", "goal-usage", id=goal)
+                assert usage["complete"] and usage["usage"] == json.loads(staged[2]), usage
+            if stdin is not None:
+                retained = require(runtime, "goal-input-status", "goal-input", id=goal)["input"]
+                assert retained == grant["input"] | {"state": "dispatched"}, retained
+    outcome = {"state_before_commit": before, "state_after_restart": after, "result_visible_before_commit": False,
+               "bytes": len(recovered), "result_sha256": sha256(recovered).hexdigest()}
+    if restart_before_commit:
+        outcome["state_at_restart"] = restarted
+    return outcome
 
 
 @unittest.skipUnless(LAUNCHER, "set CLV_HOSTED_BWRAP to an absolute Bubblewrap executable path")
@@ -2893,6 +2924,19 @@ class SandboxTest(unittest.TestCase):
             "worker": {"file": str(self.worker), "sha256": self.worker_pin},
         }))
         verify_worker_outcome_retry(self.runtime, profile, b"\0\xff\n", daemon=DAEMON)
+
+    def test_completed_worker_outcome_survives_restart_before_its_commit(self):
+        profile = self.runtime / "profile.json"
+        settings = {
+            "version": 1, "launcher": LAUNCHER, "arguments": ["input"],
+            "worker": {"file": str(self.worker), "sha256": self.worker_pin},
+        }
+        if os.environ.get("CLV_HOSTED_DELEGATED"):
+            settings["limits"] = {"tasks": 16, "memory_mib": 64, "cpu_percent": 50}
+        profile.write_text(json.dumps(settings))
+        payload = b"sealed worker result"
+        verify_worker_outcome_retry(self.runtime, profile, payload, daemon=DAEMON, stdin=payload,
+                                    restart_before_commit=True)
 
     def test_interrupted_worker_is_never_relaunched(self):
         state = self.runtime / "state"

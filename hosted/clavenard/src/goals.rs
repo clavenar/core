@@ -185,8 +185,12 @@ impl Goals {
                 let mut summary = stored.summary;
                 let mut input = stored.input;
                 let mut usage = stored.usage;
-                let interrupted = summary.state == GoalState::Running;
-                let recovered_domain = if interrupted {
+                let pending_worker_outcome = store
+                    .worker_outcome(&summary)?
+                    .map(worker::WorkerOutcome::restored);
+                let running = summary.state == GoalState::Running;
+                let interrupted = running && pending_worker_outcome.is_none();
+                let recovered_domain = if running {
                     match store.worker_domain(&summary.id)? {
                         Some(identity) => {
                             backends.recover_domain(summary.id.as_str(), &identity)?
@@ -198,13 +202,17 @@ impl Goals {
                 };
                 if let Some(domain) = &recovered_domain {
                     domain.drain()?;
-                    usage = match domain.usage() {
-                        Ok(measured) => Some(measured),
-                        Err(error) => {
-                            eprintln!("clavenard interrupted worker resource accounting: {error}");
-                            None
-                        }
-                    };
+                    if interrupted {
+                        usage = match domain.usage() {
+                            Ok(measured) => Some(measured),
+                            Err(error) => {
+                                eprintln!(
+                                    "clavenard interrupted worker resource accounting: {error}"
+                                );
+                                None
+                            }
+                        };
+                    }
                 }
                 if interrupted {
                     summary.state = GoalState::Interrupted;
@@ -242,7 +250,7 @@ impl Goals {
                         output: stored.output,
                         input: input.map(InputGrant::restored),
                         usage,
-                        pending_worker_outcome: None,
+                        pending_worker_outcome,
                     },
                 );
             }

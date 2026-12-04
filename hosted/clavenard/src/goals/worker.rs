@@ -1,23 +1,32 @@
 //! Admit, supervise and settle the worker for a Hosted goal.
 
 use super::{
-    Goal, GoalId, GoalState, GoalSummary, Goals, OUTCOME_RETRY_DELAY, cpu_allowance,
-    persist_outcome, persist_summary, persistence_error,
+    Goal, GoalId, GoalState, Goals, OUTCOME_RETRY_DELAY, cpu_allowance, persist_outcome,
+    persist_summary, persistence_error,
 };
 use crate::backend::Backend;
-use crate::cgroup::{Domain, ResourceUsage};
+use crate::cgroup::Domain;
 use crate::process::{Completion, Run};
 use crate::protocol::{ErrorCode, Reply};
 use crate::sandbox::InputState;
-use crate::store::Store;
+use crate::store::{Store, StoredWorkerOutcome};
 use std::io;
 use std::time::Instant;
 
 pub(super) struct WorkerOutcome {
-    summary: GoalSummary,
-    output: Option<Vec<u8>>,
-    usage: Option<ResourceUsage>,
+    result: StoredWorkerOutcome,
+    staged: bool,
     retry_at: Instant,
+}
+
+impl WorkerOutcome {
+    pub(super) fn restored(result: StoredWorkerOutcome) -> Self {
+        Self {
+            result,
+            staged: true,
+            retry_at: Instant::now(),
+        }
+    }
 }
 
 pub(super) fn outcome_pending() -> Reply {
@@ -43,7 +52,7 @@ impl Goal {
         state: GoalState,
         exit_code: Option<i32>,
         output: Option<Vec<u8>>,
-    ) -> WorkerOutcome {
+    ) -> StoredWorkerOutcome {
         self.discard_unstarted_input();
         let usage = match self.run.take() {
             Some(run) => match run.usage() {
@@ -67,15 +76,14 @@ impl Goal {
         summary.state = state;
         summary.outcome = Some(state);
         summary.exit_code = exit_code;
-        WorkerOutcome {
+        StoredWorkerOutcome {
             summary,
             output,
             usage,
-            retry_at: Instant::now(),
         }
     }
 
-    fn apply_worker_outcome(&mut self, outcome: WorkerOutcome) {
+    fn apply_worker_outcome(&mut self, outcome: StoredWorkerOutcome) {
         self.summary = outcome.summary;
         self.output = outcome.output;
         self.usage = outcome.usage;
@@ -85,15 +93,20 @@ impl Goal {
         let Some(outcome) = self.pending_worker_outcome.as_mut() else {
             return Ok(());
         };
-        if let Some(store) = store
-            && let Err(error) = store.finish(
+        let persisted = store.map_or(Ok(()), |store| {
+            if !outcome.staged {
+                store.stage_worker_outcome(self.owner, &self.summary, &outcome.result)?;
+                outcome.staged = true;
+            }
+            store.finish(
                 self.owner,
-                &outcome.summary,
-                outcome.output.as_deref(),
-                outcome.usage,
+                &outcome.result.summary,
+                outcome.result.output.as_deref(),
+                outcome.result.usage,
                 self.input.as_ref().map(|input| &input.receipt),
             )
-        {
+        });
+        if let Err(error) = persisted {
             outcome.retry_at = Instant::now() + OUTCOME_RETRY_DELAY;
             return Err(error);
         }
@@ -101,7 +114,7 @@ impl Goal {
             .pending_worker_outcome
             .take()
             .expect("there is a pending worker outcome");
-        self.apply_worker_outcome(outcome);
+        self.apply_worker_outcome(outcome.result);
         Ok(())
     }
 }
@@ -332,7 +345,7 @@ impl Goals {
         let (usage, complete) = match &goal.run {
             Some(run) => (run.usage(), false),
             None => match &goal.pending_worker_outcome {
-                Some(outcome) => (Ok(outcome.usage), false),
+                Some(outcome) => (Ok(outcome.result.usage), false),
                 None => (Ok(goal.usage), true),
             },
         };
@@ -420,7 +433,11 @@ impl Goals {
             if let Some(receipt) = machine_receipt {
                 outcome.summary.machine = Some(receipt);
             }
-            goal.pending_worker_outcome = Some(outcome);
+            goal.pending_worker_outcome = Some(WorkerOutcome {
+                result: outcome,
+                staged: false,
+                retry_at: Instant::now(),
+            });
             if let Err(error) = goal.commit_worker_outcome(self.store.as_ref()) {
                 let _ = persistence_error(error);
             }
