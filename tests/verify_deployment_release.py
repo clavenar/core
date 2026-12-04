@@ -869,7 +869,7 @@ def require_abi_versions(release, versions):
     return [version for version in advertised if version in versions]
 
 
-def preserve_wasm_limits(candidate, previous_build):
+def preserve_wasm_profile(candidate, previous_build):
     published = {
         "wasm_interpreter_limits": previous_build.get("portable_interpreter_limits"),
         "wasm_module_limits": previous_build.get("portable_module_limits"),
@@ -888,6 +888,14 @@ def preserve_wasm_limits(candidate, previous_build):
         if reduced:
             raise ValueError(f"the candidate reduces {description}: {', '.join(reduced)}")
         comparisons[field] = {"previous": previous, "candidate": current}
+    if "wasi_command_imports" in previous_build:
+        previous = previous_build["wasi_command_imports"]
+        current = candidate.get("hosted_wasi_command_imports")
+        if current is None:
+            raise ValueError("the candidate drops the published WASI command import inventory")
+        if missing := sorted(set(previous) - set(current)):
+            raise ValueError(f"the candidate drops published WASI command imports: {', '.join(missing)}")
+        comparisons["wasi_command_imports"] = {"previous": previous, "candidate": current}
     return comparisons
 
 
@@ -2650,7 +2658,7 @@ def main():
                         or previous_hosted.get("cargo_lock_sha256") != previous.get("cargo_lock_sha256")):
                     raise ValueError("the previous Hosted and native bundles do not form the same release")
             if continuity is not None:
-                continuity.update(preserve_wasm_limits(report, host))
+                continuity.update(preserve_wasm_profile(report, host))
         if options.retained_hosted_migration:
             report.update(retained_hosted_identities(report, options, withdrawals))
         if qualified is not None:

@@ -758,10 +758,11 @@ and compares those tags against the packaged Hosted launcher.
 The candidate also preserves published goal creation layouts, egress
 policies and request capacity from the previous release and retained pairs.
 With the previous Hosted bundle, this check preserves the published Wasm
-interpreter, module and launch capacity across the paired release.
-It also compares the Hosted worker's WASI Preview 1 import inventory with the
-signed build metadata when the package publishes an inventory. Offline review
-checks the measured inventory against the approved package.
+interpreter, module and launch capacity and every published WASI Preview 1
+command import. Deployment verification compares the Hosted worker's measured
+inventory with the signed build metadata when the package publishes one.
+Offline review checks the same inventory and compares it with the approved
+previous package when continuity is required.
 Supply `--previous-qualification REPORT` and
 `--previous-qualification-publisher-key PUBLIC_KEY` with the previous three
 archives to require the exact downloads from their earlier qualification.
