@@ -32,14 +32,31 @@ class TlsClosureTest(unittest.TestCase):
         reset = (176, 0, fixture.tcp_rst, b"")
         peer.receive = Mock(return_value=reset)
         guest = SimpleNamespace(stdout=object())
+        settled = b"netd MCP call complete"
         with patch.object(fixture, "select", return_value=([peer.host], [], [])):
-            peer.exchange(guest, bytearray(), Mock(), allow_settled_reset=True)
+            peer.exchange(guest, bytearray(), Mock(), settled_message=settled)
+            self.assertTrue(peer.shutdown_unconfirmed)
             with self.assertRaisesRegex(RuntimeError, "Unexpected TCP control"):
                 peer.exchange(guest, bytearray(), Mock())
             for name, value in (("close_notify", False), ("responded", False), ("pending", b"reply"),
                                 ("guest_received", 12)):
                 with patch.object(peer, name, value), self.assertRaisesRegex(RuntimeError, "Unexpected TCP control"):
-                    peer.exchange(guest, bytearray(), Mock(), allow_settled_reset=True)
+                    peer.exchange(guest, bytearray(), Mock(), settled_message=settled)
+
+    def test_guest_completion_can_settle_an_authenticated_reply_without_a_fin(self):
+        fixture = network.fixture
+        peer = object.__new__(fixture.TlsPeer)
+        peer.host, peer.receive = object(), Mock()
+        peer.close_notify, peer.responded, peer.pending = True, True, b""
+        guest = SimpleNamespace(stdout=object())
+        settled = b"netd MCP call complete"
+        log = bytearray()
+        with (patch.object(fixture, "select", side_effect=[([guest.stdout], [], []), ([], [], [])]),
+              patch.object(fixture, "read_serial", return_value=settled + b"\r\n")):
+            peer.exchange(guest, log, Mock(), settled_message=settled)
+        self.assertIn(settled, log)
+        self.assertTrue(peer.shutdown_unconfirmed)
+        peer.receive.assert_not_called()
 
 
 class ReceiptTest(unittest.TestCase):

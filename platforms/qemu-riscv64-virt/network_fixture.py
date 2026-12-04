@@ -188,7 +188,10 @@ def send_ipv4(host, protocol, identifier, payload, *, peer_ip=host_ip, client_ip
 
 
 def receive_ipv4(host, protocol, payload_length=None, *, peer_ip=host_ip, client_ip=guest_ip):
-    frame = host.recv(2048)
+    return ipv4_payload(host.recv(2048), protocol, payload_length, peer_ip=peer_ip, client_ip=client_ip)
+
+
+def ipv4_payload(frame, protocol, payload_length=None, *, peer_ip=host_ip, client_ip=guest_ip):
     if frame[:14] != host_mac + guest_mac + pack("!H", 0x0800):
         raise RuntimeError("Expected a guest Ethernet frame carrying IPv4")
     ip = frame[14:]
@@ -724,8 +727,11 @@ def check_rtc(image):
         )
 
 
-def read_dns_query(host, profile=default_https):
-    datagram = receive_ipv4(host, 17, peer_ip=profile.resolver_ip, client_ip=profile.client_ip)
+def read_dns_query(host, profile=default_https, *, retired_tls=None):
+    frame = host.recv(2048)
+    if retired_tls is not None and retired_tls.delayed_shutdown(frame):
+        frame = host.recv(2048)
+    datagram = ipv4_payload(frame, 17, peer_ip=profile.resolver_ip, client_ip=profile.client_ip)
     if len(datagram) < 20:
         raise RuntimeError("Expected a UDP datagram with a DNS header")
     source, destination, length, value = unpack("!HHHH", datagram[:8])
@@ -958,10 +964,10 @@ def tls_context(credentials, profile=default_https):
     return context
 
 
-def resolve_tls_peer(host, *, profile=default_https, cached=False, before_dns_answer=None):
+def resolve_tls_peer(host, *, profile=default_https, cached=False, before_dns_answer=None, retired_tls=None):
     if not cached:
         answer_guest_arp(host, profile.gateway_ip or profile.resolver_ip, client_ip=profile.client_ip)
-    query = read_dns_query(host, profile)
+    query = read_dns_query(host, profile, retired_tls=retired_tls)
     if before_dns_answer is not None:
         before_dns_answer()
     send_dns_answer(host, query, profile.peer_ip, profile)
@@ -1021,6 +1027,7 @@ def check_https_parent_wait(host, guest, log, *, command, expected):
 class TlsPeer:
     def __init__(self, host, context, profile=default_https, *, segment_bytes=512):
         self.host = host
+        self.profile = profile
         self.segment_bytes = segment_bytes
         self.incoming, self.outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
         self.server = context.wrap_bio(self.incoming, self.outgoing, server_side=True)
@@ -1040,21 +1047,61 @@ class TlsPeer:
         self.pending = b""
         self.request = bytearray()
         self.authenticated = self.close_notify = self.responded = False
+        self.shutdown_unconfirmed = False
+        self.sent_fin = False
+
+    def delayed_shutdown(self, frame):
+        if not self.shutdown_unconfirmed or frame[23:24] != b"\x06":
+            return False
+        # A final ACK can arrive late or elicit a second reset after socket close.
+        profile = self.profile
+        segment = ipv4_payload(frame, 6, peer_ip=profile.peer_ip, client_ip=profile.client_ip)
+        if len(segment) < 20 or transport_checksum(6, profile.client_ip, profile.peer_ip, segment) != 0:
+            return False
+        source, destination, sequence, ack, offset, flags, window, _, urgent = unpack("!HHIIBBHHH", segment[:20])
+        if (source, destination, sequence) != (self.port, profile.port, self.guest_next):
+            return False
+        if flags == tcp_rst:
+            return (ack, offset, window, urgent, len(segment)) == (0, 0x50, 0, 0, 20)
+        return (self.sent_fin and flags == tcp_ack and ack == self.server_next and not urgent
+                and len(segment) == (offset >> 4) * 4)
 
     def exchange(self, guest, log, respond, *, terminal=None, cancel_on_fin=False,
-                 withhold_peer_fin=False, allow_settled_reset=False):
+                 withhold_peer_fin=False, settled_message=None):
         deadline = monotonic() + 7
         retry_interval = 0.25
         retry_at = deadline
         unacknowledged = b""
         start = len(log)
 
+        def settled():
+            return (settled_message is not None and self.responded and self.close_notify
+                    and not self.pending and not unacknowledged)
+
+        def result_complete():
+            return settled() and log.find(settled_message, start) >= 0
+
         def settled_reset(segment):
             sequence, acknowledged, flags, data = segment
-            return (allow_settled_reset and flags in (tcp_rst, tcp_rst | tcp_ack) and not data
-                    and acknowledged <= self.server_next
-                    and ((self.guest_next - sequence) & 0xffffffff) <= self.guest_received
-                    and self.responded and self.close_notify and not self.pending and not unacknowledged)
+            self.shutdown_unconfirmed = (
+                settled() and flags in (tcp_rst, tcp_rst | tcp_ack) and not data
+                and acknowledged <= self.server_next
+                and ((self.guest_next - sequence) & 0xffffffff) <= self.guest_received
+            )
+            return self.shutdown_unconfirmed
+
+        def final_ack():
+            if not settled():
+                return self.receive()
+            while not result_complete():
+                ready = select([self.host, guest.stdout], [], [], max(0, deadline - monotonic()))[0]
+                if self.host in ready:
+                    return self.receive()
+                if not ready:
+                    raise RuntimeError("Timed out waiting for final TCP ACK or the settled result")
+                log.extend(read_serial(guest))
+            self.shutdown_unconfirmed = True
+            return None
 
         while terminal is None or log.find(terminal, start) < 0:
             ready = select([self.host, guest.stdout], [], [], max(0, retry_at - monotonic()))[0]
@@ -1093,9 +1140,12 @@ class TlsPeer:
                     self.guest_next = (self.guest_next + received) & 0xffffffff
                     self.guest_received += received
                     if not (finished and cancel_on_fin):
+                        if finished and acknowledged == self.server_next:
+                            unacknowledged = b""
                         peer_fin = finished and not withhold_peer_fin
                         self.send(self.server_next, self.guest_next, tcp_ack | (tcp_fin if peer_fin else 0))
                         self.server_next += int(peer_fin)
+                        self.sent_fin |= peer_fin
                 if data:
                     self.consume(data, respond)
                 if finished:
@@ -1103,8 +1153,8 @@ class TlsPeer:
                         cancel_https_goal(guest, log)
                     elif not withhold_peer_fin:
                         ack = (self.guest_next, self.server_next, tcp_ack, b"")
-                        segment = self.receive()
-                        if segment != ack and not settled_reset(segment):
+                        segment = final_ack()
+                        if segment is not None and segment != ack and not settled_reset(segment):
                             raise RuntimeError("Expected the guest's final TCP ACK")
                     return
                 if acknowledged == self.server_next:
@@ -1117,6 +1167,9 @@ class TlsPeer:
                         retry_at = min(deadline, monotonic() + retry_interval)
             if guest.stdout in ready:
                 log.extend(read_serial(guest))
+            if result_complete() and not select([self.host], [], [], 0)[0]:
+                self.shutdown_unconfirmed = True
+                return
             if unacknowledged and monotonic() >= retry_at:
                 # Retry the same ciphertext if the guest missed the frame or its ACK.
                 self.send(self.server_next - len(unacknowledged), self.guest_next, tcp_ack, unacknowledged)
@@ -2112,6 +2165,7 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
         "local-miss", "missing-grant", "tool-error", "grant-revoked", "source-changed", "complete",
     )
     saved = None
+    retired_tls = None
     for case in cases:
         published_row = None
         local = "ordinary note" if case == "local-miss" else "approved Hello from work"
@@ -2149,7 +2203,9 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
             require("agent status", f"definition=organize-file@5 sha256={definition_digest}".encode())
         status = {"local-miss": 0, "source-changed": 1, "complete": 0}.get(case, 2)
         if case not in ("local-miss", "missing-grant") and not reflex_revocation:
-            resolve_tls_peer(host, profile=profile, cached=case != "tool-error" and len(cases) > 1)
+            resolve_tls_peer(host, profile=profile, cached=case != "tool-error" and len(cases) > 1,
+                             retired_tls=retired_tls)
+            retired_tls = None
             context = tls_context(credentials, profile)
 
             def revoke(_):
@@ -2169,14 +2225,18 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
                 peer = TlsPeer(host, context, profile, segment_bytes=1460)
                 terminal = b"netd HTTPS file grant revoked" if case == "grant-revoked" else None
                 # The last authenticated reply can settle before the guest's bounded TCP cleanup finishes.
-                settled_reply = method == "tools/call" and case in ("source-changed", "complete")
+                settled = None
+                if method == "tools/call" and case in ("source-changed", "complete"):
+                    settled = b"netd MCP call complete"
                 peer.exchange(guest, log, partial(respond, method=method), terminal=terminal,
-                              allow_settled_reset=settled_reply)
+                              settled_message=settled)
                 if case == "grant-revoked":
                     if not peer.responded or select([host], [], [], 0.1)[0]:
                         raise RuntimeError("The revoked organizer attempted to continue its native call")
                     break
                 peer.require_shutdown()
+                if peer.shutdown_unconfirmed:
+                    retired_tls = peer
         require(f"wait {worker}", f"{worker} exited 0x{status:016x}".encode())
         require("goal audit", b"caller_child=" + child + b" tool=text.search@1")
         denial = b"local search required" if early_attempts and not reflex_revocation else (
