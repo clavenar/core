@@ -563,7 +563,9 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
         uefi = uefi | {"variables_sha256": digest_file(directory / OVMF_VARS)}
         boot.update(version=3, uefi=uefi)
     if journal is not None:
-        boot.update(version=4, tree_journal=journal)
+        boot["tree_journal"] = journal
+        if qboot is None:
+            boot["version"] = 4
     if uboot is not None:
         boot.update(version=5, uboot=uboot)
     snapshot_digest = digest_file(snapshot)
@@ -696,7 +698,7 @@ def snapshot_files(report):
         firmware = report["uefi"]
         files.update({UEFI_IMAGE: firmware["image_sha256"], OVMF_CODE: firmware["code_sha256"],
                       OVMF_VARS: firmware["variables_sha256"]})
-    if report["version"] in (4, 5) and "tree_journal" in report:
+    if report["version"] in (4, 5, 6) and "tree_journal" in report:
         files[TREE_JOURNAL] = report["tree_journal"]["sha256"]
     if report["version"] == 5:
         firmware = report["uboot"]
@@ -813,7 +815,7 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
     if report["version"] == 6:
         if (arch != "amd64" or report.get("board") != "microvm"
                 or not isinstance(qboot_pin, str) or re.fullmatch(r"[0-9a-f]{64}", qboot_pin) is None
-                or {"uefi", "uboot", "opensbi_sha256", "tree_journal"} & report.keys()):
+                or {"uefi", "uboot", "opensbi_sha256"} & report.keys()):
             raise ValueError("The snapshot lacks an approved AMD64 microvm boot configuration")
     elif {"board", "qboot_sha256"} & report.keys():
         raise ValueError("The snapshot format does not identify a microvm board or qboot ROM")
@@ -869,7 +871,7 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
         if "usb_controller" in uefi and (uefi["medium"] != "usb" or uefi["usb_controller"] != UEFI_USB_CONTROLLER):
             raise ValueError("The snapshot has an unsupported UEFI USB controller")
     journal = None
-    if report["version"] == 4 or (report["version"] == 5 and "tree_journal" in report):
+    if report["version"] == 4 or (report["version"] in (5, 6) and "tree_journal" in report):
         journal = report.get("tree_journal")
         digest = journal.get("sha256") if isinstance(journal, dict) else None
         if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
@@ -1004,7 +1006,8 @@ def verify_snapshot_qboot_receipts(snapshots, expected):
                 or saved.get("board") != "microvm" or saved.get("qboot_sha256") != expected
                 or not isinstance(restored, dict) or restored.get("offline_goal_recovered") is not True
                 or any(restored.get(field) != saved.get(field) for field in
-                       ("arch", "accel", "board", "qboot_sha256", "release", "manifest_sha256", "archive_sha256"))):
+                       ("arch", "accel", "board", "qboot_sha256", "release", "manifest_sha256", "archive_sha256",
+                        "tree_journal"))):
             raise ValueError(f"the {profile} snapshot differs from its approved qboot boot or restore")
 
 
@@ -1282,7 +1285,7 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
         parser.error("OpenSBI firmware requires an RV64 snapshot")
     if args.board == "microvm":
         if (arch != "amd64" or args.bundle is None or args.restore is not None or args.uefi_boot is not None
-                or args.tree_journal is not None or args.qboot_firmware is None or args.qboot_sha256 is None):
+                or args.qboot_firmware is None or args.qboot_sha256 is None):
             parser.error("microvm snapshots require a direct AMD64 release and pinned qboot ROM")
     elif args.qboot_firmware is not None or args.qboot_sha256 is not None:
         parser.error("qboot firmware options require --board microvm")
@@ -1357,6 +1360,10 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
                         withdrawals.check(bundle.identity["manifest_sha256"])
                     if bundle.arch != arch:
                         raise ValueError("The release architecture differs from this invocation")
+                    if args.board == "microvm" and args.tree_journal is not None and (
+                        bundle.identity.get("microvm_virtio_block") is not True
+                    ):
+                        raise ValueError("The release does not provide microvm VirtIO block support")
                     uefi = stage_uefi(bundle, directory, args) if args.uefi_boot is not None else None
                     uboot = stage_uboot(bundle, directory, args) if args.uboot_firmware is not None else None
                     journal = (stage_tree_journal(args.tree_journal, directory, args.tree_journal_sha256)

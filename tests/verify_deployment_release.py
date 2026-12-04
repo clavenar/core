@@ -434,18 +434,18 @@ def verify_uboot_snapshot_receipt(acceptance):
             raise ValueError("the RV64 U-Boot snapshot differs from the measured WASI boot")
 
 
-def verify_snapshot_tree_receipts(snapshots, expected):
+def verify_snapshot_tree_receipts(snapshots, expected, *, microvm_block=False):
     if not isinstance(snapshots, dict) or not snapshots:
         raise ValueError("the deployment lacks its approved tree journal snapshots")
     for profile, entry in snapshots.items():
         saved = saved_native_snapshot(snapshots, profile)
         restored = entry.get("restored") if isinstance(entry, dict) else None
-        if saved.get("board") == "microvm":
+        if saved.get("board") == "microvm" and not microvm_block:
             if "tree_journal" in saved or isinstance(restored, dict) and "tree_journal" in restored:
                 raise ValueError(f"the {profile} snapshot has an unexpected tree journal")
             continue
         journal = saved.get("tree_journal")
-        if (saved.get("version") not in (4, 5) or not isinstance(journal, dict) or journal.get("sha256") != expected
+        if (saved.get("version") not in (4, 5, 6) or not isinstance(journal, dict) or journal.get("sha256") != expected
                 or journal.get("read_only") is not True or not isinstance(restored, dict)
                 or restored.get("tree_journal") != journal or restored.get("offline_goal_recovered") is not True):
             raise ValueError(f"the {profile} snapshot differs from the approved read-only tree journal")
@@ -776,8 +776,8 @@ def verify_saved_boot_pins(report, options):
     verify_snapshot_cpu_receipts(snapshots, required=options.pin_snapshot_qemu_cpu)
     verify_snapshot_resource_receipts(snapshots, required=options.snapshot_systemd_resources)
     if options.tree_journal_sha256 is not None:
-        snapshots = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
-        verify_snapshot_tree_receipts(snapshots, options.tree_journal_sha256)
+        verify_snapshot_tree_receipts(snapshots, options.tree_journal_sha256,
+                                      microvm_block=report["native"]["amd64"].get("microvm_virtio_block") is True)
     if not any((options.uefi_code_sha256, options.uefi_vars_sha256,
                 options.rv64_uboot_sha256, options.rv64_opensbi_sha256, *qemu_pins.values())):
         return
@@ -919,7 +919,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             identity["publisher_key_sha256"] = release["publisher_key_sha256"]
         if stream is not None:
             identity["wasi_stream_input_sha256"] = release["wasi_stream"]["input"]["sha256"]
-        for field in ("goal_create_layouts", "goal_create_support"):
+        for field in ("goal_create_layouts", "goal_create_support", "microvm_virtio_block"):
             if field in release:
                 identity[field] = release[field]
         if "native_abi_probe" in release:
@@ -2405,6 +2405,7 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
                         for medium in ("optical", "usb"))
     qboot = getattr(options, "qboot_firmware", None)
     qboot_pin = getattr(options, "qboot_sha256", None)
+    microvm_block = report["native"]["amd64"].get("microvm_virtio_block") is True
     if qboot is not None:
         profiles.extend((arch, accel, "microvm") for arch, accel in native_qemu_profiles(options.kvm) if arch == "amd64")
     results = {}
@@ -2460,7 +2461,7 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
                 command.extend(("--uefi-boot", medium, "--uefi-code", options.uefi_code,
                                 "--uefi-code-sha256", options.uefi_code_sha256, "--uefi-vars", options.uefi_vars,
                                 "--uefi-vars-sha256", options.uefi_vars_sha256))
-            attach_journal = medium != "microvm" and options.tree_journal is not None
+            attach_journal = options.tree_journal is not None and (medium != "microvm" or microvm_block)
             if attach_journal:
                 command.extend(("--tree-journal", options.tree_journal,
                                 "--tree-journal-sha256", options.tree_journal_sha256))
@@ -2518,7 +2519,7 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
                 verify_snapshot_wasi_reply(sample, recovery.get("wasi_reply"))
             results[name] = {"snapshot": snapshot, "restored": recovery}
     if options.tree_journal is not None:
-        verify_snapshot_tree_receipts(results, options.tree_journal_sha256)
+        verify_snapshot_tree_receipts(results, options.tree_journal_sha256, microvm_block=microvm_block)
     verify_snapshot_qboot_receipts(results, qboot_pin)
     verify_wasi_snapshot_receipts(report, results, require_queued=options.snapshot_wasi_replies,
                                   command_samples=command_samples, require_import_approval=require_import_approval,

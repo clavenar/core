@@ -656,12 +656,13 @@ same archive with `--verify-qualification` to verify its exact bytes and
 each snapshot's signed measurement offline.
 [Restore a selected profile](docs/qemu-walkthroughs.md#verify-an-offline-vm-snapshot)
 Add `--tree-journal FILE --tree-journal-sha256 SHA256` to the snapshot check
-to attach the same committed RamFS journal read-only on the reference profiles.
+to attach the same committed RamFS journal read-only on each supported profile.
 During offline review, `--tree-journal-sha256` checks the saved and
 restored journal measurements against that approval.
 Add `--qboot-firmware FILE --qboot-sha256 SHA256` to include offline AMD64
 microVM snapshots. Each of these profiles retains the ROM and records its
-measurement in the paired report. Offline review can require that digest
+measurement in the paired report. AMD64 bundles with `microvm_virtio_block`
+also retain the approved tree journal. Offline review can require the ROM digest
 with `--qboot-sha256 SHA256`.
 Set `microvm_snapshots=true` when dispatching the Ubuntu paired deployment
 workflow to include both microVM accelerators. When WASI import inspection
