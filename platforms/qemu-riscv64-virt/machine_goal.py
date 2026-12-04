@@ -13,6 +13,7 @@ from boot_bundle import (
     portable_fuel_limit, read_limited, resolve_wasi_import_approval, supports_wasi_import_inspection,
 )
 from host_json import decode_json
+from uboot_media import SD_GUEST_INPUT_NAME
 
 PROMPT = b"\x1b[32mclsh> \x1b[0m"
 HANDLE = rb"0x[0-9a-f]{16}"
@@ -58,7 +59,7 @@ def publication_failure_cause(response, attempt):
     return None
 
 
-def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, input_data=None):
+def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, input_data=None, sd_input=None):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
             raise ValueError("expected a regular goal specification")
@@ -66,7 +67,7 @@ def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, in
     if len(data) > 4096:
         raise ValueError("goal specification exceeds 4096 bytes")
     return MachineGoal(decode_json(data), source=data, provenance=provenance, release=release,
-                       tree=tree, bundle=bundle, input_data=input_data)
+                       tree=tree, bundle=bundle, input_data=input_data, sd_input=sd_input)
 
 
 def publication(spec, existing_tree=False):
@@ -776,8 +777,15 @@ def inspect_wasi_imports(guest, command):
             "reply_sha256": fields["inspection_reply_sha256"]}
 
 
-def wasi_command_steps(spec, release):
+def wasi_command_steps(spec, release, sd_input=None):
     release = release or {}
+    board_stdin = None
+    if "unleashed_input_sha256" in spec:
+        spec = spec.copy()
+        requested = spec.pop("unleashed_input_sha256")
+        if sd_input is None or requested != sd_input["sha256"]:
+            raise ValueError("a WASI boot input requires a matching digest from the approved Unleashed SD boot")
+        board_stdin = sd_input | {"name": SD_GUEST_INPUT_NAME}
     fuel, reply_limit, options = wasi_command_options(
         spec, hex_arguments=release.get("wasi_hex_arguments") == 1, fuel_limit=portable_fuel_limit(release)
     )
@@ -808,7 +816,9 @@ def wasi_command_steps(spec, release):
                          + rb"imports=(?P<import_status>matched|mismatch|unchecked)\r?$"),)
     reads = length
     stdin_audit = b""
-    if stdin := command.get("input"):
+    if board_stdin is not None:
+        measurement["input_source"] = "unleashed-sd"
+    if stdin := board_stdin or command.get("input"):
         stdin_pin, stdin_bytes = stdin["sha256"], stdin["bytes"]
         reads += stdin_bytes
         measurement.update(input_sha256=stdin_pin, input_bytes=stdin_bytes)
@@ -882,7 +892,8 @@ def file_update(definition, provenance, output, digest):
 
 
 class MachineGoal:
-    def __init__(self, spec, *, source=None, provenance=None, release=None, tree=None, bundle=None, input_data=None):
+    def __init__(self, spec, *, source=None, provenance=None, release=None, tree=None, bundle=None,
+                 input_data=None, sd_input=None):
         if (not isinstance(spec, dict) or type(spec.get("schema")) is not int or spec["schema"] != 1
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
@@ -911,7 +922,7 @@ class MachineGoal:
         elif spec["definition"] == "local-rank":
             self.steps = rank_steps(spec, release)
         elif spec["definition"] == WASI_COMMAND_GOAL:
-            self.steps, measurement = wasi_command_steps(spec, release)
+            self.steps, measurement = wasi_command_steps(spec, release, sd_input)
         elif spec["definition"] in NATIVE_GOALS:
             self.steps, network_expectation = native_steps(spec, release)
             if spec["definition"] == NATIVE_ORGANIZER_GOAL:
@@ -1048,6 +1059,12 @@ class MachineGoal:
             if measurement not in response.splitlines():
                 raise ValueError("the guest worker ELF differs from its measured release")
             self.receipt["worker_sha256"] = worker_pin
+        if self.index == 0 and self.receipt.get("input_source") == "unleashed-sd":
+            expected = self.receipt["input_sha256"].encode("ascii")
+            measured = re.findall(rb"(?m)^spi sd input sha256=([0-9a-f]{64})\r?$", response)
+            if measured != [expected]:
+                raise ValueError("the guest did not confirm the admitted SD boot input")
+            self.receipt["boot_input_sha256"] = expected.decode("ascii")
         if (self.receipt["definition"] == NATIVE_CHECKPOINT_GOAL and pattern == LAUNCHED
                 and b"agent native MCP checkpoint saved (pending)" not in response.splitlines()):
             raise ValueError("the managed native search was dispatched without a confirmed checkpoint")

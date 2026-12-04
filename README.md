@@ -1476,6 +1476,13 @@ FAT16 boot partition and records its digest and byte count in the signed
 release metadata. After boot, use `cat /initrd/board-input.txt` to read the file.
 [Microsoft FAT specification](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=15)
 
+A managed `wasi-command` goal can use the card file as sealed stdin. Set
+`unleashed_input_sha256` in its goal specification to the digest approved
+at build time and launch with `--unleashed-sd`. The launcher requires the
+matching guest boot measurement, and the worker verifies the input digest
+again when it reads the file. The receipt includes the input digest, byte
+count and offline policy.
+
 With Mtools available, the managed launcher can boot an approved SD bundle
 under a lease. Its receipt includes the SD image, SPL and FIT digests.
 

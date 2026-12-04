@@ -1149,7 +1149,8 @@ def run_command(parser, lease_options, args, boot_sources):
                 goal_release = release | {"approved_wasi_command": command}
             goal_inputs = {"tree": tree_source, "bundle": args.bundle, "input_data": input_data}
             if args.goal_spec:
-                goal = read_goal(args.goal_spec, provenance, goal_release, **goal_inputs)
+                sd_input = release.get("unleashed_input") if sd_firmware is not None else None
+                goal = read_goal(args.goal_spec, provenance, goal_release, sd_input=sd_input, **goal_inputs)
             else:
                 goal = default_goal(args.run_goal, provenance, goal_release, args.rank_counts or (4, 1),
                                     input_metric=args.input_metric, private_input=args.private_input_result,

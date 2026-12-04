@@ -13,6 +13,7 @@ label clavenar
 VOLUME_BYTES = 16 * 1024 * 1024
 SD_INPUT_FILE = "CLVINPUT.TXT"
 SD_INPUT_MAX_BYTES = 4096
+SD_GUEST_INPUT_NAME = "board-input.txt"
 
 
 def contents(volume, filename):
