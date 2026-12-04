@@ -921,6 +921,10 @@ When a release packages the linear model, the paired snapshot check saves
 and restores its suspended WASI worker on each enabled VM profile.
 If the native execution recorded an import approval, the snapshot check
 uses the same digest and confirms it in the recovered audit.
+Releases with the import digest probe inspect the module in a separate
+offline goal before saving the VM. Restore checks that closed goal's
+audit against the saved `wasi_import_inspection` before resuming execution
+or reading a queued reply.
 Add `--snapshot-wasi-replies` to retain the sample's completed reply in
 each snapshot. Use the same option in signed offline review to require
 proof of queued reply recovery for every profile.

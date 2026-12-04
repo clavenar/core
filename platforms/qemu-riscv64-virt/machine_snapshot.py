@@ -28,7 +28,7 @@ from bundle_archive import package_archive, unpack_release_archive
 from machine_artifact import TREE_MAX_BYTES, export_wasi_result, load_base
 from machine_goal import (
     WASI_COMMAND_GOAL, WASI_MAX_REPLY_BYTES, WASI_REPLY_LINE, packaged_wasi_command, wasi_command_options,
-    wasi_console_reply, wasi_result_bytes,
+    wasi_console_reply, wasi_import_inspection_audit, wasi_import_inspection_steps, wasi_result_bytes,
 )
 from machine_record import sync_directory
 from machine_resources import Limits, configured_limits, final_usage, systemd_parent, worker_group
@@ -159,6 +159,36 @@ def verify_snapshot_wasi_reply(sample, reply):
     if (len(data) > snapshot_reply_limit(sample) or reply != snapshot_wasi_reply(data, imports_pin=sample.get("imports_sha256"))
             or reply["result_sha256"] != sample["result_sha256"]):
         raise ValueError("The recovered WASI reply differs from its approved sample")
+
+
+def verify_snapshot_wasi_inspection(sample, inspection):
+    if (sample is None or "imports_sha256" not in sample or not isinstance(inspection, dict)
+            or set(inspection) != {"goal_id", "child_id", "imports_sha256", "reply_sha256"}
+            or any(not isinstance(inspection[field], str) or re.fullmatch(r"0x[0-9a-f]{16}", inspection[field]) is None
+                   for field in ("goal_id", "child_id"))
+            or inspection["imports_sha256"] != sample["imports_sha256"]
+            or inspection["reply_sha256"] != sha256(bytes.fromhex(sample["imports_sha256"])).hexdigest()):
+        raise ValueError("The snapshot WASI inspection differs from its approved sample")
+
+
+def inspect_snapshot_wasi_imports(guest, sample, command):
+    steps = wasi_import_inspection_steps(command)
+    create, created = steps[0]
+    steps = ((create.replace("goal create ", "goal create --egress offline ", 1), created),
+             ("goal status", rb"(?m)^egress=offline\r?$"), *steps[1:])
+    fields = {}
+    for action, expected in steps:
+        response = guest.command(action)
+        match = re.search(expected, response)
+        if match is None:
+            raise RuntimeError(f"The offline WASI inspection failed at {action!r}")
+        fields.update({key: value.decode("ascii") for key, value in match.groupdict().items()})
+    receipt = {"goal_id": fields["inspection_goal_id"], "child_id": fields["inspection_child_id"],
+               "imports_sha256": fields["inspection_digest"], "reply_sha256": fields["inspection_reply_sha256"]}
+    if (fields["inspected_goal"] != receipt["goal_id"] or fields["inspected_child"] != receipt["child_id"]):
+        raise RuntimeError("The offline WASI inspection differs from its guest audit")
+    verify_snapshot_wasi_inspection(sample, receipt)
+    return receipt
 
 
 def snapshot_resource_receipt(report, *, required=False):
@@ -465,6 +495,7 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
     if opensbi is not None:
         boot["opensbi_sha256"] = opensbi.digest
     sample = None
+    inspection = None
     arguments = ""
     if wasi_sample is not None or wasi_result_pin is not None:
         sample = verify_snapshot_sample(
@@ -495,6 +526,10 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
             verify_tree_journal(source, journal)
         source.command(f"write /snapshot-marker {MARKER.decode('ascii')}")
         expect_line(source, "cat /snapshot-marker", MARKER)
+        if (sample is not None and "imports_sha256" in sample
+                and release.identity.get("native_abi_probe", {}).get("measures_wasi_import_digest") is True):
+            inspection = inspect_snapshot_wasi_imports(source, sample, packaged_wasi_command(release.identity, wasi_sample))
+            boot["wasi_import_inspection"] = inspection
         launch = start_offline_goal(source, sample, arguments)
         child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", launch)
         if child is None:
@@ -527,7 +562,8 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
         boot.update(version=5, uboot=uboot)
     snapshot_digest = digest_file(snapshot)
     recovery = verify_restore(directory, runtime, child[1], arch=arch, accel=accel, opensbi=firmware, uefi=uefi, uboot=uboot,
-                              journal=journal, wasi_sample=sample, pending_wasi_reply=retain_wasi_reply, cgroup_fd=cgroup_fd)
+                              journal=journal, wasi_sample=sample, wasi_inspection=inspection,
+                              pending_wasi_reply=retain_wasi_reply, cgroup_fd=cgroup_fd)
     child_field = "wasi_reply_child" if retain_wasi_reply else "suspended_child"
     return {
         **boot,
@@ -573,7 +609,8 @@ def restored_console(guest):
 
 
 def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi=None, uefi=None, uboot=None,
-                   journal=None, console=False, wasi_sample=None, pending_wasi_reply=False, cancel_goal=False, cgroup_fd=None):
+                   journal=None, console=False, wasi_sample=None, wasi_inspection=None, pending_wasi_reply=False,
+                   cancel_goal=False, cgroup_fd=None):
     destination_monitor = directory / "destination.qmp"
     boot_args, memory = snapshot_boot_options(directory, uefi, uboot, restoring=True)
     options = (*QEMU_SANDBOX_ARGS, *qmp_options(destination_monitor), *(() if boot_args else initrd_options(directory)),
@@ -605,6 +642,15 @@ def verify_restore(directory, runtime, child, *, arch=ARCH, accel=ACCEL, opensbi
             verify_tree_journal(restored, journal)
         expect_line(restored, "cat /snapshot-marker", MARKER)
         expect_line(restored, "goal status", b"egress=offline")
+        if wasi_inspection is not None:
+            output = restored.command("goal audit --last-closed --wasm")
+            audit = re.search(wasi_import_inspection_audit(wasi_sample["module_sha256"], wasi_sample["module_bytes"]), output)
+            if (audit is None or child == audit["inspected_child"] or any(
+                audit[measured].decode("ascii") != wasi_inspection[expected] for measured, expected in (
+                    ("inspected_goal", "goal_id"), ("inspected_child", "child_id"), ("inspection_reply_sha256", "reply_sha256")
+                )
+            )):
+                raise RuntimeError("The recovered WASI inspection differs from its guest audit")
         if pending_wasi_reply:
             verify_wasi_reply(restored, child, wasi_sample, collect=False)
         else:
@@ -822,6 +868,12 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
             raise ValueError("A WASI sample requires a snapshot with an approved native release")
         sample = verify_snapshot_sample(report["wasi_sample"])
         boot["wasi_sample"] = sample
+    inspection = report.get("wasi_import_inspection")
+    if "wasi_import_inspection" in report:
+        verify_snapshot_wasi_inspection(sample, inspection)
+        if inspection["child_id"] == child:
+            raise ValueError("The snapshot reused its WASI inspection child for execution")
+        boot["wasi_import_inspection"] = inspection
     if "wasi_reply" in report:
         verify_snapshot_wasi_reply(sample, report["wasi_reply"])
     if require_wasi_reply and sample is None:
@@ -869,7 +921,8 @@ def restore(bundle, pin, directory, *, arch=ARCH, accel=ACCEL, archived=False, w
                          "required_qemu_sha256": qemu_pin}
     recovery = verify_restore(directory, report["runtime"], child.encode("ascii"), arch=arch, accel=accel,
                               opensbi=opensbi, uefi=uefi, uboot=uboot, journal=journal, console=console,
-                              wasi_sample=sample, pending_wasi_reply=pending_wasi_reply, cancel_goal=cancel_goal,
+                              wasi_sample=sample, wasi_inspection=inspection,
+                              pending_wasi_reply=pending_wasi_reply, cancel_goal=cancel_goal,
                               cgroup_fd=cgroup_fd)
     outcome = "offline_console_opened" if console else "offline_goal_recovered"
     return result | recovery | {"qemu_seccomp": True, outcome: True}

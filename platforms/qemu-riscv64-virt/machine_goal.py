@@ -722,16 +722,20 @@ def packaged_wasi_command(release, sample):
     return model | {"worker_sha256": worker["sha256"]}
 
 
-def wasi_import_inspection_steps(command):
-    worker = command["worker_sha256"]
-    pin, length = command["sha256"], command["bytes"]
-    audit = (
-        rb"(?m)^agent=" + HANDLE + rb" child=(?P<inspected_child>" + HANDLE + rb") "
+def wasi_import_inspection_audit(pin, length):
+    return (
+        rb"(?m)^goal=(?P<inspected_goal>" + HANDLE + rb") entries=1 overwritten=0\r?\n"
+        + rb"agent=" + HANDLE + rb" child=(?P<inspected_child>" + HANDLE + rb") "
         + f"source=file args=0 fuel={PORTABLE_DEFAULT_FUEL} stdout=disabled expected_sha256={pin} ".encode("ascii")
         + rb"reply=wasi-import-digest reply_bytes=32 queued=yes collected=yes completion=exited "
         + f"verified_module_bytes={length} ".encode("ascii")
         + rb"result_sha256=(?P<inspection_reply_sha256>[0-9a-f]{64}) entry=command\r?$"
     )
+
+
+def wasi_import_inspection_steps(command):
+    worker = command["worker_sha256"]
+    pin, length = command["sha256"], command["bytes"]
     return (
         (f"goal create --agent-sha256 {worker} --read-under /initrd --read-bytes {length} --reply-bytes 32",
          CREATED.replace(b"<goal_id>", b"<inspection_goal_id>")),
@@ -742,7 +746,7 @@ def wasi_import_inspection_steps(command):
         ("wait external", rb"(?m)^external exited 0x0000000000000000\r?$"),
         ("recv external", rb"(?m)^WASI imports sha256=(?P<inspection_digest>[0-9a-f]{64})\r?$"),
         ("goal close", b"goal closed"),
-        ("goal audit --last-closed --wasm", audit),
+        ("goal audit --last-closed --wasm", wasi_import_inspection_audit(pin, length)),
     )
 
 
@@ -1026,7 +1030,8 @@ class MachineGoal:
             self.wasi_import_digest = fields.pop("inspection_digest")
         if "inspection_reply_sha256" in fields:
             digest = self.wasi_import_digest
-            if (fields.pop("inspected_child") != self.receipt["inspection_child_id"] or digest is None
+            if (fields.pop("inspected_goal") != self.receipt["inspection_goal_id"]
+                    or fields.pop("inspected_child") != self.receipt["inspection_child_id"] or digest is None
                     or fields["inspection_reply_sha256"] != sha256(bytes.fromhex(digest)).hexdigest()):
                 raise ValueError("the WASI import inspection differs from its guest audit")
             fields["inspected_imports_sha256"] = digest
