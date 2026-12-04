@@ -1824,6 +1824,104 @@ class SandboxTest(unittest.TestCase):
         return config, parent
 
     @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
+    def test_select_approved_linux_profiles_and_preserve_their_checkpoint_binding(self):
+        config, parent = self.delegated_profile("hold-input")
+        settings = json.loads(config.read_text())
+        default = Path(settings["sandbox"])
+        default_plan = json.loads(default.read_text()) | {"input_max_bytes": 7}
+        default.write_text(json.dumps(default_plan))
+        archive = self.runtime / "archive.json"
+        archive_plan = default_plan | {
+            "arguments": ["input-archive"], "input_format": "newc", "input_max_bytes": 1024,
+            "limits": default_plan["limits"] | {"memory_mib": 48, "cpu_ms": 120},
+        }
+        archive.write_text(json.dumps(archive_plan))
+        args = ("--config", config, "--state", self.runtime / "state")
+        payload = newc_archive([(b"left.txt", b"Hi "), (b"nested/right.txt", b"OS!")])
+        archive_only = settings | {"sandbox": str(archive)}
+        config.write_text(json.dumps(archive_only))
+        with serve(self.runtime, *args):
+            features = require(self.runtime, "features", "features")
+            self.assertNotIn("additional_sandboxes", features)
+            archive_pin = features["sandbox"]["policy_sha256"]
+            legacy = create(self.runtime, "Ready before multiple profiles")
+            require(self.runtime, "goal-grant-input", "goal-input", id=legacy, data_hex=payload.hex())
+            require(self.runtime, "goal-pause", "goal", id=legacy)
+            checkpoint = require(self.runtime, "checkpoint-inspect", "checkpoint", id=legacy)["checkpoint"]
+            self.assertNotIn("sandbox_sha256", checkpoint["manifest"]["goal"])
+            self.assertEqual(checkpoint["manifest"]["sandbox_sha256"], archive_pin)
+
+        config.write_text(json.dumps(settings | {"additional_sandboxes": [str(default)]}))
+        refused = run([DAEMON, "serve", self.runtime, *args], capture_output=True, timeout=4)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"duplicate sandbox policy digest", refused.stderr)
+
+        config.write_text(json.dumps(settings | {"additional_sandboxes": [str(archive)]}))
+        with serve(self.runtime, *args) as daemon:
+            features = require(self.runtime, "features", "features")
+            default_pin = features["sandbox"]["policy_sha256"]
+            self.assertEqual([p["policy_sha256"] for p in features["additional_sandboxes"]], [archive_pin])
+            for pin, code in (("A" * 64, "invalid-request"), ("0" * 64, "unavailable")):
+                refused = require(self.runtime, "goal-create", "error", name="Unknown", sandbox_sha256=pin)
+                self.assertEqual(refused["code"], code)
+            refused = require(self.runtime, "goal-create", "error", name="CPU exceeds archive policy",
+                              sandbox_sha256=archive_pin, cpu_ms=121)
+            self.assertEqual(refused["code"], "invalid-request")
+            created = run([DAEMON, "goal", self.runtime, "create", "Inspect the archive", "--egress", "offline",
+                           "--sandbox-sha256", archive_pin], capture_output=True, check=True, timeout=3)
+            selected = json.loads(created.stdout)["result"]["goal"]
+            self.assertEqual((selected["sandbox_sha256"], selected["cpu_ms"], selected["egress"]),
+                             (archive_pin, 120, "offline"))
+            refused = require(self.runtime, "goal-grant-input", "error", id=selected["id"], data_hex="610a")
+            self.assertEqual(refused["code"], "invalid-request")
+            resumed = require(self.runtime, "goal-resume", "goal", id=legacy, generation=1,
+                              checkpoint_sha256=checkpoint["sha256"])["goal"]
+            self.assertEqual(resumed["sandbox_sha256"], archive_pin)
+            require(self.runtime, "goal-grant-input", "goal-input", id=legacy, data_hex=payload.hex())
+
+            holding = create(self.runtime, "Use the default sandbox")
+            retired = create(self.runtime, "The same profile must still exist after restart")
+            paused = create(self.runtime, "The checkpoint requires the removed profile")
+            require(self.runtime, "goal-pause", "goal", id=paused)
+            refused = require(self.runtime, "goal-grant-input", "error", id=holding, data_hex=payload.hex())
+            self.assertEqual(refused["code"], "forbidden")
+            require(self.runtime, "goal-grant-input", "goal-input", id=holding, data_hex=b"private".hex())
+            started = require(self.runtime, "goal-start", "goal", id=holding)["goal"]
+            self.assertEqual(started["sandbox_sha256"], default_pin)
+            domain = parent / f"clv-goal-{holding}"
+            require(self.runtime, "goal-start", "goal", id=legacy)
+            self.assertEqual(await_outcome(self.runtime, legacy)["state"], "succeeded")
+            self.assertEqual(require(self.runtime, "goal-result", "goal-result", id=legacy)["stdout_hex"],
+                             b"Hi OS!".hex())
+            require(self.runtime, "goal-close", "goal", id=legacy)
+            audit = require(self.runtime, "goal-audit", "goal-audit", id=legacy)["packet"]["record"]
+            self.assertEqual(audit["goal"]["sandbox_sha256"], archive_pin)
+            self.assertEqual(audit["input"]["sha256"], sha256(payload).hexdigest())
+            self.assertIn("populated 1", (domain / "cgroup.events").read_text())
+            daemon.kill()
+            daemon.wait(timeout=3)
+
+        config.write_text(json.dumps(archive_only))
+        with serve(self.runtime, *args):
+            self.assertFalse(domain.exists())
+            interrupted = require(self.runtime, "goal-status", "goal", id=holding)["goal"]
+            self.assertEqual((interrupted["state"], interrupted["sandbox_sha256"]), ("interrupted", default_pin))
+            self.assertTrue(require(self.runtime, "goal-usage", "goal-usage", id=holding)["complete"])
+            for action, code in (("goal-start", "conflict"), ("goal-pause", "unavailable")):
+                self.assertEqual(require(self.runtime, action, "error", id=retired)["code"], code)
+            self.assertEqual(require(self.runtime, "goal-grant-input", "error", id=retired,
+                                     data_hex="78")["code"], "unavailable")
+            self.assertEqual(require(self.runtime, "goal-resume", "error", id=paused,
+                                     generation=1)["code"], "unavailable")
+            goal = selected["id"]
+            require(self.runtime, "goal-grant-input", "goal-input", id=goal, data_hex=payload.hex())
+            require(self.runtime, "goal-start", "goal", id=goal)
+            result = await_outcome(self.runtime, goal)
+            self.assertEqual((result["state"], result["sandbox_sha256"]), ("succeeded", archive_pin))
+            self.assertEqual(require(self.runtime, "goal-result", "goal-result", id=goal)["stdout_hex"],
+                             b"Hi OS!".hex())
+
+    @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
     def test_concurrent_workers_have_independent_cpu_and_admission_limits(self):
         config, parent = self.delegated_profile("burn")
         with serve(self.runtime, "--config", config):

@@ -1,4 +1,4 @@
-use super::{GoalId, GoalState, Goals, persistence_error};
+use super::{GoalId, GoalState, Goals, configured_backend, persistence_error};
 use crate::backend::Backend;
 use crate::checkpoint::ClaimState;
 use crate::protocol::{ErrorCode, Reply};
@@ -169,15 +169,14 @@ impl Goals {
                 "the goal has no verified checkpoint manifest",
             );
         };
-        if checkpoint
-            .manifest
-            .sandbox_sha256
-            .as_deref()
-            .is_some_and(|policy| {
-                self.sandbox
-                    .as_ref()
-                    .is_none_or(|sandbox| sandbox.policy_sha256() != policy)
-            })
+        let pin = goal.sandbox_digest(Some(&checkpoint));
+        let policy = self.backends.lookup(pin).map(Backend::policy_sha256);
+        if pin.is_some_and(|pin| Some(pin) != policy)
+            || checkpoint
+                .manifest
+                .sandbox_sha256
+                .as_deref()
+                .is_some_and(|saved| Some(saved) != policy)
         {
             return Reply::error(
                 ErrorCode::Unavailable,
@@ -206,6 +205,9 @@ impl Goals {
         }
         let mut next = goal.summary.clone();
         next.state = GoalState::Ready;
+        if self.backends.has_alternatives() {
+            next.sandbox_sha256 = policy.map(str::to_owned);
+        }
         if let Err(error) = store.checkpoint_resume(owner, &next, goal.input_receipt(), &checkpoint)
         {
             return persistence_error(error);
@@ -253,10 +255,18 @@ impl Goals {
                 "goal checkpoint generations are exhausted",
             );
         };
+        let checkpoint = match goal.current_checkpoint(Some(store)) {
+            Ok(checkpoint) => checkpoint,
+            Err(error) => return persistence_error(error),
+        };
+        let policy =
+            match configured_backend(&self.backends, goal.sandbox_digest(checkpoint.as_ref())) {
+                Ok(sandbox) => sandbox.map(Backend::policy_sha256),
+                Err(reply) => return reply,
+            };
         let mut next = goal.summary.clone();
         next.state = GoalState::Paused;
         next.checkpoint_generation = Some(generation);
-        let policy = self.sandbox.as_ref().map(Backend::policy_sha256);
         if let Err(error) = store.checkpoint_pause(owner, &next, goal.input_receipt(), policy) {
             return persistence_error(error);
         }

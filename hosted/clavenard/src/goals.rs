@@ -7,14 +7,15 @@ mod reflex_api;
 mod worker;
 
 use self::effects::ReceiptAction;
-use crate::backend::Backend;
+use crate::backend::{Backend, Backends};
 use crate::broker::{ActiveEffect, Broker, EffectKind};
 use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
+use crate::checkpoint::Checkpoint;
 use crate::definitions::{DefinitionPin, Definitions};
 use crate::events::{self, EventQuery};
 use crate::machine::MachineReceipt;
 use crate::process::{Run, WorkerWait};
-use crate::protocol::{ErrorCode, Operation, Reply, valid_id};
+use crate::protocol::{CreateGoal, ErrorCode, Operation, Reply, valid_id, valid_sha256};
 use crate::publication::PublicationRoot;
 use crate::sandbox::{InputGrant, InputOrigin, InputReceipt, InputState, MAX_INPUT_BYTES};
 use crate::store::Store;
@@ -135,6 +136,21 @@ impl Goal {
         self.input.as_ref().map(|grant| &grant.receipt)
     }
 
+    fn current_checkpoint(&self, store: Option<&Store>) -> io::Result<Option<Checkpoint>> {
+        let (Some(store), Some(generation)) = (store, self.summary.checkpoint_generation) else {
+            return Ok(None);
+        };
+        Ok(store.checkpoint(&self.summary.id)?.filter(|checkpoint| {
+            checkpoint.manifest.goal.checkpoint_generation == Some(generation)
+        }))
+    }
+
+    fn sandbox_digest<'a>(&'a self, checkpoint: Option<&'a Checkpoint>) -> Option<&'a str> {
+        self.summary.sandbox_sha256.as_deref().or_else(|| {
+            checkpoint.and_then(|checkpoint| checkpoint.manifest.sandbox_sha256.as_deref())
+        })
+    }
+
     fn discard_unstarted_input(&mut self) {
         if let Some(input) = self.input.as_mut() {
             input.discard_unstarted();
@@ -144,7 +160,7 @@ impl Goal {
 
 pub struct Goals {
     goals: BTreeMap<GoalId, Goal>,
-    sandbox: Option<Backend>,
+    backends: Backends,
     store: Option<Store>,
     definitions: Definitions,
     broker: Option<Broker>,
@@ -155,7 +171,7 @@ pub struct Goals {
 
 impl Goals {
     pub fn new(
-        sandbox: Option<Backend>,
+        backends: Backends,
         store: Option<Store>,
         definitions: Definitions,
         broker: Option<Broker>,
@@ -171,11 +187,11 @@ impl Goals {
                 let mut usage = stored.usage;
                 let interrupted = summary.state == GoalState::Running;
                 let recovered_domain = if interrupted {
-                    match (&sandbox, store.worker_domain(&summary.id)?) {
-                        (Some(sandbox), Some(identity)) => {
-                            sandbox.recover_domain(summary.id.as_str(), &identity)?
+                    match store.worker_domain(&summary.id)? {
+                        Some(identity) => {
+                            backends.recover_domain(summary.id.as_str(), &identity)?
                         }
-                        _ => None,
+                        None => None,
                     }
                 } else {
                     None
@@ -210,7 +226,12 @@ impl Goals {
                 drop(recovered_domain);
                 store.recover_reflex(&summary.id, input.as_ref())?;
                 if summary.state == GoalState::Paused && store.checkpoint(&summary.id)?.is_none() {
-                    store.checkpoint_pause(owner, &summary, input.as_ref(), None)?;
+                    store.checkpoint_pause(
+                        owner,
+                        &summary,
+                        input.as_ref(),
+                        summary.sandbox_sha256.as_deref(),
+                    )?;
                 }
                 goals.insert(
                     summary.id.clone(),
@@ -242,7 +263,7 @@ impl Goals {
         }
         Ok(Self {
             goals,
-            sandbox,
+            backends,
             store,
             definitions,
             broker,
@@ -299,14 +320,18 @@ impl Goals {
 
     fn handle_operation(&mut self, owner: libc::uid_t, operation: Operation) -> Reply {
         match operation {
-            Operation::Features {} => Reply::Features {
-                backend: self.sandbox.as_ref().map_or("linux", Backend::name).into(),
-                worker_slots: self.worker_slots,
-                active_workers: self.active_workers(),
-                persistent_goals: self.store.is_some(),
-                publication: self.publication.is_some(),
-                sandbox: self.sandbox.as_ref().map(Backend::info),
-            },
+            Operation::Features {} => {
+                let sandbox = self.backends.lookup(None);
+                Reply::Features {
+                    backend: sandbox.map_or("linux", Backend::name).into(),
+                    worker_slots: self.worker_slots,
+                    active_workers: self.active_workers(),
+                    persistent_goals: self.store.is_some(),
+                    publication: self.publication.is_some(),
+                    sandbox: sandbox.map(Backend::info),
+                    additional_sandboxes: self.backends.alternatives(),
+                }
+            }
             Operation::GoalResume {
                 id,
                 generation,
@@ -433,13 +458,7 @@ impl Goals {
                 EffectKind::Model,
                 ReceiptAction::Read,
             ),
-            Operation::GoalCreate {
-                name,
-                timeout_ms,
-                cpu_ms,
-                definition,
-                egress,
-            } => self.create(owner, name, timeout_ms, cpu_ms, definition, egress),
+            Operation::GoalCreate(request) => self.create(owner, request),
             Operation::GoalClose { id } => self.close(owner, &id),
             Operation::GoalForget { id, audit_sha256 } => {
                 self.forget(owner, id, audit_sha256.as_deref())
@@ -489,15 +508,15 @@ impl Goals {
         }
     }
 
-    fn create(
-        &mut self,
-        owner: libc::uid_t,
-        name: String,
-        timeout_ms: Option<u32>,
-        cpu_ms: Option<u32>,
-        definition: Option<DefinitionPin>,
-        egress: EgressPolicy,
-    ) -> Reply {
+    fn create(&mut self, owner: libc::uid_t, request: CreateGoal) -> Reply {
+        let CreateGoal {
+            name,
+            timeout_ms,
+            cpu_ms,
+            definition,
+            egress,
+            sandbox_sha256,
+        } = request;
         if definition
             .as_ref()
             .is_some_and(|pin| self.definitions.lookup(pin).is_none())
@@ -514,26 +533,20 @@ impl Goals {
                 "wall time must be between 1 and 3000 milliseconds",
             );
         }
-        let profile = self.sandbox.as_ref().and_then(Backend::limits);
-        let cpu_ms = match (cpu_ms, profile) {
-            (Some(cpu), Some(profile))
-                if (1..=profile.cpu_ms.unwrap_or(MAX_CPU_MS)).contains(&cpu) =>
-            {
-                Some(cpu)
-            }
-            (Some(_), None) => {
-                return Reply::error(
-                    ErrorCode::Unavailable,
-                    "a CPU budget needs delegated cgroups",
-                );
-            }
-            (Some(_), Some(_)) => {
-                return Reply::error(
-                    ErrorCode::InvalidRequest,
-                    "CPU allowance is outside the sandbox budget",
-                );
-            }
-            (None, profile) => profile.and_then(|profile| profile.cpu_ms),
+        let pin = sandbox_sha256.as_deref();
+        if pin.is_some_and(|digest| !valid_sha256(digest)) {
+            return Reply::error(
+                ErrorCode::InvalidRequest,
+                "expected a lowercase sandbox SHA-256",
+            );
+        }
+        let sandbox = match configured_backend(&self.backends, pin) {
+            Ok(sandbox) => sandbox,
+            Err(reply) => return reply,
+        };
+        let cpu_ms = match cpu_allowance(sandbox, cpu_ms) {
+            Ok(cpu_ms) => cpu_ms,
+            Err(reply) => return reply,
         };
         if name.trim().is_empty()
             || name.len() > MAX_NAME_BYTES
@@ -566,10 +579,13 @@ impl Goals {
             timeout_ms,
             definition,
             worker_sha256: None,
-            sandbox_sha256: match &self.sandbox {
-                Some(Backend::Kvm(machine)) => Some(machine.info.policy_sha256.clone()),
-                _ => None,
-            },
+            sandbox_sha256: sandbox_sha256.or_else(|| {
+                sandbox
+                    .filter(|backend| {
+                        self.backends.has_alternatives() || matches!(backend, Backend::Kvm(_))
+                    })
+                    .map(|backend| backend.policy_sha256().into())
+            }),
             module_sha256: None,
             machine: None,
             cpu_ms,
@@ -707,11 +723,25 @@ impl Goals {
         let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
-        if self
-            .sandbox
-            .as_ref()
-            .is_some_and(|profile| !profile.accepts_input())
+        let checkpoint = match goal.current_checkpoint(self.store.as_ref()) {
+            Ok(checkpoint) => checkpoint,
+            Err(error) => return persistence_error(error),
+        };
+        let sandbox = match self
+            .backends
+            .lookup(goal.sandbox_digest(checkpoint.as_ref()))
         {
+            Some(sandbox) => Some(sandbox),
+            // Legacy goals can reissue their exact checkpoint input before
+            // the checkpoint's profile is restored. Admission still needs it.
+            None => {
+                match configured_backend(&self.backends, goal.summary.sandbox_sha256.as_deref()) {
+                    Ok(sandbox) => sandbox,
+                    Err(reply) => return reply,
+                }
+            }
+        };
+        if sandbox.is_some_and(|profile| !profile.accepts_input()) {
             return Reply::error(
                 ErrorCode::Forbidden,
                 "the offline machine has no external input grant",
@@ -723,7 +753,7 @@ impl Goals {
                 "the goal cannot accept a new input grant",
             );
         }
-        if let Some(maximum) = self.sandbox.as_ref().and_then(Backend::input_max_bytes)
+        if let Some(maximum) = sandbox.and_then(Backend::input_max_bytes)
             && data.len() > maximum
         {
             return Reply::error(
@@ -731,29 +761,20 @@ impl Goals {
                 format!("the input exceeds the execution profile limit of {maximum} bytes"),
             );
         }
-        if let Some(Backend::Linux(sandbox)) = &self.sandbox
+        if let Some(Backend::Linux(sandbox)) = sandbox
             && let Err(error) = sandbox.validate_input(data)
         {
             return Reply::error(ErrorCode::InvalidRequest, error.to_string());
         }
-        if let (Some(store), Some(generation)) = (&self.store, goal.summary.checkpoint_generation) {
-            let checkpoint = match store.checkpoint(&id) {
-                Ok(checkpoint) => checkpoint,
-                Err(error) => return persistence_error(error),
-            };
-            if checkpoint
-                .as_ref()
-                .filter(|checkpoint| {
-                    checkpoint.manifest.goal.checkpoint_generation == Some(generation)
-                })
-                .and_then(|checkpoint| checkpoint.manifest.required_input())
-                .is_some_and(|expected| !expected.matches_payload(data, &origin, true))
-            {
-                return Reply::error(
-                    ErrorCode::Forbidden,
-                    "the input differs from the logical checkpoint",
-                );
-            }
+        if checkpoint
+            .as_ref()
+            .and_then(|checkpoint| checkpoint.manifest.required_input())
+            .is_some_and(|expected| !expected.matches_payload(data, &origin, true))
+        {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "the input differs from the logical checkpoint",
+            );
         }
         if let Some(previous) = goal.input_receipt()
             && previous.state == InputState::Discarded
@@ -918,6 +939,38 @@ impl Goals {
             },
             None => Reply::error(ErrorCode::NotFound, "goal does not exist"),
         }
+    }
+}
+
+fn configured_backend<'a>(
+    backends: &'a Backends,
+    digest: Option<&str>,
+) -> Result<Option<&'a Backend>, Reply> {
+    let sandbox = backends.lookup(digest);
+    if digest.is_some() && sandbox.is_none() {
+        return Err(Reply::error(
+            ErrorCode::Unavailable,
+            "the sandbox policy digest is unavailable",
+        ));
+    }
+    Ok(sandbox)
+}
+
+fn cpu_allowance(sandbox: Option<&Backend>, requested: Option<u32>) -> Result<Option<u32>, Reply> {
+    let limits = sandbox.and_then(Backend::limits);
+    match (requested, limits) {
+        (Some(cpu), Some(limits)) if (1..=limits.cpu_ms.unwrap_or(MAX_CPU_MS)).contains(&cpu) => {
+            Ok(Some(cpu))
+        }
+        (Some(_), None) => Err(Reply::error(
+            ErrorCode::Unavailable,
+            "a CPU budget needs delegated cgroups",
+        )),
+        (Some(_), Some(_)) => Err(Reply::error(
+            ErrorCode::InvalidRequest,
+            "CPU allowance is outside the sandbox budget",
+        )),
+        (None, limits) => Ok(limits.and_then(|limits| limits.cpu_ms)),
     }
 }
 

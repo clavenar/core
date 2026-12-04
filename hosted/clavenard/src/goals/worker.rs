@@ -1,8 +1,8 @@
 //! Admit, supervise and settle the worker for a Hosted goal.
 
 use super::{
-    Goal, GoalId, GoalState, GoalSummary, Goals, OUTCOME_RETRY_DELAY, persist_outcome,
-    persist_summary, persistence_error,
+    Goal, GoalId, GoalState, GoalSummary, Goals, OUTCOME_RETRY_DELAY, cpu_allowance,
+    persist_outcome, persist_summary, persistence_error,
 };
 use crate::backend::Backend;
 use crate::cgroup::{Domain, ResourceUsage};
@@ -155,21 +155,43 @@ impl Goals {
                 "the goal definition digest is unavailable",
             );
         }
-        let Some(sandbox) = &self.sandbox else {
-            return Reply::error(
-                ErrorCode::Unavailable,
-                "this daemon has no configured sandbox",
-            );
+        let checkpoint = match goal.current_checkpoint(self.store.as_ref()) {
+            Ok(checkpoint) => checkpoint,
+            Err(error) => return persistence_error(error),
         };
-        if goal
-            .summary
-            .sandbox_sha256
-            .as_deref()
-            .is_some_and(|requested| requested != sandbox.policy_sha256())
+        let Some(sandbox) = self
+            .backends
+            .lookup(goal.sandbox_digest(checkpoint.as_ref()))
+        else {
+            return if self.backends.lookup(None).is_none() {
+                Reply::error(
+                    ErrorCode::Unavailable,
+                    "this daemon has no configured sandbox",
+                )
+            } else if goal.summary.sandbox_sha256.is_some() {
+                Reply::error(
+                    ErrorCode::Conflict,
+                    "the admitted execution profile differs",
+                )
+            } else {
+                Reply::error(
+                    ErrorCode::Unavailable,
+                    "the checkpoint sandbox policy digest is unavailable",
+                )
+            };
+        };
+        let cpu_ms = match cpu_allowance(Some(sandbox), goal.summary.cpu_ms) {
+            Ok(cpu_ms) => cpu_ms,
+            Err(reply) => return reply,
+        };
+        if checkpoint
+            .as_ref()
+            .and_then(|checkpoint| checkpoint.manifest.sandbox_sha256.as_deref())
+            .is_some_and(|policy| policy != sandbox.policy_sha256())
         {
             return Reply::error(
-                ErrorCode::Conflict,
-                "the admitted execution profile differs",
+                ErrorCode::Unavailable,
+                "the checkpoint sandbox policy digest is unavailable",
             );
         }
         if !sandbox.accepts_input() && goal.input.is_some() {
@@ -191,40 +213,21 @@ impl Goals {
                 },
             );
         }
-        if let (Some(store), Some(generation)) = (&self.store, goal.summary.checkpoint_generation) {
-            let checkpoint = match store.checkpoint(id) {
-                Ok(checkpoint) => checkpoint,
-                Err(error) => return persistence_error(error),
-            };
-            if let Some(current) = checkpoint.as_ref().filter(|checkpoint| {
-                checkpoint.manifest.goal.checkpoint_generation == Some(generation)
-            }) {
-                if current
-                    .manifest
-                    .sandbox_sha256
-                    .as_deref()
-                    .is_some_and(|policy| policy != sandbox.policy_sha256())
-                {
-                    return Reply::error(
-                        ErrorCode::Unavailable,
-                        "the checkpoint sandbox policy digest is unavailable",
-                    );
-                }
-                if let Some(input) = current.manifest.required_input()
-                    && goal.input_receipt().is_none_or(|current| {
-                        current.state != InputState::Issued
-                            || !input.permits_reissued_snapshot(current)
-                    })
-                {
-                    return Reply::error(
-                        ErrorCode::InvalidState,
-                        "restore the checkpoint input before starting",
-                    );
-                }
-            }
+        if let Some(input) = checkpoint
+            .as_ref()
+            .and_then(|checkpoint| checkpoint.manifest.required_input())
+            && goal.input_receipt().is_none_or(|current| {
+                current.state != InputState::Issued || !input.permits_reissued_snapshot(current)
+            })
+        {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "restore the checkpoint input before starting",
+            );
         }
         let mut admitted = goal.summary.clone();
         admitted.state = GoalState::Running;
+        admitted.cpu_ms = cpu_ms;
         admitted.worker_sha256 = Some(sandbox.worker_sha256().into());
         admitted.sandbox_sha256 = Some(sandbox.policy_sha256().into());
         admitted.module_sha256 = sandbox.module_sha256().map(str::to_owned);
@@ -260,7 +263,7 @@ impl Goals {
             id.as_str(),
             domain,
             goal.summary.timeout_ms,
-            goal.summary.cpu_ms,
+            cpu_ms,
             goal.input.as_ref(),
         ) {
             Ok(run) => {
@@ -302,7 +305,8 @@ impl Goals {
         match goal.summary.state {
             GoalState::Running => {
                 let run = goal.run.as_mut().expect("running goal has a worker");
-                if let Err(error) = stop_worker(self.sandbox.as_ref(), run) {
+                let backend = self.backends.lookup(goal.summary.sandbox_sha256.as_deref());
+                if let Err(error) = stop_worker(backend, run) {
                     eprintln!("clavenard worker cancellation: {error}");
                     return Reply::error(ErrorCode::Unavailable, "the worker could not be reaped");
                 }
@@ -395,7 +399,8 @@ impl Goals {
             };
             let mut machine_receipt = None;
             if state == GoalState::Succeeded
-                && let Some(Backend::Kvm(machine)) = &self.sandbox
+                && let Some(Backend::Kvm(machine)) =
+                    self.backends.lookup(goal.summary.sandbox_sha256.as_deref())
             {
                 match machine.confirm(
                     goal.summary.id.as_str(),
@@ -428,7 +433,8 @@ impl Goals {
             let saved = if goal.pending_worker_outcome.is_some() {
                 goal.commit_worker_outcome(self.store.as_ref())
             } else if let Some(run) = goal.run.as_mut() {
-                stop_worker(self.sandbox.as_ref(), run).and_then(|()| {
+                let backend = self.backends.lookup(goal.summary.sandbox_sha256.as_deref());
+                stop_worker(backend, run).and_then(|()| {
                     goal.finish(GoalState::Interrupted, None, None);
                     persist_outcome(self.store.as_ref(), goal)
                 })

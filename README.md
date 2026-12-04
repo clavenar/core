@@ -1292,6 +1292,40 @@ Set `approved_archive` to the approved archive's path. Use the existing
 available for private writes, and the goal audit records the archive's
 digest.
 
+### Select an approved Hosted sandbox profile
+
+One daemon can load up to four approved Linux sandbox profiles. In the
+version 1 service configuration, set `sandbox` to the default profile and
+`additional_sandboxes` to the absolute paths of the other profiles. For
+example, a daemon can offer a static worker and a glibc worker that reads
+an input archive.
+
+```json
+{
+  "version": 1,
+  "sandbox": "/srv/clavenar/profiles/static.json",
+  "additional_sandboxes": ["/srv/clavenar/profiles/wc-archive.json"],
+  "worker_slots": 2
+}
+```
+
+Start the daemon with `--config` pointing to the service configuration.
+All profiles need delegated limits when `worker_slots` is greater than
+one. The slots apply across the service. `features` reports the default
+profile under `sandbox` and any other profiles under `additional_sandboxes`.
+Use the reviewed `policy_sha256` value when creating a goal.
+
+```sh
+"$daemon_bin" features "$runtime"
+"$daemon_bin" goal "$runtime" create "Count approved files" --egress offline \
+  --sandbox-sha256 "$approved_policy_sha256"
+```
+
+The goal record retains that digest. In a multiple-profile service a goal
+created without a digest also binds to the current default. Start, input
+grants, and checkpoint resume require the recorded profile after restart.
+The offline KVM Goal Machine uses its own service configuration.
+
 ### Verify the Hosted organizer
 
 Use the same AMD64 Linux prerequisites. Run Ollama on loopback with cloud

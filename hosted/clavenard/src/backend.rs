@@ -12,6 +12,64 @@ pub enum Backend {
     Kvm(Machine),
 }
 
+pub struct Backends(Vec<Backend>);
+
+impl Backends {
+    pub fn new(profiles: Vec<Backend>, worker_slots: u16) -> io::Result<Self> {
+        for (index, profile) in profiles.iter().enumerate() {
+            if profiles[..index]
+                .iter()
+                .any(|prior| prior.policy_sha256() == profile.policy_sha256())
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "duplicate sandbox policy digest",
+                ));
+            }
+        }
+        if worker_slots > 1
+            && (profiles.is_empty() || profiles.iter().any(|profile| profile.limits().is_none()))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "multiple worker slots require delegated worker limits on every profile",
+            ));
+        }
+        Ok(Self(profiles))
+    }
+
+    pub fn lookup(&self, digest: Option<&str>) -> Option<&Backend> {
+        match digest {
+            Some(digest) => self
+                .0
+                .iter()
+                .find(|profile| profile.policy_sha256() == digest),
+            None => self.0.first(),
+        }
+    }
+
+    pub fn has_alternatives(&self) -> bool {
+        self.0.len() > 1
+    }
+
+    pub fn alternatives(&self) -> Vec<BackendInfo> {
+        self.0.iter().skip(1).map(Backend::info).collect()
+    }
+
+    pub fn recover_domain(
+        &self,
+        id: &str,
+        identity: &DomainIdentity,
+    ) -> io::Result<Option<Domain>> {
+        // All delegated profiles share the service's parent cgroup. The saved
+        // domain identity permits draining even if its profile was removed.
+        match self.0.iter().find_map(Backend::delegation) {
+            Some(delegation) => delegation.recover(id, identity),
+            None => Ok(None),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum BackendInfo {
@@ -84,17 +142,6 @@ impl Backend {
         match self {
             Self::Linux(sandbox) => sandbox.delegation(),
             Self::Kvm(machine) => Some(&machine.delegation),
-        }
-    }
-
-    pub fn recover_domain(
-        &self,
-        id: &str,
-        identity: &DomainIdentity,
-    ) -> io::Result<Option<Domain>> {
-        match self.delegation() {
-            Some(delegation) => delegation.recover(id, identity),
-            None => Ok(None),
         }
     }
 

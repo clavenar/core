@@ -151,6 +151,12 @@ daemon validates the approved archive before issuing the grant, mounts
 its files under `/input` and records the archive digest in the goal audit.
 [Hosted input archives](README.md#mount-a-sealed-input-archive-in-a-hosted-worker)
 
+One Hosted daemon can offer several operator-approved Linux execution
+profiles for the tool runner. A goal can select a profile by policy
+digest. It retains that binding for input admission, resource limits,
+execution and checkpoint recovery even if the default changes.
+[Hosted profile selection](README.md#select-an-approved-hosted-sandbox-profile)
+
 Hosted can grant published bytes as sealed input to another goal. A
 checkpoint preserves the source approval, and reissuing the grant can
 use a pinned archive after the original file is removed. A second backup

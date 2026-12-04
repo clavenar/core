@@ -1,6 +1,6 @@
 //! Authenticate local control traffic with Linux Unix socket credentials.
 
-use crate::backend::Backend;
+use crate::backend::{Backend, Backends};
 use crate::broker::Broker;
 use crate::definitions::Definitions;
 use crate::goals::Goals;
@@ -26,6 +26,8 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 pub struct ServeSettings {
     version: u16,
     pub sandbox: Option<PathBuf>,
+    #[serde(default)]
+    additional_sandboxes: Vec<PathBuf>,
     pub machine: Option<PathBuf>,
     pub agents: Option<PathBuf>,
     pub broker: Option<PathBuf>,
@@ -44,10 +46,24 @@ impl ServeSettings {
             &result.broker,
             &result.publish_dir,
         ];
-        if result.version != 1 || paths.into_iter().flatten().any(|path| !path.is_absolute()) {
+        if result.version != 1
+            || paths
+                .into_iter()
+                .flatten()
+                .chain(&result.additional_sandboxes)
+                .any(|path| !path.is_absolute())
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "expected a version 1 service configuration with absolute paths",
+            ));
+        }
+        if result.additional_sandboxes.len() > 3
+            || (!result.additional_sandboxes.is_empty() && result.sandbox.is_none())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "additional_sandboxes needs a default Linux sandbox and at most three profiles",
             ));
         }
         Ok(result)
@@ -64,7 +80,7 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
     remove_stale_socket(runtime)?;
     let shutdown = Shutdown::register()?;
     let store = state.map(Store::open).transpose()?;
-    let sandbox = match (profile, machine) {
+    let default = match (profile, machine) {
         (Some(path), None) => Some(Backend::Linux(Sandbox::load(path)?)),
         (None, Some(path)) if agents.is_none() && broker.is_none() => {
             let state = state.ok_or_else(|| {
@@ -81,7 +97,7 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "select one sandbox or an offline Goal Machine profile",
+                "select Linux sandboxes or one offline Goal Machine profile",
             ));
         }
     };
@@ -92,12 +108,11 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
             "worker_slots must be between 1 and 4",
         ));
     }
-    if worker_slots > 1 && sandbox.as_ref().and_then(Backend::limits).is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "multiple worker slots require delegated worker limits",
-        ));
+    let mut profiles: Vec<_> = default.into_iter().collect();
+    for path in &settings.additional_sandboxes {
+        profiles.push(Backend::Linux(Sandbox::load(path)?));
     }
+    let backends = Backends::new(profiles, worker_slots)?;
     let definitions = agents
         .map(Definitions::load)
         .transpose()?
@@ -114,7 +129,7 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
         store.recover_publications(root)?;
     }
     let mut goals = Goals::new(
-        sandbox,
+        backends,
         store,
         definitions,
         broker,

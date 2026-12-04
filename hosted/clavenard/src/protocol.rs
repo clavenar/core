@@ -96,14 +96,7 @@ pub enum Operation {
         id: GoalId,
         request_id: String,
     },
-    GoalCreate {
-        name: String,
-        timeout_ms: Option<u32>,
-        cpu_ms: Option<u32>,
-        definition: Option<DefinitionPin>,
-        #[serde(default, skip_serializing_if = "EgressPolicy::permits_providers")]
-        egress: EgressPolicy,
-    },
+    GoalCreate(CreateGoal),
     GoalForget {
         id: GoalId,
         audit_sha256: Option<String>,
@@ -208,6 +201,19 @@ pub struct Response {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateGoal {
+    pub name: String,
+    pub timeout_ms: Option<u32>,
+    pub cpu_ms: Option<u32>,
+    pub definition: Option<DefinitionPin>,
+    #[serde(default, skip_serializing_if = "EgressPolicy::permits_providers")]
+    pub egress: EgressPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_sha256: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Reply {
     Features {
@@ -222,6 +228,8 @@ pub enum Reply {
         publication: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sandbox: Option<BackendInfo>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        additional_sandboxes: Vec<BackendInfo>,
     },
     Definitions {
         agents: Vec<DefinitionInfo>,
