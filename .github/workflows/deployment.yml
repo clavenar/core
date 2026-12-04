@@ -771,6 +771,13 @@ jobs:
               --lease-ms 12000 --machine-dir "$machine" --goal-spec "$firecracker_goal" \
               --goal-sha256 "$(pin "$firecracker_goal")" --wasi-result > "$output/qualified-firecracker-reply.bin"
             cp "$machine/machine.json" "$output/qualified-firecracker.json"
+            "${delegated[@]}" python3 -Bu platforms/qemu-riscv64-virt/host_bridge.py snapshot \
+              --restore "$output/native-snapshots.tar.gz" --snapshot-profile amd64-kvm-firecracker \
+              --qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
+              --qualification-sha256 "$qualification_pin" --systemd-resources \
+              --firecracker-executable "$firecracker" --firecracker-from-qualification \
+              --export-wasi-result "$output/qualified-firecracker-restored-reply.bin" \
+              > "$output/qualified-firecracker-restore.json"
           fi
 
           python3 -B - "$output" "$snapshot_profile" <<'PY'
@@ -897,6 +904,18 @@ jobs:
               assert fresh["goal"]["inspected_imports_sha256"] == sample["runtime_imports_sha256"]
               assert sha256(reply).hexdigest() == sample["result_sha256"]
               assert fresh["cgroup"]["state"] == "released" and fresh["resource_usage"]["cpu_usec"] > 0
+              restored = json.loads((output / "qualified-firecracker-restore.json").read_bytes())
+              snapshot = acceptance["native_snapshots"]["amd64-kvm-firecracker"]["snapshot"]
+              assert restored["offline_goal_recovered"] and restored["vmm"] == "firecracker"
+              assert restored["firecracker_sha256"] == executable
+              assert restored["snapshot_profile"] == "amd64-kvm-firecracker"
+              assert restored["qualification_sha256"] == report["qualification_report_sha256"]
+              assert restored["native_snapshot_archive_sha256"] == report["native_snapshot_archive"]["sha256"]
+              assert all(restored.get(field) == snapshot.get(field) for field in (
+                  "memory_sha256", "snapshot_sha256", "tree_journal", "wasi_import_inspection", "wasi_reply"
+              ))
+              restored_reply = (output / "qualified-firecracker-restored-reply.bin").read_bytes()
+              assert sha256(restored_reply).hexdigest() == snapshot["wasi_reply"]["result_sha256"]
           assert set(report["acceptance"]["native_snapshots"]) == expected_snapshots
           assert report["qualification"]["profile"] == "paired-qemu-linux"
           assert len(report["acceptance"]["native_upgrade"]) == 4
@@ -913,6 +932,7 @@ jobs:
             ${{ runner.temp }}/deployment/*.log
             ${{ runner.temp }}/deployment/qualified-wasi-reply.bin
             ${{ runner.temp }}/deployment/qualified-firecracker-reply.bin
+            ${{ runner.temp }}/deployment/qualified-firecracker-restored-reply.bin
             ${{ runner.temp }}/deployment/microvm-tree.img
             ${{ runner.temp }}/deployment/native-coverage/
             ${{ runner.temp }}/deployment/publisher.pub

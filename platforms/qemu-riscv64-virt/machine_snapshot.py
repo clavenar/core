@@ -41,7 +41,7 @@ from qemu_native import (
 )
 from qemu_shell import ARCH, PROMPT, QemuShell
 from release_qualification import (
-    FIRECRACKER_SNAPSHOT_PROFILE, qualification_digest, read_signed_qualification, report_value,
+    FIRECRACKER_SNAPSHOT_PROFILE, measured_digest, qualification_digest, read_signed_qualification, report_value,
     verify_snapshot_qboot_receipts,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
@@ -1291,13 +1291,16 @@ def qualified_snapshot_reply(report, profile, snapshot):
 def restore_qualified(options, directory, withdrawals, *, require_wasi_reply, cgroup_fd):
     publisher = load_publisher_key(options.qualification_publisher_key)
     report = read_signed_qualification(options.qualification, publisher, expected_sha256=options.qualification_sha256)
+    firecracker_pin = options.firecracker_sha256
+    if options.firecracker_from_qualification:
+        firecracker_pin = measured_digest(report, "Firecracker executable digest", "qualification", "firecracker_sha256")
     snapshots = open_snapshot_collection(report, options.restore, directory)
     restored = restore_snapshot_profile(report, snapshots, directory, options.snapshot_profile,
                                         withdrawals=withdrawals, verify_only=options.verify_only,
                                         console=options.console, require_wasi_reply=require_wasi_reply,
                                         cancel_goal=options.cancel_goal, cgroup_fd=cgroup_fd,
                                         firecracker_executable=options.firecracker_executable,
-                                        firecracker_sha256=options.firecracker_sha256)
+                                        firecracker_sha256=firecracker_pin)
     if options.verify_only and require_wasi_reply:
         restored["wasi_reply"] = qualified_snapshot_reply(report, options.snapshot_profile, restored)
         restored["wasi_reply_source"] = "qualification"
@@ -1311,7 +1314,11 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     parser.add_argument("--accel", choices=("tcg", "kvm"), help="VM accelerator for the snapshot")
     parser.add_argument("--board", choices=("microvm",), help="Save an AMD64 microVM with its measured qboot ROM")
     parser.add_argument("--firecracker-executable", type=Path, help="Firecracker binary for a live save or restore")
-    parser.add_argument("--firecracker-sha256", type=digest_argument, help="Approved SHA-256 digest of the Firecracker binary")
+    firecracker_options = parser.add_mutually_exclusive_group()
+    firecracker_options.add_argument("--firecracker-sha256", type=digest_argument,
+                                     help="Approved SHA-256 digest of the Firecracker binary")
+    firecracker_options.add_argument("--firecracker-from-qualification", action="store_true",
+                                     help="Use the Firecracker executable digest from the signed snapshot qualification")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--kernel", type=Path, help="Prebuilt native kernel for the selected architecture")
     source.add_argument("--bundle", type=Path, help="Native release directory or archive")
@@ -1368,8 +1375,10 @@ def main(argv=None, *, build_default_kernel=None, prog=None):
     arch = args.arch or ("amd64" if firecracker or args.board == "microvm" else ARCH)
     default_accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg"
     accel = args.accel or ("kvm" if firecracker else default_accel)
-    if firecracker != (args.firecracker_sha256 is not None):
-        parser.error("--firecracker-executable and --firecracker-sha256 are used together")
+    if args.firecracker_from_qualification and (args.qualification is None or args.snapshot_profile != FIRECRACKER_SNAPSHOT_PROFILE):
+        parser.error("--firecracker-from-qualification requires the signed amd64-kvm-firecracker snapshot profile")
+    if firecracker != (args.firecracker_sha256 is not None or args.firecracker_from_qualification):
+        parser.error("Firecracker requires --firecracker-executable and an explicit or signed executable digest")
     if firecracker:
         if sys.platform != "linux" or (arch, accel) != ("amd64", "kvm") or (args.bundle is None and args.restore is None):
             parser.error("Firecracker snapshots require Linux KVM and an approved AMD64 release or snapshot")
