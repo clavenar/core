@@ -649,6 +649,12 @@ QEMU microVM profiles and Firecracker. Core 0.11.121 ran the original RV64
 and AMD64 archives on separate GitHub-hosted runners and reconstructed the
 same WASI reply from their signed shards. [Paired recovery](https://github.com/clavenar/core/actions/runs/47391906262) · [Distributed verification](https://github.com/clavenar/core/actions/runs/47402036369)
 
+Core 0.11.126 exercises 128 consecutive WASI goals per boot on RV64 TCG,
+AMD64 TCG and AMD64 KVM during paired qualification. Each goal must collect
+the approved reply and close with the expected read charge and a distinct
+child handle. Signed review matches the reuse receipts to the qualified
+workload, kernel, initrd and emulator. [Paired verification](README.md#verify-one-deployment-revision)
+
 | Deployment | Reference path | Operations covered |
 | --- | --- | --- |
 | Native RV64 | QEMU `virt` with TCG and OpenSBI | Direct ELF boot, U-Boot media, native policy and network checks, journal recovery. |

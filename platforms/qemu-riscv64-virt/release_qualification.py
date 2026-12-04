@@ -24,6 +24,7 @@ QUALIFICATION_NAMESPACE = "deployment-qualification-v1@clavenar.com"
 QUALIFICATION_SIGNER = "clavenar-qualification"
 MAX_QUALIFICATION_BYTES = 1024 * 1024
 FIRECRACKER_SNAPSHOT_PROFILE = "amd64-kvm-firecracker"
+NATIVE_WASI_REUSE_ROUNDS = 128
 FIRECRACKER_CHECKPOINT_HANDOFFS = (
     ("completed", "resume-search", "firecracker", "qemu"),
     ("cancelled", "cancel-search", "qemu", "firecracker"),
@@ -97,6 +98,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
             raise ValueError("the signed report has malformed retained WASI evidence") from error
     confirm_wasi_file_receipts(report)
     confirm_wasi_command_import_receipts(report)
+    confirm_native_wasi_reuse(report)
     confirm_signed_native_device_io(report)
     confirm_rv64_vector_receipts(report)
     confirm_firecracker_wasi_receipts(report)
@@ -988,6 +990,56 @@ def measured_digest(report, description, *fields):
     if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
         raise ValueError(f"the signed qualification lacks a {description}")
     return pin
+
+
+def confirm_native_wasi_reuse(report):
+    field = "native_wasi_reuse"
+    evidence = report_value(report, "acceptance", field)
+    declared = field in (report_value(report, "qualification", "checks") or ())
+    if evidence is None and not declared:
+        return
+    name = report_value(evidence, "sample")
+    profiles = report_value(evidence, "profiles")
+    if (not declared or name not in ("network_score", "wasi_command")
+            or not isinstance(profiles, dict) or profiles.keys() != NATIVE_ABI_PROFILES.keys()):
+        raise ValueError("the signed report lacks the native WASI goal reuse profiles")
+    workload = report_value(report, "acceptance", name)
+    if (not isinstance(workload, dict) or workload.get("wasi_status") != 0
+            or name == "wasi_command" and workload.get("packaged_command") is not True):
+        raise ValueError("the native WASI goal reuse workload differs from its approval")
+    result = measured_digest(workload, "WASI reuse reply digest", "result_sha256")
+    imports = measured_digest(workload, "WASI reuse imports digest", "runtime_imports_sha256")
+    direct = workload.get("native")
+    if not isinstance(direct, list) or not all(
+        isinstance(run, dict) and run.get("architecture") in ("rv64", "amd64") for run in direct
+    ):
+        raise ValueError("the native WASI goal reuse workload lacks its direct boot measurements")
+    runs = {run.get("architecture"): run for run in direct}
+    if runs.keys() != {"rv64", "amd64"} or len(direct) != len(runs):
+        raise ValueError("the native WASI goal reuse workload lacks both native architectures")
+    reads = set()
+    for label, (arch, accel) in NATIVE_ABI_PROFILES.items():
+        profile = profiles[label]
+        native = report_value(report, "native", arch)
+        expected = {field: measured_digest(native, f"{arch} {field}", field)
+                    for field in ("manifest_sha256", "kernel_sha256", "initrd_sha256")}
+        expected.update(architecture=arch, accelerator=accel, rounds=NATIVE_WASI_REUSE_ROUNDS,
+                        distinct_children=NATIVE_WASI_REUSE_ROUNDS, result_sha256=result, imports_sha256=imports)
+        if not isinstance(profile, dict) or any(profile.get(key) != value for key, value in expected.items()):
+            raise ValueError(f"the {label} WASI goal reuse receipt differs from the approved release or result")
+        for metric in ("wall_ns", "guest_cpu_ns_min", "guest_cpu_ns_max", "read_bytes_per_goal"):
+            if type(profile.get(metric)) is not int or profile[metric] <= 0:
+                raise ValueError(f"the {label} WASI goal reuse receipt has invalid measurements")
+        if profile["guest_cpu_ns_max"] < profile["guest_cpu_ns_min"]:
+            raise ValueError(f"the {label} WASI goal reuse CPU range is invalid")
+        qemu = measured_digest(profile, f"{label} QEMU executable digest", "qemu_sha256")
+        run = runs[arch]
+        if (run.get("qemu_sha256") not in (None, qemu) or run.get("opensbi_sha256") != profile.get("opensbi_sha256")
+                or report_value(run, "qemu_cpu", "rv64_vector_bits") != profile.get("rv64_vector_bits")):
+            raise ValueError(f"the {label} WASI goal reuse boot differs from its approved runtime")
+        reads.add(profile["read_bytes_per_goal"])
+    if len(reads) != 1:
+        raise ValueError("native WASI goal reuse did not charge the same reads on every profile")
 
 
 def qualified_unleashed_qemu_digest(report, bundle, *, require_reproducible=False):

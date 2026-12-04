@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+from shutil import which
 from struct import pack
 from subprocess import run
 from tarfile import REGTYPE, TarError, open as open_tar
@@ -40,7 +41,7 @@ from machine_checkpoint import MIN_BYTES as LOCAL_CHECKPOINT_BYTES
 from machine_goal import NATIVE_MAX_TRAFFIC, packaged_wasi_command
 from machine_record import sync_directory
 from native_policy import verification_host
-from qemu_native import RV64_VECTOR_WIDTHS
+from qemu_native import RV64_VECTOR_WIDTHS, machine
 from ssh_signatures import sign as sign_ssh
 
 sys.path.insert(0, str(ROOT / "xtask"))
@@ -50,7 +51,8 @@ from hosted_release import (
 )
 from native_release import release_signer
 from release_qualification import (
-    FIRECRACKER_CHECKPOINT_HANDOFFS, FIRECRACKER_SNAPSHOT_PROFILE, NATIVE_ABI_PROFILES, QUALIFICATION_NAMESPACE,
+    FIRECRACKER_CHECKPOINT_HANDOFFS, FIRECRACKER_SNAPSHOT_PROFILE, NATIVE_ABI_PROFILES, NATIVE_WASI_REUSE_ROUNDS,
+    QUALIFICATION_NAMESPACE,
     RETAINED_WASI_RESULT_SHA256, STORAGE_FILESYSTEM,
     archive_approval, compare_native_device_io,
     confirm_firecracker_checkpoint, confirm_firecracker_publication, confirm_firecracker_snapshot,
@@ -2502,6 +2504,31 @@ def verify_native_abi(report, options):
     return evidence
 
 
+def verify_native_wasi_reuse(report, options, acceptance):
+    from verify_native_pair import verify_wasi_goal_reuse
+
+    stock = acceptance.get("wasi_command", {})
+    name = "wasi_command" if stock.get("packaged_command") is True and stock["wasi_status"] == 0 else "network_score"
+    bundles = {"rv64": options.rv64_bundle, "amd64": options.amd64_bundle}
+    pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
+    publisher = load_publisher_key(options.native_publisher_key) if options.native_publisher_key else None
+    profiles = {}
+    for label, (arch, accel) in NATIVE_ABI_PROFILES.items():
+        emulator = which(machine(arch, accel)[0])
+        if emulator is None:
+            raise ValueError(f"the {label} WASI goal reuse check requires QEMU")
+        bundle = boot_bundle(bundles[arch], report["native"][arch]["manifest_sha256"],
+                             verify_files=True, publisher_key=publisher)
+        rv64 = arch == "rv64"
+        profiles[label] = verify_wasi_goal_reuse(
+            bundle, accel, acceptance[name], NATIVE_WASI_REUSE_ROUNDS, qemu=Path(emulator), qemu_pin=pins[arch],
+            opensbi=options.rv64_opensbi_firmware if rv64 else None,
+            opensbi_pin=options.rv64_opensbi_sha256 if rv64 else None,
+            rv64_vector_bits=getattr(options, "rv64_vector_bits", None) if rv64 else None,
+        )
+    return {"sample": name, "profiles": profiles}
+
+
 def verify_native_snapshots(report, options, snapshot_directory=None):
     script = ROOT / "tests/verify_native_snapshot.py"
     resource_options = ("--systemd-resources",) if options.snapshot_systemd_resources else ()
@@ -2866,6 +2893,8 @@ def run_acceptance(report, options, snapshot_directory=None):
             acceptance[name] = verify_packaged_linear_score(
                 report, options, name=name, expected=WASI_SNAPSHOT_RESULTS[name], fuel=fuel_limit
             )
+    if options.qualify_paired and options.kvm and "network_score" in acceptance:
+        acceptance["native_wasi_reuse"] = verify_native_wasi_reuse(report, options, acceptance)
     if getattr(options, "firecracker_executable", None) is not None:
         launches = firecracker_comparison_launches(report, options)
         acceptance["firecracker_publication"] = qualify_firecracker_publication(launches)

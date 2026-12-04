@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
+from time import monotonic_ns
 from typing import NamedTuple
 
 from test_qemu_guest_only import QemuShell
@@ -23,7 +24,7 @@ from boot_bundle import (
 from boot_images import snapshot
 from machine_artifact import EMPTY_TREE
 from machine_checkpoint import EMPTY_CHECKPOINT
-from machine_goal import WASI_REPLY_LINE, inspect_wasi_imports, wasi_console_reply
+from machine_goal import WASI_REPLY_LINE, inspect_wasi_imports, wasi_command_steps, wasi_console_reply
 from qemu_artifacts import build_cargo_example, newc_archive
 from qemu_native import TARGETS
 
@@ -66,6 +67,58 @@ def require(guest, command, expected):
     output = guest.command(command)
     assert expected in output, (command, output)
     return output
+
+
+def verify_wasi_goal_reuse(bundle, accel, workload, rounds, *, qemu, qemu_pin, opensbi=None, opensbi_pin=None,
+                           rv64_vector_bits=None):
+    spec = {"schema": 1, "definition": "wasi-command", "expected_result_sha256": workload["result_sha256"],
+            "expected_imports_sha256": workload["runtime_imports_sha256"]}
+    for source, target in (("packaged_sample", "packaged_sample"), ("fuel_limit", "fuel"),
+                           ("arguments", "arguments")):
+        if source in workload:
+            spec[target] = workload[source]
+    steps, expected = wasi_command_steps(spec, bundle.metadata | bundle.identity)
+    reads = expected["module_bytes"] + expected.get("input_bytes", 0)
+    children, cpu_times = set(), []
+    started = monotonic_ns()
+    with TemporaryDirectory(prefix="clv-native-wasi-reuse-") as temporary:
+        directory = Path(temporary)
+        kernel = snapshot(bundle.kernel, directory / "kernel.elf", bundle.kernel_sha256)
+        initrd = snapshot(bundle.initrd, directory / "initrd.cpio", bundle.initrd_sha256)
+        emulator = snapshot(qemu, directory / qemu.name, qemu_pin, executable=True)
+        firmware = snapshot(opensbi, directory / "opensbi.bin", opensbi_pin) if opensbi else None
+        banner = f"Clavenar kernel booted (v{bundle.identity['version']})".encode()
+        with closing(QemuShell(arch=bundle.arch, accel=accel, kernel=kernel.path, rv64_vector_bits=rv64_vector_bits,
+                               qemu_args=("-initrd", initrd.path), qemu_executable=emulator.path,
+                               opensbi=firmware.path if firmware else None)) as guest:
+            if banner not in guest.read_prompt("WASI goal reuse"):
+                raise ValueError("a different kernel booted during the WASI goal reuse check")
+            for index in range(rounds):
+                fields = {}
+                for command, pattern in steps:
+                    if command is None:
+                        continue
+                    command = command.replace("goal create ", "goal create --egress offline ", 1)
+                    output = guest.command(command)
+                    if (match := re.search(pattern, output)) is None:
+                        detail = output[-512:].decode("utf-8", errors="replace")
+                        raise ValueError(f"WASI goal reuse failed at round {index + 1} during {command!r}\n{detail}")
+                    fields.update({key: value.decode("ascii") for key, value in match.groupdict().items()
+                                   if value is not None})
+                child = fields["wasm_child"]
+                if (fields["result_sha256"] != spec["expected_result_sha256"] or fields["wasi_status"] != "0"
+                        or fields["worker_exit_status"] != "0" or fields["imports_sha256"] != spec["expected_imports_sha256"]
+                        or int(fields["read_bytes"]) != reads or child in children):
+                    raise ValueError(f"WASI goal reuse produced a stale budget, handle or reply at round {index + 1}")
+                children.add(child)
+                cpu_times.append(int(fields["cpu_ns"]))
+    return {"architecture": bundle.arch, "accelerator": accel, "manifest_sha256": bundle.identity["manifest_sha256"],
+            "kernel_sha256": kernel.digest, "initrd_sha256": initrd.digest, "qemu_sha256": emulator.digest,
+            "opensbi_sha256": firmware.digest if firmware else None, "rv64_vector_bits": rv64_vector_bits,
+            "result_sha256": spec["expected_result_sha256"],
+            "imports_sha256": spec["expected_imports_sha256"], "rounds": rounds, "distinct_children": len(children),
+            "read_bytes_per_goal": reads, "guest_cpu_ns_min": min(cpu_times), "guest_cpu_ns_max": max(cpu_times),
+            "wall_ns": monotonic_ns() - started}
 
 
 def review_file_creation(guest, name, text):
