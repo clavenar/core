@@ -1497,10 +1497,11 @@ buffers.
 cargo test --locked --release -p clv-wasm math::tests::measure_dot_backends -- --ignored --nocapture
 ```
 
-The interpreter decodes up to 768 instructions, holds up to twelve
+The interpreter decodes up to 1,024 instructions, holds up to twelve
 operands and accepts up to sixteen nested control blocks. A function
-can declare up to 24 locals. The native SDK reports these limits through
-`clv::wasm::running_module_limits()`.
+can declare up to 24 locals. The native SDK reports the instruction limit
+through `clv::wasm::running_interpreter_limits()` and the other limits
+through `clv::wasm::running_module_limits()`.
 Active element segments can initialize the sixteen-slot function
 table with function indices or `ref.func` and `ref.null` expressions.
 `table.init` and `table.copy` cost one fuel unit per entry plus the
@@ -1944,13 +1945,13 @@ eight-byte tag followed by the weights and biases, and the feature file
 contains the 64 signed 16-bit values. From the sealed stdin packet above,
 take `packet[:8] + packet[136:]` for the model and `packet[8:136]` for the
 features. Supply the archive with `--wasi-files`, pin its digest with
-`--stdin-sha256` and set `"fuel":8191` in the goal specification. The
+`--stdin-sha256` and set `"fuel":16383` in the goal specification. The
 output uses the same class order and reply format.
 
-Core 0.11.117 also accepts two consecutive 64-value feature vectors in
-`features.bin`. It reads both against the same model and emits three
-scores per vector in input order. Decode the two-vector reply with
-`unpack("<Iiiiiii", ...)`.
+Core 0.11.130 accepts up to five consecutive 64-value feature vectors in
+`features.bin`. It emits three scores per vector in input order. A
+five-vector reply uses 64 bytes with the status and scores. Decode it
+with `unpack("<I15i", ...)`.
 
 Core 0.11.120 also accepts two command arguments for `network_files`, in
 model then feature order. For an archive with `models/weights.bin` and
@@ -1958,9 +1959,16 @@ model then feature order. For an archive with `models/weights.bin` and
 in the Native goal specification or pass `--wasi-arg models/weights.bin
 --wasi-arg input/features.bin` when generating the Hosted WASI profile.
 With no arguments, `model.bin` and `features.bin` remain the defaults.
-Rebuild the module and refresh its approved digest and imports after
-upgrading the SDK. The file build imports `args_get`, `args_sizes_get`,
-`fd_read`, `fd_write`, `path_open` and `proc_exit`.
+For a larger sealed feature file, append a zero-based first vector and
+a count from one through five. For example,
+`"arguments":["models/weights.bin","input/features.bin","7","5"]`
+selects vectors 7 through 11 from the same approved archive. Use
+`"reply_bytes":64` for five vectors. A range outside the file or a
+partial vector returns status 2. This build requires the 1,024 decoded
+instruction limit in ABI 0.0.242. Rebuild the module and refresh its
+approved digest and import list. The file build imports `args_get`,
+`args_sizes_get`, `fd_read`, `fd_seek`, `fd_write`, `path_open` and
+`proc_exit`.
 
 Core 0.11.122 supports signed 8-bit hidden weights with
 `--cfg compact_network` on the integer build. Use the `CLVQNN02` tag and
@@ -1970,7 +1978,7 @@ packet is 444 bytes. With `network_files`, use a 316-byte model file and
 the same separate feature file. The command
 widens each hidden row through `clavenar_math.dot_i16_i8_batch` and
 preserves the output order, arithmetic and fuel charge of the 16-bit
-batch import for equivalent inputs. Use `"fuel":8191` for the file build.
+batch import for equivalent inputs. Use `"fuel":16383` for the file build.
 
 Core 0.11.123 bundles the compact model as `network_score`. Select it in
 the Native goal specification with `"packaged_sample":"network_score"`

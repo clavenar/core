@@ -209,7 +209,7 @@ fn native_wasm_limits_registers_stay_stable() {
 fn native_wasm_interpreter_limits_registers_stay_stable() {
     use clv_abi::wasm::WasmInterpreterLimits;
 
-    let registers = [0x434c_564d, 768, 32, 8_192];
+    let registers = [0x434c_564d, 1_024, 32, 8_192];
     assert_eq!(WasmInterpreterLimits::CURRENT.registers(), registers);
     assert_eq!(
         WasmInterpreterLimits::from_registers(registers),

@@ -5,7 +5,8 @@
 //! The `simd_model` build evaluates the same inputs with WebAssembly integer SIMD.
 //! Both integer builds also accept a four-unit, three-class quantized network.
 //! The `network_files` build reads the network and features from the default
-//! filenames or two relative paths supplied as command arguments.
+//! filenames or two relative paths supplied as command arguments. It can score
+//! a range by appending the first feature vector index and a count up to five.
 //! The `compact_network` build uses signed eight-bit hidden weights.
 //! The `float_model` build accepts one or two vectors of 32 little-endian
 //! f32 values, or one vector of 64 values.
