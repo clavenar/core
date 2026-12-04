@@ -84,8 +84,11 @@ def uefi_arguments(image, code, variables, medium, *, optical_boot_index=UEFI_OP
     return (*drive, "-device", "ich9-usb-ehci1,id=ehci", "-device", "usb-storage,bus=ehci.0,drive=uefiusb,bootindex=1")
 
 
-def uboot_arguments(volume, firmware):
+def uboot_arguments(volume, firmware, *, board=None):
     path = str(volume.resolve()).replace(",", ",,")
+    if board == "sifive_u":
+        # The SD controller needs a writable backend. QEMU discards its temporary overlay.
+        return ("-kernel", str(firmware), "-drive", f"if=sd,file={path},format=raw,snapshot=on")
     return ("-kernel", str(firmware),
             "-drive", f"if=none,id=uboot,file={path},format=raw,readonly=on",
             "-device", virtio("rv64", "blk", "drive=uboot"))

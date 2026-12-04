@@ -1369,6 +1369,8 @@ On RV64 `virt`, add `--rv64-vector-bits 128` or `--rv64-vector-bits 256`
 to a standalone QEMU launch. The launcher checks the active V extension
 and register width before starting the guest and records the CPU
 fingerprint in the machine receipt.
+Use `--qemu-executable PATH` with an approved `--qemu-sha256` to launch a
+specific QEMU binary through the managed worker.
 When the signed snapshot specifies an RV64 vector width,
 `--qemu-cpu-from-qualification` also applies that width to the new guest.
 For a firmware boot, `--firmware-from-qualification` takes the supplied
@@ -1413,6 +1415,24 @@ python3 -B "$bridge" --machine-status "$machine"
 
 The machine record identifies the emulated board and the measured
 kernel and boot archive. The launch uses serial I/O and private RamFS.
+
+For an SD boot, use a bundle built with `--uboot-media` and an approved
+HiFive Unleashed S-mode U-Boot ELF built to use QEMU's device tree.
+The launcher attaches the measured volume to the board's SD controller
+with a temporary write overlay. The example pins an explicit OpenSBI
+image for a locally built emulator. The SD path was verified with QEMU
+10.2.2 and U-Boot 2024.01. [U-Boot build and boot instructions](https://www.qemu.org/docs/master/system/riscv/sifive_u.html#running-u-boot)
+
+```sh
+sd_machine=$(mktemp -d)/job
+python3 -B "$bridge" --board sifive_u --standalone \
+  --bundle "$rv64_bundle" --bundle-sha256 "$rv64_pin" \
+  --qemu-executable "$sd_qemu" --qemu-sha256 "$sd_qemu_pin" \
+  --opensbi-firmware "$sd_opensbi" --opensbi-sha256 "$sd_opensbi_pin" \
+  --uboot-firmware "$unleashed_uboot" --uboot-firmware-sha256 "$unleashed_pin" \
+  --lease-ms 23000 --machine-dir "$sd_machine" --run-goal local-rank
+python3 -B "$bridge" --machine-status "$sd_machine"
+```
 
 ### Launch an RV64 user program from the boot archive
 

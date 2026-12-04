@@ -734,6 +734,7 @@ def main() -> int:
     parser.add_argument("--opensbi-firmware", type=Path, help="use a measured RV64 OpenSBI firmware image")
     parser.add_argument("--opensbi-sha256", type=digest_argument, help="pin the RV64 OpenSBI firmware")
     parser.add_argument("--board", choices=("sifive_u",), help="emulated board for a standalone RV64 guest")
+    parser.add_argument("--qemu-executable", type=Path, help="use this executable with the approved QEMU SHA-256")
     parser.add_argument("--uefi-boot", choices=("optical", "usb"), help="boot measured AMD64 UEFI media offline")
     parser.add_argument("--uefi-code", type=Path, help="OVMF read-only code image")
     parser.add_argument("--uefi-code-sha256", type=digest_argument, help="pin the OVMF code image")
@@ -800,6 +801,8 @@ def run_command(parser, lease_options, args, boot_sources):
         parser.error("a QEMU CPU pin requires standalone reference boot")
     if args.qemu_cpu_sha256 is not None and not (args.qemu_sha256 or qualified_qemu):
         parser.error("a QEMU CPU pin requires a pinned QEMU executable")
+    if args.qemu_executable is not None and not (args.qemu_sha256 or qualified_qemu):
+        parser.error("--qemu-executable requires an approved QEMU SHA-256")
     if args.firmware_from_qualification:
         if (args.qualification is None or args.board is not None
                 or not any((args.opensbi_firmware, args.uboot_firmware, args.uefi_boot))):
@@ -830,8 +833,8 @@ def run_command(parser, lease_options, args, boot_sources):
     if args.uboot_firmware is not None:
         if not (pinned_bundle and args.standalone and not args.native_tap
                 and (args.uboot_firmware_sha256 or args.firmware_from_qualification)
-                and not args.uefi_boot and not args.board):
-            parser.error("--uboot-firmware requires an offline virt machine, pinned RV64 bundle and firmware SHA-256")
+                and not args.uefi_boot):
+            parser.error("--uboot-firmware requires an offline RV64 machine, pinned bundle and firmware SHA-256")
         if any((args.durable_disk, args.checkpoint_disk, args.scratch_tree, args.scratch_checkpoint,
                 args.input_from_machine, args.tree_from_machine, args.checkpoint_from_machine)):
             parser.error("U-Boot boot uses the verified media as its sole disk")
@@ -1399,7 +1402,7 @@ def run_command(parser, lease_options, args, boot_sources):
         try:
             if args.qemu_sha256 is not None:
                 emulator = machine(args.arch, args.accel, board=args.board)[0]
-                executable = which(emulator, path=os.defpath if restricted else None)
+                executable = args.qemu_executable or which(emulator, path=os.defpath if restricted else None)
                 if executable is None:
                     raise ValueError(f"could not locate {emulator} for the QEMU pin")
                 qemu = snapshot(Path(executable), root / emulator, args.qemu_sha256,
@@ -1436,7 +1439,7 @@ def run_command(parser, lease_options, args, boot_sources):
                     "medium": "uboot-extlinux", "image_sha256": image.digest,
                     "code_sha256": code.digest, "kernel_image_sha256": media["kernel_image_sha256"],
                 }
-                boot_files = uboot_arguments(image.path, code.path)
+                boot_files = uboot_arguments(image.path, code.path, board=args.board)
         except (OSError, ValueError) as error:
             parser.error(str(error))
         identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None,
