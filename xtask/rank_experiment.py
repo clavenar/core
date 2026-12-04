@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from hashlib import sha256
 from fcntl import LOCK_EX, LOCK_NB, flock
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -99,15 +100,18 @@ def valid_machine_id(value):
 class FeatureWindow:
     first: int
     count: int
-    result_sha256: str
+    result_sha256: str | None = None
 
     @classmethod
-    def from_json(cls, value):
-        if (not isinstance(value, dict) or set(value) != {"first", "count", "result_sha256"}
+    def from_json(cls, value, *, pinned):
+        fields = {"first", "count"}
+        if pinned:
+            fields.add("result_sha256")
+        if (not isinstance(value, dict) or set(value) != fields
                 or type(value["first"]) is not int or not 0 <= value["first"] < MAX_TRIALS * MAX_FEATURE_WINDOW_ROWS
                 or type(value["count"]) is not int or not 1 <= value["count"] <= MAX_FEATURE_WINDOW_ROWS
-                or not valid_digest(value["result_sha256"])):
-            raise ValueError("a feature window requires a first row, one to five rows and an approved reply digest")
+                or pinned and not valid_digest(value["result_sha256"])):
+            raise ValueError("invalid feature window fields or row range for this plan version")
         return cls(**value)
 
     @property
@@ -188,7 +192,7 @@ class Trial:
 
     @classmethod
     def from_json(cls, value, *, rank_counts=True, pinned_boot=False, named_executor=False, board_allowed=True,
-                  derived_initrd=False, firmware_allowed=False, signed_plan=False, partitioned=False):
+                  derived_initrd=False, firmware_allowed=False, signed_plan=False, feature_windows=None):
         if not isinstance(value, dict):
             raise ValueError("expected a rank trial object")
         fields = {"name", "arch", "accel", "bundle_sha256"}
@@ -200,7 +204,7 @@ class Trial:
             fields.add("boot")
         if named_executor:
             fields.add("executor")
-        if partitioned:
+        if feature_windows is not None:
             fields.add("window")
         if set(value) != fields:
             raise ValueError("unexpected rank trial fields")
@@ -272,7 +276,8 @@ class Trial:
         executor = value.get("executor")
         if named_executor and (not isinstance(executor, str) or not NAME.fullmatch(executor)):
             raise ValueError("invalid rank trial executor name")
-        window = FeatureWindow.from_json(value["window"]) if partitioned else None
+        window = (FeatureWindow.from_json(value["window"], pinned=feature_windows == "pinned")
+                  if feature_windows is not None else None)
         return cls(name, arch, accel, tuple(counts) if counts is not None else None, digest, boot, executor, board, window)
 
 
@@ -300,14 +305,15 @@ def wasi_source(command, *, version):
     if not isinstance(command, dict) or {"schema", "definition"} & command.keys():
         raise ValueError("a WASI experiment requires a command object")
     agreement = version == 9
-    partitioned = version == 10
+    partitioned = version >= 10
+    replicated = version == 11
     packaged = command.get("packaged") is True
     if "packaged" in command and not (partitioned and packaged):
-        raise ValueError("packaged feature windows require a version 10 plan with packaged set to true")
+        raise ValueError("packaged feature windows require a version 10 or 11 plan with packaged set to true")
     if agreement and "expected_result_sha256" in command:
         raise ValueError("omit expected_result_sha256 to compare signed version 9 replies")
     if partitioned and "expected_result_sha256" in command:
-        raise ValueError("a version 10 plan approves one reply digest per feature window")
+        raise ValueError("a feature plan handles reply approval per window")
     if not (agreement or partitioned) and not valid_digest(command.get("expected_result_sha256")):
         raise ValueError("this WASI plan version requires an expected reply digest")
     if "packaged_sample" in command and (version != 6 or "input" not in command):
@@ -338,9 +344,12 @@ def wasi_source(command, *, version):
     if partitioned:
         args = command.get("arguments")
         if (input_format != "newc" or not isinstance(args, list) or len(args) != 2
-                or command.get("require_import_inspection") is not True
-                or not valid_digest(command.get("expected_batch_sha256"))):
-            raise ValueError("a feature batch needs a sealed archive, two paths, import inspection and a combined reply digest")
+                or command.get("require_import_inspection") is not True):
+            raise ValueError("a feature batch needs a sealed archive, two paths and import inspection")
+        if replicated and "expected_batch_sha256" in command:
+            raise ValueError("replicated feature windows derive the batch digest from their signed replies")
+        if not replicated and not valid_digest(command.get("expected_batch_sha256")):
+            raise ValueError("a version 10 feature batch requires an approved combined reply digest")
         metadata.update(("expected_batch_sha256", "packaged"))
     spec = {"schema": 1, "definition": WASI_COMMAND_GOAL,
             **{key: value for key, value in command.items() if key not in metadata}}
@@ -348,7 +357,7 @@ def wasi_source(command, *, version):
     encoded = report_bytes(spec)
     result = {"command": command, "spec": encoded, "spec_sha256": sha256(encoded).hexdigest(),
               "external": version >= 7 and not packaged, "agreement": agreement, "input_format": input_format,
-              "partitioned": partitioned}
+              "partitioned": partitioned, "replicated": replicated}
     if version == 6 and "input" in command and input_format is None:
         sd_spec = report_bytes(spec | {"unleashed_input_sha256": command["input"]["sha256"]})
         result["sd_goal"] = {"spec": sd_spec, "spec_sha256": sha256(sd_spec).hexdigest()}
@@ -362,16 +371,25 @@ def wasi_trial_spec(trial, source):
 
 
 def feature_window_goals(trials, command):
-    base = decode_json(command["spec"])
     first = 0
+    for (start, count), group in groupby(trials, key=lambda trial: (trial.window.first, trial.window.count)):
+        if start != first:
+            raise ValueError("feature windows must cover consecutive rows from zero in plan order")
+        executors = [trial.executor for trial in group]
+        if command["replicated"]:
+            if len(executors) < 2 or len(set(executors)) != len(executors):
+                raise ValueError("each feature window requires two or more distinct executors")
+        elif len(executors) != 1:
+            raise ValueError("a version 10 plan requires one trial per feature window")
+        first += count
+    base = decode_json(command["spec"])
     goals = {}
     for trial in trials:
         window = trial.window
-        if window.first != first:
-            raise ValueError("feature windows must cover consecutive rows from zero in plan order")
-        first += window.count
         spec = base | {"arguments": base["arguments"] + [str(window.first), str(window.count)],
-                       "expected_result_sha256": window.result_sha256, "reply_bytes": window.reply_bytes}
+                       "reply_bytes": window.reply_bytes}
+        if window.result_sha256 is not None:
+            spec["expected_result_sha256"] = window.result_sha256
         if base.get("reply_bytes", 64) < window.reply_bytes:
             raise ValueError("the reply allowance is too small for a feature window")
         wasi_command_options(spec, hex_arguments=True)
@@ -390,8 +408,8 @@ def matches_wasi_input(command, model):
 def parse_plan(data):
     value = decode_json(data)
     version = value.get("version") if isinstance(value, dict) else None
-    if type(version) is not int or not 1 <= version <= 10:
-        raise ValueError("expected a version 1 through 10 experiment plan")
+    if type(version) is not int or not 1 <= version <= 11:
+        raise ValueError("expected a version 1 through 11 experiment plan")
     file_input = 2 <= version <= 5
     wasm_command = version >= 6
     measured = version >= 3
@@ -425,9 +443,10 @@ def parse_plan(data):
     declared = value.get("module_sha256")
     if "module_sha256" in value and not valid_digest(declared):
         raise ValueError("the rank plan module SHA-256 must be lowercase hexadecimal")
+    feature_windows = {10: "pinned", 11: "agreement"}.get(version)
     trials = [Trial.from_json(item, rank_counts=not (file_input or wasm_command), pinned_boot=measured,
                               named_executor=named, board_allowed=not file_input, derived_initrd=external,
-                              firmware_allowed=version == 6, signed_plan=version >= 5, partitioned=version == 10)
+                              firmware_allowed=version == 6, signed_plan=version >= 5, feature_windows=feature_windows)
               for item in value["trials"]]
     for trial in trials:
         pin = trial.unleashed_input_sha256
@@ -437,7 +456,7 @@ def parse_plan(data):
             command["compare_input_transports"] = True
     if len({trial.name for trial in trials}) != len(trials):
         raise ValueError("rank trial names must be distinct")
-    if version == 10:
+    if feature_windows is not None:
         command["trial_goals"] = feature_window_goals(trials, command)
     if len({trial.qualification_sha256 for trial in trials}) != 1:
         raise ValueError("all trials must use the same deployment qualification")
@@ -1288,9 +1307,13 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
                 or not all(valid_digest(pin) for pin in shards) or len(set(shards)) != len(shards)):
             raise ValueError("invalid rank shard package pins")
     merged_batch = source and source.get("partitioned") and "source_shards" in confirmed
-    batch = feature_batch_result(source, trials) if merged_batch else None
-    if confirmed.get("wasi_batch_result") != batch or ("wasi_batch_result" in confirmed) != bool(merged_batch):
-        raise ValueError("the rank report differs from the approved combined feature result")
+    if merged_batch:
+        batch = confirmed.get("wasi_batch_result")
+        if (not isinstance(batch, dict) or not valid_digest(batch.get("sha256"))
+                or batch != feature_batch_result(source, trials, batch["sha256"])):
+            raise ValueError("the rank report differs from the approved combined feature result")
+    elif "wasi_batch_result" in confirmed:
+        raise ValueError("a combined feature result requires a merged feature plan")
     entries = confirmed["trials"]
     if not isinstance(entries, list) or len(entries) != len(trials):
         raise ValueError("rank report has missing or extra trials")
@@ -1339,7 +1362,8 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
             if trial.window is not None:
                 workload_matches &= (status == 0 and size == trial.window.reply_bytes
                                      and receipt.get("window") == trial.window.bounds)
-                digest = trial.window.result_sha256
+                if trial.window.result_sha256 is not None:
+                    digest = trial.window.result_sha256
         elif selected is None:
             value = receipt["score"]
             counts = receipt["counts"]
@@ -1419,9 +1443,10 @@ def shard_trials(trials, index, total):
     return [trial for trial in trials if trial.executor == executor], shard | {"executor": executor}
 
 
-def feature_batch_result(source, trials):
-    rows = sum(trial.window.count for trial in trials)
-    return {"sha256": source["command"]["expected_batch_sha256"],
+def feature_batch_result(source, trials, observed_digest):
+    last = trials[-1].window
+    rows = last.first + last.count
+    return {"sha256": source["command"].get("expected_batch_sha256", observed_digest),
             "bytes": 4 + FEATURE_SCORE_BYTES * rows, "rows": rows}
 
 
@@ -1439,6 +1464,7 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None, execut
     partitioned = source is not None and source.get("partitioned")
     if partitioned and not packaged:
         raise ValueError("feature windows require signed shard packages")
+    window_starts = {trial.name: trial.window.first for trial in trials} if partitioned else {}
     for path, pin in inputs:
         if packaged:
             record, digest, records, encoded = load_shard(Path(path), pin, executor_keys)
@@ -1459,11 +1485,14 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None, execut
             verify_machine_records(records, subset, record, source)
             packages[index] = (pin, encoded)
             if source is not None and "command" in source:
-                # Each receipt already confirmed its approved result digest.
+                # Each receipt already confirmed its result shape and any approved digest.
                 for name, raw in records.items():
                     reply = public_wasi_result(decode_json(raw))
                     if partitioned:
-                        window_replies[name] = reply[4:]
+                        first = window_starts[name]
+                        scores = reply[4:]
+                        if window_replies.setdefault(first, scores) != scores:
+                            raise ValueError(f"signed feature replies differ for the window starting at row {first}")
                         continue
                     if wasi_reply is not None and reply != wasi_reply:
                         raise ValueError("signed WASI trials returned different reply bytes")
@@ -1479,9 +1508,10 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None, execut
     result = report | {"source_reports": [pinned[i] for i in range(total)],
                        "trials": entries, "comparisons": compare(entries, source)}
     if partitioned:
-        wasi_reply = bytes(4) + b"".join(window_replies[trial.name] for trial in trials)
-        batch = feature_batch_result(source, trials)
-        if len(wasi_reply) != batch["bytes"] or sha256(wasi_reply).hexdigest() != batch["sha256"]:
+        wasi_reply = bytes(4) + b"".join(window_replies[first] for first in sorted(window_replies))
+        digest = sha256(wasi_reply).hexdigest()
+        batch = feature_batch_result(source, trials, digest)
+        if len(wasi_reply) != batch["bytes"] or digest != batch["sha256"]:
             raise ValueError("the ordered feature replies differ from the approved batch digest")
         result["wasi_batch_result"] = batch
     retained = [packages[i] for i in range(total)] if packaged else []
@@ -1517,7 +1547,7 @@ def planned_report(plan_sha256, trials, selected, measured, executor_keys, comma
         if command["agreement"]:
             report["wasi_result_policy"] = "agree"
         if command.get("partitioned"):
-            report["wasi_result_policy"] = "partition"
+            report["wasi_result_policy"] = "partition-agreement" if command["replicated"] else "partition"
     return report
 
 

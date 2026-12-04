@@ -629,6 +629,14 @@ row count. Use `--verify-packages` and `--export-wasi-result` with the
 approved report to reconstruct and export the complete result from the
 retained shard packages.
 
+A version 11 plan derives the result of a new feature batch from signed
+replicas. Use the same approved archive and paths. Each `window` carries
+`first` and `count`. Group at least two trials for each window together,
+assign each replica to a distinct executor, and list the groups in row
+order starting at zero. The coordinator compares the bytes from every
+replica and records one result per window in the combined reply. Offline
+export repeats those comparisons from the retained signed packages.
+
 If an unfinished shard has an interrupted trial, repeat its execution
 command with the same plan, bundle pins and output directory. Add
 `--resume --retry-trial "$trial_name"`. The retry uses a fresh offline
