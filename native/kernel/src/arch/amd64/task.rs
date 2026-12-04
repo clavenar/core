@@ -29,7 +29,7 @@ pub(super) fn start(
 ) -> ! {
     // Boot owns all task frames and the kernel state until the first IRET.
     let state = unsafe { &mut *(&raw mut STATE) };
-    // The active supervisor root maps PCI windows and identity-mapped DMA buffers.
+    // The active supervisor root maps transport windows and identity-mapped DMA buffers.
     let disks = unsafe { crate::boot_storage::Storage::discover() };
     state.scheduler = Some(unsafe {
         Scheduler::new(

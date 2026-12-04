@@ -1,3 +1,4 @@
+use super::queue::QueueTransport;
 use crate::arch::{
     amd64::pci::{self, Endpoint, Transport},
     monotonic_nanos,
@@ -85,15 +86,10 @@ impl Device {
         let offset = usize::from(self.read16(30)).checked_mul(self.multiplier as usize)?;
         self.notify.at(offset, 2, 2)
     }
+}
 
-    pub(super) fn set_queue(
-        &self,
-        index: u32,
-        size: u32,
-        descriptor: u64,
-        available: u64,
-        used: u64,
-    ) -> bool {
+impl QueueTransport for Device {
+    fn set_queue(&self, index: u32, size: u32, descriptor: u64, available: u64, used: u64) -> bool {
         let (Ok(index), Ok(size)) = (u16::try_from(index), u16::try_from(size)) else {
             return false;
         };
@@ -117,7 +113,7 @@ impl Device {
         self.read16(28) == 1
     }
 
-    pub(super) fn notify(&self, index: u32) {
+    fn notify(&self, index: u32) {
         if let Ok(index) = u16::try_from(index) {
             self.write16(22, index);
             if let Some(address) = self.queue_notification() {

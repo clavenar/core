@@ -40,6 +40,7 @@ impl PageTable {
     pub(super) fn kernel(
         frames: &mut FrameAllocator<'_>,
         devices: &super::pci::Devices,
+        map_microvm: bool,
     ) -> Option<Self> {
         unsafe extern "C" {
             static __kernel_start: u8;
@@ -71,7 +72,7 @@ impl PageTable {
                 }
             }
         }
-        // PCD and PWT select uncacheable device memory on the reference PC.
+        // PCD and PWT select uncacheable device memory.
         const DEVICE_FLAGS: u64 = WRITE | NX | (1 << 4) | (1 << 3);
         if let Some(page) = super::apic::page() {
             root.map(frames, page, page, DEVICE_FLAGS)?;
@@ -80,6 +81,10 @@ impl PageTable {
             for addr in device.transport.windows().flat_map(|window| window.pages()) {
                 root.map(frames, addr, addr, DEVICE_FLAGS)?;
             }
+        }
+        if map_microvm {
+            let page = crate::drivers::virtio::MICROVM_MMIO_PAGE;
+            root.map(frames, page, page, DEVICE_FLAGS)?;
         }
         Some(root)
     }

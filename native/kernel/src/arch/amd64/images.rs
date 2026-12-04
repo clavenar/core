@@ -14,6 +14,7 @@ pub(super) fn prepare(
     frames: &mut FrameAllocator<'_>,
     external: [Option<&[u8]>; 2],
     devices: &super::pci::Devices,
+    map_microvm: bool,
 ) -> (
     [UserEntry; programs::TASK_COUNT],
     [Option<[u8; 32]>; boot_files::EXTERNAL_IMAGE_COUNT],
@@ -46,7 +47,8 @@ pub(super) fn prepare(
                 );
             }
         }
-        let root = PageTable::kernel(frames, devices).expect("could not map task kernel");
+        let root =
+            PageTable::kernel(frames, devices, map_microvm).expect("could not map task kernel");
         root.task_space(
             frames,
             task,

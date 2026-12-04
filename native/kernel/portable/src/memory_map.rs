@@ -2,6 +2,7 @@
 
 pub const REGION_BYTES: usize = 24;
 const AVAILABLE: u32 = 1;
+const ACPI_NVS: u32 = 4;
 
 #[derive(Clone, Copy)]
 pub struct MemoryMap<'a> {
@@ -57,13 +58,21 @@ impl<'a> MemoryMap<'a> {
     }
 
     pub fn contains_ram(&self, start: u64, end: u64) -> bool {
+        self.contains_kind(start, end, AVAILABLE)
+    }
+
+    pub fn contains_acpi_nvs(&self, start: u64, end: u64) -> bool {
+        self.contains_kind(start, end, ACPI_NVS)
+    }
+
+    fn contains_kind(&self, start: u64, end: u64, kind: u32) -> bool {
         start < end
-            && self.regions().any(|region| {
-                region.kind == AVAILABLE && region.start <= start && end <= region.end()
-            })
+            && self
+                .regions()
+                .any(|region| region.kind == kind && region.start <= start && end <= region.end())
             && !self
                 .regions()
-                .any(|region| region.kind != AVAILABLE && region.overlaps(start, end))
+                .any(|region| region.kind != kind && region.overlaps(start, end))
     }
 
     pub fn usable_bytes(&self) -> Option<u64> {

@@ -1,9 +1,15 @@
+use super::queue::QueueTransport;
+#[cfg(target_arch = "riscv64")]
 use clavenar_kernel_portable::fdt::DeviceTree;
 use core::ptr::{without_provenance, without_provenance_mut};
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+#[cfg(target_arch = "riscv64")]
+use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::arch::{monotonic_nanos, order_device_accesses};
+#[cfg(target_arch = "riscv64")]
 use crate::drivers::{plic, uart};
+#[cfg(target_arch = "riscv64")]
 use crate::memory::{frame::FRAME_SIZE, sv39};
 
 pub(crate) const MAX_MMIO_WINDOWS: usize = 8;
@@ -24,7 +30,9 @@ const QUEUE_NUM_MAX: usize = 0x034;
 const QUEUE_NUM: usize = 0x038;
 const QUEUE_READY: usize = 0x044;
 const QUEUE_NOTIFY: usize = 0x050;
+#[cfg(target_arch = "riscv64")]
 const INTERRUPT_STATUS: usize = 0x060;
+#[cfg(target_arch = "riscv64")]
 const INTERRUPT_ACK: usize = 0x064;
 const STATUS: usize = 0x070;
 const QUEUE_DESC: usize = 0x080;
@@ -33,18 +41,22 @@ const QUEUE_DEVICE: usize = 0x0a0;
 const CONFIG_GENERATION: usize = 0x0fc;
 const CONFIG: usize = 0x100;
 
+#[cfg(target_arch = "riscv64")]
 const USED_BUFFER_INTERRUPT: u32 = 1;
+#[cfg(target_arch = "riscv64")]
 const CONFIG_CHANGE_INTERRUPT: u32 = 2;
 
 pub(super) struct Device {
     base: usize,
     bytes: usize,
+    #[cfg(target_arch = "riscv64")]
     interrupt: u32,
 }
 
 struct WindowSlot {
     base: AtomicUsize,
     bytes: AtomicUsize,
+    #[cfg(target_arch = "riscv64")]
     interrupt: AtomicU32,
 }
 
@@ -53,6 +65,7 @@ impl WindowSlot {
         Self {
             base: AtomicUsize::new(0),
             bytes: AtomicUsize::new(0),
+            #[cfg(target_arch = "riscv64")]
             interrupt: AtomicU32::new(0),
         }
     }
@@ -62,6 +75,7 @@ impl WindowSlot {
         (base != 0).then(|| Device {
             base,
             bytes: self.bytes.load(Ordering::Relaxed),
+            #[cfg(target_arch = "riscv64")]
             interrupt: self.interrupt.load(Ordering::Relaxed),
         })
     }
@@ -70,6 +84,7 @@ impl WindowSlot {
 /// # Safety
 /// The boot hart configures the slots once from firmware before device access.
 /// The firmware descriptions must refer to accessible MMIO registers.
+#[cfg(target_arch = "riscv64")]
 pub(crate) unsafe fn configure_mmio(tree: &DeviceTree<'_>, controller: u32) -> Option<()> {
     let mut windows: [Option<Device>; MAX_MMIO_WINDOWS] = [const { None }; MAX_MMIO_WINDOWS];
     let mut count = 0;
@@ -110,10 +125,54 @@ pub(crate) unsafe fn configure_mmio(tree: &DeviceTree<'_>, controller: u32) -> O
     Some(())
 }
 
+#[cfg(target_arch = "x86_64")]
+pub(crate) const MICROVM_MMIO_PAGE: usize = 0xfeb0_0000;
+#[cfg(target_arch = "x86_64")]
+const MICROVM_WINDOW_BYTES: usize = 512;
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn microvm_slots(command_line: &str) -> Option<u8> {
+    let mut slots = 0;
+    for window in command_line
+        .split_ascii_whitespace()
+        .filter_map(|word| word.strip_prefix("virtio_mmio.device="))
+    {
+        // QEMU's ACPI-off microvm describes eight 512-byte windows and IRQs 5–12.
+        let (base, interrupt) = window.strip_prefix("512@0x")?.split_once(':')?;
+        let base = usize::from_str_radix(base, 16).ok()?;
+        let offset = base.checked_sub(MICROVM_MMIO_PAGE)?;
+        let index = offset / MICROVM_WINDOW_BYTES;
+        if !offset.is_multiple_of(MICROVM_WINDOW_BYTES)
+            || index >= MAX_MMIO_WINDOWS
+            || interrupt.parse::<usize>().ok()? != index + 5
+            || slots & (1 << index) != 0
+        {
+            return None;
+        }
+        slots |= 1 << index;
+    }
+    Some(slots)
+}
+
+/// # Safety
+/// The boot CPU owns the slots, and the selected microvm windows must be
+/// supervisor-mapped before discovery.
+#[cfg(target_arch = "x86_64")]
+pub(crate) unsafe fn configure_microvm(slots: u8) {
+    for (index, slot) in WINDOWS.iter().enumerate() {
+        if slots & (1 << index) != 0 {
+            let base = MICROVM_MMIO_PAGE + index * MICROVM_WINDOW_BYTES;
+            slot.bytes.store(MICROVM_WINDOW_BYTES, Ordering::Relaxed);
+            slot.base.store(base, Ordering::Relaxed);
+        }
+    }
+}
+
 impl Device {
     /// # Safety
     /// The firmware transport windows must be accessible to the supervisor
     /// during discovery. Keep the selected window mapped while using the device.
+    #[cfg(target_arch = "riscv64")]
     pub(super) unsafe fn discover(device_id: u32) -> Option<Self> {
         // SAFETY: The caller guarantees access while scanning the windows.
         unsafe { Self::matching(device_id) }.next()
@@ -133,14 +192,17 @@ impl Device {
             })
     }
 
+    #[cfg(target_arch = "riscv64")]
     pub(super) fn base(&self) -> usize {
         self.base
     }
 
+    #[cfg(target_arch = "riscv64")]
     pub(super) fn interrupt_source(&self) -> u32 {
         self.interrupt
     }
 
+    #[cfg(target_arch = "riscv64")]
     pub(super) fn set_interrupt(&self, enabled: bool) {
         if enabled {
             plic::enable(self.interrupt_source());
@@ -149,6 +211,7 @@ impl Device {
         }
     }
 
+    #[cfg(target_arch = "riscv64")]
     pub(super) fn acknowledge_interrupt(&self) {
         let pending =
             self.read(INTERRUPT_STATUS) & (USED_BUFFER_INTERRUPT | CONFIG_CHANGE_INTERRUPT);
@@ -175,6 +238,7 @@ impl Device {
 
     /// # Safety
     /// The device must expose these configuration fields as readable bytes.
+    #[cfg(target_arch = "riscv64")]
     pub(super) unsafe fn try_config_bytes<const LENGTH: usize>(
         &self,
         offset: usize,
@@ -200,30 +264,6 @@ impl Device {
         (self.read(CONFIG_GENERATION) == generation).then_some(value)
     }
 
-    pub(super) fn set_queue(
-        &self,
-        index: u32,
-        size: u32,
-        descriptor: u64,
-        available: u64,
-        used: u64,
-    ) -> bool {
-        self.write(QUEUE_SEL, index);
-        if self.read(QUEUE_READY) != 0 || self.read(QUEUE_NUM_MAX) < size {
-            return false;
-        }
-        self.write(QUEUE_NUM, size);
-        self.write_address(QUEUE_DESC, descriptor);
-        self.write_address(QUEUE_DRIVER, available);
-        self.write_address(QUEUE_DEVICE, used);
-        self.write(QUEUE_READY, 1);
-        self.read(QUEUE_READY) == 1
-    }
-
-    pub(super) fn notify(&self, index: u32) {
-        self.write(QUEUE_NOTIFY, index);
-    }
-
     fn write_address(&self, register: usize, address: u64) {
         self.write(register, address as u32);
         self.write(register + 4, (address >> 32) as u32);
@@ -243,6 +283,25 @@ impl Device {
         let address = without_provenance_mut::<u32>(self.base + register);
         // SAFETY: The selected transport exposes aligned 32-bit registers.
         unsafe { address.write_volatile(value.to_le()) };
+    }
+}
+
+impl QueueTransport for Device {
+    fn set_queue(&self, index: u32, size: u32, descriptor: u64, available: u64, used: u64) -> bool {
+        self.write(QUEUE_SEL, index);
+        if self.read(QUEUE_READY) != 0 || self.read(QUEUE_NUM_MAX) < size {
+            return false;
+        }
+        self.write(QUEUE_NUM, size);
+        self.write_address(QUEUE_DESC, descriptor);
+        self.write_address(QUEUE_DRIVER, available);
+        self.write_address(QUEUE_DEVICE, used);
+        self.write(QUEUE_READY, 1);
+        self.read(QUEUE_READY) == 1
+    }
+
+    fn notify(&self, index: u32) {
+        self.write(QUEUE_NOTIFY, index);
     }
 }
 

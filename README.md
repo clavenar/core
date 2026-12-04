@@ -120,6 +120,11 @@ Use `--qboot-firmware "$qboot_rom" --qboot-sha256 "$qboot_sha256"` to
 run a specific ROM. The launcher checks a private copy and records the
 confirmed firmware digest before the goal starts.
 
+Direct QEMU microVM boots can attach a Clavenar journal with
+`-global virtio-mmio.force-legacy=off` and `-device virtio-blk-device`.
+The kernel finds the device through qboot and uses the same durable journal
+format as AMD64 PC and RV64 virt.
+
 ### Boot the AMD64 UEFI image
 
 On Debian 13, install `grub-efi-amd64-bin`, `grub-common`, `mtools`,

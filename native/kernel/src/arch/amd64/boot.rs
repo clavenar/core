@@ -24,6 +24,7 @@ pub(super) struct ModuleRange {
 pub(super) struct BootInfo {
     pub(super) regions: MemoryMap<'static>,
     pub(super) module: Result<Option<ModuleRange>, ()>,
+    pub(super) microvm_slots: u8,
 }
 
 impl BootInfo {

@@ -29,5 +29,6 @@ pub(super) unsafe fn from_loader(address: usize) -> Option<BootInfo> {
     Some(BootInfo {
         regions: information.memory,
         module,
+        microvm_slots: 0,
     })
 }

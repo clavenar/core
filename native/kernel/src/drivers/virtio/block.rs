@@ -2,7 +2,10 @@ use super::control::Control;
 mod journal;
 #[cfg(target_arch = "riscv64")]
 mod sd_target;
+#[cfg(target_arch = "x86_64")]
+mod transport;
 
+#[cfg(target_arch = "riscv64")]
 use super::Device;
 use super::queue::{DEVICE_WRITES, Descriptor, NEXT, Ring, RingMemory};
 use crate::arch::monotonic_nanos;
@@ -18,6 +21,8 @@ use journal::{Append, AppendTarget, Format, Journal, RecoveryMode};
 pub(crate) use journal::{JournalLoadError, JournalProbe, JournalRecord, JournalUpdate};
 #[cfg(target_arch = "riscv64")]
 use sd_target::SdTarget;
+#[cfg(target_arch = "x86_64")]
+use transport::Device;
 
 const BLOCK_DEVICE: u32 = 2;
 const BLOCK_READ_ONLY: u32 = 1 << 5;
@@ -29,8 +34,7 @@ const IO_TIMEOUT_NS: u64 = 500_000_000;
 const RENAME_JOURNAL_TIMEOUT_NS: u64 = 2_000_000_000;
 // Even one checkpoint sector needs time for a write and a flush.
 const JOURNAL_POLL_INTERVAL_NS: u64 = 175_000_000;
-#[cfg(target_arch = "riscv64")]
-const SD_POLL_INTERVAL_NS: u64 = 1_000_000;
+const POLL_ONLY_INTERVAL_NS: u64 = 1_000_000;
 const SECTOR_BYTES: usize = 512;
 const READ: u32 = 0;
 const WRITE: u32 = 1;
@@ -239,6 +243,7 @@ impl JournalKind {
 }
 
 impl JournalDevice {
+    #[cfg(target_arch = "riscv64")]
     pub(crate) fn base(&self) -> usize {
         self.block.device.base()
     }
@@ -524,7 +529,10 @@ impl JournalDisk {
 
     pub(crate) fn interrupt_source(&self) -> Option<u32> {
         match &self.target {
-            JournalTarget::Virtio(writer) => Some(writer.target.device.interrupt_source()),
+            JournalTarget::Virtio(writer) => {
+                let source = writer.target.device.interrupt_source();
+                (source != u32::MAX).then_some(source)
+            }
             #[cfg(target_arch = "riscv64")]
             JournalTarget::Sd(_) => None,
         }
@@ -533,18 +541,17 @@ impl JournalDisk {
     pub(crate) fn enable_interrupt(&self) {
         // Recovery polls at boot. Runtime interrupts advance journal appends.
         // The QEMU fixture leaves notifications disabled to exercise the timer recheck.
-        if self.is_writable() && !cfg!(feature = "qemu-journal-poll-test") {
-            match &self.target {
-                JournalTarget::Virtio(writer) => {
-                    writer.target.queue.enable_interrupts();
-                    writer.target.device.set_interrupt(true);
-                }
-                #[cfg(target_arch = "riscv64")]
-                JournalTarget::Sd(_) => {}
-            }
+        if self.is_writable()
+            && !cfg!(feature = "qemu-journal-poll-test")
+            && self.interrupt_source().is_some()
+            && let JournalTarget::Virtio(writer) = &self.target
+        {
+            writer.target.queue.enable_interrupts();
+            writer.target.device.set_interrupt(true);
         }
     }
 
+    #[cfg(target_arch = "riscv64")]
     pub(crate) fn acknowledge_interrupt(&self) {
         match &self.target {
             JournalTarget::Virtio(writer) => writer.target.device.acknowledge_interrupt(),
@@ -594,12 +601,16 @@ impl JournalDisk {
     }
 
     fn schedule_poll(&mut self, now: u64) {
+        let interval = if self.interrupt_source().is_some() {
+            JOURNAL_POLL_INTERVAL_NS
+        } else {
+            POLL_ONLY_INTERVAL_NS
+        };
+        let next = now.saturating_add(interval);
         self.next_poll_ns = Some(match &self.target {
-            JournalTarget::Virtio(writer) => now
-                .saturating_add(JOURNAL_POLL_INTERVAL_NS)
-                .min(writer.target.deadline),
+            JournalTarget::Virtio(writer) => next.min(writer.target.deadline),
             #[cfg(target_arch = "riscv64")]
-            JournalTarget::Sd(_) => now.saturating_add(SD_POLL_INTERVAL_NS),
+            JournalTarget::Sd(_) => next,
         });
     }
 
@@ -670,11 +681,10 @@ fn io_deadline() -> u64 {
 }
 
 /// # Safety
-/// Call once on the boot hart before paging on QEMU RV64 virt, with its MMIO
-/// windows and the DMA storage accessible at their physical addresses. Keep
-/// the retained devices' windows and DMA storage mapped while they are in use.
+/// Call once on the boot CPU with the transport windows accessible and DMA
+/// storage identity-mapped. Keep these mappings while the devices are in use.
 pub(crate) unsafe fn probe() -> [Option<Result<Probe, ProbeError>>; JOURNAL_TYPES] {
-    // SAFETY: The boot caller guarantees access to the virt transport windows.
+    // SAFETY: The boot caller guarantees access to the transport windows.
     let devices = unsafe { Device::matching(BLOCK_DEVICE) };
     let dma = (&raw mut DMA).cast::<BlockMemory>();
     let mut selected = [None, None];

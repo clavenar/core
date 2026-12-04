@@ -78,6 +78,11 @@ impl<const SIZE: usize> RingMemory<SIZE> {
 
 pub(super) struct QueueError;
 
+pub(super) trait QueueTransport {
+    fn set_queue(&self, index: u32, size: u32, descriptor: u64, available: u64, used: u64) -> bool;
+    fn notify(&self, index: u32);
+}
+
 /// A split virtqueue with at most one descriptor chain in flight, always at head zero.
 pub(super) struct Ring<const SIZE: usize> {
     memory: *mut RingMemory<SIZE>,
@@ -102,7 +107,7 @@ impl<const SIZE: usize> Ring<SIZE> {
         }
     }
 
-    pub(super) fn configure(&self, device: &Device) -> bool {
+    pub(super) fn configure(&self, device: &impl QueueTransport) -> bool {
         // SAFETY: These fields are in resident, identity-mapped kernel memory.
         let (descriptor, available, used) = unsafe {
             (
@@ -145,7 +150,7 @@ impl<const SIZE: usize> Ring<SIZE> {
         Ok(())
     }
 
-    pub(super) fn notify(&self, device: &Device) {
+    pub(super) fn notify(&self, device: &impl QueueTransport) {
         // Publish the available index before looking at notification suppression.
         order_device_accesses();
         // SAFETY: The device may update these flags, so read them with a volatile load.

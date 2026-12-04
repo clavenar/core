@@ -1,12 +1,13 @@
 pub(crate) mod block;
 pub(crate) mod console;
 pub(crate) mod control;
-#[cfg(target_arch = "riscv64")]
 mod mmio;
 #[cfg(target_arch = "riscv64")]
 use mmio::Device;
 #[cfg(target_arch = "riscv64")]
 pub(crate) use mmio::{MAX_MMIO_WINDOWS, configure_mmio};
+#[cfg(target_arch = "x86_64")]
+pub(crate) use mmio::{MICROVM_MMIO_PAGE, configure_microvm, microvm_slots};
 #[cfg(target_arch = "x86_64")]
 mod pci;
 #[cfg(target_arch = "x86_64")]
