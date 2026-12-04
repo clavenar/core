@@ -126,6 +126,11 @@ publication and recovery options as on AMD64 PC and RV64 virt. The
 machine record identifies the transport for a verified scratch tree.
 [Back up and recover an approved native tree](docs/qemu-walkthroughs.md#back-up-and-recover-an-approved-native-tree)
 
+Firecracker v1.18 can boot the AMD64 release ELF and initrd directly.
+The kernel honors the PVH `pci=off` setting and discovers the VirtIO MMIO
+drives described on the boot command line. Set the drive's `cache_type` to
+`Writeback` for durable writes. [Firecracker PVH boot](https://github.com/firecracker-microvm/firecracker/blob/v1.18.0/docs/pvh.md)
+
 ### Boot the AMD64 UEFI image
 
 On Debian 13, install `grub-efi-amd64-bin`, `grub-common`, `mtools`,

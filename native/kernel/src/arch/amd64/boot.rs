@@ -1,4 +1,5 @@
 //! Firmware-independent boot memory and payload on the AMD64 bootstrap map.
+use crate::drivers::virtio::BootMmio;
 use clavenar_kernel_portable::memory_map::MemoryMap;
 use core::{mem, slice};
 
@@ -24,7 +25,8 @@ pub(super) struct ModuleRange {
 pub(super) struct BootInfo {
     pub(super) regions: MemoryMap<'static>,
     pub(super) module: Result<Option<ModuleRange>, ()>,
-    pub(super) microvm_slots: u8,
+    pub(super) pci_enabled: bool,
+    pub(super) mmio: BootMmio,
 }
 
 impl BootInfo {

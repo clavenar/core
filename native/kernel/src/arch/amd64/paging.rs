@@ -1,4 +1,5 @@
 use super::boot::BootInfo;
+use crate::drivers::virtio::BootMmio;
 use crate::memory::address_space::AddressSpace;
 use crate::memory::usercopy::{UserMemory, UserRange};
 use clavenar_kernel_portable::elf;
@@ -40,7 +41,7 @@ impl PageTable {
     pub(super) fn kernel(
         frames: &mut FrameAllocator<'_>,
         devices: &super::pci::Devices,
-        map_microvm: bool,
+        mmio: &BootMmio,
     ) -> Option<Self> {
         unsafe extern "C" {
             static __kernel_start: u8;
@@ -82,8 +83,7 @@ impl PageTable {
                 root.map(frames, addr, addr, DEVICE_FLAGS)?;
             }
         }
-        if map_microvm {
-            let page = crate::drivers::virtio::MICROVM_MMIO_PAGE;
+        for page in mmio.pages() {
             root.map(frames, page, page, DEVICE_FLAGS)?;
         }
         Some(root)

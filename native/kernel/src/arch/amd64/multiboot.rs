@@ -1,6 +1,7 @@
 //! AMD64 adapter for GRUB Multiboot2 after firmware boot services exit.
 
 use super::boot::{BootInfo, ModuleRange, records};
+use crate::drivers::virtio::BootMmio;
 use clavenar_kernel_portable::multiboot2::{MAX_INFORMATION_BYTES, Module, parse};
 
 // This is the Multiboot2 entry magic from the boot loader, forwarded by entry.S.
@@ -29,6 +30,7 @@ pub(super) unsafe fn from_loader(address: usize) -> Option<BootInfo> {
     Some(BootInfo {
         regions: information.memory,
         module,
-        microvm_slots: 0,
+        pci_enabled: true,
+        mmio: BootMmio::empty(),
     })
 }

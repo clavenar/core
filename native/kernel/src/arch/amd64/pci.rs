@@ -217,6 +217,9 @@ pub(super) struct Devices([Option<Endpoint>; 8]);
 impl Devices {
     pub(super) fn discover(map: &BootInfo) -> Self {
         let mut devices = [None; 8];
+        if !map.pci_enabled {
+            return Self(devices);
+        }
         let mut slots = devices.iter_mut();
         for (function, kind) in virtio_functions() {
             // The kernel drives only net, block, console and entropy devices.

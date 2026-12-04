@@ -29,6 +29,7 @@ pub(super) fn discover(map: &BootInfo, devices: &Devices) {
         || low & 0xc00 != 0x800
         || base < 0xc000_0000
         || map.overlaps_ram(base, base + FRAME_SIZE)
+        || map.mmio.pages().any(|page| page == base)
         || devices.iter().any(|dev| {
             dev.transport
                 .windows()

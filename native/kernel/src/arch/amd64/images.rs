@@ -2,6 +2,7 @@ use super::{
     paging::{PageTable, UserEntry},
     serial,
 };
+use crate::drivers::virtio::BootMmio;
 use crate::{boot_files, programs};
 use clavenar_kernel_portable::{
     elf::{self, Machine},
@@ -14,7 +15,7 @@ pub(super) fn prepare(
     frames: &mut FrameAllocator<'_>,
     external: [Option<&[u8]>; 2],
     devices: &super::pci::Devices,
-    map_microvm: bool,
+    mmio: &BootMmio,
 ) -> (
     [UserEntry; programs::TASK_COUNT],
     [Option<[u8; 32]>; boot_files::EXTERNAL_IMAGE_COUNT],
@@ -47,8 +48,7 @@ pub(super) fn prepare(
                 );
             }
         }
-        let root =
-            PageTable::kernel(frames, devices, map_microvm).expect("could not map task kernel");
+        let root = PageTable::kernel(frames, devices, mmio).expect("could not map task kernel");
         root.task_space(
             frames,
             task,

@@ -59,7 +59,7 @@ extern "C" fn amd64_main(start_info: usize, protocol: u32) -> ! {
         serial::write(b"AMD64 boot module rejected\r\n");
         NO_EXTERNAL_FILES
     });
-    let (tasks, digests) = images::prepare(&mut frames, external, &devices, map.microvm_slots != 0);
+    let (tasks, digests) = images::prepare(&mut frames, external, &devices, &map.mmio);
     if paging::enable_protection() {
         serial::write(b"AMD64 supervisor execute protection enabled\r\n");
     }
@@ -69,7 +69,7 @@ extern "C" fn amd64_main(start_info: usize, protocol: u32) -> ! {
     let space = tasks[crate::programs::SHELL_TASK_INDEX].space;
     assert!(space.activate());
     // SAFETY: The boot CPU owns the transport slots and every task maps the selected page.
-    unsafe { crate::drivers::virtio::configure_microvm(map.microvm_slots) };
+    unsafe { crate::drivers::virtio::configure_boot_mmio(&map.mmio) };
     if let Some(apic) = apic::LocalApic::get() {
         let version = apic.version();
         let _ = write!(serial::Writer, "AMD64 local APIC version={version:#x}\r\n");

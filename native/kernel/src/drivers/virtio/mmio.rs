@@ -1,6 +1,8 @@
 use super::queue::QueueTransport;
 #[cfg(target_arch = "riscv64")]
 use clavenar_kernel_portable::fdt::DeviceTree;
+#[cfg(target_arch = "x86_64")]
+use clavenar_kernel_portable::{frame::FRAME_SIZE, memory_map::MemoryMap};
 use core::ptr::{without_provenance, without_provenance_mut};
 #[cfg(target_arch = "riscv64")]
 use core::sync::atomic::AtomicU32;
@@ -126,45 +128,72 @@ pub(crate) unsafe fn configure_mmio(tree: &DeviceTree<'_>, controller: u32) -> O
 }
 
 #[cfg(target_arch = "x86_64")]
-pub(crate) const MICROVM_MMIO_PAGE: usize = 0xfeb0_0000;
-#[cfg(target_arch = "x86_64")]
-const MICROVM_WINDOW_BYTES: usize = 512;
+pub(crate) struct BootMmio([Option<(usize, usize)>; MAX_MMIO_WINDOWS]);
 
 #[cfg(target_arch = "x86_64")]
-pub(crate) fn microvm_slots(command_line: &str) -> Option<u8> {
-    let mut slots = 0;
-    for window in command_line
-        .split_ascii_whitespace()
-        .filter_map(|word| word.strip_prefix("virtio_mmio.device="))
-    {
-        // QEMU's ACPI-off microvm describes eight 512-byte windows and IRQs 5–12.
-        let (base, interrupt) = window.strip_prefix("512@0x")?.split_once(':')?;
-        let base = usize::from_str_radix(base, 16).ok()?;
-        let offset = base.checked_sub(MICROVM_MMIO_PAGE)?;
-        let index = offset / MICROVM_WINDOW_BYTES;
-        if !offset.is_multiple_of(MICROVM_WINDOW_BYTES)
-            || index >= MAX_MMIO_WINDOWS
-            || interrupt.parse::<usize>().ok()? != index + 5
-            || slots & (1 << index) != 0
-        {
-            return None;
-        }
-        slots |= 1 << index;
+impl BootMmio {
+    pub(crate) const fn empty() -> Self {
+        Self([None; MAX_MMIO_WINDOWS])
     }
-    Some(slots)
+
+    pub(crate) fn parse(
+        command_line: &str,
+        pci_enabled: bool,
+        memory: &MemoryMap<'_>,
+    ) -> Option<Self> {
+        let mut result = Self::empty();
+        let mut count = 0;
+        for window in command_line
+            .split_ascii_whitespace()
+            .filter_map(|word| word.strip_prefix("virtio_mmio.device="))
+        {
+            let (size, address) = window.split_once("@0x")?;
+            // QEMU microvm shares one page across eight devices. Firecracker
+            // starts after its boot device page and assigns one page per GSI.
+            let (first, bytes, limit) = match size {
+                "512" => (0xfeb0_0000, 512, 8),
+                "4K" if !pci_enabled => (0xc000_1000, FRAME_SIZE, 19),
+                _ => return None,
+            };
+            let (base, interrupt) = address.split_once(':')?;
+            let base = usize::from_str_radix(base, 16).ok()?;
+            let offset = base.checked_sub(first)?;
+            let index = offset / bytes;
+            let page = base & !(FRAME_SIZE - 1);
+            if !offset.is_multiple_of(bytes)
+                || index >= limit
+                || interrupt.parse::<usize>().ok()? != index + 5
+                || memory.overlaps_ram(page as u64, (page + FRAME_SIZE) as u64)
+                || result.0[..count]
+                    .iter()
+                    .flatten()
+                    .any(|&(existing, length)| existing == base || length != bytes)
+            {
+                return None;
+            }
+            *result.0.get_mut(count)? = Some((base, bytes));
+            count += 1;
+        }
+        result.0[..count].sort_unstable();
+        Some(result)
+    }
+
+    pub(crate) fn pages(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0
+            .iter()
+            .flatten()
+            .map(|&(base, _)| base & !(FRAME_SIZE - 1))
+    }
 }
 
 /// # Safety
-/// The boot CPU owns the slots, and the selected microvm windows must be
+/// The boot CPU owns the slots, and the selected MMIO windows must be
 /// supervisor-mapped before discovery.
 #[cfg(target_arch = "x86_64")]
-pub(crate) unsafe fn configure_microvm(slots: u8) {
-    for (index, slot) in WINDOWS.iter().enumerate() {
-        if slots & (1 << index) != 0 {
-            let base = MICROVM_MMIO_PAGE + index * MICROVM_WINDOW_BYTES;
-            slot.bytes.store(MICROVM_WINDOW_BYTES, Ordering::Relaxed);
-            slot.base.store(base, Ordering::Relaxed);
-        }
+pub(crate) unsafe fn configure_boot_mmio(boot: &BootMmio) {
+    for (slot, &(base, bytes)) in WINDOWS.iter().zip(boot.0.iter().flatten()) {
+        slot.bytes.store(bytes, Ordering::Relaxed);
+        slot.base.store(base, Ordering::Relaxed);
     }
 }
 

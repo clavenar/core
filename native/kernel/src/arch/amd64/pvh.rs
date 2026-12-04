@@ -1,7 +1,6 @@
-//! QEMU passes Xen's hvm_start_info and E820-style memory map in low memory.
+//! Xen's hvm_start_info and E820-style memory map in low memory.
 use super::boot::{BOOT_MAPPING_END, BootInfo, ModuleRange, records};
-use crate::drivers::virtio::{MICROVM_MMIO_PAGE, microvm_slots};
-use clavenar_kernel_portable::frame::FRAME_SIZE;
+use crate::drivers::virtio::BootMmio;
 use clavenar_kernel_portable::memory_map::{MemoryMap, REGION_BYTES};
 
 const START_MAGIC: u32 = 0x336e_c578;
@@ -58,17 +57,23 @@ pub(super) unsafe fn from_loader(address: usize) -> Option<BootInfo> {
     let mut boot = BootInfo {
         regions,
         module,
-        microvm_slots: 0,
+        pci_enabled: true,
+        mmio: BootMmio::empty(),
     };
-    if !boot.overlaps_ram(MICROVM_MMIO_PAGE, MICROVM_MMIO_PAGE + FRAME_SIZE) {
-        // SAFETY: The loader's command line is still in the boot identity map.
-        boot.microvm_slots = unsafe { read_microvm_slots(&boot, start.cmdline) }.unwrap_or(0);
+    // SAFETY: The loader's command line is still in the boot identity map.
+    if let Some(command_line) = unsafe { read_command_line(&boot, start.cmdline) } {
+        boot.pci_enabled = !command_line
+            .split_ascii_whitespace()
+            .any(|arg| arg == "pci=off");
+        if let Some(mmio) = BootMmio::parse(command_line, boot.pci_enabled, &regions) {
+            boot.mmio = mmio;
+        }
     }
     Some(boot)
 }
 
-unsafe fn read_microvm_slots(boot: &BootInfo, address: u64) -> Option<u8> {
-    const MAX_COMMAND_LINE_BYTES: usize = 1024;
+unsafe fn read_command_line(boot: &BootInfo, address: u64) -> Option<&'static str> {
+    const MAX_COMMAND_LINE_BYTES: usize = 2048;
     // Qboot allocates the command line in its low-memory ACPI NVS arena.
     const QBOOT_DATA: core::ops::Range<usize> = 0xd_0000..0xf_0000;
     let start = usize::try_from(address).ok()?;
@@ -87,7 +92,7 @@ unsafe fn read_microvm_slots(boot: &BootInfo, address: u64) -> Option<u8> {
         // SAFETY: The prefix through this byte is inside approved boot memory.
         if unsafe { records::<u8>(current as u64, 1)? }[0] == 0 {
             let bytes = unsafe { records::<u8>(address, current - start)? };
-            return microvm_slots(core::str::from_utf8(bytes).ok()?);
+            return core::str::from_utf8(bytes).ok();
         }
     }
     None
