@@ -3800,6 +3800,55 @@ mod tests {
     }
 
     #[test]
+    fn simd_partial_loads_touch_and_meter_only_the_input_bytes() {
+        let last = [0x41, 0xff, 0xff, 3];
+        let mut splat = std::vec::Vec::from(last);
+        splat.extend([0x41, 0x7f, 0x3a, 0, 0]); // store one byte at the page end
+        splat.extend(last);
+        splat.extend([0xfd, 0x07, 0, 0, 0xfd, 0x1b, 3, 0x0b]);
+        let module = Module::parse(&with_memory(&splat)).unwrap();
+        let mut fuel = Fuel::new(7).unwrap();
+        assert_eq!(module.run_i32_metered(&[], &mut fuel), Ok(-1));
+        assert_eq!(fuel.remaining(), 0);
+        splat[14] = 0x08; // a halfword would cross the page boundary
+        assert_eq!(eval_i32(&with_memory(&splat)), Err(Error::Trap));
+
+        for (opcode, expected) in [
+            (0x01, -1),       // widen signed bytes
+            (0x02, 0xff00ff), // widen unsigned bytes
+            (0x03, -1),       // widen signed halfwords
+            (0x04, 0xffff),   // widen unsigned halfwords
+            (0x05, -1),       // widen signed words
+            (0x06, 0),        // widen unsigned words
+            (0x5c, 0),        // zero-fill a word
+            (0x5d, -1),       // zero-fill a doubleword
+        ] {
+            let end = [0x41, 0xf8, 0xff, 3];
+            let mut instructions = std::vec::Vec::from(end);
+            instructions.extend([0x42, 0x7f, 0x37, 3, 0]); // store eight bytes
+            instructions.extend(end);
+            instructions.extend([0xfd, opcode, 0, 0, 0xfd, 0x1b, 1, 0x0b]);
+            assert_eq!(eval_i32(&with_memory(&instructions)), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn simd_lane_load_can_update_one_byte_at_the_page_end() {
+        let last = [0x41, 0xff, 0xff, 3];
+        let mut instructions = std::vec::Vec::from(last);
+        instructions.extend([0x41, 42, 0x3a, 0, 0]);
+        instructions.extend(last);
+        instructions.extend([0x41, 0x7f, 0xfd, 0x11]); // splat all ones
+        instructions.extend([0xfd, 0x54, 0, 0, 15, 0xfd, 0x1b, 3, 0x0b]);
+        assert_eq!(eval_i32(&with_memory(&instructions)), Ok(0x2aff_ffff));
+        instructions[21] = 16;
+        assert_eq!(
+            eval_i32(&with_memory(&instructions)),
+            Err(Error::InvalidModule)
+        );
+    }
+
+    #[test]
     fn memory_bounds_check_addresses_and_accesses_across_chunks() {
         let bytes = with_memory(&[0x41, 31, 0x41, 0x7f, 0x36, 0, 0, 0x41, 30, 0x28, 0, 1, 0x0b]);
         assert_eq!(eval_i32(&bytes), Ok(-1));

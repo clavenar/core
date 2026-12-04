@@ -4,10 +4,64 @@ const VECTOR_BYTES: usize = 16;
 pub(super) const CONST: u32 = 0x0c;
 
 #[derive(Clone, Copy)]
+pub(super) enum Load {
+    Full,
+    Widen { lane_bytes: u8, signed: bool },
+    Splat(u8),
+    Zero(u8),
+}
+
+impl Load {
+    fn width(self) -> u8 {
+        match self {
+            Self::Full => VECTOR_BYTES as u8,
+            Self::Widen { .. } => 8,
+            Self::Splat(width) | Self::Zero(width) => width,
+        }
+    }
+
+    fn value(self, bytes: [u8; VECTOR_BYTES]) -> i128 {
+        let value = match self {
+            Self::Full | Self::Zero(_) => bytes,
+            Self::Splat(width) => {
+                let width = usize::from(width);
+                core::array::from_fn(|byte| bytes[byte % width])
+            }
+            Self::Widen { lane_bytes, signed } => {
+                let lane_bytes = usize::from(lane_bytes);
+                let mut value = [0; VECTOR_BYTES];
+                for (input, output) in bytes[..8]
+                    .chunks_exact(lane_bytes)
+                    .zip(value.chunks_exact_mut(lane_bytes * 2))
+                {
+                    let extension = if signed && input[lane_bytes - 1] & 0x80 != 0 {
+                        0xff
+                    } else {
+                        0
+                    };
+                    output[..lane_bytes].copy_from_slice(input);
+                    output[lane_bytes..].fill(extension);
+                }
+                value
+            }
+        };
+        i128::from_le_bytes(value)
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Instruction {
-    Load(u32),
+    Load {
+        offset: u32,
+        kind: Load,
+    },
     Store(u32),
-    Store32Lane { offset: u32, lane: u8 },
+    LaneMemory {
+        offset: u32,
+        lane: u8,
+        width: u8,
+        store: bool,
+    },
     Const([u8; VECTOR_BYTES]),
     SplatI32,
     ExtractI32(u8),
@@ -20,12 +74,22 @@ impl Instruction {
         body: &mut Reader<'_>,
         module: &Module,
     ) -> Result<(Self, &'static [OperandType], Option<OperandType>), Error> {
-        Ok(match body.leb32(false)? {
-            0x00 => (
-                Self::Load(memory_offset(body, module, VECTOR_BYTES as u8)?),
-                &[I32],
-                Some(V128),
-            ),
+        let opcode = body.leb32(false)?;
+        Ok(match opcode {
+            0x00..=0x0a | 0x5c | 0x5d => {
+                let kind = match opcode {
+                    0x00 => Load::Full,
+                    0x01..=0x06 => Load::Widen {
+                        lane_bytes: 1 << ((opcode - 1) / 2),
+                        signed: opcode % 2 == 1,
+                    },
+                    0x07..=0x0a => Load::Splat(1 << (opcode - 0x07)),
+                    0x5c => Load::Zero(4),
+                    _ => Load::Zero(8),
+                };
+                let offset = memory_offset(body, module, kind.width())?;
+                (Self::Load { offset, kind }, &[I32], Some(V128))
+            }
             0x0b => (
                 Self::Store(memory_offset(body, module, VECTOR_BYTES as u8)?),
                 &[I32, V128],
@@ -37,15 +101,24 @@ impl Instruction {
                 Some(V128),
             ),
             0x11 => (Self::SplatI32, &[I32], Some(V128)),
-            0x1b => (Self::ExtractI32(i32_lane(body)?), &[V128], Some(I32)),
-            0x5a => (
-                Self::Store32Lane {
-                    offset: memory_offset(body, module, 4)?,
-                    lane: i32_lane(body)?,
-                },
-                &[I32, V128],
-                None,
-            ),
+            0x1b => (Self::ExtractI32(lane_index(body, 4)?), &[V128], Some(I32)),
+            0x54..=0x5b => {
+                let width = 1 << ((opcode - 0x54) % 4);
+                let offset = memory_offset(body, module, width)?;
+                let lane = lane_index(body, width)?;
+                let store = opcode >= 0x58;
+                let result = if store { None } else { Some(V128) };
+                (
+                    Self::LaneMemory {
+                        offset,
+                        lane,
+                        width,
+                        store,
+                    },
+                    &[I32, V128],
+                    result,
+                )
+            }
             0xae => (Self::AddI32, &[V128, V128], Some(V128)),
             0xba => (Self::DotI16, &[V128, V128], Some(V128)),
             _ => return Err(Error::UnsupportedModule),
@@ -59,12 +132,15 @@ impl Instruction {
         execution: &mut Execution<'_>,
     ) -> Result<(), Error> {
         match self {
-            Self::Load(offset) => {
+            Self::Load { offset, kind } => {
                 let top = &mut operands[*depth - 1];
                 let mut bytes = [0; VECTOR_BYTES];
-                execution.fuel.charge(VECTOR_BYTES)?;
-                execution.memory.read(*top as u32, offset, &mut bytes)?;
-                *top = i128::from_le_bytes(bytes);
+                let width = usize::from(kind.width());
+                execution.fuel.charge(width)?;
+                execution
+                    .memory
+                    .read(*top as u32, offset, &mut bytes[..width])?;
+                *top = kind.value(bytes);
             }
             Self::Store(offset) => {
                 *depth -= 2;
@@ -73,15 +149,29 @@ impl Instruction {
                 execution.fuel.charge(VECTOR_BYTES)?;
                 execution.memory.write(address, offset, &value)?;
             }
-            Self::Store32Lane { offset, lane } => {
+            Self::LaneMemory {
+                offset,
+                lane,
+                width,
+                store,
+            } => {
                 *depth -= 2;
                 let address = operands[*depth] as u32;
-                let value = operands[*depth + 1].to_le_bytes();
-                let start = usize::from(lane) * size_of::<i32>();
-                execution.fuel.charge(size_of::<i32>())?;
-                execution
-                    .memory
-                    .write(address, offset, &value[start..start + size_of::<i32>()])?;
+                let mut value = operands[*depth + 1].to_le_bytes();
+                let width = usize::from(width);
+                let start = usize::from(lane) * width;
+                execution.fuel.charge(width)?;
+                if store {
+                    execution
+                        .memory
+                        .write(address, offset, &value[start..start + width])?;
+                } else {
+                    execution
+                        .memory
+                        .read(address, offset, &mut value[start..start + width])?;
+                    operands[*depth] = i128::from_le_bytes(value);
+                    *depth += 1;
+                }
             }
             Self::Const(bytes) => {
                 operands[*depth] = i128::from_le_bytes(bytes);
@@ -121,9 +211,9 @@ impl Instruction {
     }
 }
 
-fn i32_lane(body: &mut Reader<'_>) -> Result<u8, Error> {
+fn lane_index(body: &mut Reader<'_>, width: u8) -> Result<u8, Error> {
     let lane = body.byte()?;
-    if lane >= 4 {
+    if lane >= VECTOR_BYTES as u8 / width {
         return Err(Error::InvalidModule);
     }
     Ok(lane)
