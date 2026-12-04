@@ -13,6 +13,7 @@ from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
 from machine_artifact import SECTOR_BYTES
+from qemu_monitor import approved_qemu_cpu
 from ssh_signatures import MAX_SIGNATURE_BYTES, verify as verify_ssh
 
 
@@ -701,10 +702,15 @@ def verify_native_qualification(bundle, report):
     return qualification_digest(report)
 
 
-def measured_digest(report, description, *fields):
-    pin = report
+def report_value(report, *fields):
+    value = report
     for field in fields:
-        pin = pin.get(field) if isinstance(pin, dict) else None
+        value = value.get(field) if isinstance(value, dict) else None
+    return value
+
+
+def measured_digest(report, description, *fields):
+    pin = report_value(report, *fields)
     if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
         raise ValueError(f"the signed qualification lacks a {description}")
     return pin
@@ -720,6 +726,11 @@ def qualified_qemu_digest(report, profile):
         return measured_digest(report, "QEMU executable digest for hosted-kvm",
                                "acceptance", "linear_score", "hosted_kvm", "qemu_sha256")
     return qualified_snapshot_digest(report, profile, "QEMU executable", "runtime", "qemu_sha256")
+
+
+def qualified_qemu_cpu(report, profile, arch):
+    measurement = report_value(report, "acceptance", "native_snapshots", profile, "snapshot", "runtime", "qemu_cpu")
+    return approved_qemu_cpu(measurement, arch)
 
 
 def archive_approval(archives, label):

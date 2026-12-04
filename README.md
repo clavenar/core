@@ -1363,6 +1363,8 @@ On RV64 `virt`, add `--rv64-vector-bits 128` or `--rv64-vector-bits 256`
 to a standalone QEMU launch. The launcher checks the active V extension
 and register width before starting the guest and records the CPU
 fingerprint in the machine receipt.
+When the signed snapshot specifies an RV64 vector width,
+`--qemu-cpu-from-qualification` also applies that width to the new guest.
 For a firmware boot, `--firmware-from-qualification` takes the supplied
 OpenSBI, U-Boot or OVMF files' digests from the same signed boot profile.
 Supply the firmware paths as usual. For UEFI, give `--uefi-vars` the

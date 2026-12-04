@@ -48,7 +48,7 @@ from ollama_backend import (
 from qemu_native import RV64_VECTOR_WIDTHS, TARGETS, kernel_path, machine, uboot_arguments, uefi_arguments, virtio, worker_console
 from qemu_monitor import qemu_cpu_measurement, qmp_connection
 from release_qualification import (
-    qualified_qemu_digest, qualified_snapshot_digest, read_signed_qualification, stage_qualified_archive,
+    qualified_qemu_cpu, qualified_qemu_digest, qualified_snapshot_digest, read_signed_qualification, stage_qualified_archive,
     verify_native_qualification,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
@@ -1036,10 +1036,14 @@ def run_command(parser, lease_options, args, boot_sources):
                 if qualified_qemu:
                     args.qemu_sha256 = qualified_qemu_digest(qualified, profile)
                 if args.qemu_cpu_from_qualification:
-                    cpu_pin = qualified_snapshot_digest(qualified, profile, "QEMU CPU", "runtime", "qemu_cpu", "sha256")
-                    if args.qemu_cpu_sha256 not in (None, cpu_pin):
+                    cpu = qualified_qemu_cpu(qualified, profile, bundle.arch)
+                    if args.qemu_cpu_sha256 not in (None, cpu["sha256"]):
                         raise ValueError("the signed QEMU CPU differs from the requested configuration")
-                    args.qemu_cpu_sha256 = cpu_pin
+                    width = cpu.get("rv64_vector_bits")
+                    if args.rv64_vector_bits not in (None, width):
+                        raise ValueError("the signed QEMU CPU differs from the requested RV64 vector width")
+                    args.qemu_cpu_sha256 = cpu["sha256"]
+                    args.rv64_vector_bits = width
                 if args.firmware_from_qualification:
                     firmware_pins = qualified_firmware_pins(args, qualified, profile)
                     for option, pin in firmware_pins.items():
