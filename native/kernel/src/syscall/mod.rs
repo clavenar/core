@@ -66,8 +66,8 @@ use sha2::{Digest, Sha256};
 
 use crate::arch::TrapFrame;
 use crate::console::write_task;
+use crate::drivers::ethernet::{self as net, NetError, Nic};
 use crate::drivers::uart;
-use crate::drivers::virtio::net::{self, NetError, Nic};
 use crate::fs::calls::{open_mode, path_operation, with_user_path, write_file};
 use crate::fs::ramfs::{
     FileGrantMode, GrantArgument, GrantReplacement, RamFs, ReadSource, StagedFileChange,

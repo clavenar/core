@@ -1,7 +1,8 @@
 //! Native network service supervision and bounded device recovery.
 use crate::arch::monotonic_nanos;
+use crate::drivers::ethernet::{self as net, Nic};
 use crate::drivers::uart;
-use crate::drivers::virtio::net::{self, Nic, NicStartup};
+use crate::drivers::virtio::net::{Nic as VirtioNic, NicStartup};
 use crate::drivers::virtio::rng::{NetSeeds, Rng};
 use crate::fs::ramfs::RamFs;
 use crate::scheduler::{HttpsServiceTimeout, Scheduler};
@@ -43,7 +44,7 @@ impl NetdFailure {
 
 enum NetdRestart {
     StartingNic { startup: NicStartup, entropy: Rng },
-    ReadingEntropy { nic: Nic, entropy: Rng },
+    ReadingEntropy { nic: VirtioNic, entropy: Rng },
 }
 
 impl NetdRestart {
@@ -189,8 +190,9 @@ impl Network {
             });
         if self.restarts < RESTART_LIMIT
             && recovered
+            && matches!(&self.nic, Some(Nic::Virtio(_)))
             && let Some(entropy) = self.restart_entropy.take()
-            && let Some(nic) = self.nic.take()
+            && let Some(Nic::Virtio(nic)) = self.nic.take()
         {
             self.restarts += 1;
             self.pending_restart = Some(NetdRestart::StartingNic {
@@ -236,7 +238,7 @@ impl Network {
                     nic.enable_interrupt();
                     // The entropy read acknowledged reset and returned its DMA storage.
                     self.restart_entropy = Some(entropy);
-                    self.nic = Some(nic);
+                    self.nic = Some(Nic::Virtio(nic));
                     return;
                 }
                 Poll::Ready(None) => {

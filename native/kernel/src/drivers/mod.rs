@@ -1,3 +1,4 @@
+pub(crate) mod ethernet;
 #[cfg(target_arch = "riscv64")]
 pub(crate) mod gem;
 #[cfg(target_arch = "riscv64")]

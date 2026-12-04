@@ -2,7 +2,7 @@
 
 mod dma;
 
-pub(crate) use dma::{FrameCheck, check_frames};
+pub(crate) use dma::{FrameCheck, LinkError, Nic, check_frames};
 
 use core::ptr::without_provenance_mut;
 

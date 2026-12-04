@@ -4,7 +4,7 @@ use core::arch::{asm, global_asm};
 
 use super::{fpu, idle, interrupt, timer, vector};
 use crate::console::{write_hex, write_task};
-use crate::drivers::virtio::net::Nic;
+use crate::drivers::ethernet::Nic;
 use crate::drivers::virtio::rng::{NetSeeds, Rng};
 use crate::drivers::{plic, uart};
 use crate::fs::ramfs::RamFs;
@@ -375,7 +375,7 @@ fn service_interrupts(
                 plic::complete(source);
                 scheduler.wake_console();
             }
-            (source, Some(nic), ..) if source == nic.interrupt_source() => {
+            (source, Some(nic), ..) if Some(source) == nic.interrupt_source() => {
                 nic.acknowledge_interrupt();
                 plic::complete(source);
                 // Check both queues after the acknowledgement to catch racing completions.

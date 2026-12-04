@@ -384,17 +384,6 @@ pub(crate) struct Readiness {
     pub(crate) transmit: bool,
 }
 
-pub(crate) fn retire(interface: &mut Option<Nic>, error: NetError) {
-    shutdown(interface);
-    error.report();
-}
-
-pub(crate) fn shutdown(interface: &mut Option<Nic>) {
-    if let Some(nic) = interface.take() {
-        nic.shutdown();
-    }
-}
-
 fn report_mac(mac: [u8; 6]) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut address = [b':'; 17];

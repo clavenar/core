@@ -7,6 +7,7 @@ use crate::arch::riscv64::{
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES, NO_EXTERNAL_FILES};
 use crate::boot_storage::{SdBootTree, SdTree, Storage, probe_sd_scratch};
 use crate::console::{write_hex, write_hex_bytes};
+use crate::drivers::ethernet::Nic;
 use crate::drivers::virtio::console::{Console, probe_bridge};
 use crate::drivers::virtio::{net, rng};
 use crate::drivers::{gem, plic, spi_sd, uart};
@@ -66,8 +67,9 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
     if vector_enabled {
         uart::write(b"RV64 vector context enabled\r\n");
     }
+    let mut gem_nic = None;
     // SAFETY: Firmware provides the board's GEM registers and the timer is running.
-    if let Some((base, check)) = unsafe { unleashed_ethernet_controller(dtb) } {
+    if let Some((base, check, network)) = unsafe { unleashed_ethernet_controller(dtb) } {
         // SAFETY: The DTB identifies the supported MAC and PHY before paging.
         match unsafe { gem::probe(base) } {
             Ok(phy) => {
@@ -85,6 +87,20 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
                 } else if let Some(check) = check {
                     // SAFETY: The firmware opts in with coherent boot DMA, and the MAC is stopped.
                     unsafe { measure_ethernet_frames(base, check) };
+                } else if network && phy.link_up {
+                    // SAFETY: Firmware admits coherent DMA and the probe stopped the controller.
+                    match unsafe { gem::Nic::attach(base) } {
+                        Ok(nic) => {
+                            uart::write(b"gem network attached\r\n");
+                            gem_nic = Some(Nic::Gem(nic));
+                        }
+                        Err(error) => {
+                            uart::write(b"gem network ");
+                            uart::write(error.diagnostic());
+                        }
+                    }
+                } else if network {
+                    uart::write(b"gem network requires an active link\r\n");
                 }
             }
             Err(error) => uart::write(error.diagnostic()),
@@ -103,8 +119,10 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
     }
     // SAFETY: The boot hart probes the block transports before paging.
     let journals = unsafe { Storage::discover() };
-    // SAFETY: The firmware windows are accessible before paging.
-    let nic = unsafe { net::Nic::attach() };
+    let nic = gem_nic.or_else(|| {
+        // SAFETY: The firmware windows are accessible before paging.
+        unsafe { net::Nic::attach() }.map(Nic::Virtio)
+    });
     let (entropy, net_seeds, time_offset) = if nic.is_some() {
         // SAFETY: The boot hart discovers the device before paging.
         let mut entropy = unsafe { rng::Rng::discover() };
@@ -160,7 +178,7 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
         .map(|image| image.as_ref().map_or([None; _], |image| image.pages));
     let transports = [
         bridge.as_ref().map(Console::base),
-        nic.as_ref().map(net::Nic::base),
+        nic.as_ref().map(Nic::base),
         entropy.as_ref().map(rng::Rng::base),
     ];
     let windows = [uart::mmio_page()]

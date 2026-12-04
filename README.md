@@ -1433,6 +1433,12 @@ each payload byte with `0x80`. The `gem peer check` line reports the
 confirmed frame count, byte count and guest time.
 [QEMU network backends](https://qemu.readthedocs.io/en/v10.2.4/system/invocation.html)
 
+Core 0.11.61 starts the native network service on GEM when firmware sets
+`clavenar,gem-network` under `/chosen` or in the boot arguments as
+`clavenar.gem-network`. `netd` owns the frame syscalls, and the kernel
+polls the controller while the service waits for a frame. The emulated
+board passed Ethernet, ARP, ICMP, UDP and TCP checks on a private link.
+
 The standalone Goal Machine launcher can run the packaged RV64
 classifier on this board. Use an approved RV64 bundle and its checksum
 manifest digest.

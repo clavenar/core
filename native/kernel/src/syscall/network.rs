@@ -9,8 +9,8 @@ use clv_abi::net::{
 
 use crate::arch::TrapFrame;
 use crate::arch::monotonic_nanos;
+use crate::drivers::ethernet::{BUFFER_BYTES, NetError, Nic};
 use crate::drivers::uart;
-use crate::drivers::virtio::net::{BUFFER_BYTES, NetError, Nic};
 use crate::fs::ramfs::RamFs;
 use crate::memory::usercopy::UserMemory;
 use crate::scheduler::{Scheduler, WaitResult};

@@ -55,7 +55,7 @@ pub(super) fn start(
         .as_mut()
         .and_then(Rng::net_seeds)
         .unwrap_or_default();
-    state.network = Network::new(nic, entropy);
+    state.network = Network::new(nic.map(crate::drivers::ethernet::Nic::Virtio), entropy);
     state.network.start(scheduler, seeds);
     if direct {
         scheduler.start_external_boot(digests.map(|digest| digest.is_some()));
@@ -86,7 +86,7 @@ fn service_events(scheduler: &mut Scheduler, fs: &mut RamFs, network: &mut Netwo
         if network
             .nic
             .as_ref()
-            .is_some_and(|nic| nic.interrupt_source() == source)
+            .is_some_and(|nic| nic.interrupt_source() == Some(source))
         {
             network.poll_nic(scheduler, fs);
         }

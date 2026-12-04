@@ -1,6 +1,6 @@
 //! Earliest outstanding wakeup on the native scheduler's monotonic clock.
 use super::Scheduler;
-use crate::drivers::virtio::net::Nic;
+use crate::drivers::ethernet::Nic;
 use crate::network::Network;
 
 pub(crate) const QUANTUM_NS: u64 = 2_500_000;
