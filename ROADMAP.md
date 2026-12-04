@@ -140,6 +140,12 @@ The Hosted MCP server uses the official Rust SDK for one owner-approved
 audit summary over stdio. It rechecks the goal and its audit digest
 through the local control socket on each read. [MCP audit resource](README.md#read-an-approved-hosted-audit-through-mcp)
 
+The AMD64 Hosted sandbox can run a glibc-linked ELF with a pinned loader
+and named shared libraries. The daemon mounts its verified copies
+read-only and includes their measurements in the sandbox policy digest.
+The worker receives the same isolated workspace and scoped input grant.
+[Run a glibc-linked Hosted worker](README.md#run-a-glibc-linked-hosted-worker)
+
 Hosted can grant published bytes as sealed input to another goal. A
 checkpoint preserves the source approval, and reissuing the grant can
 use a pinned archive after the original file is removed. A second backup

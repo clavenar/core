@@ -1,7 +1,7 @@
 //! Launch the operator-pinned Linux worker in a private namespace.
 
 use crate::cgroup::{Delegation, Domain, ResourceLimits};
-use crate::linux_elf;
+use crate::linux_elf::{self, Runtime};
 use crate::process::Run;
 use crate::publication::{Publication, PublicationSource, PublicationState};
 use crate::seccomp::SyscallProfile;
@@ -24,6 +24,8 @@ const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PORTABLE_MODULE_BYTES: u64 = clv_wasm::MAX_MODULE_BYTES as u64;
 const MAX_ARGUMENTS: usize = 16;
 const MAX_ARG_BYTES: usize = 256;
+const MAX_RUNTIME_LIBRARIES: usize = 8;
+const MAX_RUNTIME_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +34,7 @@ struct Profile {
     launcher: PathBuf,
     worker: Image,
     module: Option<Image>,
+    glibc_runtime: Option<GlibcProfile>,
     limits: Option<ResourceLimits>,
     input_max_bytes: Option<u16>,
     #[serde(default)]
@@ -57,6 +60,77 @@ impl Image {
             ));
         }
         Ok(bytes)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GlibcProfile {
+    loader: Image,
+    libraries: Vec<RuntimeLibrary>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuntimeLibrary {
+    name: String,
+    image: Image,
+}
+
+struct RuntimeMount {
+    target: String,
+    image: File,
+}
+
+impl GlibcProfile {
+    fn load(&self, policy: &mut Sha256) -> io::Result<Vec<RuntimeMount>> {
+        let mut libraries: Vec<_> = self.libraries.iter().collect();
+        libraries.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+        if libraries.len() > MAX_RUNTIME_LIBRARIES
+            || libraries.iter().any(|library| {
+                !library.name.starts_with("lib")
+                    || library.name.len() > 64
+                    || !library.name.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+')
+                    })
+            })
+            || libraries
+                .windows(2)
+                .any(|pair| pair[0].name == pair[1].name)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid glibc runtime library names or count",
+            ));
+        }
+
+        policy.update(b"\0glibc-runtime-v1\0");
+        let mut remaining = MAX_RUNTIME_BYTES;
+        let mut mounts = Vec::with_capacity(libraries.len() + 1);
+        for (target, image) in std::iter::once((linux_elf::GLIBC_LOADER.to_owned(), &self.loader))
+            .chain(
+                libraries
+                    .iter()
+                    .map(|library| (format!("/lib/{}", library.name), &library.image)),
+            )
+        {
+            let bytes = image.read_checked(remaining)?;
+            if !linux_elf::shared_runtime(&bytes)
+                .is_some_and(|kind| target != linux_elf::GLIBC_LOADER || kind == Runtime::Static)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the glibc runtime requires a standalone loader and native ELF64 shared objects",
+                ));
+            }
+            remaining -= bytes.len() as u64;
+            policy.update(serde_json::to_vec(&(&target, &image.sha256))?);
+            mounts.push(RuntimeMount {
+                target,
+                image: seal_bytes(c"clavenar-glibc-runtime", &bytes)?,
+            });
+        }
+        Ok(mounts)
     }
 }
 
@@ -332,6 +406,7 @@ pub struct Sandbox {
     launcher: PathBuf,
     image: File,
     module: Option<File>,
+    runtime: Vec<RuntimeMount>,
     filter: File,
     arguments: Vec<String>,
     delegation: Option<Delegation>,
@@ -362,7 +437,7 @@ impl Sandbox {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "invalid static worker profile",
+                "invalid Linux worker profile",
             ));
         }
 
@@ -376,12 +451,6 @@ impl Sandbox {
                 seal_bytes(c"clavenar-wasm-module", &bytes)
             })
             .transpose()?;
-        if !linux_elf::is_static_executable(&bytes) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the profile requires a native static ELF64 worker",
-            ));
-        }
         let mut policy = Sha256::new();
         policy.update(b"clavenar-linux-static-policy-v1\0");
         policy.update(serde_json::to_vec(&(
@@ -399,17 +468,36 @@ impl Sandbox {
             policy.update(b"\0input-max-bytes\0");
             policy.update(maximum.to_le_bytes());
         }
+        let (profile_name, runtime) = match (linux_elf::runtime(&bytes), profile.glibc_runtime) {
+            (Some(Runtime::Static), None) => ("linux-static-v1", Vec::new()),
+            (Some(Runtime::Glibc), Some(runtime)) if module.is_none() => {
+                ("linux-glibc-v1", runtime.load(&mut policy)?)
+            }
+            (_, None) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the profile requires a native static ELF64 worker",
+                ));
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the profile requires an AMD64 ELF64 worker using the glibc loader",
+                ));
+            }
+        };
         let policy_sha256 = format!("{:x}", policy.finalize());
         let filter = seal_bytes(c"clavenar-syscalls", &profile.syscalls.filter()?)?;
         Ok(Self {
             launcher: profile.launcher,
             image: seal_bytes(c"clavenar-worker", &bytes)?,
             module,
+            runtime,
             filter,
             arguments: profile.arguments,
             delegation: profile.limits.map(Delegation::discover).transpose()?,
             info: SandboxInfo {
-                profile: "linux-static-v1".into(),
+                profile: profile_name.into(),
                 worker_sha256: digest,
                 module_sha256: profile.module.map(|image| image.sha256),
                 policy_sha256,
@@ -478,6 +566,11 @@ impl Sandbox {
         let module = self.module.as_ref().map(reopen).transpose()?;
         let module_fd = module.as_ref().map(AsRawFd::as_raw_fd);
         let image_fd = image.as_raw_fd();
+        let runtime = self
+            .runtime
+            .iter()
+            .map(|mount| Ok((&mount.target, reopen(&mount.image)?)))
+            .collect::<io::Result<Vec<_>>>()?;
         let mut command = Command::new(&self.launcher);
         command
             .env_clear()
@@ -518,8 +611,27 @@ impl Sandbox {
                 .arg(fd.to_string())
                 .arg("/module");
         }
+        for (target, image) in &runtime {
+            let mode = if target.as_str() == linux_elf::GLIBC_LOADER {
+                "0555"
+            } else {
+                "0444"
+            };
+            command
+                .args(["--perms", mode, "--ro-bind-data"])
+                .arg(image.as_raw_fd().to_string())
+                .arg(target);
+        }
+        if !runtime.is_empty() {
+            command.args(["--setenv", "LD_LIBRARY_PATH", "/lib", "--remount-ro", "/"]);
+        }
         command.args(["--", "/worker"]).args(&self.arguments);
 
+        let inherited_fds: Vec<_> = [Some(image_fd), Some(filter_fd), input_fd, module_fd]
+            .into_iter()
+            .flatten()
+            .chain(runtime.iter().map(|(_, image)| image.as_raw_fd()))
+            .collect();
         // SAFETY: The child uses only fcntl and write on descriptors held until spawn returns.
         unsafe {
             command.pre_exec(move || {
@@ -528,10 +640,7 @@ impl Sandbox {
                 {
                     return Err(io::Error::last_os_error());
                 }
-                for fd in [Some(image_fd), Some(filter_fd), input_fd, module_fd]
-                    .into_iter()
-                    .flatten()
-                {
+                for &fd in &inherited_fds {
                     if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
                         return Err(io::Error::last_os_error());
                     }

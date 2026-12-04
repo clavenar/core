@@ -1225,6 +1225,54 @@ systemd-run --user --wait --pipe --collect \
   /usr/bin/python3 -B "$PWD/tests/test_clavenard.py"
 ```
 
+### Run a glibc-linked Hosted worker
+
+The AMD64 Linux sandbox accepts a worker linked against the glibc loader
+at `/lib64/ld-linux-x86-64.so.2`. The operator supplies the SHA-256 of
+the worker, loader and up to eight named shared libraries. Their runtime
+files total at most 8 MiB. The daemon verifies them at startup and mounts
+sealed copies read-only. The worker keeps the same syscall filter and
+private workspace used by the static profile.
+
+For `wc` from GNU Coreutils on AMD64 Debian, use the same `daemon_bin`,
+`runtime` and systemd service setup as above. Generate the profile below
+in place of the static worker build and profile. Use the reviewed paths
+for the executable and shared objects.
+
+```sh
+python3 - "$runtime" "$(command -v bwrap)" <<'PY'
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+
+def image(path):
+    path = Path(path).resolve(strict=True)
+    return {"file": str(path), "sha256": sha256(path.read_bytes()).hexdigest()}
+
+profile = {
+    "version": 1,
+    "launcher": sys.argv[2],
+    "worker": image("/usr/bin/wc"),
+    "arguments": ["-c", "/input"],
+    "limits": {"tasks": 16, "memory_mib": 64, "cpu_percent": 50, "cpu_ms": 150},
+    "glibc_runtime": {
+        "loader": image("/lib64/ld-linux-x86-64.so.2"),
+        "libraries": [{"name": "libc.so.6", "image": image("/usr/lib/x86_64-linux-gnu/libc.so.6")}],
+    },
+}
+(Path(sys.argv[1]) / "profile.json").write_text(json.dumps(profile))
+PY
+```
+
+After the service starts and the goal is created, grant its input before
+`goal start`. The captured output for this sample is `14 /input`.
+
+```sh
+printf 'sealed sample\n' > "$runtime/input.txt"
+"$daemon_bin" goal "$runtime" grant-input "$goal" "$runtime/input.txt"
+```
+
 ### Verify the Hosted organizer
 
 Use the same AMD64 Linux prerequisites. Run Ollama on loopback with cloud

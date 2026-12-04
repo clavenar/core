@@ -1647,6 +1647,64 @@ class SandboxTest(unittest.TestCase):
         }))
         self.enterContext(serve(self.runtime, "--sandbox", profile, *options))
 
+    def test_pinned_glibc_program_reads_only_its_sealed_input(self):
+        loader = Path("/lib64/ld-linux-x86-64.so.2")
+        system_libc = Path("/usr/lib/x86_64-linux-gnu/libc.so.6")
+        if not loader.is_file() or not system_libc.is_file():
+            self.skipTest("requires an AMD64 glibc host")
+        worker = self.runtime / "dynamic-worker"
+        run(["cc", "-O2", "-x", "c", "-", "-o", worker], input=b"""
+            #include <fcntl.h>
+            #include <unistd.h>
+
+            int main(int argc, char **argv) {
+                char input[64];
+                if (argc != 2 || open(argv[1], O_RDONLY) >= 0
+                    || open("/lib/libc.so.6", O_WRONLY) >= 0)
+                    return 1;
+                int workspace = open("workspace", O_WRONLY | O_CREAT | O_EXCL, 0600);
+                int source = open("/input", O_RDONLY);
+                if (workspace < 0 || source < 0)
+                    return 2;
+                ssize_t count = read(source, input, sizeof(input));
+                return count < 0 || write(1, input, count) != count;
+            }
+        """, check=True, timeout=15)
+        hidden = self.runtime / "host-only"
+        hidden.write_bytes(b"outside the sandbox")
+        libc = self.runtime / "libc.so.6"
+        libc.write_bytes(system_libc.read_bytes())
+
+        def image(path):
+            path = path.resolve(strict=True)
+            return {"file": str(path), "sha256": sha256(path.read_bytes()).hexdigest()}
+
+        profile = self.runtime / "dynamic.json"
+        profile.write_text(json.dumps({
+            "version": 1, "launcher": LAUNCHER, "worker": image(worker), "arguments": [str(hidden)],
+            "glibc_runtime": {"loader": image(loader), "libraries": [{"name": "libc.so.6", "image": image(libc)}]},
+        }))
+        state = self.runtime / "state"
+        options = ("--sandbox", profile, "--state", state)
+        with serve(self.runtime, *options):
+            sandbox = require(self.runtime, "features", "features")["sandbox"]
+            self.assertEqual(sandbox["profile"], "linux-glibc-v1")
+            # Each worker uses the verified copy even after its source changes.
+            libc.write_bytes(b"different source bytes")
+            goal = create(self.runtime, egress="offline")
+            payload = b"sealed input through glibc"
+            require(self.runtime, "goal-grant-input", "goal-input", id=goal, data_hex=payload.hex())
+            require(self.runtime, "goal-start", "goal", id=goal)
+            self.assertEqual(await_outcome(self.runtime, goal)["state"], "succeeded")
+            reply = require(self.runtime, "goal-result", "goal-result", id=goal)
+            self.assertEqual(bytes.fromhex(reply["stdout_hex"]), payload)
+            require(self.runtime, "goal-close", "goal", id=goal)
+            audit = require(self.runtime, "goal-audit", "goal-audit", id=goal)["packet"]["record"]
+            self.assertEqual(audit["goal"]["sandbox_sha256"], sandbox["policy_sha256"])
+        refused = run([DAEMON, "serve", self.runtime, *options], capture_output=True, timeout=4)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"image SHA-256 differs from the profile", refused.stderr)
+
     @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
     def test_delegated_admission_binds_the_actual_worker_domain(self):
         state = self.runtime / "state"
