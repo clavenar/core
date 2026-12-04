@@ -550,9 +550,11 @@ Hosted Wasm and KVM, and eight VM snapshots. Its artifacts retain the
 runner's Linux version, measured firmware, release archives and VM
 recovery receipts. The deployment verifier checks the same revision and
 case rosters in the RV64 TCG, AMD64 TCG and AMD64 KVM job receipts.
-Core 0.10.292 passed all three Ubuntu native rosters and the paired job.
-Offline review matched six compressed archives, 57 native receipts and
-eight VM snapshots. [Ubuntu CI run](https://github.com/clavenar/core/actions/runs/47199727786)
+Core 0.10.335 passed all three Ubuntu native rosters and the paired job.
+Offline review matched the three current archives and the original 0.10.328
+archives, 57 native receipts and eight VM snapshots. It also checked fourteen
+ABI versions from 0.0.216 through 0.0.229 and read-only recovery after a
+checkpoint flush timeout on ext4. [Ubuntu CI run](https://github.com/clavenar/core/actions/runs/47230110927)
 When a native job is retried, it reuses completed receipts from the same
 revision and profile after validating the ABI and case rosters.
 It also runs the reviewed native organizer against an isolated TLS peer
@@ -569,6 +571,9 @@ archives. The new signed report binds the earlier approval.
 Set `required_abi_versions` to a space-separated list of versions the next
 release must support. The paired job checks the list in its live ABI probes
 and verifies the same versions from the saved evidence.
+Set `required_wasi_command_imports` to name the WASI imports the deployment
+must recognize. The paired job measures the Native and Hosted inventories and
+verifies the requirement again from the signed report.
 Set `required_journal_filesystems` to approve the filesystems used for the
 native journal measurements. Enable `require_journal_retirement` to check
 the running guest and read-only recovery after a held checkpoint flush.

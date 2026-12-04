@@ -15,6 +15,10 @@ on:
         description: Space-separated native ABI versions required for the full paired qualification
         required: false
         type: string
+      required_wasi_command_imports:
+        description: Space-separated WASI command imports required on Native and Hosted
+        required: false
+        type: string
       required_journal_filesystems:
         description: Space-separated filesystem types approved for native journal measurements
         required: false
@@ -291,6 +295,7 @@ jobs:
           PREVIOUS_REVISION: ${{ steps.baseline.outputs.revision }}
           PREVIOUS_DEPLOYMENT_RUN: ${{ inputs.previous_deployment_run }}
           REQUIRED_ABI_VERSIONS: ${{ inputs.required_abi_versions }}
+          REQUIRED_WASI_COMMAND_IMPORTS: ${{ inputs.required_wasi_command_imports }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
           REQUIRE_JOURNAL_RETIREMENT: ${{ inputs.require_journal_retirement }}
         run: |
@@ -390,6 +395,10 @@ jobs:
           read -r -a abi_versions <<< "${REQUIRED_ABI_VERSIONS//$'\n'/ }"
           for version in "${abi_versions[@]}"; do
             releases+=(--require-abi-version "$version")
+          done
+          read -r -a wasi_imports <<< "${REQUIRED_WASI_COMMAND_IMPORTS//$'\n'/ }"
+          for name in "${wasi_imports[@]}"; do
+            releases+=(--require-wasi-command-import "$name")
           done
           read -r -a journal_filesystems <<< "${REQUIRED_JOURNAL_FILESYSTEMS//$'\n'/ }"
           for filesystem in "${journal_filesystems[@]}"; do
@@ -510,6 +519,9 @@ jobs:
           if required := set(os.environ["REQUIRED_ABI_VERSIONS"].split()):
               assert set(report["verified_abi_versions"]) == required
               assert report["qualification"]["required_abi_versions"] == report["verified_abi_versions"]
+          if imports := sorted(set(os.environ["REQUIRED_WASI_COMMAND_IMPORTS"].split())):
+              assert report["qualification"]["required_wasi_command_imports"] == imports
+              assert report["verified_wasi_command_imports"] == imports
           if filesystems := sorted(set(os.environ["REQUIRED_JOURNAL_FILESYSTEMS"].split())):
               assert report["qualification"]["required_native_journal_filesystems"] == filesystems
               observed = {sample["storage_filesystem"] for sample in report["native_device_io"]}
@@ -563,12 +575,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FIXTURE_RUN_ID: ${{ inputs.uefi_replay_run }}
           REQUIRED_ABI_VERSIONS: ${{ inputs.required_abi_versions }}
+          REQUIRED_WASI_COMMAND_IMPORTS: ${{ inputs.required_wasi_command_imports }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
           REQUIRE_JOURNAL_RETIREMENT: ${{ inputs.require_journal_retirement }}
           PREVIOUS_DEPLOYMENT_RUN: ${{ inputs.previous_deployment_run }}
         run: |
           if [[ -n "${REQUIRED_ABI_VERSIONS//[[:space:]]/}" ]]; then
             echo '::error::required_abi_versions applies to full paired qualification'
+            exit 1
+          fi
+          if [[ -n "${REQUIRED_WASI_COMMAND_IMPORTS//[[:space:]]/}" ]]; then
+            echo '::error::required_wasi_command_imports applies to full paired qualification'
             exit 1
           fi
           if [[ -n "$PREVIOUS_DEPLOYMENT_RUN" ]]; then
