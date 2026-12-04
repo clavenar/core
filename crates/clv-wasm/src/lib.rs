@@ -15,7 +15,7 @@ use core::ops::Range;
 use memory::Memory;
 pub use wasi::{
     MAX_COMMAND_ARGUMENT_BYTES, MAX_COMMAND_ARGUMENTS, MAX_STDIN_BYTES, MAX_STDOUT_BYTES,
-    WasiBindings,
+    WASI_COMMAND_IMPORTS, WasiBindings,
 };
 use wasi::{SealedInput, Stdout};
 

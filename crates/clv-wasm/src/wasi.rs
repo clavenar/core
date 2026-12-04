@@ -122,59 +122,79 @@ pub(crate) enum Import {
     Exit,
 }
 
-impl Import {
-    pub(crate) fn named(name: &[u8]) -> Option<Self> {
-        Some(match name {
-            b"fd_read" => Self::Read,
-            b"fd_pread" => Self::Pread,
-            b"fd_write" => Self::Write,
-            b"fd_close" => Self::Close,
-            b"fd_renumber" => Self::Renumber,
-            b"fd_fdstat_get" => Self::Stat,
-            b"fd_fdstat_set_flags" => Self::SetFlags,
-            b"fd_fdstat_set_rights" => Self::SetRights,
-            b"fd_advise" => Self::Advise,
-            b"poll_oneoff" => Self::Poll,
-            b"fd_filestat_get" => Self::FileStat,
-            b"fd_tell" => Self::Tell,
-            b"fd_seek" => Self::Seek,
-            b"fd_sync" => Self::Sync,
-            b"fd_datasync" => Self::DataSync,
-            b"fd_pwrite" => Self::ChangeDescriptor(DescriptorChange::PositionedWrite),
-            b"fd_allocate" => Self::ChangeDescriptor(DescriptorChange::Allocate),
-            b"fd_filestat_set_size" => Self::ChangeDescriptor(DescriptorChange::SetSize),
-            b"fd_filestat_set_times" => Self::ChangeDescriptor(DescriptorChange::SetTimes),
-            b"sock_accept" => Self::Socket(SocketOperation::Accept),
-            b"sock_recv" => Self::Socket(SocketOperation::Receive),
-            b"sock_send" => Self::Socket(SocketOperation::Send),
-            b"sock_shutdown" => Self::Socket(SocketOperation::Shutdown),
-            b"fd_prestat_get" => Self::Prestat,
-            b"fd_prestat_dir_name" => Self::PrestatName,
-            b"path_open" => Self::PathOpen,
-            b"fd_readdir" => Self::ReadDirectory,
-            b"path_filestat_get" => Self::PathFileStat,
-            b"path_readlink" => Self::PathReadLink,
-            b"path_create_directory" => Self::ChangePath(PathChange::CreateDirectory),
-            b"path_remove_directory" => Self::ChangePath(PathChange::RemoveDirectory),
-            b"path_unlink_file" => Self::ChangePath(PathChange::UnlinkFile),
-            b"path_filestat_set_times" => Self::ChangePath(PathChange::SetTimes),
-            b"path_rename" => Self::ChangePath(PathChange::Rename),
-            b"path_link" => Self::ChangePath(PathChange::Link),
-            b"path_symlink" => Self::ChangePath(PathChange::Symlink),
-            b"args_sizes_get" => Self::ArgSizes,
-            b"args_get" => Self::Args,
-            b"environ_sizes_get" => Self::EnvSizes,
-            b"environ_get" => Self::Env,
-            b"clock_res_get" => Self::ClockResolution,
-            b"clock_time_get" => Self::ClockTime,
-            b"random_get" => Self::Random,
-            b"sched_yield" => Self::Yield,
-            b"proc_raise" => Self::Raise,
-            b"proc_exit" => Self::Exit,
-            _ => return None,
-        })
+const fn import_name(name: &[u8]) -> &str {
+    match core::str::from_utf8(name) {
+        Ok(name) => name,
+        Err(_) => panic!("WASI import names must be valid UTF-8"),
     }
+}
 
+macro_rules! define_wasi_command_imports {
+    ($($name:literal => $kind:expr),+ $(,)?) => {
+        /// Names recognized by the WASI Preview 1 command parser.
+        pub const WASI_COMMAND_IMPORTS: &[&str] = &[$(import_name($name)),+];
+
+        impl Import {
+            pub(crate) fn named(name: &[u8]) -> Option<Self> {
+                match name {
+                    $($name => Some($kind),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+define_wasi_command_imports! {
+    b"args_get" => Import::Args,
+    b"args_sizes_get" => Import::ArgSizes,
+    b"clock_res_get" => Import::ClockResolution,
+    b"clock_time_get" => Import::ClockTime,
+    b"environ_get" => Import::Env,
+    b"environ_sizes_get" => Import::EnvSizes,
+    b"fd_advise" => Import::Advise,
+    b"fd_allocate" => Import::ChangeDescriptor(DescriptorChange::Allocate),
+    b"fd_close" => Import::Close,
+    b"fd_datasync" => Import::DataSync,
+    b"fd_fdstat_get" => Import::Stat,
+    b"fd_fdstat_set_flags" => Import::SetFlags,
+    b"fd_fdstat_set_rights" => Import::SetRights,
+    b"fd_filestat_get" => Import::FileStat,
+    b"fd_filestat_set_size" => Import::ChangeDescriptor(DescriptorChange::SetSize),
+    b"fd_filestat_set_times" => Import::ChangeDescriptor(DescriptorChange::SetTimes),
+    b"fd_pread" => Import::Pread,
+    b"fd_prestat_dir_name" => Import::PrestatName,
+    b"fd_prestat_get" => Import::Prestat,
+    b"fd_pwrite" => Import::ChangeDescriptor(DescriptorChange::PositionedWrite),
+    b"fd_read" => Import::Read,
+    b"fd_readdir" => Import::ReadDirectory,
+    b"fd_renumber" => Import::Renumber,
+    b"fd_seek" => Import::Seek,
+    b"fd_sync" => Import::Sync,
+    b"fd_tell" => Import::Tell,
+    b"fd_write" => Import::Write,
+    b"path_create_directory" => Import::ChangePath(PathChange::CreateDirectory),
+    b"path_filestat_get" => Import::PathFileStat,
+    b"path_filestat_set_times" => Import::ChangePath(PathChange::SetTimes),
+    b"path_link" => Import::ChangePath(PathChange::Link),
+    b"path_open" => Import::PathOpen,
+    b"path_readlink" => Import::PathReadLink,
+    b"path_remove_directory" => Import::ChangePath(PathChange::RemoveDirectory),
+    b"path_rename" => Import::ChangePath(PathChange::Rename),
+    b"path_symlink" => Import::ChangePath(PathChange::Symlink),
+    b"path_unlink_file" => Import::ChangePath(PathChange::UnlinkFile),
+    b"poll_oneoff" => Import::Poll,
+    b"proc_exit" => Import::Exit,
+    b"proc_raise" => Import::Raise,
+    b"random_get" => Import::Random,
+    b"sched_yield" => Import::Yield,
+    b"sock_accept" => Import::Socket(SocketOperation::Accept),
+    b"sock_recv" => Import::Socket(SocketOperation::Receive),
+    b"sock_send" => Import::Socket(SocketOperation::Send),
+    b"sock_shutdown" => Import::Socket(SocketOperation::Shutdown),
+}
+
+impl Import {
     pub(crate) fn signature(self) -> (&'static [OperandType], Option<OperandType>) {
         match self {
             Self::Read | Self::Write | Self::Poll => (&[I32; 4], Some(I32)),

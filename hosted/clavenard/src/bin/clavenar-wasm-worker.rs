@@ -4,7 +4,7 @@ use clv_wasm::{
     DEFAULT_EXECUTION_STEPS, Error, Fuel, MAX_CALL_FRAMES, MAX_EXECUTION_STEPS, MAX_FUNCTIONS,
     MAX_IMPORTS, MAX_INSTRUCTIONS, MAX_LIVE_MEMORY_BYTES, MAX_LOCALS, MAX_MEMORY_PAGES,
     MAX_MODULE_BYTES, MAX_NESTING, MAX_OPERANDS, MAX_PARAMETERS, MAX_STDIN_BYTES, MAX_STDOUT_BYTES,
-    MAX_TYPES, Module, WasiBindings,
+    MAX_TYPES, Module, WASI_COMMAND_IMPORTS, WasiBindings,
 };
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -51,7 +51,7 @@ struct Outcome {
 
 fn run() -> Result<Outcome, Error> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    let limits = match arguments.as_slice() {
+    let metadata = match arguments.as_slice() {
         [option] if option == "--limits" => Some(serde_json::json!({
             "instructions": MAX_INSTRUCTIONS,
             "memory_pages": MAX_MEMORY_PAGES,
@@ -72,12 +72,15 @@ fn run() -> Result<Outcome, Error> {
             "default_fuel": DEFAULT_EXECUTION_STEPS,
             "max_fuel": MAX_EXECUTION_STEPS,
         })),
+        [option] if option == "--wasi-command-imports" => {
+            Some(serde_json::json!(WASI_COMMAND_IMPORTS))
+        }
         _ => None,
     };
-    if let Some(limits) = limits {
+    if let Some(metadata) = metadata {
         return Ok(Outcome {
             status: 0,
-            bytes: format!("{limits}\n").into_bytes(),
+            bytes: format!("{metadata}\n").into_bytes(),
         });
     }
     let (mut fuel, arguments) = fuel_option(&arguments)?;

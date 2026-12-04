@@ -1051,6 +1051,11 @@ available on AMD64. The verifier runs both guests without a NIC or host
 service device and compares the module and result digests. Hosted Linux
 uses the shared-kernel sandbox. Each native guest runs its own kernel.
 
+In an extracted Hosted release, `bin/clavenar-wasm-worker --wasi-command-imports`
+prints the Preview 1 import names recognized by its command parser. The
+WASI profile defines each operation's rights and resource requirements.
+[WASI command profile](docs/qemu-walkthroughs.md#evaluate-a-webassembly-function-in-an-external-elf)
+
 ### Verify the Hosted KVM Goal Machine
 
 Use an AMD64 Linux host with `/dev/kvm`, QEMU, Python and a systemd user
