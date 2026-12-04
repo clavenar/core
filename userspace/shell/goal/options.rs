@@ -66,7 +66,8 @@ impl<'a> GoalOptions<'a> {
                     parse_count(rest, &mut options.https_rx_bytes)?
                 }
                 GoalFlag::Egress
-                    if matches!(command, GoalCommand::Create) && options.egress == EgressPolicy::Scoped =>
+                    if matches!(command, GoalCommand::Create)
+                        && options.egress == EgressPolicy::Scoped =>
                 {
                     let (mode, rest) = split_word(rest);
                     options.egress = match mode {

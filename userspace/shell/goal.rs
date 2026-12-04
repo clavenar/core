@@ -1559,7 +1559,11 @@ fn print_checkpoint_status() {
         print(b"no current agent\r\n");
     }
     if let Some(health) = agent::checkpoint_health() {
-        print_journal_health(b"checkpoint_journal_state=", health, agent::checkpoint_failure);
+        print_journal_health(
+            b"checkpoint_journal_state=",
+            health,
+            agent::checkpoint_failure,
+        );
     }
     let Some(status) = checkpoint else {
         return;

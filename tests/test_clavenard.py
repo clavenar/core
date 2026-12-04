@@ -1,6 +1,6 @@
 """Verify the Linux Hosted control plane and, when selected, the real sandbox."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from hashlib import sha256
 import json
@@ -32,6 +32,13 @@ def build_worker(path):
     run(["rustc", "--edition=2024", "-C", "target-feature=+crt-static", "-C", "strip=symbols", "-O",
          ROOT / "tests/fixtures/hosted_worker.rs", "-o", path], cwd=ROOT, check=True)
     return sha256(path.read_bytes()).hexdigest()
+
+
+@contextmanager
+def ledger_connection(path):
+    with closing(sqlite3.connect(path)) as database:
+        with database:
+            yield database
 
 
 def connect(runtime):
@@ -237,7 +244,7 @@ class ControlPlaneTest(unittest.TestCase):
         path = state / "goals.sqlite3"
         goal_id = "1" * 32
         summary = {"id": goal_id, "name": "Earlier goal", "state": "ready", "timeout_ms": 3000}
-        with sqlite3.connect(path) as database:
+        with ledger_connection(path) as database:
             database.execute("PRAGMA application_id = 1129076273")
             database.execute("PRAGMA user_version = 1")
             database.execute("CREATE TABLE goals (id TEXT PRIMARY KEY NOT NULL, owner INTEGER NOT NULL, summary TEXT NOT NULL) STRICT")
@@ -247,14 +254,14 @@ class ControlPlaneTest(unittest.TestCase):
         upgraded = self.runtime / "legacy-copy"
         receipt = backup_and_restore(self.runtime, state, upgraded)
         self.assertEqual(receipt["backup"]["schema"], 1)
-        with sqlite3.connect(path) as database:
+        with ledger_connection(path) as database:
             self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 1)
         state = upgraded
         path = state / "goals.sqlite3"
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], summary)
         version = run([DAEMON, "--ledger-schema"], capture_output=True, check=True, timeout=3)
-        with sqlite3.connect(path) as database:
+        with ledger_connection(path) as database:
             self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], int(version.stdout))
 
     def test_grant_input_checks_native_export_identity_and_byte_count(self):
@@ -434,7 +441,7 @@ class ControlPlaneTest(unittest.TestCase):
             request = "1" * 32
             require(self.runtime, "model-reserve", "model-operation", id=goal, request_id=request, tokens=50)
         # Reproduce the durable record at the point where a provider has been dispatched.
-        with sqlite3.connect(state / "goals.sqlite3") as database:
+        with ledger_connection(state / "goals.sqlite3") as database:
             database.execute("UPDATE model_operations SET state='dispatched' WHERE goal_id=? AND request_id=?",
                              (goal, request))
         with serve(self.runtime, "--state", state, "--agents", agents):
@@ -572,7 +579,7 @@ class ControlPlaneTest(unittest.TestCase):
             goal = create(self.runtime)
             for _ in range(36):
                 require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
-        with sqlite3.connect(state / "goals.sqlite3") as database:
+        with ledger_connection(state / "goals.sqlite3") as database:
             database.execute("DROP TABLE goal_event_counts")
             database.execute("DROP TABLE goal_checkpoints")
             database.execute("DROP TABLE goal_reflexes")
@@ -702,7 +709,7 @@ class ControlPlaneTest(unittest.TestCase):
                 self.assertEqual(require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"]["action"],
                                  "applied")
         # Leave one intent before the revocation and one at the point where it is already recorded.
-        with sqlite3.connect(state / "goals.sqlite3") as database:
+        with ledger_connection(state / "goals.sqlite3") as database:
             database.execute("UPDATE goal_reflexes SET watch=json_set(watch,'$.action','pending')")
             database.execute("UPDATE goals SET input=json_set(input,'$.state','issued') WHERE id=?", (goals[1],))
         with serve(self.runtime, "--state", state):
@@ -820,14 +827,14 @@ class ControlPlaneTest(unittest.TestCase):
                              "discarded")
             self.assertEqual(require(self.runtime, "goal-resume", "error", id=goal,
                                      generation=1, checkpoint_sha256="0"*64)["code"], "conflict")
-        with sqlite3.connect(state / "goals.sqlite3") as database:
+        with ledger_connection(state / "goals.sqlite3") as database:
             database.execute("UPDATE model_operations SET reserved_tokens=49 WHERE goal_id=?", (goal,))
         with serve(self.runtime, *args):
             denied = require(self.runtime, "goal-resume", "error", id=goal,
                              generation=1, checkpoint_sha256=snapshot["sha256"])
             self.assertEqual(denied["code"], "conflict")
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal)["goal"]["state"], "paused")
-        with sqlite3.connect(state / "goals.sqlite3") as database:
+        with ledger_connection(state / "goals.sqlite3") as database:
             database.execute("UPDATE model_operations SET reserved_tokens=50 WHERE goal_id=?", (goal,))
         with serve(self.runtime, *args):
             resumed = require(self.runtime, "goal-resume", "goal", id=goal,
@@ -1027,7 +1034,7 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             goal = create(self.runtime)
             require(self.runtime, "goal-pause", "goal", id=goal)
-        with sqlite3.connect(state / "goals.sqlite3") as database:
+        with ledger_connection(state / "goals.sqlite3") as database:
             database.execute("PRAGMA foreign_keys=OFF")
             database.execute("DELETE FROM goals WHERE id=?", (goal,))
         rejected = run([DAEMON, "backup", state, snapshot], capture_output=True, timeout=3)
@@ -1163,11 +1170,11 @@ def verify_model_outcome_retry(runtime, arguments, fixture, request_id, *, daemo
     state = runtime / "state" / "goals.sqlite3"
 
     def finish(goal):
-        with sqlite3.connect(state) as database:
+        with ledger_connection(state) as database:
             database.execute("DROP TRIGGER hold_model_outcome")
         deadline = monotonic() + 4
         while True:
-            with sqlite3.connect(state) as database:
+            with ledger_connection(state) as database:
                 status, charged = database.execute(
                     "SELECT state,charged_tokens FROM model_operations WHERE goal_id=?", (goal,)
                 ).fetchone()
@@ -1181,7 +1188,7 @@ def verify_model_outcome_retry(runtime, arguments, fixture, request_id, *, daemo
     with serve(runtime, *arguments, daemon=daemon) as process:
         goal = begin_ollama(runtime, request_id)
         assert fixture.called.wait(timeout=4), "the provider did not receive the call"
-        with sqlite3.connect(state) as database:
+        with ledger_connection(state) as database:
             database.execute("""
                 CREATE TRIGGER hold_model_outcome BEFORE UPDATE ON model_operations
                 WHEN NEW.state = 'completed'
@@ -1194,7 +1201,7 @@ def verify_model_outcome_retry(runtime, arguments, fixture, request_id, *, daemo
         held = require(runtime, "model-status", "model-operation", id=goal, request_id=request_id)["operation"]
         assert held["state"] == "dispatched" and "result" not in held, held
         if restart_before_commit:
-            with sqlite3.connect(state) as database:
+            with ledger_connection(state) as database:
                 pending, = database.execute(
                     "SELECT pending_result FROM model_operations WHERE goal_id=?", (goal,)
                 ).fetchone()
@@ -1265,7 +1272,7 @@ class BrokerTest(unittest.TestCase):
             worker, = Path(f"/proc/{daemon.pid}/task/{daemon.pid}/children").read_text().split()
         self.assertEqual(daemon.returncode, 0)
         self.assertFalse(Path(f"/proc/{worker}").exists())
-        with sqlite3.connect(self.runtime / "state" / "goals.sqlite3") as database:
+        with ledger_connection(self.runtime / "state" / "goals.sqlite3") as database:
             value = database.execute("SELECT state,charged_tokens FROM model_operations WHERE goal_id=?", (goal,)).fetchone()
             self.assertEqual(value, ("unknown", None))
         self.assertEqual(len(self.fixture.chat_calls), 1)
@@ -1375,7 +1382,7 @@ def verify_mcp_outcome_retry(runtime, *, daemon, broker=ROOT / "hosted/broker_ef
         with serve(runtime, *arguments, daemon=daemon) as process:
             goal = begin_mcp(runtime, "1" * 32, request_id)
             assert called.wait(timeout=4), "the MCP fixture did not receive the call"
-            with sqlite3.connect(state) as database:
+            with ledger_connection(state) as database:
                 database.execute("""
                     CREATE TRIGGER hold_tool_outcome BEFORE UPDATE ON tool_operations
                     WHEN NEW.state = 'completed'
@@ -1391,7 +1398,7 @@ def verify_mcp_outcome_retry(runtime, *, daemon, broker=ROOT / "hosted/broker_ef
         with serve(runtime, *arguments, daemon=daemon):
             recovered = require(runtime, "tool-status", "tool-operation", id=goal, request_id=request_id)["operation"]
             assert recovered == held, recovered
-            with sqlite3.connect(state) as database:
+            with ledger_connection(state) as database:
                 database.execute("DROP TRIGGER hold_tool_outcome")
             settled = wait_for_tool_outcome(runtime, goal, request_id)
             assert require(runtime, "tool-dispatch", "tool-operation", id=goal, request_id=request_id) == settled
@@ -1428,7 +1435,7 @@ class McpTest(unittest.TestCase):
                 definition, = require(self.runtime, "definitions", "definitions")["agents"]
                 goal = create(self.runtime, definition=definition["pin"])
                 require(self.runtime, "model-reserve", "model-operation", id=goal, request_id=self.plan, tokens=12)
-            with sqlite3.connect(self.runtime / "state/goals.sqlite3") as ledger:
+            with ledger_connection(self.runtime / "state/goals.sqlite3") as ledger:
                 stored, = ledger.execute("SELECT summary FROM goals WHERE id=?", (goal,)).fetchone()
                 summary = json.loads(stored)
                 summary["egress"] = "offline"
@@ -1578,7 +1585,7 @@ def verify_worker_outcome_retry(runtime, profile, expected, *, daemon, stdin=Non
         if stdin is not None:
             grant = require(runtime, "goal-grant-input", "goal-input", id=goal, data_hex=stdin.hex())
             assert grant["input"]["sha256"] == sha256(stdin).hexdigest(), grant
-        with sqlite3.connect(state / "goals.sqlite3") as database:
+        with ledger_connection(state / "goals.sqlite3") as database:
             database.execute("""
                 CREATE TRIGGER hold_worker_outcome BEFORE UPDATE ON goals
                 WHEN json_extract(NEW.summary, '$.state') = 'succeeded'
@@ -1593,11 +1600,11 @@ def verify_worker_outcome_retry(runtime, profile, expected, *, daemon, stdin=Non
         require(runtime, "goal-result", "error", id=goal)
         close = require(runtime, "goal-close", "error", id=goal)
         assert close["code"] == "unavailable", close
-        with sqlite3.connect(state / "goals.sqlite3") as database:
+        with ledger_connection(state / "goals.sqlite3") as database:
             database.execute("DROP TRIGGER hold_worker_outcome")
         deadline = monotonic() + 4
         while True:
-            with sqlite3.connect(state / "goals.sqlite3") as database:
+            with ledger_connection(state / "goals.sqlite3") as database:
                 summary, output = database.execute(
                     "SELECT summary,output FROM goals WHERE id=?", (goal,)
                 ).fetchone()
@@ -1657,7 +1664,7 @@ class SandboxTest(unittest.TestCase):
             membership = Path("/proc/self/cgroup").read_text().strip().removeprefix("0::/")
             parent = (Path("/sys/fs/cgroup") / membership).parent
             domain = parent / f"clv-goal-{goal}"
-            with sqlite3.connect(state / "goals.sqlite3") as database:
+            with ledger_connection(state / "goals.sqlite3") as database:
                 identity, = database.execute("SELECT identity FROM worker_domains").fetchone()
                 self.assertEqual(json.loads(identity), {
                     "device": domain.stat().st_dev, "inode": domain.stat().st_ino,
@@ -1701,7 +1708,7 @@ class SandboxTest(unittest.TestCase):
             self.assertFalse(domain.exists())
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-usage", "goal-usage", id=goal), final)
-        with sqlite3.connect(state / "goals.sqlite3") as database:
+        with ledger_connection(state / "goals.sqlite3") as database:
             self.assertEqual(database.execute("SELECT count(*) FROM worker_domains").fetchone()[0], 0)
 
     def delegated_profile(self, argument, slots=2):
@@ -1802,7 +1809,7 @@ class SandboxTest(unittest.TestCase):
                 require(self.runtime, "goal-start", "goal", id=goal)
             self.assertEqual(require(self.runtime, "features", "features")["active_workers"], 2)
         self.assertEqual(daemon.returncode, 0)
-        with sqlite3.connect(state / "goals.sqlite3") as database:
+        with ledger_connection(state / "goals.sqlite3") as database:
             for goal in goals:
                 self.assertFalse((parent / f"clv-goal-{goal}").exists())
                 summary, usage = database.execute("SELECT summary,usage FROM goals WHERE id=?", (goal,)).fetchone()
@@ -1942,7 +1949,7 @@ class SandboxTest(unittest.TestCase):
                 finally:
                     os.close(descriptor)
             record = approval | {"state": "publishing", "file": {"device": identity.st_dev, "inode": identity.st_ino}}
-            with sqlite3.connect(state / "goals.sqlite3") as database:
+            with ledger_connection(state / "goals.sqlite3") as database:
                 database.execute("UPDATE publications SET receipt=? WHERE goal_id=?", (json.dumps(record, separators=(",", ":")), goal_id))
 
             snapshot = self.runtime / "unconfirmed-backup"
@@ -2238,7 +2245,7 @@ class SandboxTest(unittest.TestCase):
             current = require(self.runtime, "goal-audit", "goal-audit", id=target)["packet"]
             self.assertEqual(current["record"]["input"]["publication"], evidence)
 
-        with sqlite3.connect(state / "goals.sqlite3") as database:
+        with ledger_connection(state / "goals.sqlite3") as database:
             row, = database.execute("SELECT input FROM goals WHERE id=?", (target,)).fetchone()
             malformed = json.loads(row)
             malformed["publication"]["review_sha256"] = "f" * 64

@@ -32,7 +32,11 @@ const SHELL_STACK_PAGES: usize = 2;
 // The built-in and external workers keep decoded modules, 8 KiB sparse backing
 // and sealed input buffers on their guarded stacks. Leave room for temporary
 // copies during import inspection and command execution.
-const WASM_WORKER_STACK_PAGES: usize = if cfg!(target_arch = "riscv64") { 72 } else { 64 };
+const WASM_WORKER_STACK_PAGES: usize = if cfg!(target_arch = "riscv64") {
+    72
+} else {
+    64
+};
 // TLS certificate verification uses the most stack when both probes are built.
 const NETD_STACK_PAGES: usize = if cfg!(feature = "tls-probe") {
     24

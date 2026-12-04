@@ -2467,7 +2467,8 @@ Expect `netd restarted` and `HTTPS probe unavailable` for the interrupted
 goal. The fixture matches that goal's transmit balance against the frames
 seen on the link and checks that the request is sent once. A fresh goal
 with an HTTPS grant receives `Hello from native HTTPS` after restart.
-A subsequent fault in either boot reports `netd restart unavailable`.
+A second fault before two seconds of acknowledged readiness reports
+`netd restart unavailable`.
 In a separate boot, exit status 0 also leaves networking offline. The
 next HTTPS goal has zero transmitted bytes, and `clsh` can still read
 `/hello.txt`.
@@ -2491,8 +2492,9 @@ drop the queued request and preserve the restart allowance. The shell
 reads `/hello.txt` while a later request waits. At the five-second deadline,
 the kernel logs `netd HTTPS claim timed out` and restarts the service.
 The original goal reports `HTTPS probe timed out` with zero transmit
-charges. A fresh authorized request succeeds after recovery. A later
-fault leaves networking offline.
+charges. A fresh authorized request succeeds after recovery. The fixture
+then faults the service before the ready interval elapses and observes
+networking offline.
 
 One boot makes `netd` spin after the peer receives the first HTTPS GET.
 `clsh` reads `/hello.txt` while the service is hung. The goal gets
@@ -2512,7 +2514,8 @@ reports `virtio net transmit timed out` after 500 ms and starts recovery.
 In the second boot the timer wakes the parked frame call so it detects
 the timeout itself. The original goal reports unavailable and retains
 the charge for that frame. The link stays silent until a fresh authorized
-HTTPS request, which succeeds. A later user fault leaves networking offline.
+HTTPS request, which succeeds. The test faults the service again before
+the ready interval elapses and observes networking offline.
 
 Two boots simulate `DEVICE_NEEDS_RESET` in the timer and the frame call
 while an HTTPS goal waits for a response to its first frame. The kernel logs

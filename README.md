@@ -4,6 +4,12 @@ Clavenar is a Rust operating system for running programs and agents with
 explicit authority and resource limits. The native kernel boots on RV64
 QEMU `virt` with OpenSBI and on the AMD64 QEMU PC with TCG or KVM.
 Both targets run isolated ELF programs, the `clsh` shell and RamFS.
+
+[Boot RV64](#build-and-run-the-rv64-kernel) ·
+[Boot AMD64](#boot-the-amd64-prototype) ·
+[Install Hosted](#install-the-hosted-linux-bundle) ·
+[Review deployment evidence](ROADMAP.md#reference-deployment-profiles)
+
 The boot shell owns raw serial input. Launch pipes supply stdin to workloads.
 The goal owner can grant file access, set a deadline and limit CPU time,
 RamFS reads, replies and native HTTPS traffic in each direction.
@@ -506,10 +512,6 @@ reissues the approved bytes after rollback. A schema downgrade can restore
 a pinned pre-migration snapshot.
 
 ### Back up Hosted state
-
-With a durable ledger, the daemon exposes a worker's terminal state and
-captured result after its completion commits. It retries the commit if
-the ledger temporarily refuses the write.
 
 Ledger schema 17 stores a measured model or MCP result before settling
 its charge. After a restart, Hosted can finish settlement from the saved
@@ -1132,8 +1134,9 @@ clavenard goal "$runtime" create "Local analysis" --egress offline
 The daemon returns `egress` as `offline` in the goal record. The policy
 rejects model and tool reservations and dispatch before a provider runs.
 An admitted sandbox can still process sealed input. The ledger, logical
-checkpoint and closed audit preserve the policy. Ledger schema 15
-records offline goals and supports a pinned upgrade from schema 14.
+checkpoint and closed audit preserve the policy. Ledger schema 15 introduced
+the offline goal field. Check the selected release's `build.ledger_schema`
+when planning an upgrade or rollback.
 
 ### Run a supervised Hosted goal
 
@@ -1197,6 +1200,12 @@ Set `"worker_slots": 2` alongside the approved sandbox profile to run
 two workers concurrently. The daemon accepts up to four slots with
 delegated resource limits. Each slot runs in its goal's cgroup.
 `clavenard features RUNTIME` reports configured and active slots.
+
+With a durable ledger, the daemon exposes a captured worker result after
+the terminal outcome commits. It retries a failed completion write.
+Model and MCP receipt settlement also retries a failed ledger write
+against the original request, without dispatching the provider again.
+[Hosted recovery qualification](ROADMAP.md#hosted)
 
 Run the local control tests with the built-in Python unittest runner. On
 the same AMD64 Linux host, the second command also starts real sandboxes.
@@ -2189,11 +2198,14 @@ Agents sleep while `netd` handles a native HTTPS or MCP request. The
 and unchanged goal CPU time, then releases the answer and verifies the GET.
 It also checks guest-only denial for all four operations. [Run the TLS fixture](docs/qemu-walkthroughs.md#fetch-an-https-response-over-native-tcp)
 
-User-mode faults, nonzero exits, transmit timeouts, VirtIO-net reset
-requests, and missed startup, HTTPS claim or cleanup deadlines share one
-`netd` restart attempt per boot. The service has 500 ms after launch to
-acknowledge its initialized interface and sockets. The kernel admits
-HTTPS and reports a successful restart after that acknowledgement.
+With VirtIO-net, user-mode faults, nonzero exits, transmit timeouts,
+device reset requests and missed startup, HTTPS claim or cleanup
+deadlines share a budget of up to three `netd` restart attempts per
+boot. After the first restart, each additional attempt requires at
+least two seconds of acknowledged readiness. The service has 500 ms
+after launch to acknowledge its initialized interface and sockets. The
+kernel admits HTTPS and reports a successful restart after that
+acknowledgement.
 If `netd` leaves a request unclaimed until the peer timeout (five seconds
 by default), the kernel starts recovery. Earlier goal expiry or cancellation
 drops the queued request and preserves the restart allowance. Once `netd`
@@ -2206,9 +2218,9 @@ interrupt wakes recovery when a seed buffer completes. QEMU observes zero
 timer interrupts and zero user-mode syscalls over 100 ms while the idle
 hart waits for a seed. It also checks shell reads during recovery, fresh
 requests after restart and terminal idle when the transport seed is
-missing at the deadline with no tasks left. Networking stays offline
-after a recovery timeout, a later fault or a clean exit.
-[Restart walkthrough](docs/qemu-walkthroughs.md#restart-netd-after-a-fault)
+missing at the deadline with no tasks left. A clean exit, a recovery
+timeout or a failure without an eligible restart leaves networking offline.
+[Restart budget](docs/qemu-walkthroughs.md#verify-the-native-network-restart-budget) · [Restart walkthrough](docs/qemu-walkthroughs.md#restart-netd-after-a-fault)
 
 ### Configure a native network profile
 

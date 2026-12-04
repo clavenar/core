@@ -605,12 +605,13 @@ The paired release gate has exercised these profiles on Debian 13 and
 Ubuntu 26.04. It records the verification host and signs exact download
 measurements for the current and previous release archives. Physical
 board validation remains open.
+
 The manually dispatched Paired deployment checks workflow builds one
 revision on an Ubuntu 26.04 runner and exercises Native recovery,
-Hosted Wasm and KVM, and eight VM snapshots. Its artifacts retain the
-runner's Linux version, measured firmware, release archives and VM
-recovery receipts. The deployment verifier checks the same revision and
-case rosters in the RV64 TCG, AMD64 TCG and AMD64 KVM job receipts.
+Hosted Wasm and Goal Machines, and offline VM recovery. Its artifacts
+retain the runner's Linux version, measured firmware, release archives
+and VM recovery receipts. The deployment verifier checks the same revision
+and case rosters in the RV64 TCG, AMD64 TCG and AMD64 KVM job receipts.
 When a native job is retried, it reuses completed receipts from the same
 revision and profile after validating the ABI and case rosters.
 It also runs the reviewed native organizer against an isolated TLS peer
@@ -663,9 +664,9 @@ approved archive with twelve feature vectors. The paired gate selects rows
 reply and a separate import inspection. The signed report retains the
 arguments and fuel allowance for offline review and Virtual recovery.
 Pass the successful run to Distributed native rank verification with
-`feature_windows` enabled. The two Linux runners use the same signed
-release archives and return different row ranges. Offline review checks
-both boot identities and the complete ordered reply.
+`feature_windows` enabled. Each Linux runner uses its approved native
+archive from that signed release and returns its assigned row ranges.
+Offline review checks both boot identities and the complete ordered reply.
 Enable `feature_agreement` to run a replica of every window on each
 runner and derive the reply digest from the signed agreement. The offline
 review also checks the result against the independent fixture scores.
@@ -683,6 +684,11 @@ QEMU microVM profiles and Firecracker. Core 0.11.121 ran the original RV64
 and AMD64 archives on separate GitHub-hosted runners and reconstructed the
 same WASI reply from their signed shards. [Paired recovery](https://github.com/clavenar/core/actions/runs/47391906262) · [Distributed verification](https://github.com/clavenar/core/actions/runs/47402036369)
 
+The Core 0.11.123 Ubuntu run recovered the packaged compact classifier's
+typed reply and import inspection on the eleven Virtual profiles.
+Offline review checked the exact signed release and predecessor archives.
+[Ubuntu paired deployment](https://github.com/clavenar/core/actions/runs/47405194297)
+
 Core 0.11.126 exercises 128 consecutive WASI goals per boot on RV64 TCG,
 AMD64 TCG and AMD64 KVM during paired qualification. Each goal must collect
 the approved reply and close with the expected read charge and a distinct
@@ -693,8 +699,8 @@ workload, kernel, initrd and emulator. [Paired verification](README.md#verify-on
 | --- | --- | --- |
 | Native RV64 | QEMU `virt` with TCG and OpenSBI | Direct ELF boot, U-Boot media, native policy and network checks, journal recovery. |
 | Native AMD64 | QEMU PC with TCG or KVM | Direct ELF boot, native policy and network checks, cross-architecture recovery. The signed model runs also exercise UEFI optical and USB media under KVM. |
-| Virtual | Offline QEMU lease and recovery on the native reference machines | Boot and review an approved leased goal. Restore offline guests with the measured kernel and emulator. Retain RV64 OpenSBI and U-Boot or AMD64 UEFI boot files and an approved read-only RamFS journal. |
-| Hosted Linux | AMD64 Linux with systemd, cgroup v2 and Bubblewrap | Install and verify the service, run a native Linux or Wasm worker, recover state, upgrade and roll back. Access to `/dev/kvm` enables the optional AMD64 Goal Machine. |
+| Virtual | Offline QEMU on the native reference machines, AMD64 QEMU microVM and AMD64 Firecracker | Boot and review an approved leased goal. Restore offline guests with the measured kernel and VMM. Retain approved boot files and a read-only RamFS journal on profiles that support it. |
+| Hosted Linux | AMD64 Linux with systemd, cgroup v2 and Bubblewrap | Install and verify the service, run a native Linux or Wasm worker, recover state, upgrade and roll back. Access to `/dev/kvm` enables the optional AMD64 QEMU or Firecracker Goal Machine. |
 
 [Verify downloads](README.md#verify-one-deployment-revision) ·
 [Install Hosted](README.md#install-the-hosted-linux-bundle) ·

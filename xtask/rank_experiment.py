@@ -371,30 +371,32 @@ def wasi_trial_spec(trial, source):
 
 
 def feature_window_goals(trials, command):
+    base = decode_json(command["spec"])
+    goals = {}
     first = 0
     for (start, count), group in groupby(trials, key=lambda trial: (trial.window.first, trial.window.count)):
         if start != first:
             raise ValueError("feature windows must cover consecutive rows from zero in plan order")
-        executors = [trial.executor for trial in group]
+        replicas = list(group)
         if command["replicated"]:
-            if len(executors) < 2 or len(set(executors)) != len(executors):
+            executors = {trial.executor for trial in replicas}
+            if len(executors) < 2 or len(executors) != len(replicas):
                 raise ValueError("each feature window requires two or more distinct executors")
-        elif len(executors) != 1:
+        elif len(replicas) != 1:
             raise ValueError("a version 10 plan requires one trial per feature window")
-        first += count
-    base = decode_json(command["spec"])
-    goals = {}
-    for trial in trials:
-        window = trial.window
-        spec = base | {"arguments": base["arguments"] + [str(window.first), str(window.count)],
-                       "reply_bytes": window.reply_bytes}
+
+        window = replicas[0].window
+        spec = base | {"arguments": base["arguments"] + [str(start), str(count)], "reply_bytes": window.reply_bytes}
         if window.result_sha256 is not None:
             spec["expected_result_sha256"] = window.result_sha256
         if base.get("reply_bytes", 64) < window.reply_bytes:
             raise ValueError("the reply allowance is too small for a feature window")
         wasi_command_options(spec, hex_arguments=True)
         encoded = report_bytes(spec)
-        goals[trial.name] = {"spec": encoded, "spec_sha256": sha256(encoded).hexdigest()}
+        goal = {"spec": encoded, "spec_sha256": sha256(encoded).hexdigest()}
+        for trial in replicas:
+            goals[trial.name] = goal
+        first += count
     return goals
 
 
@@ -700,13 +702,14 @@ def measure(trial, bundle, module, directory, resources, boot, source, boot_path
 
 def confirm_record(trial, directory, module, resources, elapsed, boot, source, stdout=None):
     data = read_regular(directory / "machine.json", MAX_MACHINE_RECORD_BYTES)
-    return confirm_record_bytes(trial, data, module, resources, elapsed, boot, source, stdout)
+    observed, _ = confirm_record_bytes(trial, data, module, resources, elapsed, boot, source, stdout)
+    return observed
 
 
 def confirm_record_bytes(trial, data, module, resources, elapsed, boot, source, stdout=None):
     receipt = decode_json(data)
-    observed = confirm(trial, receipt, module, resources, elapsed, boot, source, stdout)
-    return observed | {"machine_record_sha256": sha256(data).hexdigest()}
+    observed, output = confirm(trial, receipt, module, resources, elapsed, boot, source, stdout)
+    return observed | {"machine_record_sha256": sha256(data).hexdigest()}, output
 
 
 def valid_host_usage(usage):
@@ -895,13 +898,14 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
     limits = {"host_limits": HOST_LIMITS} if resources else {}
     board = {} if trial.board is None else {"board": trial.board}
     derived_boot = {"derived_initrd_sha256": derived} if derived is not None else {}
-    return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel, **board, **derived_boot,
-            **duration, **policy, **limits, **runtime,
-            **workload, "machine_id": receipt["machine_id"],
-            "bundle_sha256": trial.bundle_sha256, "kernel_sha256": receipt["kernel_sha256"],
-            "initrd_sha256": boot["initrd_sha256"],
-            "guest_cpu_ns": goal["cpu_ns"], "elapsed_ns": elapsed, "host_usage": host_usage,
-            "result_sha256": goal["result_sha256"]}
+    observed = {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel, **board, **derived_boot,
+                **duration, **policy, **limits, **runtime,
+                **workload, "machine_id": receipt["machine_id"],
+                "bundle_sha256": trial.bundle_sha256, "kernel_sha256": receipt["kernel_sha256"],
+                "initrd_sha256": boot["initrd_sha256"],
+                "guest_cpu_ns": goal["cpu_ns"], "elapsed_ns": elapsed, "host_usage": host_usage,
+                "result_sha256": goal["result_sha256"]}
+    return observed, output
 
 
 def compare(results, source):
@@ -1413,6 +1417,7 @@ def verify_machine_records(records, trials, report, source, boots=None):
     if records.keys() != {trial.name for trial in trials}:
         raise ValueError("rank shard has missing or extra machine records")
     boots = boots or {}
+    replies = []
     for trial, receipt in zip(trials, report["trials"], strict=True):
         boot = boots.get(trial.arch)
         if trial.boot is not None:
@@ -1420,10 +1425,12 @@ def verify_machine_records(records, trials, report, source, boots=None):
         if boot is None:
             raise ValueError("verify the native release bundles before confirming their machine records")
         resources = trial.boot is not None or receipt.get("host_usage") is not None
-        local = confirm_record_bytes(trial, records[trial.name], report["module_sha256"], resources,
-                                     receipt.get("elapsed_ns"), boot, source)
+        local, reply = confirm_record_bytes(trial, records[trial.name], report["module_sha256"], resources,
+                                            receipt.get("elapsed_ns"), boot, source)
         if local != receipt:
             raise ValueError(f"the machine receipt for {trial.name} differs from the pinned report")
+        replies.append((trial, reply))
+    return replies
 
 
 def executor_names(trials):
@@ -1464,7 +1471,6 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None, execut
     partitioned = source is not None and source.get("partitioned")
     if partitioned and not packaged:
         raise ValueError("feature windows require signed shard packages")
-    window_starts = {trial.name: trial.window.first for trial in trials} if partitioned else {}
     for path, pin in inputs:
         if packaged:
             record, digest, records, encoded = load_shard(Path(path), pin, executor_keys)
@@ -1482,14 +1488,12 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None, execut
         if "executor_hosts" in report:
             observed_hosts[expected_shard["executor"]] = record["verification_host"]
         if packaged:
-            verify_machine_records(records, subset, record, source)
+            replies = verify_machine_records(records, subset, record, source)
             packages[index] = (pin, encoded)
             if source is not None and "command" in source:
-                # Each receipt already confirmed its result shape and any approved digest.
-                for name, raw in records.items():
-                    reply = public_wasi_result(decode_json(raw))
-                    if partitioned:
-                        first = window_starts[name]
+                for trial, reply in replies:
+                    if trial.window is not None:
+                        first = trial.window.first
                         scores = reply[4:]
                         if window_replies.setdefault(first, scores) != scores:
                             raise ValueError(f"signed feature replies differ for the window starting at row {first}")
