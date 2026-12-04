@@ -47,7 +47,7 @@ from ollama_backend import (
     TokenUsage, choose_action,
 )
 from qemu_native import (
-    RV64_VECTOR_WIDTHS, TARGETS, UNLEASHED_SD_HARTS, UNLEASHED_SD_MEMORY_MIB,
+    MAX_QBOOT_BYTES, QBOOT_ROM, RV64_VECTOR_WIDTHS, TARGETS, UNLEASHED_SD_HARTS, UNLEASHED_SD_MEMORY_MIB,
     kernel_path, machine, sd_arguments, uboot_arguments, uefi_arguments, unleashed_gem_boot_data,
     virtio, worker_console,
 )
@@ -504,6 +504,7 @@ def run_qemu(
     qemu_executable=None,
     qemu_cpu_sha256=None,
     opensbi_firmware=None,
+    qboot_firmware=None,
     rv64_vector_bits=None,
     sd_spl=None,
     sd_tcg_thread=None,
@@ -527,7 +528,7 @@ def run_qemu(
     if sd_spl is not None:
         harts = str(UNLEASHED_SD_HARTS)
         memory_mib = UNLEASHED_SD_MEMORY_MIB
-    emulator, *platform = machine(arch, accel, board=board, opensbi=opensbi_firmware,
+    emulator, *platform = machine(arch, accel, board=board, opensbi=opensbi_firmware, qboot=qboot_firmware,
                                   rv64_vector_bits=rv64_vector_bits, sd_spl=sd_spl, sd_tcg_thread=sd_tcg_thread)
     command = [str(qemu_executable) if qemu_executable is not None else emulator, *platform,
                "-m", f"{memory_mib}M", "-smp", harts, *worker_console(restricted),
@@ -758,6 +759,8 @@ def main() -> int:
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg", help="QEMU accelerator")
     parser.add_argument("--opensbi-firmware", type=Path, help="use a measured RV64 OpenSBI firmware image")
     parser.add_argument("--opensbi-sha256", type=digest_argument, help="pin the RV64 OpenSBI firmware")
+    parser.add_argument("--qboot-firmware", type=Path, help="use a measured qboot ROM on AMD64 microvm")
+    parser.add_argument("--qboot-sha256", type=digest_argument, help="pin the AMD64 microvm qboot ROM")
     parser.add_argument("--board", choices=("sifive_u", "microvm"), help="QEMU machine type for a standalone guest")
     parser.add_argument("--unleashed-sd", action="store_true", help="boot the packaged HiFive Unleashed SPL and SD image")
     parser.add_argument("--qemu-executable", type=Path, help="use this executable with the approved QEMU SHA-256")
@@ -879,6 +882,9 @@ def run_command(parser, lease_options, args, boot_sources):
         parser.error("--uboot-firmware-sha256 requires --uboot-firmware")
     if not args.firmware_from_qualification and bool(args.opensbi_firmware) != bool(args.opensbi_sha256):
         parser.error("--opensbi-firmware and --opensbi-sha256 are required together")
+    if (args.qboot_firmware is None) != (args.qboot_sha256 is None) or (
+            args.qboot_firmware is not None and args.board != "microvm"):
+        parser.error("--qboot-firmware and --qboot-sha256 require each other and --board microvm")
     if args.input_metric is not None and args.run_goal != MEASURE_INPUT_GOAL:
         parser.error("--input-metric requires --run-goal measure-input")
     if args.private_input_result and args.run_goal != MEASURE_INPUT_GOAL:
@@ -1409,6 +1415,8 @@ def run_command(parser, lease_options, args, boot_sources):
                 "medium": "uboot-extlinux", "image_sha256": media["sha256"],
                 "code_sha256": args.uboot_firmware_sha256, "kernel_image_sha256": media["kernel_image_sha256"],
             })
+        if record and args.qboot_firmware is not None:
+            record.update("starting", firmware_request={"medium": "qboot", "code_sha256": args.qboot_sha256})
         if record and sd_firmware is not None:
             record.update("starting", firmware_request=sd_firmware)
         if checkpoint_source:
@@ -1486,7 +1494,7 @@ def run_command(parser, lease_options, args, boot_sources):
     # Resolve release inputs before creating a journal session or checkpoint disk.
     with TemporaryDirectory(prefix="clavenar-boot-inputs-") as directory:
         root = Path(directory)
-        boot_files = firmware = qemu = opensbi = sd_spl = None
+        boot_files = firmware = qemu = opensbi = qboot = sd_spl = None
         restricted = os.getenv("CLV_LEASED_WORKER") == "1"
         try:
             if args.qemu_sha256 is not None:
@@ -1499,6 +1507,9 @@ def run_command(parser, lease_options, args, boot_sources):
             if args.opensbi_firmware is not None:
                 opensbi = snapshot(args.opensbi_firmware, root / "opensbi.bin", args.opensbi_sha256,
                                    maximum=2 * 1024 * 1024)
+            if args.qboot_firmware is not None:
+                qboot = snapshot(args.qboot_firmware, root / QBOOT_ROM, args.qboot_sha256, maximum=MAX_QBOOT_BYTES)
+                firmware = {"medium": "qboot", "code_sha256": qboot.digest}
             kernel = snapshot(args.kernel, root / "kernel.elf", args.kernel_sha256)
             initrd = snapshot(args.initrd, root / "initrd", args.initrd_sha256) if args.initrd else None
             if args.uefi_boot:
@@ -1583,6 +1594,7 @@ def run_command(parser, lease_options, args, boot_sources):
                        sd_spl=sd_spl.path if sd_spl else None,
                        sd_tcg_thread=sd_firmware.get("tcg_thread") if sd_firmware else None,
                        opensbi_firmware=opensbi.path if opensbi else None,
+                       qboot_firmware=qboot.path if qboot else None,
                        on_ready=partial(notify_ready, identity, journal=path))
         if args.standalone:
             return boot(b"", checkpoint_disk=checkpoint_disk)

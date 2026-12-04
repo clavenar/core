@@ -13,6 +13,8 @@ RV64_VECTOR_WIDTHS = (128, 256)
 UNLEASHED_SD_HARTS = 5
 UNLEASHED_SD_MEMORY_MIB = 8192
 UNLEASHED_SD_TCG_THREAD = "single"
+QBOOT_ROM = "qboot.rom"
+MAX_QBOOT_BYTES = 1 << 20
 QEMU_SANDBOX_ARGS = ("-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny")
 UEFI_OPTICAL_BOOT_INDEX = 1
 UEFI_OPTICAL_CONTROLLER = "virtio-scsi"
@@ -34,8 +36,11 @@ def kernel_path(arch):
     return Path("target") / TARGETS[arch] / "release" / "clavenar-kernel"
 
 
-def machine(arch, accel="tcg", *, board=None, opensbi=None, rv64_vector_bits=None, sd_spl=None, sd_tcg_thread=None):
+def machine(arch, accel="tcg", *, board=None, opensbi=None, qboot=None,
+            rv64_vector_bits=None, sd_spl=None, sd_tcg_thread=None):
     bios = str(opensbi) if opensbi is not None else "default"
+    if qboot is not None and board != "microvm":
+        raise ValueError("qboot firmware requires the AMD64 microvm profile")
     if sd_spl is not None and (board != "sifive_u" or opensbi is not None):
         raise ValueError("the SD SPL requires the HiFive Unleashed firmware profile")
     if sd_tcg_thread is not None and (sd_spl is None or sd_tcg_thread != UNLEASHED_SD_TCG_THREAD):
@@ -49,7 +54,10 @@ def machine(arch, accel="tcg", *, board=None, opensbi=None, rv64_vector_bits=Non
         if arch != "amd64" or accel not in ("tcg", "kvm") or opensbi is not None:
             raise ValueError("microvm requires AMD64 TCG or KVM")
         platform = "microvm,acpi=off,pcie=off,rtc=off,pic=on,pit=on"
-        return ["qemu-system-x86_64", "-machine", platform, "-accel", accel, "-no-reboot"]
+        options = ["qemu-system-x86_64", "-machine", platform, "-accel", accel, "-no-reboot"]
+        if qboot is not None:
+            options.extend(("-bios", str(qboot)))
+        return options
     if board is not None:
         if (arch, accel, board) != ("rv64", "tcg", "sifive_u"):
             raise ValueError(f"unsupported native board {arch}/{accel}/{board}")

@@ -116,6 +116,10 @@ python3 -B platforms/qemu-riscv64-virt/host_bridge.py \
   --run-goal local-rank --rank-result | od -An -td4
 ```
 
+Use `--qboot-firmware "$qboot_rom" --qboot-sha256 "$qboot_sha256"` to
+run a specific ROM. The launcher checks a private copy and records the
+confirmed firmware digest before the goal starts.
+
 ### Boot the AMD64 UEFI image
 
 On Debian 13, install `grub-efi-amd64-bin`, `grub-common`, `mtools`,
