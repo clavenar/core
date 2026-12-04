@@ -3899,6 +3899,31 @@ mod tests {
     }
 
     #[test]
+    fn simd_saturating_arithmetic_and_q15_clamp_at_lane_limits() {
+        let bytes = [120, 128, 255, 1];
+        let other = [30, 253, 2, 255];
+        let q15 = [0, 0x80, 0, 0x40];
+        for (opcode, left, right, lanes, expected) in [
+            (0x6f, bytes, other, 16, 0x0001_807f_u32),
+            (0x70, bytes, other, 16, 0xffff_ff96),
+            (0x73, bytes, other, 16, 0x00fd_005a),
+            (0x82, q15, q15, 8, 0x2000_7fff),
+        ] {
+            let mut instructions = std::vec![0xfd, 0x0c];
+            instructions.extend([left; 4].as_flattened());
+            instructions.extend([0xfd, 0x0c]);
+            instructions.extend([right; 4].as_flattened());
+            instructions.push(0xfd);
+            append_leb_count(&mut instructions, opcode);
+            instructions.extend([0xfd, 0x1b, 0, 0x0b]);
+            let parsed = Module::parse(&module(&instructions)).unwrap();
+            let mut fuel = Fuel::new(4 + lanes).unwrap();
+            assert_eq!(parsed.run_i32_metered(&[], &mut fuel), Ok(expected as i32));
+            assert_eq!(fuel.remaining(), 0);
+        }
+    }
+
+    #[test]
     fn memory_bounds_check_addresses_and_accesses_across_chunks() {
         let bytes = with_memory(&[0x41, 31, 0x41, 0x7f, 0x36, 0, 0, 0x41, 30, 0x28, 0, 1, 0x0b]);
         assert_eq!(eval_i32(&bytes), Ok(-1));

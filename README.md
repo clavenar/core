@@ -1532,6 +1532,10 @@ one fuel unit per selected lane.
 Vector bitwise operations and bit selection work on all 128 bits.
 Integer lane comparisons, sign-bit masks and all-lanes tests charge one
 fuel unit per lane.
+Integer lane arithmetic supports wrapping add, subtract, multiply and
+negation, shifts, absolute value, min and max, and signed and unsigned
+saturating byte and halfword sums and differences. The quantized
+operations also include rounded unsigned averages and signed Q15 products.
 Vector memory operations charge one fuel unit per byte and the dot
 product charges eight lane operations, in addition to the instruction charge.
 The four signed dot-product lanes use SSE2 on AMD64 and RVV on enabled

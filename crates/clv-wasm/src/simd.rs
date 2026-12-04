@@ -2,6 +2,8 @@ use crate::{
     Error, Execution, F32, F64, I32, I64, Module, OperandType, Reader, V128, memory_offset,
 };
 
+mod integer;
+
 const VECTOR_BYTES: usize = 16;
 pub(super) const CONST: u32 = 0x0c;
 
@@ -115,6 +117,7 @@ pub(super) enum Instruction {
     },
     AddI32,
     DotI16,
+    Arithmetic(integer::Arithmetic),
 }
 
 impl Instruction {
@@ -258,7 +261,11 @@ impl Instruction {
             }
             0xae => (Self::AddI32, &[V128, V128], Some(V128)),
             0xba => (Self::DotI16, &[V128, V128], Some(V128)),
-            _ => return Err(Error::UnsupportedModule),
+            _ => {
+                let (arithmetic, inputs) =
+                    integer::Arithmetic::decode(opcode).ok_or(Error::UnsupportedModule)?;
+                (Self::Arithmetic(arithmetic), inputs, Some(V128))
+            }
         })
     }
 
@@ -428,6 +435,7 @@ impl Instruction {
                 }
                 operands[left] = dot_i16(operands[left], operands[*depth]);
             }
+            Self::Arithmetic(arithmetic) => arithmetic.execute(operands, depth, execution)?,
         }
         Ok(())
     }
