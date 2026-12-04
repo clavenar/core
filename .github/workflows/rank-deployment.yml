@@ -1,0 +1,163 @@
+name: Distributed native rank verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      deployment_run:
+        description: Successful Paired deployment run ID with its packaged WASI file command
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  source:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the selected paired deployment
+        env:
+          DEPLOYMENT_RUN: ${{ inputs.deployment_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$DEPLOYMENT_RUN" =~ ^[0-9]+$ ]]
+          metadata=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DEPLOYMENT_RUN" --jq '
+            select(.path == ".github/workflows/deployment.yml" and .event == "workflow_dispatch"
+              and .head_branch == "main" and .head_repository.full_name == .repository.full_name
+              and .status == "completed" and .conclusion == "success")
+            | [.head_sha, .run_attempt] | @tsv')
+          read -r revision attempt <<< "$metadata"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ && "$attempt" =~ ^[0-9]+$ ]]
+          gh run download "$DEPLOYMENT_RUN" --repo "$GITHUB_REPOSITORY" \
+            --name "deployment-ubuntu-26.04-attempt-$attempt" --dir "$RUNNER_TEMP/deployment"
+          python3 -Bu tests/verify_rank_deployment.py prepare "$RUNNER_TEMP/deployment" "$RUNNER_TEMP/rank-source" "$revision"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rank-source-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rank-source/
+          retention-days: 7
+          if-no-files-found: error
+
+  coordinator:
+    needs: source
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rank-source-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rank-source
+      - name: Sign the plan for both live runner boots
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          inventories="$RUNNER_TEMP/inventories"
+          mkdir "$inventories"
+          for arch in rv64 amd64; do
+            python3 -Bu tests/verify_rank_deployment.py fetch_artifact \
+              "rank-host-$arch-attempt-$GITHUB_RUN_ATTEMPT" "$inventories/$arch"
+          done
+          python3 -Bu tests/verify_rank_deployment.py plan \
+            "$RUNNER_TEMP/rank-source" "$inventories" "$RUNNER_TEMP/plan"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rank-result-plan-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plan/
+          retention-days: 7
+          if-no-files-found: error
+
+  executor:
+    needs: source
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: rv64
+            packages: mtools opensbi qemu-system-riscv
+          - arch: amd64
+            packages: qemu-system-x86
+    env:
+      ARCH: ${{ matrix.arch }}
+      TMPDIR: /var/tmp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the executor and retain its private key locally
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          read -r -a packages <<< "$PACKAGES"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          if [[ "$ARCH" == amd64 ]]; then
+            sudo usermod -aG kvm "$(id -un)"
+            sudo udevadm settle
+            sudo chgrp kvm /dev/kvm
+            sudo chmod g+rw /dev/kvm
+            sudo systemctl restart "user@$(id -u).service"
+          fi
+          python3 -Bu tests/verify_rank_deployment.py enroll "$ARCH" "$RUNNER_TEMP/host.json" "$RUNNER_TEMP/executor"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rank-host-${{ matrix.arch }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/host.json
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rank-source-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rank-source
+      - name: Execute the approved guest and sign its receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -Bu tests/verify_rank_deployment.py fetch_artifact \
+            "rank-result-plan-attempt-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/plan"
+          mkdir "$RUNNER_TEMP/shard"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          systemd-run --user --pipe --wait --collect --working-directory="$GITHUB_WORKSPACE" \
+            -p Delegate=yes -p DelegateSubgroup=manager --setenv="TMPDIR=$TMPDIR" \
+            python3 -Bu tests/verify_rank_deployment.py execute "$ARCH" "$RUNNER_TEMP/rank-source" \
+            "$RUNNER_TEMP/plan" "$RUNNER_TEMP/executor" "$RUNNER_TEMP/shard/$ARCH.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rank-result-${{ matrix.arch }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/shard/${{ matrix.arch }}.json
+          retention-days: 7
+          if-no-files-found: error
+
+  review:
+    needs: [coordinator, executor]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rank-result-*-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rank-receipts
+          merge-multiple: true
+      - name: Verify the signatures and compare the exact reply bytes
+        run: |
+          receipts="$RUNNER_TEMP/rank-receipts"
+          python3 -Bu tests/verify_rank_deployment.py verify "$receipts" "$receipts" "$receipts/merged"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ranked-deployment-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rank-receipts/
+          retention-days: 7
+          if-no-files-found: error

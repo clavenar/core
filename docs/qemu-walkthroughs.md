@@ -418,6 +418,15 @@ each executor the same report with `--qualification FILE`,
 archive before boot. Shard review checks the recorded archive identity
 against the plan.
 
+Run the `Distributed native rank verification` GitHub workflow with a
+successful `Paired deployment checks` run ID that includes the packaged
+WASI file command. It admits a separate Linux runner and Ed25519 key for
+each of RV64 TCG and AMD64 KVM. Review checks the compressed release,
+emulator, boot identity, import observations and exact reply from each
+runner. The `ranked-deployment` artifact includes the signed plan, both
+shards and the verified reply. Rerun all jobs to enroll the replacement
+boots after a failed attempt.
+
 ### Compare a packaged WASI command in signed shards
 
 A signed trial can pin `qemu_cpu_sha256` in its `boot` object together
