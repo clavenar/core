@@ -39,7 +39,7 @@ from qemu_native import (
     machine, uboot_arguments, uefi_arguments,
 )
 from qemu_shell import ARCH, PROMPT, QemuShell
-from release_qualification import qualification_digest, read_signed_qualification
+from release_qualification import qualification_digest, read_signed_qualification, verify_snapshot_qboot_receipts
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 from uboot_media import VOLUME_BYTES, gem_boot_options, verify_payloads as verify_uboot_payloads
 from uefi_media import verify_payloads as verify_uefi_payloads
@@ -988,27 +988,6 @@ def saved_native_snapshot(snapshots, profile):
     entry = snapshots.get(profile) if isinstance(snapshots, dict) else None
     saved = entry.get("snapshot") if isinstance(entry, dict) else None
     return saved if isinstance(saved, dict) else {}
-
-
-def verify_snapshot_qboot_receipts(snapshots, expected):
-    snapshots = snapshots if isinstance(snapshots, dict) else {}
-    profiles = {name for name in snapshots if name.endswith("-microvm")}
-    if not profiles and expected is None:
-        return
-    required = {f"amd64-{accel}-microvm" for accel in ("tcg", "kvm") if f"amd64-{accel}" in snapshots}
-    if (not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None
-            or not required or profiles != required):
-        raise ValueError("the deployment lacks the required microvm profiles and qboot pin")
-    for profile in sorted(profiles):
-        saved = saved_native_snapshot(snapshots, profile)
-        restored = snapshots[profile].get("restored") if isinstance(snapshots[profile], dict) else None
-        if (saved.get("version") != 6 or saved.get("arch") != "amd64" or saved.get("accel") != profile.split("-")[1]
-                or saved.get("board") != "microvm" or saved.get("qboot_sha256") != expected
-                or not isinstance(restored, dict) or restored.get("offline_goal_recovered") is not True
-                or any(restored.get(field) != saved.get(field) for field in
-                       ("arch", "accel", "board", "qboot_sha256", "release", "manifest_sha256", "archive_sha256",
-                        "tree_journal"))):
-            raise ValueError(f"the {profile} snapshot differs from its approved qboot boot or restore")
 
 
 def measure_snapshot_archive(path):

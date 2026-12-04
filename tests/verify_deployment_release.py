@@ -19,7 +19,7 @@ from test_clavenard import ROOT
 from machine_snapshot import (
     approved_qemu_cpu, approved_qemu_libraries, measure_snapshot_archive, packaged_snapshot_sample,
     required_snapshot_model, saved_native_snapshot, snapshot_import_required, snapshot_resource_receipt,
-    verify_snapshot_collection, verify_snapshot_qboot_receipts, verify_snapshot_sample,
+    verify_snapshot_collection, verify_snapshot_sample,
     verify_snapshot_wasi_inspection, verify_snapshot_wasi_reply,
 )
 from boot_images import digest_argument, snapshot
@@ -56,7 +56,7 @@ from release_qualification import (
     measured_digest, qualified_unleashed_qemu_digest,
     qualification_bytes, qualification_digest, read_signed_qualification, report_value, require_native_journal_filesystems,
     require_native_journal_retirement, require_native_publication_retirement, require_wasi_command_imports,
-    retained_worker_import_receipt, verify_native_qualification,
+    retained_worker_import_receipt, verify_native_qualification, verify_snapshot_qboot_receipts,
     verify_wasi_command_import_observation,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals

@@ -93,6 +93,8 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     confirm_wasi_command_import_receipts(report)
     confirm_signed_native_device_io(report)
     confirm_rv64_vector_receipts(report)
+    verify_snapshot_qboot_receipts(report_value(report, "acceptance", "native_snapshots"),
+                                   qualification.get("qboot_sha256"))
     return report
 
 
@@ -796,6 +798,28 @@ def qualified_unleashed_qemu_digest(report, bundle, *, require_reproducible=Fals
 def qualified_snapshot_digest(report, profile, artifact, *fields):
     return measured_digest(report, f"{artifact} digest for {profile}",
                            "acceptance", "native_snapshots", profile, "snapshot", *fields)
+
+
+def verify_snapshot_qboot_receipts(snapshots, expected):
+    snapshots = snapshots if isinstance(snapshots, dict) else {}
+    profiles = {name for name in snapshots if name.endswith("-microvm")}
+    if not profiles and expected is None:
+        return
+    required = {f"amd64-{accel}-microvm" for accel in ("tcg", "kvm") if f"amd64-{accel}" in snapshots}
+    if (not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None
+            or not required or profiles != required):
+        raise ValueError("the deployment lacks the required microvm profiles and qboot pin")
+    for profile in sorted(profiles):
+        saved = report_value(snapshots, profile, "snapshot")
+        restored = report_value(snapshots, profile, "restored")
+        if (not isinstance(saved, dict) or saved.get("version") != 6 or saved.get("arch") != "amd64"
+                or saved.get("accel") != profile.split("-")[1] or saved.get("board") != "microvm"
+                or saved.get("qboot_sha256") != expected or not isinstance(restored, dict)
+                or restored.get("offline_goal_recovered") is not True
+                or any(restored.get(field) != saved.get(field) for field in
+                       ("arch", "accel", "board", "qboot_sha256", "release", "manifest_sha256", "archive_sha256",
+                        "tree_journal"))):
+            raise ValueError(f"the {profile} snapshot differs from its approved qboot boot or restore")
 
 
 def qualified_qemu_digest(report, profile):

@@ -808,6 +808,8 @@ def main() -> int:
 
 def qualified_firmware_pins(args, report, profile):
     pins = {}
+    if args.qboot_firmware is not None:
+        pins["qboot_sha256"] = qualified_snapshot_digest(report, profile, "qboot ROM", "qboot_sha256")
     if args.opensbi_firmware is not None:
         pins["opensbi_sha256"] = qualified_snapshot_digest(report, profile, "supervisor firmware", "opensbi_sha256")
     if args.uboot_firmware is not None:
@@ -833,8 +835,8 @@ def run_command(parser, lease_options, args, boot_sources):
     if args.require_archive_digest and args.qualification is None:
         parser.error("--require-archive-digest requires --qualification")
     qualified_qemu = args.qemu_from_qualification or args.qemu_cpu_from_qualification
-    if qualified_qemu and (args.qualification is None or (args.board is not None and not args.unleashed_sd)):
-        parser.error("qualified QEMU pins require a signed reference or packaged Unleashed SD boot profile")
+    if qualified_qemu and (args.qualification is None or (args.board not in (None, "microvm") and not args.unleashed_sd)):
+        parser.error("qualified QEMU pins require a signed reference, microvm or packaged Unleashed SD boot profile")
     if (args.qemu_cpu_from_qualification or args.qemu_cpu_sha256) and not (
             args.standalone and args.board in (None, "microvm")):
         parser.error("a QEMU CPU pin requires standalone virt, PC or microvm boot")
@@ -843,10 +845,11 @@ def run_command(parser, lease_options, args, boot_sources):
     if args.qemu_executable is not None and not (args.qemu_sha256 or qualified_qemu):
         parser.error("--qemu-executable requires an approved QEMU SHA-256")
     if args.firmware_from_qualification:
-        if (args.qualification is None or args.board is not None
-                or not any((args.opensbi_firmware, args.uboot_firmware, args.uefi_boot))):
-            parser.error("--firmware-from-qualification requires a signed reference boot profile and firmware files")
-        if any((args.opensbi_sha256, args.uboot_firmware_sha256, args.uefi_code_sha256, args.uefi_vars_sha256)):
+        if (args.qualification is None or args.board not in (None, "microvm")
+                or not any((args.opensbi_firmware, args.uboot_firmware, args.uefi_boot, args.qboot_firmware))):
+            parser.error("--firmware-from-qualification requires a signed boot profile and firmware files")
+        if any((args.opensbi_sha256, args.uboot_firmware_sha256, args.uefi_code_sha256, args.uefi_vars_sha256,
+                args.qboot_sha256)):
             parser.error("--firmware-from-qualification supplies the firmware SHA-256 pins")
     if args.bundle is None and any(option is not None for option in (
             args.release_withdrawals, args.release_withdrawals_publisher_key, args.release_withdrawals_sha256)):
@@ -887,8 +890,8 @@ def run_command(parser, lease_options, args, boot_sources):
         parser.error("--uboot-firmware-sha256 requires --uboot-firmware")
     if not args.firmware_from_qualification and bool(args.opensbi_firmware) != bool(args.opensbi_sha256):
         parser.error("--opensbi-firmware and --opensbi-sha256 are required together")
-    if (args.qboot_firmware is None) != (args.qboot_sha256 is None) or (
-            args.qboot_firmware is not None and args.board != "microvm"):
+    if ((args.qboot_firmware is not None and args.board != "microvm") or
+            (not args.firmware_from_qualification and (args.qboot_firmware is None) != (args.qboot_sha256 is None))):
         parser.error("--qboot-firmware and --qboot-sha256 require each other and --board microvm")
     if args.input_metric is not None and args.run_goal != MEASURE_INPUT_GOAL:
         parser.error("--input-metric requires --run-goal measure-input")
@@ -1081,7 +1084,8 @@ def run_command(parser, lease_options, args, boot_sources):
                 args.bundle_sha256 = bundle.identity["manifest_sha256"]
                 if (qualified_qemu and not args.unleashed_sd) or args.firmware_from_qualification:
                     profile = f"{bundle.arch}-{args.accel}"
-                    medium = args.uefi_boot or ("uboot" if args.uboot_firmware else None)
+                    medium = "microvm" if args.board == "microvm" else args.uefi_boot or (
+                        "uboot" if args.uboot_firmware else None)
                     if medium:
                         profile = f"{profile}-{medium}"
                 if qualified_qemu:

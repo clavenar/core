@@ -1425,9 +1425,11 @@ specific QEMU binary through the managed worker.
 When the signed snapshot specifies an RV64 vector width,
 `--qemu-cpu-from-qualification` also applies that width to the new guest.
 For a firmware boot, `--firmware-from-qualification` takes the supplied
-OpenSBI, U-Boot or OVMF files' digests from the same signed boot profile.
+OpenSBI, U-Boot, OVMF or qboot files' digests from the same signed boot profile.
 Supply the firmware paths as usual. For UEFI, give `--uefi-vars` the
 original OVMF variables template used to boot the qualified VM.
+For AMD64 microVM, add `--board microvm --qboot-firmware FILE` and select
+the qualified TCG or KVM accelerator.
 
 For an explicit RV64 supervisor firmware, pass `--opensbi-firmware PATH`
 and its approved digest with `--opensbi-sha256`. The receipt records the
