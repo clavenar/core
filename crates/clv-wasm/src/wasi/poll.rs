@@ -1,6 +1,6 @@
 use super::{
-    BADF, FAULT, FD_POLL, FD_READ, FD_WRITE, INVAL, NOSPC, NOTSUP, Preopen, STDIN_FD, STDOUT_FD,
-    SUCCESS, SealedInput, Stdout,
+    BADF, FAULT, FD_POLL, FD_READ, FD_WRITE, INVAL, NOSPC, Preopen, STDIN_FD, STDOUT_FD, SUCCESS,
+    SealedInput, Stdout, clock_unavailable,
 };
 use crate::{Error, Fuel, Memory};
 
@@ -44,13 +44,14 @@ pub(super) fn poll_oneoff(
             &mut subscription,
         )?;
         let kind = subscription[8];
+        let target = i32::from_le_bytes(
+            subscription[16..20]
+                .try_into()
+                .expect("subscription resource"),
+        );
         let (error, available) = match kind {
-            CLOCK => (NOTSUP, 0),
-            READ | WRITE => {
-                let fd =
-                    i32::from_le_bytes(subscription[16..20].try_into().expect("subscription fd"));
-                stream_event(fd, kind, stdin, stdout, preopen)
-            }
+            CLOCK => (clock_unavailable(target), 0),
+            READ | WRITE => stream_event(target, kind, stdin, stdout, preopen),
             _ => return Ok(INVAL),
         };
         event[..8].copy_from_slice(&subscription[..8]);
@@ -102,7 +103,10 @@ fn stream_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MemoryLimits, wasi::NOTCAPABLE};
+    use crate::{
+        MemoryLimits,
+        wasi::{NOTCAPABLE, NOTSUP},
+    };
 
     #[test]
     fn polling_reports_available_bytes_and_meters_whole_records() {
@@ -183,17 +187,21 @@ mod tests {
             poll_oneoff([0, -1, 1, 96], None, None, None, &mut memory, &mut fuel),
             Ok(FAULT)
         );
-        assert_eq!(
-            poll_oneoff([0, 64, 1, 96], None, None, None, &mut memory, &mut fuel),
-            Ok(SUCCESS)
-        );
-        let mut event = [0; EVENT_BYTES];
-        memory.read(64, 0, &mut event).unwrap();
-        assert_eq!(
-            u16::from_le_bytes(event[8..10].try_into().unwrap()),
-            NOTSUP as u16
-        );
-        assert_eq!(event[10], CLOCK);
-        assert_eq!(fuel.remaining(), 0);
+        for (clock, expected) in [(0u32, NOTSUP), (4, INVAL)] {
+            let mut fuel = Fuel::new(84).unwrap();
+            memory.write(16, 0, &clock.to_le_bytes()).unwrap();
+            assert_eq!(
+                poll_oneoff([0, 64, 1, 96], None, None, None, &mut memory, &mut fuel),
+                Ok(SUCCESS)
+            );
+            let mut event = [0; EVENT_BYTES];
+            memory.read(64, 0, &mut event).unwrap();
+            assert_eq!(
+                u16::from_le_bytes(event[8..10].try_into().unwrap()),
+                expected as u16
+            );
+            assert_eq!(event[10], CLOCK);
+            assert_eq!(fuel.remaining(), 0);
+        }
     }
 }

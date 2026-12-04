@@ -102,6 +102,10 @@ pub(crate) enum Import {
     Args,
     EnvSizes,
     Env,
+    ClockResolution,
+    ClockTime,
+    Random,
+    Yield,
     Exit,
 }
 
@@ -143,6 +147,10 @@ impl Import {
             b"args_get" => Self::Args,
             b"environ_sizes_get" => Self::EnvSizes,
             b"environ_get" => Self::Env,
+            b"clock_res_get" => Self::ClockResolution,
+            b"clock_time_get" => Self::ClockTime,
+            b"random_get" => Self::Random,
+            b"sched_yield" => Self::Yield,
             b"proc_exit" => Self::Exit,
             _ => return None,
         })
@@ -168,6 +176,8 @@ impl Import {
             ),
             Self::Seek => (&[I32, I64, I32, I32], Some(I32)),
             Self::Advise => (&[I32, I64, I64, I32], Some(I32)),
+            Self::ClockTime => (&[I32, I64, I32], Some(I32)),
+            Self::Yield => (&[], Some(I32)),
             Self::SetRights => (&[I32, I64, I64], Some(I32)),
             Self::PrestatName => (&[I32; 3], Some(I32)),
             Self::PathOpen => (&[I32, I32, I32, I32, I32, I64, I64, I32, I32], Some(I32)),
@@ -189,7 +199,9 @@ impl Import {
             | Self::ArgSizes
             | Self::Args
             | Self::EnvSizes
-            | Self::Env => (&[I32; 2], Some(I32)),
+            | Self::Env
+            | Self::ClockResolution
+            | Self::Random => (&[I32; 2], Some(I32)),
             Self::Exit => (&[I32], None),
         }
     }
@@ -205,6 +217,10 @@ impl Import {
                 | Self::DataSync
                 | Self::ChangeDescriptor(_)
                 | Self::ChangePath(_)
+                | Self::ClockResolution
+                | Self::ClockTime
+                | Self::Random
+                | Self::Yield
                 | Self::Exit
         )
     }
@@ -253,6 +269,10 @@ impl Import {
             | Self::Args
             | Self::EnvSizes
             | Self::Env
+            | Self::ClockResolution
+            | Self::ClockTime
+            | Self::Random
+            | Self::Yield
             | Self::Prestat
             | Self::PrestatName
             | Self::ChangeDescriptor(_)
@@ -438,9 +458,21 @@ impl Import {
             }
             Self::Args => command_arguments.write([arguments[0], arguments[1]], memory, fuel)?,
             Self::Env => SUCCESS, // An empty environment has no pointers or strings to copy.
+            Self::ClockResolution | Self::ClockTime => clock_unavailable(arguments[0]),
+            Self::Random if arguments[1] == 0 => SUCCESS,
+            Self::Random => NOTSUP,
+            Self::Yield => SUCCESS, // The interpreter executes one bounded command at a time.
             Self::Exit => return Ok(FunctionOutcome::Exited(arguments[0] as u32)),
         };
         Ok(FunctionOutcome::returned_i32(result))
+    }
+}
+
+fn clock_unavailable(clock: i32) -> i32 {
+    if (0..=3).contains(&clock) {
+        NOTSUP
+    } else {
+        INVAL
     }
 }
 

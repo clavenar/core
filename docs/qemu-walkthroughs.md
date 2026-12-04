@@ -1468,7 +1468,11 @@ inheriting rights.
 `poll_oneoff` reports the number of bytes available to read from the
 sealed input or write to the capture buffer. Each call accepts up to
 four subscriptions and charges for the subscription, event and result
-bytes. Clock subscriptions return `NOTSUP` in the event.
+bytes. Clock subscriptions and the `clock_res_get` and `clock_time_get`
+imports report `NOTSUP` for defined clock IDs and `INVAL` for unknown IDs.
+WASI commands can call `random_get`. Empty requests succeed. A request for
+random bytes returns `NOTSUP` and leaves the destination untouched.
+`sched_yield` returns success within the single-threaded interpreter.
 `fd_sync` and `fd_datasync` return success on open, bound stdout because
 writes reach the capture buffer synchronously. An unbound, closed or
 other descriptor returns `BADF`. The capture stays inside the evaluation
