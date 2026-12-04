@@ -102,7 +102,7 @@ Call 0 with `a0 = 0x434c5657` returns the same marker in `a0`, the maximum
 file-backed Wasm module size in `a1` and the sealed stdin size limit in
 `a2`, both in bytes. Bits 0–15 of `a3` hold the default fuel allowance,
 bits 16–31 hold the maximum and higher bits are zero. The current kernel
-returns 8,192 module bytes, 4,096 stdin bytes and a fuel word of
+returns 8,192 module bytes, 8,192 stdin bytes and a fuel word of
 `0x1fff0400` for the packaged worker. The query is silent. The SDK
 exposes it as `clv::wasm::running_limits()` and returns `None` if the
 running kernel lacks the marker.

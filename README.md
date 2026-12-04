@@ -419,10 +419,10 @@ python3 -B xtask/hosted_release.py --wasm-profile "$prefix/current" \
 
 For a signed Hosted package, supply the approved public key with
 `--publisher-key PATH`. Start the daemon with the generated profile.
-With `--wasi-stdin`, grant up to 4,096 bytes of input before starting the
+With `--wasi-stdin`, grant up to 8,192 bytes of input before starting the
 goal. The worker passes that input to `_start` on descriptor 0 and
 captures up to 60 bytes from descriptor 1.
-Core 0.10.260 uses Hosted ledger schema 16 for the larger input receipts.
+Core 0.10.260 introduced Hosted ledger schema 16 for 4 KiB input receipts.
 Keep the pre-upgrade backup to roll back to a release using schema 15.
 The profile defaults to 1,024 fuel units. Use `--wasi-fuel` to approve an
 allowance up to the release's declared maximum, currently 8,191.
@@ -475,7 +475,7 @@ from the native boot archive. For the floating-point model, use
 input digests and verifies the guest booted the bundle's own initrd.
 
 Add `--wasi-stdin` alongside `--packaged-wasi-command` to use a per-goal
-input grant of up to the native bundle's declared limit, currently 4,096 bytes.
+input grant of up to the native bundle's declared limit, currently 8,192 bytes.
 Use `clavenard goal DIRECTORY grant-input
 ID FILE` before starting the goal. The daemon binds the sealed bytes to
 that lease and checks their digest and byte count against the guest's receipt.
@@ -1274,9 +1274,9 @@ before it executes the command.
 
 For a command that opens named files, generate its Hosted profile with
 `--wasi-files`. Grant an uncompressed `newc` archive with up to four
-regular files at its root. The archive, including its headers, fits in the
-4 KiB input grant. The worker exposes those files through the WASI
-read-only directory. Use `--wasi-result` to capture the command's status
+regular files with relative paths. The archive, including its headers,
+fits in the 8 KiB input grant. The worker exposes those files through a
+read-only WASI directory. Use `--wasi-result` to capture the command's status
 with its stdout.
 
 ### Verify the Hosted KVM Goal Machine
@@ -2004,7 +2004,7 @@ With `--verify-reproducible`, the two archive builds use the same measured
 module input.
 
 Add `--wasi-stdin-file "$input_file" --stdin-sha256 "$approved_input_sha256"`
-to bundle up to 4,096 bytes as `approved-input.bin`. The file is included in
+to bundle up to 8,192 bytes as `approved-input.bin`. The file is included in
 the bundle and its boot archive. Both the commands in `BOOT.txt` and the
 managed launcher bind those bytes as read-only stdin and charge them to
 the goal's read budget. The manifest records the stdin limit. Bundles

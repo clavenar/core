@@ -1687,7 +1687,7 @@ The shell uses 1,024 fuel units by default. Add `--fuel VALUE` to
 The launch audit records the approved allowance.
 
 SDK callers can also bind descriptor 0 through `parse_with_wasi` and
-`run_i32_with_wasi`. An explicit input slice supplies up to 4,096 bytes.
+`run_i32_with_wasi`. An explicit input slice supplies up to 8,192 bytes.
 `fd_read` checks up to four iovecs before writing to linear memory,
 charges fuel for each byte delivered, and returns zero bytes at EOF.
 `fd_pread` applies the same checks to an explicit unsigned 64-bit offset
@@ -1856,8 +1856,8 @@ PY
 For a managed goal that opens named files, use a command built for those
 files and pass `--wasi-files "$archive"` with the archive's digest in
 `--stdin-sha256`. The archive contains up to four regular files and is
-limited to 4 KiB including headers. Core 0.11.70 records its measured
-digest, byte count and `newc` input format in `machine.json`. Core 0.11.119
+limited to 8 KiB including headers in Core 0.11.124. Core 0.11.70 records
+its measured digest, byte count and `newc` input format in `machine.json`. Core 0.11.119
 also accepts relative paths such as `models/weights.bin` for member names.
 The runtime exposes their prefixes as read-only subdirectories. An opened
 subdirectory descriptor scopes subsequent path lookups to that directory.

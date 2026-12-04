@@ -18,8 +18,8 @@ use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 
 pub const VERSION: u16 = 1;
-// A 4 KiB input uses 8 KiB of hexadecimal text before the JSON envelope.
-pub const MAX_REQUEST: usize = 16 * 1024;
+// An 8 KiB input uses 16 KiB of hexadecimal text before the JSON envelope.
+pub const MAX_REQUEST: usize = 24 * 1024;
 const MAX_RESPONSE: usize = 32 * 1024;
 
 #[derive(Debug, Deserialize, Serialize)]

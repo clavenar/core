@@ -607,6 +607,7 @@ impl MachinePlan {
             512,
             1_024,
             2_048,
+            4_096,
             clv_wasm::MAX_STDIN_BYTES,
         ]
         .contains(&build.portable_stdin_max_bytes)
