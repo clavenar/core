@@ -2073,6 +2073,8 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
     uefi_modes = ()
     stock_workload = stock_command or packaged_sample is not None
     firecracker = getattr(options, "firecracker_executable", None) if stock_workload else None
+    build = (verify_bundle(hosted, options.manifest_sha256, publisher_key=publisher)["build"]
+             if can_inspect_imports or firecracker is not None else {})
     if stock_workload and options.qualify_paired:
         uefi_modes = ("optical", "usb")
     elif options.wasi_uefi is not None:
@@ -2116,7 +2118,6 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
             measured_imports_pin = imports["reply_sha256"]
             if import_pin is not None and import_pin != measured_imports_pin:
                 raise ValueError("the supplied WASI command imports differ from their approved digest")
-            build = verify_bundle(hosted, options.manifest_sha256, publisher_key=publisher)["build"]
             kvm_supports_imports = build.get("native_wasi_import_approval") in (1, 2)
             if build.get("wasi_command_import_approval") == 1:
                 runtime_imports_pin = measured_imports_pin
@@ -2319,53 +2320,76 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
             result["amd64_uefi"] = native_results[f"amd64_uefi_{options.wasi_uefi}"]
         elif uefi_modes:
             result["amd64_uefi_media"] = {medium: native_results[f"amd64_uefi_{medium}"] for medium in uefi_modes}
+        machine_profiles = {}
         if options.hosted_kvm:
+            machine_profiles["hosted_kvm"] = {"qemu_pin": qemu_pins["amd64"]}
+        if firecracker is not None and build.get("native_firecracker") == 1:
+            machine_profiles["hosted_firecracker"] = {"firecracker": firecracker,
+                                                     "firecracker_pin": options.firecracker_sha256}
+        for name, runtime_pins in machine_profiles.items():
             expected = report["native"]["amd64"]
             stock_sample = packaged_sample is not None and report.get("hosted_native_wasi_sample") == 1
-            kvm_goal = wasi_goal.copy()
+            machine_goal = wasi_goal.copy()
             if stock_sample:
-                kvm_goal["packaged_sample"] = packaged_sample
-            kvm_imports_pin = None
+                machine_goal["packaged_sample"] = packaged_sample
+            machine_imports_pin = None
             if native_imports_pin is not None and kvm_supports_imports:
-                kvm_imports_pin = native_imports_pin
-                kvm_goal["expected_imports_sha256"] = kvm_imports_pin
-            stock_kvm = stock_command or stock_sample
-            sealed_input = None if stock_kvm else data
+                machine_imports_pin = native_imports_pin
+                machine_goal["expected_imports_sha256"] = machine_imports_pin
+            stock_machine = stock_command or stock_sample
+            sealed_input = None if stock_machine else data
             profile = machine_profile(hosted, options.manifest_sha256, options.amd64_bundle, expected["manifest_sha256"],
                                       publisher_key=native_publisher,
                                       wasi_stdin=sealed_input is not None and not preopened_files,
                                       wasi_files=sealed_input is not None and preopened_files,
-                                      wasi_command=stock_command, wasi_module=None if stock_kvm else module,
-                                      module_pin=None if stock_kvm else options.module_sha256,
-                                      wasi_goal=kvm_goal, qemu_pin=qemu_pins["amd64"])
-            machine, kvm_output = run_hosted_wasi(runtime / "hosted-kvm", daemon, "--machine", profile,
-                                                   options.module_sha256, sealed_input, options.stdin_sha256,
-                                                   qemu_pin=qemu_pins["amd64"])
+                                      wasi_command=stock_command, wasi_module=None if stock_machine else module,
+                                      module_pin=None if stock_machine else options.module_sha256,
+                                      wasi_goal=machine_goal, **runtime_pins)
+            run_directory = runtime / name
+            machine, machine_output = run_hosted_wasi(run_directory, daemon, "--machine", profile,
+                                                       options.module_sha256, sealed_input, options.stdin_sha256,
+                                                       qemu_pin=runtime_pins.get("qemu_pin"))
             receipt = machine["machine"]
-            if (kvm_output != output or receipt["wasi_status"] != status or receipt["output_sha256"] != digest
+            firecracker_pin = runtime_pins.get("firecracker_pin")
+            if (machine_output != output or receipt["wasi_status"] != status or receipt["output_sha256"] != digest
                     or (preopened_files and receipt.get("input_format") != "newc")
-                    or (preopened_files and not stock_kvm and receipt["initrd_sha256"] != derived_archives["amd64"])
+                    or (preopened_files and not stock_machine and receipt["initrd_sha256"] != derived_archives["amd64"])
                     or receipt["kernel_sha256"] != expected["kernel_sha256"]
-                    or (stock_kvm and receipt["initrd_sha256"] != expected["initrd_sha256"])
+                    or (stock_machine and receipt["initrd_sha256"] != expected["initrd_sha256"])
                     or receipt["bundle_sha256"] != expected["manifest_sha256"]
                     or receipt["launcher_manifest_sha256"] != report["launcher_manifest_sha256"]
+                    or receipt.get("firecracker_sha256") != firecracker_pin
                     or receipt["guest_cpu_ns"] <= 0):
-                raise ValueError("the Hosted KVM WASI reply differs from the approved deployment")
-            if kvm_imports_pin is not None or file_receipt:
-                record_path = runtime / "hosted-kvm" / "state" / "machines" / machine["id"] / "machine.json"
+                raise ValueError(f"the {name} WASI reply differs from the approved deployment")
+            if machine_imports_pin is not None or file_receipt or firecracker_pin is not None:
+                record_path = run_directory / "state" / "machines" / machine["id"] / "machine.json"
                 record = decode_json(read_limited(record_path, 64 * 1024))
                 goal = record["goal"]
                 if (record.get("machine_id") != receipt["machine_id"] or goal.get("spec_sha256") != receipt["spec_sha256"]
                         or any(goal.get(field) != value for field, value in file_receipt.items())):
-                    raise ValueError("the Hosted KVM WASI execution differs from the approved deployment")
-            if kvm_imports_pin is not None:
-                if (goal.get("expected_imports_sha256") != kvm_imports_pin
-                        or goal.get("imports_sha256") != kvm_imports_pin
+                    raise ValueError(f"the {name} WASI execution differs from the approved deployment")
+            if machine_imports_pin is not None:
+                if (goal.get("expected_imports_sha256") != machine_imports_pin
+                        or goal.get("imports_sha256") != machine_imports_pin
                         or receipt.get("inspected_imports_sha256") != goal.get("inspected_imports_sha256")
-                        or receipt.get("inspected_imports_sha256") not in (None, kvm_imports_pin)):
-                    raise ValueError("the Hosted KVM WASI import audit differs from the approved deployment")
+                        or receipt.get("inspected_imports_sha256") not in (None, machine_imports_pin)):
+                    raise ValueError(f"the {name} WASI import audit differs from the approved deployment")
                 receipt = receipt | {"runtime_imports_sha256": goal["imports_sha256"]}
-            result["hosted_kvm"] = receipt | {"policy_sha256": machine["sandbox_sha256"]} | file_receipt
+            if firecracker_pin is not None:
+                if (record.get("vmm") != "firecracker" or record.get("firecracker_sha256") != firecracker_pin
+                        or record.get("firecracker_request_sha256") != firecracker_pin
+                        or any(record.get(field) is not None for field in ("qemu_sha256", "qemu_request_sha256", "qemu_cpu"))
+                        or "derived_initrd_sha256" in record
+                        or goal.get("egress_policy") != "offline" or goal.get("module_sha256") != options.module_sha256
+                        or goal.get("input_sha256") != options.stdin_sha256):
+                    raise ValueError("the Hosted Firecracker execution differs from its approved runtime or input")
+                receipt = receipt.copy()
+                receipt["manifest_sha256"] = receipt.pop("bundle_sha256")
+                receipt["result_sha256"] = receipt.pop("output_sha256")
+                receipt.update(architecture=record["architecture"], accelerator=record["accelerator"], vmm=record["vmm"],
+                               module_sha256=goal["module_sha256"], input_sha256=goal.get("input_sha256"),
+                               egress_policy=goal["egress_policy"])
+            result[name] = receipt | {"policy_sha256": machine["sandbox_sha256"]} | file_receipt
         return result
 
 
@@ -3518,6 +3542,8 @@ def main():
                     report["qualification"]["qboot_sha256"] = options.qboot_sha256
                 if options.firecracker_sha256 is not None:
                     report["qualification"]["firecracker_sha256"] = options.firecracker_sha256
+                    if "hosted_firecracker" in report["acceptance"]["simd_score"]:
+                        report["qualification"]["hosted_firecracker"] = True
                     confirm_firecracker_wasi_receipts(report)
                     confirm_firecracker_publication(report)
                     if FIRECRACKER_SNAPSHOT_PROFILE in report["acceptance"].get("native_snapshots", {}):

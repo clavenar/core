@@ -138,7 +138,7 @@ def wasi_native_executions(command):
         raise ValueError("the signed WASI result has malformed native runs")
     runs = [*direct, *media.values()]
     runs.extend(command[name] for name in
-                ("rv64_uboot", "rv64_unleashed_sd", "amd64_uefi", "amd64_firecracker", "hosted_kvm")
+                ("rv64_uboot", "rv64_unleashed_sd", "amd64_uefi", "amd64_firecracker", "hosted_kvm", "hosted_firecracker")
                 if name in command)
     if any(not isinstance(run, dict) for run in runs):
         raise ValueError("the signed WASI result has malformed native runs")
@@ -151,8 +151,12 @@ def confirm_firecracker_wasi_receipts(report, expected=None):
         raise ValueError("the deployment differs from the approved Firecracker executable")
     acceptance = report.get("acceptance")
     names = (*PORTABLE_SCORE_INPUTS, "wasi_command")
-    receipts = {name: report_value(acceptance, name, "amd64_firecracker") for name in names}
-    if pin is None and not any(receipt is not None for receipt in receipts.values()):
+    backends = ("amd64_firecracker", "hosted_firecracker")
+    receipts = {name: tuple(report_value(acceptance, name, backend) for backend in backends) for name in names}
+    hosted = report_value(report, "qualification", "hosted_firecracker")
+    if hosted is not None and hosted is not True:
+        raise ValueError("the deployment has an invalid Hosted Firecracker qualification")
+    if pin is None and hosted is None and not any(run is not None for pair in receipts.values() for run in pair):
         return
     amd64 = report_value(report, "native", "amd64")
     if (not isinstance(pin, str) or re.fullmatch(r"[a-f0-9]{64}", pin) is None
@@ -163,10 +167,10 @@ def confirm_firecracker_wasi_receipts(report, expected=None):
             for field in ("manifest_sha256", "kernel_sha256", "initrd_sha256")}
     for name in names:
         command = acceptance.get(name)
-        run = receipts[name]
+        direct, machine = receipts[name]
         stock = isinstance(command, dict) and (name in PORTABLE_SCORE_INPUTS or command.get("packaged_command") is True)
         if not stock:
-            if run is not None:
+            if direct is not None or machine is not None:
                 raise ValueError("the deployment has an unexpected Firecracker WASI measurement")
             continue
         for field in ("module_sha256", "result_sha256"):
@@ -177,9 +181,22 @@ def confirm_firecracker_wasi_receipts(report, expected=None):
                                                if amd64.get("measures_wasi_import_digest") is True else None)
         approved = boot | workload | {"architecture": "amd64", "accelerator": "kvm", "vmm": "firecracker",
                                       "firecracker_sha256": pin, "egress_policy": "offline"}
-        if (not isinstance(run, dict) or any(run.get(key) != value for key, value in approved.items())
-                or type(run.get("guest_cpu_ns")) is not int or run["guest_cpu_ns"] <= 0):
+        if (not isinstance(direct, dict) or any(direct.get(key) != value for key, value in approved.items())
+                or type(direct.get("guest_cpu_ns")) is not int or direct["guest_cpu_ns"] <= 0):
             raise ValueError(f"the Firecracker {name} receipt differs from the approved release or result")
+        if hosted is not True:
+            if machine is not None:
+                raise ValueError("the deployment has a Hosted Firecracker receipt without its qualification")
+            continue
+        launcher = measured_digest(report, "Hosted launcher digest", "launcher_manifest_sha256")
+        approved.update(launcher_manifest_sha256=launcher, wasi_status=command.get("wasi_status"))
+        if (not isinstance(machine, dict) or any(machine.get(key) != value for key, value in approved.items())
+                or type(machine.get("guest_cpu_ns")) is not int or machine["guest_cpu_ns"] <= 0
+                or type(machine.get("wasi_status")) is not int or not isinstance(machine.get("machine_id"), str)
+                or re.fullmatch(r"[a-f0-9]{32}", machine["machine_id"]) is None):
+            raise ValueError(f"the Hosted Firecracker {name} receipt differs from the approved deployment")
+        for field in ("policy_sha256", "spec_sha256"):
+            measured_digest(machine, f"Hosted Firecracker {name} {field}", field)
 
 
 def confirm_firecracker_publication(report):
