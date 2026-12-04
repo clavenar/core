@@ -27,6 +27,10 @@ on:
         description: Require a separate WASI import inspection in each Native, Hosted KVM and Virtual profile
         default: false
         type: boolean
+      snapshot_wasi_sample:
+        description: Packaged scoring sample for Virtual snapshots (linear_score, float_score or simd_score)
+        required: false
+        type: string
       required_journal_filesystems:
         description: Space-separated filesystem types approved for native journal measurements
         required: false
@@ -310,6 +314,7 @@ jobs:
           REQUIRED_WASI_COMMAND_IMPORTS: ${{ inputs.required_wasi_command_imports }}
           REQUIRE_WASI_IMPORT_APPROVAL: ${{ inputs.require_wasi_import_approval }}
           REQUIRE_WASI_IMPORT_INSPECTION: ${{ inputs.require_wasi_import_inspection }}
+          SNAPSHOT_WASI_SAMPLE: ${{ inputs.snapshot_wasi_sample }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
           REQUIRE_JOURNAL_RETIREMENT: ${{ inputs.require_journal_retirement }}
           REQUIRE_PUBLICATION_RETIREMENT: ${{ inputs.require_publication_retirement }}
@@ -446,6 +451,9 @@ jobs:
             --native-snapshot-archive "$output/native-snapshots.tar.gz"
             --snapshot-wasi-replies --pin-snapshot-qemu-libraries --pin-snapshot-qemu-cpu --snapshot-systemd-resources
           )
+          if [[ -n "$SNAPSHOT_WASI_SAMPLE" ]]; then
+            snapshots+=(--snapshot-wasi-sample "$SNAPSHOT_WASI_SAMPLE")
+          fi
           receipts=()
           for profile in rv64-tcg amd64-tcg amd64-kvm; do
             mapfile -t attempts < <(find "$RUNNER_TEMP/native-evidence" -mindepth 1 -maxdepth 1 \
@@ -638,6 +646,7 @@ jobs:
           REQUIRED_WASI_COMMAND_IMPORTS: ${{ inputs.required_wasi_command_imports }}
           REQUIRE_WASI_IMPORT_APPROVAL: ${{ inputs.require_wasi_import_approval }}
           REQUIRE_WASI_IMPORT_INSPECTION: ${{ inputs.require_wasi_import_inspection }}
+          SNAPSHOT_WASI_SAMPLE: ${{ inputs.snapshot_wasi_sample }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
           REQUIRE_JOURNAL_RETIREMENT: ${{ inputs.require_journal_retirement }}
           REQUIRE_PUBLICATION_RETIREMENT: ${{ inputs.require_publication_retirement }}
@@ -657,6 +666,10 @@ jobs:
           fi
           if [[ "$REQUIRE_WASI_IMPORT_INSPECTION" == true ]]; then
             echo '::error::require_wasi_import_inspection applies to full paired qualification'
+            exit 1
+          fi
+          if [[ -n "$SNAPSHOT_WASI_SAMPLE" ]]; then
+            echo '::error::snapshot_wasi_sample applies to full paired qualification'
             exit 1
           fi
           if [[ -n "$PREVIOUS_DEPLOYMENT_RUN" ]]; then

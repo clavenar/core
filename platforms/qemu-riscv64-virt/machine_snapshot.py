@@ -998,6 +998,17 @@ def snapshot_import_required(report, kind):
     return True
 
 
+def required_snapshot_model(report):
+    if "snapshot_wasi_sample" not in report:
+        return None
+    name = report["snapshot_wasi_sample"]
+    if (not isinstance(name, str) or name not in WASI_SNAPSHOT_RESULTS
+            or not isinstance(report.get(name), dict) or report.get("offline_goal_policy") != 1
+            or "snapshot_wasi_command_result_sha256" in report):
+        raise ValueError("the signed snapshot lacks the selected WASI scoring sample")
+    return name
+
+
 def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawals=None, verify_only=False,
                              console=False, require_wasi_reply=False, cancel_goal=False, cgroup_fd=None):
     arch, accel, *suffix = profile.split("-")
@@ -1006,6 +1017,7 @@ def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawa
     saved = saved_native_snapshot(receipts, profile)
     require_inspection = snapshot_import_required(report, "inspection")
     require_approval = snapshot_import_required(report, "approval") or require_inspection
+    model = required_snapshot_model(report)
     inspection = saved.get("wasi_import_inspection")
     check_inspection = require_inspection or "wasi_import_inspection" in saved
     native = report.get("native")
@@ -1020,11 +1032,14 @@ def restore_snapshot_profile(report, snapshots, directory, profile, *, withdrawa
             or (medium is not None and (not isinstance(firmware, dict) or firmware.get("medium") != medium))
             or (medium is None and firmware is not None)):
         raise ValueError("the signed qualification lacks the requested snapshot profile")
-    if require_approval or check_inspection:
+    if require_approval or check_inspection or model is not None:
         sample = verify_snapshot_sample(saved.get("wasi_sample"))
-        if require_approval:
-            if "imports_sha256" not in sample:
-                raise ValueError("the signed snapshot lacks its required WASI import approval")
+        if model is not None and (sample["name"] != model or any(
+                sample[field] != report[model].get(field) for field in ("module_sha256", "input_sha256"))):
+            raise ValueError("the archived WASI sample differs from the signed scoring sample")
+        if require_approval and "imports_sha256" not in sample:
+            raise ValueError("the signed snapshot lacks its required WASI import approval")
+        if require_approval or model is not None:
             verify_snapshot_wasi_reply(sample, saved.get("wasi_reply"))
         if check_inspection:
             if approved.get("measures_wasi_import_digest") is not True:

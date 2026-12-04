@@ -17,8 +17,9 @@ from tempfile import TemporaryDirectory
 
 from test_clavenard import ROOT
 from machine_snapshot import (
-    approved_qemu_cpu, approved_qemu_libraries, measure_snapshot_archive, packaged_snapshot_sample, saved_native_snapshot,
-    snapshot_import_required, snapshot_resource_receipt, verify_snapshot_collection, verify_snapshot_sample,
+    approved_qemu_cpu, approved_qemu_libraries, measure_snapshot_archive, packaged_snapshot_sample,
+    required_snapshot_model, saved_native_snapshot, snapshot_import_required, snapshot_resource_receipt,
+    verify_snapshot_collection, verify_snapshot_sample,
     verify_snapshot_wasi_inspection, verify_snapshot_wasi_reply,
 )
 from boot_images import digest_argument, snapshot
@@ -493,11 +494,14 @@ def snapshot_model_import_pin(report, model, arch):
 
 def verify_wasi_snapshot_receipts(report, snapshots, *, require_queued=False, command_samples=None,
                                   require_import_approval=False, require_import_inspection=False):
+    model = required_snapshot_model(report)
     require_import_inspection = snapshot_import_required(report, "inspection") or require_import_inspection
     require_import_approval = snapshot_import_required(report, "approval") or require_import_approval or require_import_inspection
     if not isinstance(snapshots, dict) or not snapshots:
         if command_samples is not None:
             raise ValueError("the deployment lacks snapshots of the approved WASI command")
+        if model is not None:
+            raise ValueError("the deployment lacks snapshots of the selected WASI scoring sample")
         if require_queued:
             raise ValueError("the deployment lacks snapshots with queued WASI replies")
         if require_import_approval:
@@ -519,7 +523,7 @@ def verify_wasi_snapshot_receipts(report, snapshots, *, require_queued=False, co
                 raise ValueError(f"the {profile} snapshot lacks a verified queued WASI reply")
         has_reply = "wasi_reply" in saved or isinstance(restored, dict) and "wasi_reply" in restored
         if ("wasi_sample" not in saved and restored_sample is None and not has_reply
-                and command_samples is None and not require_import_approval and not has_inspection):
+                and model is None and command_samples is None and not require_import_approval and not has_inspection):
             continue
         sample = verify_snapshot_sample(saved.get("wasi_sample"))
         if (not isinstance(restored, dict) or sample != restored_sample or restored.get("offline_goal_recovered") is not True
@@ -542,12 +546,13 @@ def verify_wasi_snapshot_receipts(report, snapshots, *, require_queued=False, co
         else:
             approved = report.get(sample["name"])
             if (sample["name"] == APPROVED_WASI_COMMAND or not isinstance(approved, dict)
+                    or (model is not None and sample["name"] != model)
                     or any(sample[field] != approved.get(field) for field in ("module_sha256", "input_sha256"))):
                 raise ValueError(f"the {profile} snapshot differs from its measured WASI sample")
             if ("imports_sha256" in sample and sample["imports_sha256"]
                     != snapshot_model_import_pin(report, sample["name"], profile.partition("-")[0])):
                 raise ValueError(f"the {profile} snapshot imports differ from the qualified model")
-        if has_reply or command_samples is not None or require_import_approval:
+        if has_reply or model is not None or command_samples is not None or require_import_approval:
             verify_snapshot_wasi_reply(sample, saved.get("wasi_reply"))
             verify_snapshot_wasi_reply(sample, restored.get("wasi_reply"))
         measured += 1
@@ -617,6 +622,9 @@ def check_wasi_import_approval_bundles(report, options, *, require_native_inspec
 
 
 def verify_saved_boot_pins(report, options):
+    requested_sample = getattr(options, "snapshot_wasi_sample", None)
+    if requested_sample is not None and requested_sample != required_snapshot_model(report):
+        raise ValueError("the qualification differs from the selected WASI snapshot sample")
     inspection = getattr(options, "require_wasi_import_inspection", False)
     if inspection or getattr(options, "require_wasi_import_approval", False):
         confirm_wasi_command_import_receipts(report, require_runtime_approval=True, require_native_inspection=inspection)
@@ -2117,11 +2125,12 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
     qemu_pins = {"rv64": options.rv64_qemu_sha256, "amd64": options.amd64_qemu_sha256}
     command_samples = snapshot_command_samples(report, options)
     samples = command_samples or {}
-    if command_samples is None and "linear_score" in report and report["offline_goal_policy"] == 1:
+    model = required_snapshot_model(report) or "linear_score"
+    if command_samples is None and model in report and report["offline_goal_policy"] == 1:
         for arch, bundle in bundles.items():
             release = boot_bundle(bundle, report["native"][arch]["manifest_sha256"])
-            imports_pin = snapshot_model_import_pin(report, "linear_score", arch)
-            samples[arch] = packaged_snapshot_sample(release, "linear_score", imports_pin=imports_pin)
+            imports_pin = snapshot_model_import_pin(report, model, arch)
+            samples[arch] = packaged_snapshot_sample(release, model, imports_pin=imports_pin)
     if options.snapshot_wasi_replies and not samples:
         raise ValueError("queued WASI replies require an approved offline WASI command")
     require_import_approval = getattr(options, "require_snapshot_wasi_import_approval", False)
@@ -2583,6 +2592,8 @@ def main():
                         help="retain the checked VM snapshots in one archive or verify it against a signed report")
     parser.add_argument("--snapshot-wasi-replies", action="store_true",
                         help="retain or require completed WASI replies in every native snapshot")
+    parser.add_argument("--snapshot-wasi-sample", choices=PORTABLE_SCORE_INPUTS,
+                        help="select the packaged scoring sample used in every native snapshot")
     parser.add_argument("--snapshot-wasi-command-result-sha256", type=digest_argument,
                         help="approve the typed reply of the command packaged into both native releases")
     parser.add_argument("--snapshot-wasi-imports-sha256", type=digest_argument,
@@ -2712,6 +2723,11 @@ def main():
         options.native_snapshots = True
     if options.snapshot_wasi_replies and not (options.native_snapshots or reviewing):
         parser.error("--snapshot-wasi-replies requires native snapshots or signed review")
+    if options.snapshot_wasi_sample is not None:
+        if not (options.native_snapshots or reviewing):
+            parser.error("--snapshot-wasi-sample requires native snapshots or signed review")
+        if options.snapshot_wasi_command_result_sha256 is not None:
+            parser.error("choose either a packaged scoring sample or an approved snapshot command")
     if options.snapshot_wasi_command_result_sha256 is not None and not (options.native_snapshots or reviewing):
         parser.error("--snapshot-wasi-command-result-sha256 requires native snapshots or signed review")
     if options.snapshot_wasi_imports_sha256 is not None and not (
@@ -3070,6 +3086,8 @@ def main():
             snapshot_directory.mkdir(mode=0o700)
             packed_snapshots = Path(work) / "native-snapshots.tar.gz"
         if options.bubblewrap is not None:
+            if options.snapshot_wasi_sample is not None:
+                report["snapshot_wasi_sample"] = options.snapshot_wasi_sample
             if options.snapshot_wasi_command_result_sha256 is not None:
                 report["snapshot_wasi_command_result_sha256"] = options.snapshot_wasi_command_result_sha256
                 if options.snapshot_wasi_imports_sha256 is not None:

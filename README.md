@@ -937,6 +937,9 @@ command or releasing its queued reply.
 Add `--snapshot-wasi-replies` to retain the sample's completed reply in
 each snapshot. Use the same option in signed offline review to require
 proof of queued reply recovery for every profile.
+Use `--snapshot-wasi-sample simd_score` to select the packaged SIMD
+classifier and require that sample again during signed offline review.
+The paired CI workflow accepts the selection through `snapshot_wasi_sample`.
 If both native releases package the same approved command and sealed
 input, pass `--snapshot-wasi-command-result-sha256 SHA256` to qualify that
 command's VM recovery. Signed offline review checks the command and input
