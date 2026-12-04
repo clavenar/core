@@ -516,6 +516,14 @@ and, when applicable, `--wasi-stdin-file "$input"` to the execution
 command. The signed plan supplies the digests. Both merge and offline
 review verify the actual initrd measurement from the retained receipts.
 
+For a preopened file archive, include `"format": "newc"` alongside its
+digest and size in `command.input`. A version 6 plan uses the archive
+from an approved packaged command. For an external version 7 or 9
+command, calculate the derived initrd with `preopened_files=True` and
+execute with `--wasi-files "$input"`. Each accepted trial records
+`input_format: newc` from the measured execution. Merge and offline
+review check it against the coordinator's signed plan.
+
 After approving the merged report's SHA-256, recover its verified reply
 to a file. Use the same coordinator public key and keep the signed
 shard packages next to the report.

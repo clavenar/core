@@ -223,11 +223,17 @@ def wasi_source(command, *, version):
         raise ValueError("this WASI plan version requires an expected reply digest")
     if "packaged_sample" in command and (version != 6 or "input" not in command):
         raise ValueError("a named WASI sample requires a version 6 plan with a measured input")
+    input_format = None
     if "input" in command:
         source = command["input"]
-        if (not isinstance(source, dict) or set(source) != {"sha256", "bytes"} or not valid_digest(source["sha256"])
+        if (not isinstance(source, dict) or set(source) - {"format"} != {"sha256", "bytes"} or not valid_digest(source["sha256"])
                 or type(source["bytes"]) is not int or not 0 <= source["bytes"] <= PORTABLE_STDIN_BYTES):
-            raise ValueError("WASI experiment stdin requires a digest and byte count")
+            raise ValueError("WASI experiment input requires a digest and byte count")
+        if "format" in source:
+            input_format = source["format"]
+            if (input_format != "newc" or source["bytes"] == 0
+                    or "packaged_sample" in command or "upstream" in command or version == 8):
+                raise ValueError("invalid WASI file archive input for this experiment")
     if version == 8 or agreement and "upstream" in command:
         upstream = command.get("upstream")
         if ("input" not in command or not isinstance(upstream, dict)
@@ -244,8 +250,8 @@ def wasi_source(command, *, version):
     wasi_command_options(spec, hex_arguments=True)
     encoded = report_bytes(spec)
     result = {"command": command, "spec": encoded, "spec_sha256": sha256(encoded).hexdigest(),
-              "external": version >= 7, "agreement": agreement}
-    if version == 6 and "input" in command:
+              "external": version >= 7, "agreement": agreement, "input_format": input_format}
+    if version == 6 and "input" in command and input_format is None:
         sd_spec = report_bytes(spec | {"unleashed_input_sha256": command["input"]["sha256"]})
         result["sd_goal"] = {"spec": sd_spec, "spec_sha256": sha256(sd_spec).hexdigest()}
     return result
@@ -259,7 +265,7 @@ def matches_wasi_input(command, model):
     expected, actual = command.get("input"), model.get("input")
     if expected is None:
         return actual is None
-    return isinstance(actual, dict) and all(actual.get(key) == value for key, value in expected.items())
+    return isinstance(actual, dict) and expected == {key: value for key, value in actual.items() if key != "name"}
 
 
 def parse_plan(data):
@@ -370,13 +376,16 @@ def approve(trials, bundles, source=None):
                 wasi_command_options(decode_json(source["spec"]),
                                      hex_arguments=native.identity.get("wasi_hex_arguments") == 1,
                                      fuel_limit=portable_fuel_limit(native.identity))
+                if source["input_format"] == "newc" and native.identity.get("portable_command_files") != 1:
+                    raise ValueError(f"the {native.arch} release lacks WASI file archive support")
             if source is not None and source["external"]:
                 if "portable_worker" not in native.identity:
                     raise ValueError(f"{native.arch} release lacks the standalone portable worker")
                 pin = source["module_sha256"]
                 if "module_path" in source:
                     archive, model = command_boot_archive(native, source["module_path"], pin, source["input_path"],
-                                                          command.get("input", {}).get("sha256"))
+                                                          command.get("input", {}).get("sha256"),
+                                                          preopened_files=source["input_format"] == "newc")
                     if (not matches_wasi_input(command, model)
                             or sha256(archive).hexdigest() != trial.boot["derived_initrd_sha256"]):
                         raise ValueError(f"the derived {native.arch} WASI archive differs from the plan")
@@ -480,7 +489,8 @@ def measure(trial, bundle, module, directory, resources, boot, source, boot_path
         if source["external"]:
             command.extend(["--wasi-command", source["module_path"], "--module-sha256", source["module_sha256"]])
             if source["input_path"] is not None:
-                command.extend(["--wasi-stdin-file", source["input_path"], "--stdin-sha256", source["command"]["input"]["sha256"]])
+                option = "--wasi-files" if source["input_format"] == "newc" else "--wasi-stdin-file"
+                command.extend([option, source["input_path"], "--stdin-sha256", source["command"]["input"]["sha256"]])
     else:
         selected = source["input"]
         command.extend(["--run-goal", "measure-input", "--input-metric", "words",
@@ -567,18 +577,24 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
                              and goal.get("boot_input_sha256") == trial.unleashed_input_sha256)
             else:
                 approved &= matches_wasi_input(command, model) and not {"input_source", "boot_input_sha256"} & goal.keys()
-        stdin = command.get("input", {})
+        inputs = command.get("input", {})
+        input_format = source["input_format"]
         if (not approved or goal["spec_sha256"] != spec["spec_sha256"] or goal.get("fuel_limit") != fuel
                 or goal.get("packaged_sample") != command.get("packaged_sample")
                 or goal.get("imports_sha256") != command.get("expected_imports_sha256")
                 or expected is not None and goal["result_sha256"] != expected
                 or goal.get("expected_result_sha256") != expected or goal["worker_sha256"] != worker
-                or goal.get("input_sha256") != stdin.get("sha256")
-                or goal.get("input_bytes") != stdin.get("bytes")
-                or goal["read_bytes"] != module_bytes + stdin.get("bytes", 0)):
+                or goal.get("input_sha256") != inputs.get("sha256")
+                or goal.get("input_bytes") != inputs.get("bytes")
+                or goal.get("input_format") != input_format
+                or ("input_format" in goal) != (input_format is not None)
+                or input_format == "newc" and release.get("portable_command_files") != 1
+                or goal["read_bytes"] != module_bytes + inputs.get("bytes", 0)):
             raise ValueError(f"WASI trial {trial.name} differs from the approved command or reply")
         workload = {"goal_spec_sha256": spec["spec_sha256"], "wasi_status": goal["wasi_status"],
                     "reply_bytes": len(output)}
+        if input_format is not None:
+            workload["input_format"] = input_format
         if trial.unleashed_input_sha256 is not None:
             workload.update(unleashed_input_sha256=trial.unleashed_input_sha256, input_source="unleashed-sd")
         if command.get("require_import_inspection") is True or "inspected_imports_sha256" in goal:
@@ -1086,12 +1102,15 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
             raise ValueError("the UEFI trial is missing its EFI loader measurement")
         if command is not None:
             status, size = receipt["wasi_status"], receipt["reply_bytes"]
+            input_format = source["input_format"]
             if command.get("require_import_inspection") is True or "inspected_imports_sha256" in receipt:
                 inspected = receipt.get("inspected_imports_sha256")
                 if not valid_digest(inspected) or inspected != command.get("expected_imports_sha256"):
                     raise ValueError("rank report differs from the signed WASI import inspection")
             workload_matches = (receipt["goal_spec_sha256"] == wasi_trial_spec(trial, source)["spec_sha256"]
                                 and receipt.get("packaged_sample") == command.get("packaged_sample")
+                                and receipt.get("input_format") == input_format
+                                and ("input_format" in receipt) == (input_format is not None)
                                 and type(status) is int and 0 <= status < 2**32
                                 and type(size) is int and 4 <= size <= command.get("reply_bytes", 64))
             digest = command.get("expected_result_sha256", receipt["result_sha256"])
@@ -1307,7 +1326,9 @@ def main():
     parser.add_argument("--output", type=Path, help="execute into a new private experiment directory")
     parser.add_argument("--tree-from-machine", type=Path, help="use a re-approved native tree in a file experiment")
     parser.add_argument("--wasi-command", type=Path, help="supply the pinned command for an external WASI plan")
-    parser.add_argument("--wasi-stdin-file", type=Path, help="supply independently approved stdin for an external WASI plan")
+    external_input = parser.add_mutually_exclusive_group()
+    external_input.add_argument("--wasi-stdin-file", type=Path, help="supply independently approved stdin for an external WASI plan")
+    external_input.add_argument("--wasi-files", type=Path, help="supply independently approved newc files for an external WASI plan")
     parser.add_argument("--wasi-input-approval", type=Path, nargs=3, metavar=("PLAN", "REPORT", "KEY"),
                         help="verify the upstream plan, merged report and coordinator key for a chained plan")
     parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
@@ -1393,7 +1414,8 @@ def main():
             raise ValueError("a chained WASI plan requires its approved coordinator key")
         if command is not None and command["agreement"] and coordinator is None:
             raise ValueError("WASI result agreement requires its approved coordinator key")
-        if chained and options.wasi_stdin_file is not None:
+        input_path = options.wasi_files or options.wasi_stdin_file
+        if chained and input_path is not None:
             raise ValueError("chained WASI stdin comes from the approved upstream report")
         if (chained and (options.output or options.verify_records or options.merge_shard or options.verify_packages)
                 and options.wasi_input_approval is None):
@@ -1411,17 +1433,18 @@ def main():
             if options.output is not None:
                 if options.wasi_command is None:
                     raise ValueError("supply --wasi-command for the external WASI plan")
-                input_path = options.wasi_stdin_file
+                if input_path is not None and (options.wasi_files is not None) != (command["input_format"] == "newc"):
+                    raise ValueError("the WASI input option differs from the signed plan format")
                 if upstream_reply is not None:
                     input_directory = TemporaryDirectory(prefix="clv-wasi-input-")
                     directory = Path(input_directory.name)
                     write_record(directory, "reply.bin", upstream_reply)
                     input_path = directory / "reply.bin"
                 if bool(input_path) != ("input" in command["command"]):
-                    raise ValueError("supply the stdin specified by the external WASI plan")
+                    raise ValueError("supply the input specified by the external WASI plan")
                 command.update(module_path=options.wasi_command.resolve(),
                                input_path=input_path.resolve() if input_path is not None else None)
-        if (options.wasi_command is not None or options.wasi_stdin_file is not None) and (
+        if (options.wasi_command is not None or input_path is not None) and (
                 command is None or not command["external"] or options.output is None):
             raise ValueError("external WASI files apply to local execution of an external WASI plan")
         report = planned_report(plan_sha256, trials, selected, measured, executor_keys, command, coordinator,
