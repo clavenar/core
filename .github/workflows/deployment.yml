@@ -35,6 +35,10 @@ on:
         description: Qualify a packaged WASI command with two preopened files
         default: false
         type: boolean
+      microvm_snapshots:
+        description: Save and restore AMD64 TCG and KVM microVMs with measured qboot
+        default: false
+        type: boolean
       rv64_vector_bits:
         description: RV64 vector register width for WASI execution and Virtual snapshot recovery
         type: choice
@@ -68,7 +72,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.uefi_replay_run || inputs.previous_deployment_run || inputs.previous_revision || 'parent' }}-${{ inputs.rv64_vector_bits || 'scalar' }}-${{ inputs.unleashed_sd && 'unleashed' || 'reference' }}-${{ inputs.wasi_file_archive && 'file-archive' || 'default-wasi' }}
+  group: deployment-${{ github.ref }}-${{ github.sha }}-${{ inputs.uefi_replay_run || inputs.previous_deployment_run || inputs.previous_revision || 'parent' }}-${{ inputs.rv64_vector_bits || 'scalar' }}-${{ inputs.unleashed_sd && 'unleashed' || 'reference' }}-${{ inputs.wasi_file_archive && 'file-archive' || 'default-wasi' }}-${{ inputs.microvm_snapshots && 'microvm' || 'default-vm' }}
   cancel-in-progress: true
 
 jobs:
@@ -352,6 +356,7 @@ jobs:
           REQUIRE_WASI_IMPORT_INSPECTION: ${{ inputs.require_wasi_import_inspection }}
           SNAPSHOT_WASI_SAMPLE: ${{ inputs.snapshot_wasi_sample }}
           WASI_FILE_ARCHIVE: ${{ inputs.wasi_file_archive }}
+          MICROVM_SNAPSHOTS: ${{ inputs.microvm_snapshots }}
           RV64_VECTOR_BITS: ${{ inputs.rv64_vector_bits }}
           UNLEASHED_SD: ${{ inputs.unleashed_sd }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
@@ -530,6 +535,15 @@ jobs:
             --native-snapshot-archive "$output/native-snapshots.tar.gz"
             --snapshot-wasi-replies --pin-snapshot-qemu-libraries --pin-snapshot-qemu-cpu --snapshot-systemd-resources
           )
+          qboot_live=()
+          snapshot_profile=amd64-kvm-usb
+          if [[ "$MICROVM_SNAPSHOTS" == true ]]; then
+            qboot=/usr/share/qemu/qboot.rom
+            test -r "$qboot"
+            snapshots+=(--qboot-sha256 "$(pin "$qboot")")
+            qboot_live=(--qboot-firmware "$qboot")
+            snapshot_profile=amd64-kvm-microvm
+          fi
           if [[ -n "$SNAPSHOT_WASI_SAMPLE" ]]; then
             snapshots+=(--snapshot-wasi-sample "$SNAPSHOT_WASI_SAMPLE")
           elif [[ "$WASI_FILE_ARCHIVE" == true ]]; then
@@ -615,7 +629,7 @@ jobs:
             env PATH="$PATH" TMPDIR="$TMPDIR" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" CARGO_NET_OFFLINE=true \
             DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
             python3 -Bu tests/verify_deployment_release.py --qualify-paired --require-native-coverage-host \
-            "${releases[@]}" "${receipts[@]}" "${snapshots[@]}" "${sd_live[@]}" \
+            "${releases[@]}" "${receipts[@]}" "${snapshots[@]}" "${sd_live[@]}" "${qboot_live[@]}" \
             --bubblewrap /usr/bin/bwrap --native-tap clvtest0 --uefi-code "$code" --uefi-vars "$vars" \
             --rv64-opensbi-firmware "$opensbi" --rv64-uboot-firmware "$uboot" \
             --sign-qualification "$qualifier" > "$output/deployment-signed.json"
@@ -665,13 +679,13 @@ jobs:
               env PATH="$PATH" TMPDIR="$TMPDIR" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
               DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
               python3 -Bu platforms/qemu-riscv64-virt/host_bridge.py snapshot \
-              --restore "$output/native-snapshots.tar.gz" --snapshot-profile amd64-kvm-usb \
+              --restore "$output/native-snapshots.tar.gz" --snapshot-profile "$snapshot_profile" \
               --qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
               --qualification-sha256 "$qualification_pin" --systemd-resources \
               --export-wasi-result "$output/qualified-wasi-reply.bin" > "$output/qualified-wasi-restore.json"
           fi
 
-          python3 -B - "$output" <<'PY'
+          python3 -B - "$output" "$snapshot_profile" <<'PY'
           from hashlib import sha256
           import json
           import os
@@ -679,6 +693,7 @@ jobs:
           import sys
 
           output = Path(sys.argv[1])
+          snapshot_profile = sys.argv[2]
           report = json.loads((output / "deployment.json").read_bytes())
           assert report["revision"] == os.environ["GITHUB_SHA"]
           assert report["previous_native"]["revision"] == os.environ["PREVIOUS_REVISION"]
@@ -701,9 +716,10 @@ jobs:
               assert report["qualification"]["required_snapshot_wasi_import_inspection"] is True
               assert report["verified_snapshot_wasi_import_inspection"] is True
               replay = json.loads((output / "qualified-wasi-restore.json").read_bytes())
-              expected = report["acceptance"]["native_snapshots"]["amd64-kvm-usb"]["snapshot"]
-              assert replay["snapshot_profile"] == "amd64-kvm-usb"
+              expected = report["acceptance"]["native_snapshots"][snapshot_profile]["snapshot"]
+              assert replay["snapshot_profile"] == snapshot_profile
               assert replay["offline_goal_recovered"] is True
+              assert replay.get("qboot_sha256") == expected.get("qboot_sha256")
               assert replay["qualification_sha256"] == report["qualification_report_sha256"]
               assert replay["wasi_import_inspection"] == expected["wasi_import_inspection"]
               assert replay["wasi_reply"] == expected["wasi_reply"]
@@ -742,10 +758,19 @@ jobs:
           if os.environ["REQUIRE_PUBLICATION_RETIREMENT"] == "true":
               assert report["qualification"]["required_native_publication_retirement"] is True
               assert report["verified_native_publication_retirement"] is True
-          assert set(report["acceptance"]["native_snapshots"]) == {
+          expected_snapshots = {
               "rv64-tcg", "rv64-tcg-uboot", "amd64-tcg", "amd64-kvm",
               "amd64-tcg-optical", "amd64-tcg-usb", "amd64-kvm-optical", "amd64-kvm-usb",
           }
+          if os.environ["MICROVM_SNAPSHOTS"] == "true":
+              expected_snapshots.update(("amd64-tcg-microvm", "amd64-kvm-microvm"))
+              qboot = sha256(Path("/usr/share/qemu/qboot.rom").read_bytes()).hexdigest()
+              assert report["qualification"]["qboot_sha256"] == qboot
+              for profile in ("amd64-tcg-microvm", "amd64-kvm-microvm"):
+                  entry = report["acceptance"]["native_snapshots"][profile]
+                  assert entry["snapshot"]["board"] == entry["restored"]["board"] == "microvm"
+                  assert entry["snapshot"]["qboot_sha256"] == entry["restored"]["qboot_sha256"] == qboot
+          assert set(report["acceptance"]["native_snapshots"]) == expected_snapshots
           assert report["qualification"]["profile"] == "paired-qemu-linux"
           assert len(report["acceptance"]["native_upgrade"]) == 4
           assert report["qualification"]["verification_host"]["distribution"] == {"id": "ubuntu", "version_id": "26.04"}
@@ -759,6 +784,7 @@ jobs:
             ${{ runner.temp }}/deployment/*.tar.gz
             ${{ runner.temp }}/deployment/*.json
             ${{ runner.temp }}/deployment/*.log
+            ${{ runner.temp }}/deployment/qualified-wasi-reply.bin
             ${{ runner.temp }}/deployment/native-coverage/
             ${{ runner.temp }}/deployment/publisher.pub
             ${{ runner.temp }}/deployment/qualifier.pub
@@ -792,6 +818,7 @@ jobs:
           REQUIRE_WASI_IMPORT_INSPECTION: ${{ inputs.require_wasi_import_inspection }}
           SNAPSHOT_WASI_SAMPLE: ${{ inputs.snapshot_wasi_sample }}
           WASI_FILE_ARCHIVE: ${{ inputs.wasi_file_archive }}
+          MICROVM_SNAPSHOTS: ${{ inputs.microvm_snapshots }}
           RV64_VECTOR_BITS: ${{ inputs.rv64_vector_bits }}
           REQUIRED_JOURNAL_FILESYSTEMS: ${{ inputs.required_journal_filesystems }}
           REQUIRE_JOURNAL_RETIREMENT: ${{ inputs.require_journal_retirement }}
@@ -820,6 +847,10 @@ jobs:
           fi
           if [[ "$WASI_FILE_ARCHIVE" == true ]]; then
             echo '::error::wasi_file_archive applies to full paired qualification'
+            exit 1
+          fi
+          if [[ "$MICROVM_SNAPSHOTS" == true ]]; then
+            echo '::error::microvm_snapshots applies to full paired qualification'
             exit 1
           fi
           if [[ -n "$RV64_VECTOR_BITS" && "$RV64_VECTOR_BITS" != scalar ]]; then

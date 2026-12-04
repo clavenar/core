@@ -657,6 +657,10 @@ Add `--qboot-firmware FILE --qboot-sha256 SHA256` to include offline AMD64
 microVM snapshots. Each of these profiles retains the ROM and records its
 measurement in the paired report. Offline review can require that digest
 with `--qboot-sha256 SHA256`.
+Set `microvm_snapshots=true` when dispatching the Ubuntu paired deployment
+workflow to include both microVM accelerators. When WASI import inspection
+is required, the workflow also restores the qualified KVM microVM and
+retains its typed reply.
 To qualify the packaged Hosted KVM path and its restored output, add
 `--hosted-kvm` and prefix the verifier command with
 `systemd-run --user --wait --pipe --collect --same-dir -p Delegate=yes -p DelegateSubgroup=manager`.
