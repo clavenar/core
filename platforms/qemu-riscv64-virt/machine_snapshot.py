@@ -27,8 +27,8 @@ from boot_images import digest_argument, snapshot as copy_boot_input
 from bundle_archive import package_archive, unpack_release_archive
 from machine_artifact import TREE_MAX_BYTES, export_wasi_result, load_base
 from machine_goal import (
-    WASI_COMMAND_GOAL, WASI_MAX_REPLY_BYTES, WASI_REPLY_LINE, packaged_wasi_command, wasi_command_options,
-    wasi_console_reply, wasi_import_inspection_audit, wasi_import_inspection_steps, wasi_result_bytes,
+    WASI_COMMAND_GOAL, WASI_MAX_REPLY_BYTES, WASI_REPLY_LINE, inspect_wasi_imports, packaged_wasi_command,
+    wasi_command_options, wasi_console_reply, wasi_import_inspection_audit, wasi_result_bytes,
 )
 from machine_record import sync_directory
 from machine_resources import Limits, configured_limits, final_usage, systemd_parent, worker_group
@@ -169,26 +169,6 @@ def verify_snapshot_wasi_inspection(sample, inspection):
             or inspection["imports_sha256"] != sample["imports_sha256"]
             or inspection["reply_sha256"] != sha256(bytes.fromhex(sample["imports_sha256"])).hexdigest()):
         raise ValueError("The snapshot WASI inspection differs from its approved sample")
-
-
-def inspect_snapshot_wasi_imports(guest, sample, command):
-    steps = wasi_import_inspection_steps(command)
-    create, created = steps[0]
-    steps = ((create.replace("goal create ", "goal create --egress offline ", 1), created),
-             ("goal status", rb"(?m)^egress=offline\r?$"), *steps[1:])
-    fields = {}
-    for action, expected in steps:
-        response = guest.command(action)
-        match = re.search(expected, response)
-        if match is None:
-            raise RuntimeError(f"The offline WASI inspection failed at {action!r}")
-        fields.update({key: value.decode("ascii") for key, value in match.groupdict().items()})
-    receipt = {"goal_id": fields["inspection_goal_id"], "child_id": fields["inspection_child_id"],
-               "imports_sha256": fields["inspection_digest"], "reply_sha256": fields["inspection_reply_sha256"]}
-    if (fields["inspected_goal"] != receipt["goal_id"] or fields["inspected_child"] != receipt["child_id"]):
-        raise RuntimeError("The offline WASI inspection differs from its guest audit")
-    verify_snapshot_wasi_inspection(sample, receipt)
-    return receipt
 
 
 def snapshot_resource_receipt(report, *, required=False):
@@ -528,7 +508,8 @@ def verify(kernel, directory, *, arch=ARCH, accel=ACCEL, release=None, qemu_sha2
         expect_line(source, "cat /snapshot-marker", MARKER)
         if (sample is not None and "imports_sha256" in sample
                 and release.identity.get("native_abi_probe", {}).get("measures_wasi_import_digest") is True):
-            inspection = inspect_snapshot_wasi_imports(source, sample, packaged_wasi_command(release.identity, wasi_sample))
+            inspection = inspect_wasi_imports(source, packaged_wasi_command(release.identity, wasi_sample))
+            verify_snapshot_wasi_inspection(sample, inspection)
             boot["wasi_import_inspection"] = inspection
         launch = start_offline_goal(source, sample, arguments)
         child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", launch)

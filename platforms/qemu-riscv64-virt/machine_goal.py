@@ -750,6 +750,26 @@ def wasi_import_inspection_steps(command):
     )
 
 
+def inspect_wasi_imports(guest, command):
+    steps = wasi_import_inspection_steps(command)
+    create, created = steps[0]
+    steps = ((create.replace("goal create ", "goal create --egress offline ", 1), created),
+             ("goal status", rb"(?m)^egress=offline\r?$"), *steps[1:])
+    fields = {}
+    for action, expected in steps:
+        response = guest.command(action)
+        match = re.search(expected, response)
+        if match is None:
+            raise RuntimeError(f"The offline WASI inspection failed at {action!r}")
+        fields.update({key: value.decode("ascii") for key, value in match.groupdict().items()})
+    receipt = {"goal_id": fields["inspection_goal_id"], "child_id": fields["inspection_child_id"],
+               "imports_sha256": fields["inspection_digest"], "reply_sha256": fields["inspection_reply_sha256"]}
+    if (fields["inspected_goal"] != receipt["goal_id"] or fields["inspected_child"] != receipt["child_id"]
+            or receipt["reply_sha256"] != sha256(bytes.fromhex(receipt["imports_sha256"])).hexdigest()):
+        raise RuntimeError("The offline WASI inspection differs from its guest audit")
+    return receipt
+
+
 def wasi_command_steps(spec, release):
     release = release or {}
     fuel, reply_limit, options = wasi_command_options(

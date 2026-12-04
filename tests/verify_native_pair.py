@@ -17,13 +17,13 @@ from verify_native_bundle import verify_external_file_grant, verify_external_rev
 from boot_bundle import (
     GOAL_CREATE_SUPPORT_FIELDS, NATIVE_READ_GRANT_ELF, PUBLICATION_PROGRAMS, WASI_IMPORT_DIGEST_PROBE_SHA256,
     WASM_LAUNCH_LIMIT_FIELDS, WASM_MODULE_LIMIT_FIELDS,
-    boot_bundle, command_boot_archive, load_publisher_key, verify_wasi_command_imports,
+    boot_bundle, command_boot_archive, load_publisher_key, supports_wasi_import_approval, verify_wasi_command_imports,
     verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from boot_images import snapshot
 from machine_artifact import EMPTY_TREE
 from machine_checkpoint import EMPTY_CHECKPOINT
-from machine_goal import WASI_REPLY_LINE, wasi_console_reply
+from machine_goal import WASI_REPLY_LINE, inspect_wasi_imports, wasi_console_reply
 from qemu_artifacts import build_cargo_example, newc_archive
 from qemu_native import TARGETS
 
@@ -648,9 +648,16 @@ def verify_retained_file_grant(bundle, accel, sdk):
                        "sdk_abi_source_sha256": sdk.identity["abi_source_sha256"]}
 
 
-def verify_retained_wasi_worker(bundle, accel, sdk, *, expect_refusal, result_sha256):
+def verify_retained_wasi_worker(bundle, accel, sdk, *, expect_refusal, result_sha256, imports_sha256=None):
     if sdk.arch != bundle.arch:
         raise ValueError("the retained WASI worker requires the kernel's architecture")
+    inspection = None
+    import_option = ""
+    if imports_sha256 is not None:
+        if (expect_refusal or not isinstance(imports_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", imports_sha256) is None
+                or not all(supports_wasi_import_approval(release.identity) for release in (sdk, bundle))):
+            raise ValueError("the retained WASI worker requires a compatible import approval")
+        import_option = f" --wasi-imports-sha256 {imports_sha256}"
     sample = sdk.identity["linear_score"]
     stdin = sample["input"]
     payload, command = command_boot_archive(sdk, sdk.directory / sample["name"], sample["sha256"],
@@ -669,13 +676,22 @@ def verify_retained_wasi_worker(bundle, accel, sdk, *, expect_refusal, result_sh
             measured = f"User ELF measured program=external sha256={worker}".encode()
             if banner not in boot or measured not in boot:
                 raise ValueError("the retained WASI worker's boot measurements differ")
+            if imports_sha256 is not None and all(
+                release.identity.get("native_abi_probe", {}).get("measures_wasi_import_digest") is True
+                for release in (sdk, bundle)
+            ):
+                inspection = inspect_wasi_imports(guest, command)
+                if inspection["imports_sha256"] != imports_sha256:
+                    raise ValueError("the retained WASI worker inspected a different import digest")
             require(guest, f"goal create --egress offline --agent-sha256 {worker} --read-under /initrd "
                     f"--read-bytes {reads} --reply-bytes 8", b"goal created")
             require(guest, "goal grant-file --directory /initrd", b"file granted")
             require(guest, f"agent run external --wasm-file {command['name']} --module-sha256 {command['sha256']} "
                     f"--wasi-command --wasi-stdin {command['input']['name']} --stdin-sha256 {stdin['sha256']} "
-                    "--wasi-stdout", b"agent=0x")
+                    "--wasi-stdout" + import_option, b"agent=0x")
             require(guest, "wait external", f"external exited 0x{exit_status:016x}".encode())
+            if imports_sha256 is not None:
+                require(guest, "goal audit --wasm", f"expected_imports_sha256={imports_sha256} imports=matched".encode("ascii"))
             output = guest.command("recv external")
             digest = None
             if expect_refusal:
@@ -692,8 +708,13 @@ def verify_retained_wasi_worker(bundle, accel, sdk, *, expect_refusal, result_sh
             if re.findall(rb"(?m)^read_bytes=([0-9]+)\r?$", audit) != [str(expected_reads).encode()]:
                 raise ValueError("the retained WASI worker's read charges differ from its outcome")
             require(guest, "goal close", b"goal closed")
-    return {"worker_sha256": worker, "module_sha256": sample["sha256"], "input_sha256": stdin["sha256"],
-            "exit_status": exit_status, "read_bytes": expected_reads, "result_sha256": digest}
+    receipt = {"worker_sha256": worker, "module_sha256": sample["sha256"], "input_sha256": stdin["sha256"],
+               "exit_status": exit_status, "read_bytes": expected_reads, "result_sha256": digest}
+    if imports_sha256 is not None:
+        receipt["imports_sha256"] = imports_sha256
+    if inspection is not None:
+        receipt["inspected_imports_sha256"] = inspection["imports_sha256"]
+    return receipt
 
 
 def verify_packaged_publication(bundle, accel, *, sdk=None):
