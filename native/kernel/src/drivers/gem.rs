@@ -1,4 +1,8 @@
-//! Boot-time PHY discovery through the HiFive Unleashed's Cadence GEM.
+//! Boot-time PHY discovery and local frame transfers through the Unleashed's Cadence GEM.
+
+mod dma;
+
+pub(crate) use dma::loopback;
 
 use core::ptr::without_provenance_mut;
 

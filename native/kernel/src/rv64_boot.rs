@@ -66,7 +66,7 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
         uart::write(b"RV64 vector context enabled\r\n");
     }
     // SAFETY: Firmware provides the board's GEM registers and the timer is running.
-    if let Some(base) = unsafe { unleashed_ethernet_controller(dtb) } {
+    if let Some((base, loopback)) = unsafe { unleashed_ethernet_controller(dtb) } {
         // SAFETY: The DTB identifies the supported MAC and PHY before paging.
         match unsafe { gem::probe(base) } {
             Ok(phy) => {
@@ -79,6 +79,10 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
                 } else {
                     b" link=down\r\n"
                 });
+                if loopback {
+                    // SAFETY: The firmware opts in with coherent boot DMA, and the MAC is stopped.
+                    unsafe { measure_ethernet_loopback(base) };
+                }
             }
             Err(error) => uart::write(error.diagnostic()),
         }
@@ -193,6 +197,23 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
             vector_enabled,
             after_paging,
         )
+    }
+}
+
+/// The boot hart owns the coherent DMA buffers and the probed GEM is stopped.
+unsafe fn measure_ethernet_loopback(base: usize) {
+    // SAFETY: The caller guarantees coherent DMA and exclusive access to the MAC.
+    match unsafe { gem::loopback(base) } {
+        Ok(result) => {
+            uart::write(b"gem loopback frames=");
+            write_hex(result.frames);
+            uart::write(b" bytes=");
+            write_hex(result.bytes);
+            uart::write(b" elapsed_ns=");
+            write_hex(result.elapsed_ns as usize);
+            uart::write(b"\r\n");
+        }
+        Err(error) => uart::write(error.diagnostic()),
     }
 }
 

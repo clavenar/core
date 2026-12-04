@@ -1406,6 +1406,25 @@ revision, the PHY identifier and the current link state. The probe
 leaves receive and transmit DMA disabled.
 [FU540 Ethernet subsystem](https://pdos.csail.mit.edu/6.1810/2024/readings/FU540-C000-v1.0.pdf#page=119)
 
+With Core 0.11.39, use `fdtput` from the device-tree-compiler package to
+request a local DMA loopback on the emulated board.
+
+```sh
+board_check=$(mktemp -d)
+qemu-system-riscv64 -machine "sifive_u,dumpdtb=$board_check/unleashed.dtb" \
+  -smp 2 -m 128M -bios default -nographic -nic none
+fdtput "$board_check/unleashed.dtb" /chosen clavenar,gem-loopback
+qemu-system-riscv64 -machine sifive_u -smp 2 -m 128M -bios default \
+  -dtb "$board_check/unleashed.dtb" \
+  -kernel target/riscv64gc-unknown-none-elf/release/clavenar-kernel \
+  -nographic -nic none
+```
+
+The `gem loopback` line reports four frames, 2,213 bytes and the elapsed
+guest nanoseconds in hexadecimal. The kernel checks the full payload of
+each frame and then disables both DMA queues. The shell still starts if
+the check fails.
+
 The standalone Goal Machine launcher can run the packaged RV64
 classifier on this board. Use an approved RV64 bundle and its checksum
 manifest digest.

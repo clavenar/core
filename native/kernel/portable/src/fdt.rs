@@ -236,7 +236,7 @@ impl<'a> DeviceTree<'a> {
     }
 
     /// Locate the enabled FU540 Ethernet controller and its on-board MDIO PHY.
-    pub fn unleashed_ethernet_controller(&self) -> Option<u64> {
+    pub fn unleashed_ethernet_controller(&self) -> Option<(u64, u64)> {
         let board = self.property(b"", b"compatible");
         let controller = b"/soc/ethernet@10090000";
         let phy = b"/soc/ethernet@10090000/ethernet-phy@0";
@@ -263,7 +263,7 @@ impl<'a> DeviceTree<'a> {
             return None;
         }
         let (base, bytes) = self.mmio_range(parent, &registers[..range_bytes])?;
-        (base == 0x1009_0000 && (0x100..=0x2000).contains(&bytes)).then_some(base)
+        (base == 0x1009_0000 && (0x100..=0x2000).contains(&bytes)).then_some((base, bytes))
     }
 
     /// Visit enabled VirtIO transports reachable through firmware MMIO buses.

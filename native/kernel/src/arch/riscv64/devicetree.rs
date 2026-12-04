@@ -92,9 +92,13 @@ pub(crate) unsafe fn unleashed_sd_controller(blob: *const u8) -> Option<usize> {
 
 /// # Safety
 /// The boot hart supplies a readable DTB describing accessible Ethernet registers.
-pub(crate) unsafe fn unleashed_ethernet_controller(blob: *const u8) -> Option<usize> {
+pub(crate) unsafe fn unleashed_ethernet_controller(blob: *const u8) -> Option<(usize, bool)> {
     // SAFETY: Firmware provides the readable DTB and its accessible MMIO windows.
-    usize::try_from(unsafe { firmware_tree(blob) }?.unleashed_ethernet_controller()?).ok()
+    let tree = unsafe { firmware_tree(blob) }?;
+    let (base, bytes) = tree.unleashed_ethernet_controller()?;
+    let loopback =
+        bytes >= 0x298 && tree.property(b"chosen", b"clavenar,gem-loopback") == Some(b"");
+    Some((usize::try_from(base).ok()?, loopback))
 }
 
 /// # Safety
