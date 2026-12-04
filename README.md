@@ -799,6 +799,8 @@ qualification. Signed review can require this evidence from the saved runs.
 If both native releases package the same command with an import approval,
 paired qualification runs that workload by default with its packaged
 input, default fuel and empty argument list.
+Signed review checks the command, input and import pins against both
+native archives and verifies the stock boot measurements.
 Use `--wasi-imports-sha256` to approve the exact sorted JSON import list of
 the supplied command, including the output's trailing newline in the digest.
 Qualification checks the pin before executing that command. Offline review

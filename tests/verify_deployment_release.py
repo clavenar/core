@@ -614,6 +614,10 @@ def verify_saved_boot_pins(report, options):
     if isinstance(acceptance, dict):
         verify_uefi_snapshot_receipts(acceptance)
         verify_uboot_snapshot_receipt(acceptance)
+        command = acceptance.get("wasi_command")
+        if isinstance(command, dict) and "packaged_command" in command:
+            for arch, directory in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle)):
+                verify_native_qualification(boot_bundle(directory, report["native"][arch]["manifest_sha256"]), report)
     snapshots = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
     verify_wasi_snapshot_receipts(report, snapshots, require_queued=options.snapshot_wasi_replies,
                                   command_samples=snapshot_command_samples(report, options),

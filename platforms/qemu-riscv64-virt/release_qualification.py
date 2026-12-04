@@ -582,6 +582,53 @@ def confirm_publication_flush_timeout(observation):
         raise ValueError("the native journal measurement has malformed publication timeout recovery") from error
 
 
+def confirm_stock_wasi_command(bundle, report):
+    acceptance = report.get("acceptance")
+    proof = acceptance.get("wasi_command") if isinstance(acceptance, dict) else None
+    if not isinstance(proof, dict) or "packaged_command" not in proof:
+        return
+    command = bundle.identity.get("approved_wasi_command", {})
+    imports = command.get("imports_sha256")
+    if (proof["packaged_command"] is not True or imports is None
+            or proof.get("module_sha256") != command["sha256"]
+            or proof.get("input_sha256") != command.get("input", {}).get("sha256")
+            or proof.get("approved_imports_sha256") != imports
+            or proof.get("runtime_imports_sha256") != imports):
+        raise ValueError(f"the signed WASI command differs from the {bundle.arch} packaged approval")
+    direct = proof.get("native", [])
+    if not isinstance(direct, list) or any(not isinstance(run, dict) for run in direct):
+        raise ValueError("the signed WASI command lacks its direct native runs")
+    runs = [run for run in direct if run.get("architecture") == bundle.arch]
+    if len(runs) != 1:
+        raise ValueError(f"the signed WASI command lacks the {bundle.arch} stock archive run")
+    if bundle.arch == "rv64" and "rv64_uboot" in proof:
+        uboot = proof["rv64_uboot"]
+        firmware = uboot.get("firmware") if isinstance(uboot, dict) else None
+        volume = bundle.identity.get("uboot_media")
+        if (not isinstance(firmware, dict) or volume is None or firmware.get("medium") != "uboot-extlinux"
+                or firmware.get("image_sha256") != volume["sha256"]
+                or firmware.get("kernel_image_sha256") != volume["kernel_image_sha256"]):
+            raise ValueError("the signed WASI command differs from the stock U-Boot volume")
+        runs.append(uboot)
+    if bundle.arch == "amd64":
+        kvm = proof.get("hosted_kvm")
+        uefi = proof.get("amd64_uefi_media")
+        if (not isinstance(kvm, dict) or kvm.get("bundle_sha256") != bundle.identity["manifest_sha256"]
+                or not isinstance(uefi, dict) or uefi.keys() != {"optical", "usb"}):
+            raise ValueError("the signed WASI command lacks the approved Hosted KVM and UEFI runs")
+        image = bundle.identity.get("boot_media")
+        for medium, run in uefi.items():
+            firmware = run.get("firmware") if isinstance(run, dict) else None
+            if (not isinstance(firmware, dict) or image is None or firmware.get("medium") != medium
+                    or firmware.get("image_sha256") != image["sha256"]):
+                raise ValueError(f"the signed WASI command differs from the stock {medium} UEFI image")
+        runs.extend([kvm, *uefi.values()])
+    if any(not isinstance(run, dict) or run.get("kernel_sha256") != bundle.kernel_sha256
+           or run.get("initrd_sha256") != bundle.initrd_sha256 or run.get("runtime_imports_sha256") != imports
+           or run.get("result_sha256", run.get("output_sha256")) != proof.get("result_sha256") for run in runs):
+        raise ValueError(f"the signed WASI command differs from the {bundle.arch} stock archive or reply")
+
+
 def verify_native_qualification(bundle, report):
     release = bundle.identity
     expected = {"revision": release["revision"], "core_version": release["version"],
@@ -599,6 +646,7 @@ def verify_native_qualification(bundle, report):
     if (any(report.get(field) != value for field, value in expected.items())
             or not isinstance(candidate, dict) or any(candidate.get(field) != value for field, value in pins.items())):
         raise ValueError("the signed qualification differs from the approved native release")
+    confirm_stock_wasi_command(bundle, report)
     return qualification_digest(report)
 
 
