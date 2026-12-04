@@ -41,7 +41,7 @@ from machine_goal import (
     RECOVERY_GOALS, SERVICE_MODES, WASI_COMMAND_GOAL, default_goal, public_rank_result, public_wasi_result, read_goal,
 )
 from machine_lease import notify_ready, owned_command, supervise
-from firecracker_native import run_firecracker
+from firecracker_native import MAX_FIRECRACKER_BYTES, run_firecracker
 from mcp_backend import search_fixture
 from ollama_backend import (
     COMBINED_MESSAGES, GREETING_MESSAGES, MAX_TOKENS, ORGANIZER_MCP_MESSAGES, ORGANIZER_MESSAGES,
@@ -1535,7 +1535,7 @@ def run_command(parser, lease_options, args, boot_sources):
                                 maximum=64 * 1024 * 1024, executable=True)
             if args.firecracker_executable is not None:
                 firecracker = snapshot(args.firecracker_executable, root / "firecracker", args.firecracker_sha256,
-                                       maximum=64 * 1024 * 1024, executable=True)
+                                       maximum=MAX_FIRECRACKER_BYTES, executable=True)
             if args.opensbi_firmware is not None:
                 opensbi = snapshot(args.opensbi_firmware, root / "opensbi.bin", args.opensbi_sha256,
                                    maximum=2 * 1024 * 1024)

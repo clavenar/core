@@ -24,6 +24,7 @@ from boot_bundle import (
     PORTABLE_MODULE_BYTES, PORTABLE_STDIN_BYTES, boot_bundle, command_boot_archive, portable_fuel_limit,
     resolve_wasi_import_approval, supports_wasi_import_inspection,
 )
+from firecracker_native import MAX_FIRECRACKER_BYTES
 from host_json import decode_json
 from machine_artifact import approved_tree_seed, export_wasi_result, install_verified
 from machine_goal import (
@@ -51,7 +52,8 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 MACHINE_ID = re.compile(r"[a-f0-9]{32}")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 BUNDLE_BOOT_PINS = {"kernel_sha256", "initrd_sha256"}
-WORKER_BOOT_PINS = {"qemu_sha256", "opensbi_sha256"}
+FIRECRACKER_PIN = "firecracker_sha256"
+WORKER_BOOT_PINS = {"qemu_sha256", "opensbi_sha256", FIRECRACKER_PIN}
 CPU_BOOT_PINS = {"qemu_cpu_sha256", "rv64_vector_bits"}
 UBOOT_BOOT_PINS = {"uboot_volume_sha256": "image_sha256", "uboot_code_sha256": "code_sha256",
                    "uboot_kernel_image_sha256": "kernel_image_sha256"}
@@ -100,6 +102,10 @@ class Trial:
         return self.boot.get("qemu_sha256") if self.boot is not None else None
 
     @property
+    def firecracker_sha256(self):
+        return self.boot.get(FIRECRACKER_PIN) if self.boot is not None else None
+
+    @property
     def opensbi_sha256(self):
         return self.boot.get("opensbi_sha256") if self.boot is not None else None
 
@@ -140,7 +146,7 @@ class Trial:
 
     @classmethod
     def from_json(cls, value, *, rank_counts=True, pinned_boot=False, named_executor=False, board_allowed=True,
-                  derived_initrd=False, firmware_allowed=False, cpu_allowed=False):
+                  derived_initrd=False, firmware_allowed=False, signed_plan=False):
         if not isinstance(value, dict):
             raise ValueError("expected a rank trial object")
         fields = {"name", "arch", "accel", "bundle_sha256"}
@@ -177,13 +183,18 @@ class Trial:
             raise ValueError("a measured trial requires kernel and initrd SHA-256 pins")
         if pinned_boot and "opensbi_sha256" in boot and arch != "rv64":
             raise ValueError("an OpenSBI pin requires an RV64 trial")
+        if pinned_boot and FIRECRACKER_PIN in boot and (
+            not signed_plan or (arch, accel, board) != ("amd64", "kvm", None)
+            or boot.keys() & (CPU_BOOT_PINS | FIRMWARE_BOOT_PINS | {"qemu_sha256", "opensbi_sha256"})
+        ):
+            raise ValueError("a Firecracker pin requires a signed direct AMD64 KVM trial")
         if board == "microvm" and (not pinned_boot or not {QBOOT_PIN, "qemu_sha256"} <= boot.keys()
                                    or boot.keys() & (FIRMWARE_BOOT_PINS - {QBOOT_PIN})):
             raise ValueError("a microvm trial requires a direct boot with pinned qboot and QEMU")
         if pinned_boot and QBOOT_PIN in boot and board != "microvm":
             raise ValueError("a qboot pin requires an AMD64 microvm trial")
         if pinned_boot and boot.keys() & CPU_BOOT_PINS:
-            if not cpu_allowed or board not in (None, "microvm") or not {"qemu_sha256", "qemu_cpu_sha256"} <= boot.keys():
+            if not signed_plan or board not in (None, "microvm") or not {"qemu_sha256", "qemu_cpu_sha256"} <= boot.keys():
                 raise ValueError("a trial CPU pin requires a signed virt, PC or microvm trial with pinned QEMU")
             if "rv64_vector_bits" in boot:
                 width = boot["rv64_vector_bits"]
@@ -329,7 +340,7 @@ def parse_plan(data):
         raise ValueError("the rank plan module SHA-256 must be lowercase hexadecimal")
     trials = [Trial.from_json(item, rank_counts=not (file_input or wasm_command), pinned_boot=measured,
                               named_executor=named, board_allowed=not file_input, derived_initrd=external,
-                              firmware_allowed=version == 6, cpu_allowed=version >= 5)
+                              firmware_allowed=version == 6, signed_plan=version >= 5)
               for item in value["trials"]]
     for trial in trials:
         pin = trial.unleashed_input_sha256
@@ -367,8 +378,10 @@ def parse_plan(data):
             if admitted.setdefault(trial.arch, inputs) != inputs:
                 raise ValueError("measured trials on one architecture require identical release and base boot pins")
             worker = (trial.arch, trial.executor)
-            if emulators.setdefault(worker, trial.qemu_sha256) != trial.qemu_sha256:
-                raise ValueError("trials for one executor and architecture require identical QEMU pins")
+            emulator = "Firecracker" if trial.firecracker_sha256 is not None else "QEMU"
+            pin = trial.firecracker_sha256 or trial.qemu_sha256
+            if emulators.setdefault((*worker, emulator), pin) != pin:
+                raise ValueError(f"trials for one executor and architecture require identical {emulator} pins")
             sd = trial.unleashed_sd is not None
             if not sd and opensbi.setdefault(worker, trial.opensbi_sha256) != trial.opensbi_sha256:
                 raise ValueError("trials with external firmware require identical OpenSBI pins for each executor")
@@ -436,6 +449,8 @@ def approve(trials, bundles, source=None):
         if trial.boot is not None and (approved.get("offline_goal_policy") != 1
                                       or any(approved[key] != trial.boot[key] for key in BUNDLE_BOOT_PINS)):
             raise ValueError("the trial boot pins or offline policy differ from its release")
+        if trial.firecracker_sha256 is not None and approved.get("firecracker_pvh") is not True:
+            raise ValueError("the trial requires a native release with Firecracker PVH support")
         if trial.uboot is not None:
             media = approved.get("uboot_media")
             if (media is None or media["sha256"] != trial.boot["uboot_volume_sha256"]
@@ -489,6 +504,9 @@ def measure(trial, bundle, module, directory, resources, boot, source, boot_path
         executable = boot_paths[f"{trial.arch}_qemu"]
         if executable is not None:
             command.extend(["--qemu-executable", executable])
+    if trial.firecracker_sha256 is not None:
+        command.extend(["--firecracker-executable", boot_paths["firecracker"],
+                        "--firecracker-sha256", trial.firecracker_sha256])
     planned_cpu = trial.boot or {}
     if "qemu_cpu_sha256" in planned_cpu:
         command.extend(["--qemu-cpu-sha256", planned_cpu["qemu_cpu_sha256"]])
@@ -662,6 +680,9 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
         request = name.removesuffix("_sha256") + "_request_sha256"
         if (receipt.get(request), receipt.get(name)) != (pin, pin):
             raise ValueError(f"rank trial {trial.name} differs from the admitted {name} measurement")
+    if (receipt.get("vmm") != ("firecracker" if trial.firecracker_sha256 is not None else None)
+            or receipt.get(FIRECRACKER_PIN) != trial.firecracker_sha256):
+        raise ValueError(f"rank trial {trial.name} differs from the admitted VMM")
     cpu_pins = {name: pin for name, pin in (trial.boot or {}).items() if name in CPU_BOOT_PINS}
     if cpu_pins:
         cpu = approved_qemu_cpu(receipt.get("qemu_cpu"), trial.arch)
@@ -758,6 +779,8 @@ def repeated_measurements(entries):
             medium = "unleashed-sd"
         elif "uboot_code_sha256" in entry:
             medium = "uboot-extlinux-sd" if entry.get("board") == "sifive_u" else "uboot-extlinux"
+        elif FIRECRACKER_PIN in entry:
+            medium = "firecracker"
         elif QBOOT_PIN in entry:
             medium = "microvm"
         else:
@@ -778,7 +801,7 @@ def repeated_measurements(entries):
         result = {"architecture": arch, "accelerator": accel, "trials": [trial["name"] for trial in trials],
                   "guest_cpu_ns": [min(guest), max(guest)], "lease_elapsed_ns": [min(lease), max(lease)],
                   "host_cpu_usec": [min(host), max(host)]}
-        if medium in ("unleashed-sd", "uboot-extlinux-sd", "microvm") or len(boot_media[arch, accel]) > 1:
+        if medium in ("unleashed-sd", "uboot-extlinux-sd", "microvm", "firecracker") or len(boot_media[arch, accel]) > 1:
             result["boot_medium"] = medium
         if input_source is not None:
             result["input_source"] = input_source
@@ -802,6 +825,7 @@ def archive_trial_attempt(record, trial, state):
             or state.get("cgroup", {}).get("state") != "released"
             or state.get("architecture") != trial.arch or state.get("accelerator") != trial.accel
             or state.get("board") != trial.board
+            or state.get("firecracker_request_sha256") != trial.firecracker_sha256
             or state.get("release", {}).get("manifest_sha256") != trial.bundle_sha256):
         raise ValueError(f"trial {trial.name} lacks a reconciled offline attempt to retry")
     history = record.parent / ".attempts"
@@ -899,6 +923,7 @@ def run_experiment(options, report, trials, bundles, module, boots, source):
                 source["sd_goal"] = sd_spec | {"spec_path": directory / "wasi-sd-goal.json"}
         approved = report.copy()
         boot_paths = {"opensbi": options.opensbi_firmware, "uboot": options.uboot_firmware, "qboot": options.qboot_firmware,
+                      "firecracker": options.firecracker_executable,
                       "uefi_code": options.uefi_code, "uefi_vars": options.uefi_vars,
                       "rv64_qemu": options.rv64_qemu_executable, "amd64_qemu": options.amd64_qemu_executable}
         report.update(execute(trials, bundles, module, directory, options.workers, options.resources,
@@ -1109,6 +1134,8 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
         if not isinstance(receipt, dict):
             raise ValueError("expected a rank trial receipt object")
         verify_trial_evidence(receipt, trial.boot, boots.get(trial.arch))
+        if (FIRECRACKER_PIN in receipt) != (trial.firecracker_sha256 is not None):
+            raise ValueError("the rank report contains an unplanned Firecracker measurement")
         if receipt.keys() & FIRMWARE_BOOT_PINS != (trial.boot or {}).keys() & FIRMWARE_BOOT_PINS:
             raise ValueError("the rank report contains unplanned firmware measurements")
         sd_input = trial.unleashed_input_sha256 is not None
@@ -1342,6 +1369,7 @@ def main():
     parser.add_argument("--coordinator-key", type=Path, help="verify the adjacent plan signature against this public key")
     parser.add_argument("--rv64-qemu-executable", type=Path, help="supply the pinned QEMU binary for selected RV64 trials")
     parser.add_argument("--amd64-qemu-executable", type=Path, help="supply the pinned QEMU binary for selected AMD64 trials")
+    parser.add_argument("--firecracker-executable", type=Path, help="supply the pinned executable for selected Firecracker trials")
     parser.add_argument("--opensbi-firmware", type=Path, help="supply the pinned firmware for selected RV64 trials")
     parser.add_argument("--uboot-firmware", type=Path, help="supply the pinned U-Boot ELF for selected RV64 trials")
     parser.add_argument("--qboot-firmware", type=Path, help="supply the pinned qboot ROM for selected microvm trials")
@@ -1385,6 +1413,8 @@ def main():
     executables = {"rv64": options.rv64_qemu_executable, "amd64": options.amd64_qemu_executable}
     if any(executables.values()) and options.output is None:
         parser.error("QEMU executable paths apply to local trial execution")
+    if options.firecracker_executable is not None and options.output is None:
+        parser.error("--firecracker-executable applies to local trial execution")
     if options.opensbi_firmware is not None and options.output is None:
         parser.error("--opensbi-firmware applies to local trial execution")
     if options.uboot_firmware is not None and options.output is None:
@@ -1423,6 +1453,8 @@ def main():
         coordinator = (confirm_coordinator(options.plan, plan_bytes, options.coordinator_key)
                        if options.coordinator_key else None)
         plan_sha256, trials, declared, selected, measured, executor_keys, command, executor_hosts = parse_plan(plan_bytes)
+        if any(trial.firecracker_sha256 is not None for trial in trials) and coordinator is None:
+            raise ValueError("a Firecracker trial requires its approved coordinator key")
         if options.export_wasi_result and (command is None or not executor_keys):
             raise ValueError("exporting a WASI reply requires a WASI plan with signed shards")
         if executor_keys and options.merge_report:
@@ -1513,9 +1545,16 @@ def main():
         if options.output is not None:
             for arch, executable in executables.items():
                 if executable is not None:
-                    selected_platform = [trial for trial in trials if trial.arch == arch]
+                    selected_platform = [trial for trial in trials if trial.arch == arch and trial.firecracker_sha256 is None]
                     if not selected_platform or any(trial.qemu_sha256 is None for trial in selected_platform):
                         raise ValueError(f"--{arch}-qemu-executable requires a QEMU pin for each selected {arch} trial")
+            firecracker = next((trial.firecracker_sha256 for trial in trials if trial.firecracker_sha256 is not None), None)
+            if bool(firecracker) != bool(options.firecracker_executable):
+                raise ValueError("--firecracker-executable is used exactly when selected trials pin Firecracker")
+            if firecracker is not None:
+                options.firecracker_executable = options.firecracker_executable.resolve()
+                if sha256(read_regular(options.firecracker_executable, MAX_FIRECRACKER_BYTES)).hexdigest() != firecracker:
+                    raise ValueError("the Firecracker executable differs from the signed trial plan")
             if executor_hosts:
                 host = verification_host()
                 verify_executor_host(options.executor, host, executor_hosts[options.executor])

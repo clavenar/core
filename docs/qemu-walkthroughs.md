@@ -498,6 +498,13 @@ For an AMD64 microVM trial, set `"board": "microvm"` and add
 from the managed launch receipt and reports microVM timing separately
 from the PC profile.
 
+For a signed Firecracker trial, select AMD64 KVM and add
+`firecracker_sha256` to its `boot` object. Pass the approved coordinator
+key and `--firecracker-executable PATH` to the executor. Firecracker and
+QEMU trials can use the same release and workload. The merged report
+confirms each launch's executable measurement and lists the timing ranges
+by boot profile.
+
 Plan version 7 runs an external module with a stock bundle that contains
 the measured `portable-worker.elf`. Keep the version 6 command and add
 `derived_initrd_sha256` to each trial's `boot` object. To measure that

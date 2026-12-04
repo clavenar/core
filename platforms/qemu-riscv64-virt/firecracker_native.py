@@ -7,6 +7,8 @@ import sys
 
 from machine_lease import owned_command
 
+MAX_FIRECRACKER_BYTES = 64 * 1024 * 1024
+
 
 def run_firecracker(executable, directory, kernel, initrd, disks, on_ready):
     boot = {"kernel_image_path": str(kernel), "boot_args": "console=ttyS0 clavenar.no-rtc"}
