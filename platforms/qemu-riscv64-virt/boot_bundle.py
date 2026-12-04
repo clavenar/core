@@ -17,7 +17,10 @@ from qemu_artifacts import newc_archive
 from qemu_native import TARGETS
 from ssh_signatures import MAX_SIGNATURE_BYTES, parse_public_key, verify as verify_ssh
 from uboot_media import SD_INPUT_MAX_BYTES, verify_payloads as verify_uboot_payloads, verify_sd_input
-from unleashed_sd import FIT_MAX_BYTES, SD_FORMAT, SD_IMAGE, SD_SPL, SPL_MAX_BYTES, verify_image as verify_unleashed_sd
+from unleashed_sd import (
+    FIT_MAX_BYTES, SD_FORMAT, SD_IMAGE, SD_SPL, SPL_MAX_BYTES, valid_tree_receipt,
+    verify_image as verify_unleashed_sd,
+)
 
 RELEASE_SIGNATURE = "SHA256SUMS.sig"
 RELEASE_SIGNATURE_NAMESPACE = "native-release-v1@clavenar.com"
@@ -394,7 +397,8 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         sd = metadata.get("unleashed_sd")
         rebuilt = metadata.get("unleashed_sd_rebuild_verified", False)
         fields = {"file", "format", "sha256", "spl_sha256", "spl_bytes", "fit_sha256", "fit_bytes", "boot_volume_sha256"}
-        if (uboot_media is None or not isinstance(sd, dict) or sd.keys() != fields
+        if (uboot_media is None or not isinstance(sd, dict) or sd.keys() - {"tree"} != fields
+                or "tree" in sd and not valid_tree_receipt(sd["tree"])
                 or sd["file"] != SD_IMAGE or sd["format"] != SD_FORMAT or sd["sha256"] != sums.get(SD_IMAGE)
                 or SD_IMAGE not in sums or SD_SPL not in sums or sd["spl_sha256"] != sums[SD_SPL]
                 or sd["boot_volume_sha256"] != uboot_media["sha256"] or type(rebuilt) is not bool

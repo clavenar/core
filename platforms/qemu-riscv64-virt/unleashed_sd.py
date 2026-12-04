@@ -1,10 +1,12 @@
 """Compose the HiFive Unleashed SD boot partitions and check their contents."""
 
 from hashlib import file_digest, sha256
+import re
 from struct import Struct, pack
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zlib import crc32
 
+from machine_artifact import EMPTY_EXTENDED_TREE, EXTENDED_TREE, parse_tree_format, tree_slots
 from uboot_media import VOLUME_BYTES
 
 
@@ -30,12 +32,35 @@ BACKUP_ENTRIES = LAST_SECTOR - ENTRY_SECTORS
 SPL_START = FIRST_USABLE
 FIT_START = SPL_START + SPL_MAX_BYTES // SECTOR_BYTES
 VOLUME_START = 10 * 1024 * 1024 // SECTOR_BYTES
+TREE_START = 27 * 1024 * 1024 // SECTOR_BYTES
+TREE_BYTES = len(EMPTY_EXTENDED_TREE)
+TREE_PARTITION = (TREE_START, TREE_START + TREE_BYTES // SECTOR_BYTES - 1,
+                  "b99b1a2e-a07e-5d1c-b6f1-b445481d084f", "clavenar-tree", 0)
 PARTITIONS = (
     (SPL_START, FIT_START - 1, "5b193300-fc78-40cd-8002-e86c45580b47", "u-boot-spl", 0),
     (FIT_START, VOLUME_START - 1, "2e54b353-1271-4842-806f-e436d6af6985", "u-boot-fit", 0),
     (VOLUME_START, VOLUME_START + VOLUME_BYTES // SECTOR_BYTES - 1,
      "c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "clavenar", 4),
 )
+
+
+def tree_journal_receipt(tree):
+    if parse_tree_format(tree) != EXTENDED_TREE or not (slots := tree_slots(tree, EXTENDED_TREE)):
+        raise ValueError("the HiFive Unleashed SD tree requires a committed extended journal")
+    latest = slots[-1]
+    return {"bytes": len(tree), "sha256": sha256(tree).hexdigest(),
+            "generation": latest.generation, "checksum": f"{latest.checksum:08x}",
+            "revision": latest.contents.revision, "batch_sha256": latest.contents.batch_digest}
+
+
+def valid_tree_receipt(receipt):
+    sizes = {"sha256": 64, "batch_sha256": 64, "checksum": 8}
+    return (isinstance(receipt, dict)
+            and receipt.keys() == sizes.keys() | {"bytes", "generation", "revision"}
+            and type(receipt["bytes"]) is int and receipt["bytes"] == TREE_BYTES
+            and all(type(receipt[key]) is int and 0 < receipt[key] < 2**64 for key in ("generation", "revision"))
+            and all(isinstance(receipt[key], str) and len(receipt[key]) == length
+                    and re.fullmatch(r"[a-f0-9]+", receipt[key]) for key, length in sizes.items()))
 
 
 def valid_gem_loopback(receipt):
@@ -53,13 +78,14 @@ def boot_firmware(release):
             "image_sha256": media["sha256"], "kernel_image_sha256": release["uboot_media"]["kernel_image_sha256"]}
 
 
-def partition_tables(pins):
+def partition_tables(pins, *, include_tree=False):
     domain = "https://clavenar.io/sifive-unleashed-sd/"
     disk = uuid5(NAMESPACE_URL, domain + "/".join(pins))
+    partitions = (*PARTITIONS, TREE_PARTITION) if include_tree else PARTITIONS
     entries = b"".join(
         ENTRY.pack(UUID(kind).bytes_le, uuid5(disk, name).bytes_le, first, last,
                    attributes, name.encode("utf-16-le"))
-        for first, last, kind, name, attributes in PARTITIONS
+        for first, last, kind, name, attributes in partitions
     ).ljust(ENTRY_BYTES, b"\0")
 
     def header(sector, backup, entry_sector):
@@ -73,31 +99,43 @@ def partition_tables(pins):
     return mbr + header(1, LAST_SECTOR, 2) + entries, entries + header(LAST_SECTOR, 1, BACKUP_ENTRIES)
 
 
-def build_image(path, spl, fit, volume):
+def build_image(path, spl, fit, volume, *, tree=None):
     if not 0 < len(spl) <= SPL_MAX_BYTES or not 0 < len(fit) <= FIT_MAX_BYTES or not fit.startswith(FDT_MAGIC):
         raise ValueError("the HiFive Unleashed SD image requires a bounded SPL and U-Boot FIT")
     if len(volume) != VOLUME_BYTES:
         raise ValueError("the HiFive Unleashed SD image requires the measured Extlinux volume")
     pins = tuple(sha256(part).hexdigest() for part in (spl, fit, volume))
-    primary, backup = partition_tables(pins)
+    tree_receipt = tree_journal_receipt(tree) if tree is not None else None
+    payloads = [(SPL_START, spl), (FIT_START, fit), (VOLUME_START, volume)]
+    if tree_receipt is not None:
+        pins += (tree_receipt["sha256"],)
+        payloads.append((TREE_START, tree))
+    primary, backup = partition_tables(pins, include_tree=tree_receipt is not None)
     with path.open("xb") as image:
         image.write(primary)
-        for start, contents in ((SPL_START, spl), (FIT_START, fit), (VOLUME_START, volume),
-                                (BACKUP_ENTRIES, backup)):
+        for start, contents in (*payloads, (BACKUP_ENTRIES, backup)):
             image.seek(start * SECTOR_BYTES)
             image.write(contents)
     with path.open("rb") as image:
         digest = file_digest(image, "sha256").hexdigest()
-    return {"file": SD_IMAGE, "format": SD_FORMAT, "sha256": digest,
-            "spl_sha256": pins[0], "spl_bytes": len(spl), "fit_sha256": pins[1], "fit_bytes": len(fit),
-            "boot_volume_sha256": pins[2]}
+    receipt = {"file": SD_IMAGE, "format": SD_FORMAT, "sha256": digest,
+               "spl_sha256": pins[0], "spl_bytes": len(spl), "fit_sha256": pins[1], "fit_bytes": len(fit),
+               "boot_volume_sha256": pins[2]}
+    if tree_receipt is not None:
+        receipt["tree"] = tree_receipt
+    return receipt
 
 
 def verify_image(path, metadata):
     if path.stat().st_size != SD_BYTES:
         raise ValueError("the HiFive Unleashed SD image differs from its fixed disk size")
     pins = tuple(metadata[name] for name in ("spl_sha256", "fit_sha256", "boot_volume_sha256"))
-    primary, backup = partition_tables(pins)
+    tree = metadata.get("tree")
+    if "tree" in metadata and not valid_tree_receipt(tree):
+        raise ValueError("invalid HiFive Unleashed SD tree journal measurement")
+    if tree is not None:
+        pins += (tree["sha256"],)
+    primary, backup = partition_tables(pins, include_tree=tree is not None)
     with path.open("rb") as image:
         if image.read(len(primary)) != primary:
             raise ValueError("the HiFive Unleashed SD image has a different primary partition table")
@@ -105,8 +143,13 @@ def verify_image(path, metadata):
         if image.read(len(backup)) != backup:
             raise ValueError("the HiFive Unleashed SD image has a different backup partition table")
         for start, size, pin in zip((SPL_START, FIT_START, VOLUME_START),
-                                    (metadata["spl_bytes"], metadata["fit_bytes"], VOLUME_BYTES), pins, strict=True):
+                                    (metadata["spl_bytes"], metadata["fit_bytes"], VOLUME_BYTES), pins[:3], strict=True):
             image.seek(start * SECTOR_BYTES)
             payload = image.read(size)
             if len(payload) != size or sha256(payload).hexdigest() != pin:
                 raise ValueError("the HiFive Unleashed SD partition differs from its approved payload")
+        if tree is not None:
+            image.seek(TREE_START * SECTOR_BYTES)
+            payload = image.read(TREE_BYTES)
+            if sha256(payload).hexdigest() != tree["sha256"] or tree_journal_receipt(payload) != tree:
+                raise ValueError("the HiFive Unleashed SD tree journal differs from its approval")

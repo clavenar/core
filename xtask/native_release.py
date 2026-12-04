@@ -37,7 +37,10 @@ from release_archive import publish_bundle
 from rv64_image import build_rv64_image, build_uboot_media
 from qemu_native import TARGETS, UNLEASHED_SD_HARTS, UNLEASHED_SD_MEMORY_MIB, machine, sd_arguments, virtio
 from uboot_media import SD_INPUT_MAX_BYTES
-from unleashed_sd import FDT_MAGIC, FIT_MAX_BYTES, SD_IMAGE, SD_SPL, SPL_MAX_BYTES, build_image as build_unleashed_sd
+from unleashed_sd import (
+    FDT_MAGIC, FIT_MAX_BYTES, SD_IMAGE, SD_SPL, SPL_MAX_BYTES, TREE_BYTES,
+    build_image as build_unleashed_sd, tree_journal_receipt,
+)
 from qemu_artifacts import (
     build_cargo_example, build_wasm_fixture, build_wasm_module, native_abi_sha256,
     native_network_cases_sha256, native_policy_cases, newc_archive, policy_cases_sha256,
@@ -144,7 +147,7 @@ def bundled_workers(directory, arch, organizer):
 
 def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_media=False, uboot_media=False,
            signer=None, approved_command=None, approved_input=None, approved_imports=None, archive=False,
-           unleashed_firmware=None, unleashed_input=None, unleashed_gem_loopback=False):
+           unleashed_firmware=None, unleashed_input=None, unleashed_gem_loopback=False, unleashed_tree=None):
     version = package_version("native/kernel/Cargo.toml")
     suffix = "-tls" if network is not None else ""
     label = "riscv64" if arch == "rv64" else arch
@@ -345,7 +348,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                 spl, fit = unleashed_firmware
                 (output / SD_SPL).write_bytes(spl)
                 volume = media.read_bytes()
-                receipt = build_unleashed_sd(output / SD_IMAGE, spl, fit, volume)
+                receipt = build_unleashed_sd(output / SD_IMAGE, spl, fit, volume, tree=unleashed_tree)
                 metadata["unleashed_sd"] = receipt
                 if unleashed_gem_loopback:
                     metadata["unleashed_gem_loopback"] = True
@@ -354,7 +357,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                                                     "sha256": sha256(unleashed_input).hexdigest()}
                 if rebuild_verified:
                     with TemporaryDirectory(prefix="clavenar-sd-rebuild-", dir=staging) as rebuild:
-                        if build_unleashed_sd(Path(rebuild) / SD_IMAGE, spl, fit, volume) != receipt:
+                        if build_unleashed_sd(Path(rebuild) / SD_IMAGE, spl, fit, volume, tree=unleashed_tree) != receipt:
                             raise SystemExit("The HiFive Unleashed SD image differs from an independent media build.")
                     metadata["unleashed_sd_rebuild_verified"] = True
         if uefi_media:
@@ -525,6 +528,8 @@ def main():
     parser.add_argument("--unleashed-fit-sha256", type=digest_argument, help="pin the HiFive Unleashed firmware FIT")
     parser.add_argument("--unleashed-input", type=Path, help="place a file in the HiFive Unleashed boot volume")
     parser.add_argument("--unleashed-input-sha256", type=digest_argument, help="pin the HiFive Unleashed boot input")
+    parser.add_argument("--unleashed-tree", type=Path, help="restore this extended RamFS journal on Unleashed SD boot")
+    parser.add_argument("--unleashed-tree-sha256", type=digest_argument, help="pin the Unleashed SD journal image")
     parser.add_argument("--unleashed-gem-loopback", action="store_true",
                         help="enable the HiFive Unleashed local Ethernet DMA check on SD boot")
     parser.add_argument("--wasi-command", type=Path, help="include a user-supplied WASI command module")
@@ -541,11 +546,12 @@ def main():
     args = parser.parse_args()
     sd_inputs = (args.unleashed_spl, args.unleashed_spl_sha256, args.unleashed_fit, args.unleashed_fit_sha256)
     sd_input = (args.unleashed_input, args.unleashed_input_sha256)
+    sd_tree = (args.unleashed_tree, args.unleashed_tree_sha256)
     if args.verify_bundle is not None:
         if (args.publisher_key is None or args.bundle_dir is not None or args.signing_key is not None
                 or args.target_dir is not None or args.network_profile is not None
                 or args.uefi_media or args.uboot_media or args.verify_reproducible or args.archive
-                or args.unleashed_gem_loopback or any(sd_inputs + sd_input)
+                or args.unleashed_gem_loopback or any(sd_inputs + sd_input + sd_tree)
                 or any(item is not None for item in (args.wasi_command, args.module_sha256, args.wasi_imports_sha256,
                                                     args.wasi_stdin_file, args.stdin_sha256))):
             parser.error("--verify-bundle requires --publisher-key and takes no build options")
@@ -587,6 +593,16 @@ def main():
     unleashed_input = None
     if args.unleashed_gem_loopback and unleashed_firmware is None:
         parser.error("--unleashed-gem-loopback requires packaged HiFive Unleashed SD firmware")
+    unleashed_tree = None
+    if any(sd_tree):
+        if unleashed_firmware is None or not all(sd_tree):
+            parser.error("HiFive Unleashed tree recovery requires a pinned journal and packaged SD firmware")
+        try:
+            unleashed_tree = read_limited(args.unleashed_tree, TREE_BYTES)
+            if tree_journal_receipt(unleashed_tree)["sha256"] != args.unleashed_tree_sha256:
+                raise ValueError("the HiFive Unleashed tree journal differs from its approval")
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"{error}\n")
     if any(sd_input):
         if unleashed_firmware is None or not all(sd_input):
             parser.error("HiFive Unleashed boot input requires a pinned file and packaged SD firmware")
@@ -636,7 +652,7 @@ def main():
                            approved_command=approved_command, approved_input=approved_input,
                            approved_imports=args.wasi_imports_sha256,
                            archive=args.archive, unleashed_firmware=unleashed_firmware, unleashed_input=unleashed_input,
-                           unleashed_gem_loopback=args.unleashed_gem_loopback)
+                           unleashed_gem_loopback=args.unleashed_gem_loopback, unleashed_tree=unleashed_tree)
     print(image)
     if args.archive:
         print(image.with_name(image.name + ".tar.gz"))
