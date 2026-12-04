@@ -84,9 +84,10 @@ ABI_SHIFT = ABI_INTEGER_LITERAL + rb"[ \t]*<<[ \t]*" + ABI_INTEGER_LITERAL
 ABI_WORD = (rb"(?:" + ABI_SHIFT + rb"|(?:usize::MAX|" + ABI_INTEGER_LITERAL +
             rb")(?:[ \t]*-[ \t]*" + ABI_INTEGER_LITERAL + rb")?)")
 ABI_ENUM_REFERENCES = rb"WAIT_EXITED|WAIT_FAULTED|WAIT_CANCELLED|SYSCALL_ERROR"
-# Fixed fields in the request header and the audit row exported by the native SDK.
+# Fixed fields in the request, audit record and import query exported by the native SDK.
 ABI_WASI_FIELDS = (rb"CAPTURE_STDOUT|PIN_MODULE|BIND_STDIN|PIN_STDIN|COMMAND_ENTRY|AUDIT_COMMAND|"
-                   rb"LAUNCH_AUDIT_WORDS|VERIFIED_BYTES|QUEUED|PROTECTED|COLLECTED")
+                   rb"LAUNCH_AUDIT_WORDS|VERIFIED_BYTES|QUEUED|PROTECTED|COLLECTED|"
+                   rb"MAX_WASI_COMMAND_IMPORTS|WASI_COMMAND_IMPORT_NAME_BYTES")
 ABI_WASI_RANGES = rb"MODULE_DIGEST|RESULT_DIGEST"
 ABI_BRIDGE_TAGS = (
     "VERSION", "PLAN_REQUEST", "PLAN_REPLY", "TOOL_REQUEST", "TOOL_REPLY", "CHECKPOINT_REPLY", "SEARCH_FIXTURE",
@@ -102,7 +103,7 @@ ABI_MEASUREMENTS = {
     "operation_selectors": ("selectors", "operation selectors"),
     "wire_enum_values": ("variants", "ABI enum values or representations"),
     "program_selectors": ("programs", "native launch selectors"),
-    "wasi_wire_fields": ("fields", "WASI launch and audit encodings"),
+    "wasi_wire_fields": ("fields", "WASI launch, audit and import query encodings"),
     "bridge_wire_fields": ("fields", "host bridge frame encodings"),
 }
 WASM_LIMIT_QUERIES = {
