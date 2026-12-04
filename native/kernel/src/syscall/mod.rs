@@ -32,8 +32,9 @@ use clv_abi::goal::{
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::wasm::{
-    PROBE_WASM_INTERPRETER_LIMITS, PROBE_WASM_LIMITS, PROBE_WASM_MODULE_LIMITS,
-    READ_VERIFY_WASI_STDIN, WasmInterpreterLimits, WasmLimits,
+    PROBE_WASI_COMMAND_IMPORT, PROBE_WASM_INTERPRETER_LIMITS, PROBE_WASM_LIMITS,
+    PROBE_WASM_MODULE_LIMITS, READ_VERIFY_WASI_STDIN, WASI_COMMAND_IMPORT_NAME_BYTES,
+    WasmInterpreterLimits, WasmLimits,
 };
 use clv_abi::{
     ABI_VERSION, AbiVersion, ChildEvent, FileReadError, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT,
@@ -140,6 +141,17 @@ pub(crate) fn dispatch(
                 clv_abi::wasm::WasmModuleLimits::CURRENT.registers();
             frame.results()[1..].copy_from_slice(&[module, execution, reserved]);
             marker
+        }
+        SYS_PROBE if a0 == PROBE_WASI_COMMAND_IMPORT => {
+            const IMPORTS: &[[u8; WASI_COMMAND_IMPORT_NAME_BYTES]] =
+                include_bytes!(concat!(env!("OUT_DIR"), "/wasi-command-imports.bin"))
+                    .as_chunks()
+                    .0;
+            let name = IMPORTS.get(a1).copied().unwrap_or_default();
+            for (result, word) in frame.results()[1..].iter_mut().zip(name.as_chunks::<8>().0) {
+                *result = u64::from_le_bytes(*word) as usize;
+            }
+            PROBE_WASI_COMMAND_IMPORT
         }
         SYS_PROBE => {
             if scheduler.current_guest_only_launch().is_none() {

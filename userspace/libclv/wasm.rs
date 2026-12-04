@@ -3,9 +3,10 @@ use clv_abi::agent::SHA256_BYTES;
 use clv_abi::wasm::{
     Arguments, CommandArguments, DEFAULT_FUEL, Entry, MAX_ARGUMENTS, MAX_COMMAND_ARGUMENT_BYTES,
     MAX_COMMAND_ARGUMENTS, MAX_FUEL, MAX_STDIN_BYTES, MAX_STDOUT_BYTES, Metered,
-    PROBE_WASM_INTERPRETER_LIMITS, PROBE_WASM_LIMITS, PROBE_WASM_MODULE_LIMITS, RESULT_BYTES,
+    PROBE_WASI_COMMAND_IMPORT, PROBE_WASM_INTERPRETER_LIMITS, PROBE_WASM_LIMITS,
+    PROBE_WASM_MODULE_LIMITS, RESULT_BYTES,
 };
-pub use clv_abi::wasm::{WasmInterpreterLimits, WasmLimits, WasmModuleLimits};
+pub use clv_abi::wasm::{WasiCommandImport, WasmInterpreterLimits, WasmLimits, WasmModuleLimits};
 use clv_abi::{FileReadError, MESSAGE_MAX_BYTES, ReplyKind, RequestKind, SYS_PROBE};
 
 const _: () = assert!(MAX_ARGUMENTS <= clv_wasm::MAX_PARAMETERS);
@@ -50,6 +51,13 @@ pub fn running_module_limits() -> Option<WasmModuleLimits> {
     let (marker, module, execution, reserved) =
         crate::ecall(SYS_PROBE, PROBE_WASM_MODULE_LIMITS, 0, 0, 0, 0);
     WasmModuleLimits::from_registers([marker, module, execution, reserved])
+}
+
+/// Queries a zero-based WASI command import name from the packaged worker's inventory.
+pub fn running_command_import(index: usize) -> Option<WasiCommandImport> {
+    let (marker, first, second, third) =
+        crate::ecall(SYS_PROBE, PROBE_WASI_COMMAND_IMPORT, index, 0, 0, 0);
+    WasiCommandImport::from_registers([marker, first, second, third])
 }
 
 #[derive(Clone, Copy)]

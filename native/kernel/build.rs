@@ -11,6 +11,7 @@ use clv_abi::agent::{
     ORGANIZE_FILE_V3, ORGANIZE_FILE_V4, ORGANIZE_FILE_V5, SHA256_BYTES,
 };
 use clv_abi::tool::FILE_TOOLS;
+use clv_abi::wasm::{MAX_WASI_COMMAND_IMPORTS, WASI_COMMAND_IMPORT_NAME_BYTES};
 use image_limits::{netd_image_max_bytes, program_image_max_bytes, shell_image_max_bytes};
 use sha2::{Digest, Sha256};
 use std::env;
@@ -22,6 +23,7 @@ use std::process::Command;
 fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    write_wasi_command_imports(&output);
     let userspace = root.join("userspace");
     for id in [
         FIND_GREETING_V1,
@@ -139,6 +141,18 @@ fn main() {
         })
         .collect();
     fs::write(output.join("tool-image-hashes.rs"), format!("{hashes:?}")).unwrap();
+}
+
+fn write_wasi_command_imports(output: &Path) {
+    let names = clv_wasm::WASI_COMMAND_IMPORTS;
+    assert!(!names.is_empty() && names.len() <= MAX_WASI_COMMAND_IMPORTS);
+    let mut registry = Vec::with_capacity(names.len() * WASI_COMMAND_IMPORT_NAME_BYTES);
+    for name in names {
+        let mut entry = [0; WASI_COMMAND_IMPORT_NAME_BYTES];
+        entry[..name.len()].copy_from_slice(name.as_bytes());
+        registry.extend(entry);
+    }
+    fs::write(output.join("wasi-command-imports.bin"), registry).unwrap();
 }
 
 fn build_user_libraries(root: &Path, userspace: &Path, output: &Path) {

@@ -120,6 +120,15 @@ and `a3` are zero. The SDK exposes the silent query as
 16 functions, 12 types, 24 declared locals, 12 operands, 16 nested control
 blocks and four call frames.
 
+Call 0 with `a0 = 0x434c5649` and a zero-based import index in `a1` returns
+the same marker in `a0`. Registers `a1` through `a3` carry 24 bytes of the
+ASCII name in little-endian order, with zero padding. The inventory has up
+to 64 names in lexical order. An index outside it returns three zero words.
+`clv::wasm::running_command_import()` returns `None` at the end of the list
+or on kernels that lack the query. These names describe the imports the
+command parser recognizes. Each call remains subject to the worker's bounded
+WASI profile and granted capabilities.
+
 Call 0 with `a0 = 0x434c5647` returns the same marker in `a0`, a bitmap
 of goal creation request layouts in `a1`, a bitmap of accepted egress policies
 in `a2` and the largest request size in bytes in `a3`. Layout version

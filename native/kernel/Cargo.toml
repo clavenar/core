@@ -1,6 +1,6 @@
 [package]
 name = "clavenar-kernel"
-version = "0.10.344"
+version = "0.10.345"
 edition = "2024"
 
 [features]
@@ -33,6 +33,7 @@ clavenar-kernel-portable = { path = "portable" }
 
 [build-dependencies]
 clv-abi = { path = "../../crates/clv-abi" }
+clv-wasm = { path = "../../crates/clv-wasm" }
 rustls-pki-types = { version = "=1.16.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"

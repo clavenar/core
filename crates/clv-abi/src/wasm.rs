@@ -21,6 +21,10 @@ pub const PROBE_WASM_LIMITS: usize = 0x434c_5657;
 pub const PROBE_WASM_INTERPRETER_LIMITS: usize = 0x434c_564d;
 /// Request and result marker for the native Wasm module structure limits query.
 pub const PROBE_WASM_MODULE_LIMITS: usize = 0x434c_5654;
+/// Request and result marker for a name in the packaged WASI command inventory.
+pub const PROBE_WASI_COMMAND_IMPORT: usize = 0x434c_5649;
+pub const MAX_WASI_COMMAND_IMPORTS: usize = 64;
+pub const WASI_COMMAND_IMPORT_NAME_BYTES: usize = 24;
 const CAPTURE_STDOUT: u16 = 1 << 15;
 const PIN_MODULE: u16 = 1 << 14;
 const BIND_STDIN: u16 = 1 << 13;
@@ -35,6 +39,47 @@ pub const GOAL_AUDIT_WASM: usize = 6;
 pub const WASM_AUDIT_WITH_STDIN: usize = 1;
 /// Classifies a SHA-256 verified read as stdin for this launch's WASI audit.
 pub const READ_VERIFY_WASI_STDIN: usize = 1 << 2;
+
+/// One name recognized by the packaged WASI Preview 1 command parser.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WasiCommandImport {
+    bytes: [u8; WASI_COMMAND_IMPORT_NAME_BYTES],
+    length: usize,
+}
+
+impl WasiCommandImport {
+    pub fn from_registers([marker, first, second, third]: [usize; 4]) -> Option<Self> {
+        if marker != PROBE_WASI_COMMAND_IMPORT {
+            return None;
+        }
+        let mut bytes = [0; WASI_COMMAND_IMPORT_NAME_BYTES];
+        for (chunk, word) in bytes
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip([first, second, third])
+        {
+            *chunk = (word as u64).to_le_bytes();
+        }
+        let length = bytes
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(bytes.len());
+        if !bytes[0].is_ascii_lowercase()
+            || !bytes[..length]
+                .iter()
+                .all(|&byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+            || bytes[length..].iter().any(|&byte| byte != 0)
+        {
+            return None;
+        }
+        Some(Self { bytes, length })
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.length]
+    }
+}
 
 /// Module structure and execution stack limits of the packaged Wasm worker.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

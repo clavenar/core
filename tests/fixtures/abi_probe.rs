@@ -3,10 +3,10 @@
 
 use clv::goal::{EgressPolicy, running_create_support};
 use clv::wasm::{
-    WasmInterpreterLimits, WasmLimits, WasmModuleLimits, running_interpreter_limits,
-    running_limits, running_module_limits,
+    WasmInterpreterLimits, WasmLimits, WasmModuleLimits, running_command_import,
+    running_interpreter_limits, running_limits, running_module_limits,
 };
-use clv_abi::{ABI_COMPATIBILITY_BASELINE, AbiVersion};
+use clv_abi::{ABI_COMPATIBILITY_BASELINE, AbiVersion, wasm::MAX_WASI_COMMAND_IMPORTS};
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 
@@ -133,6 +133,23 @@ pub extern "C" fn _start() -> ! {
         clv::exit(13);
     }
     clv::print(&line.bytes[..line.length]);
+    let mut expected = clv_wasm::WASI_COMMAND_IMPORTS.iter().peekable();
+    clv::print(b"wasi command imports");
+    for index in 0..MAX_WASI_COMMAND_IMPORTS {
+        let Some(import) = running_command_import(index) else {
+            break;
+        };
+        let _ = expected.next_if(|name| import.as_bytes() == name.as_bytes());
+        clv::print(b" ");
+        clv::print(import.as_bytes());
+    }
+    clv::print(b"\n");
+    if expected.peek().is_some()
+        || running_command_import(MAX_WASI_COMMAND_IMPORTS).is_some()
+        || running_command_import(usize::MAX).is_some()
+    {
+        clv::exit(14);
+    }
     clv::exit(0)
 }
 
