@@ -17,7 +17,8 @@ use std::str::Split;
 const TLS_HOSTNAME_MAX_BYTES: usize = 64;
 const HTTPS_PATH_MAX_BYTES: usize = 128;
 const HTTPS_TIMEOUT_MAX_MS: u64 = HTTPS_PROBE_TIMEOUT_NS / 1_000_000;
-const MCP_PATTERN_MAX_BYTES: usize = 64;
+const MCP_ARGUMENT_NAME_MAX_BYTES: usize = 32;
+const MCP_ARGUMENT_VALUE_MAX_BYTES: usize = 64;
 const LEGACY_PEER_SLOTS: usize = 4;
 
 struct PeerSection {
@@ -92,12 +93,20 @@ struct Peer {
     mcp_path: Option<String>,
     mcp_tool: Option<String>,
     mcp_pattern: Option<String>,
+    mcp_argument: Option<McpArgument>,
     mcp_catalog_pages: Option<usize>,
     mcp_result_max_bytes: Option<usize>,
     #[serde(default)]
     mcp_version: McpVersion,
     #[serde(default)]
     mcp_bearer_required: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpArgument {
+    name: String,
+    value: String,
 }
 
 #[derive(Deserialize)]
@@ -249,12 +258,26 @@ impl Peer {
                 "network profile {field}.mcp_tool must be 1–{MAX_MCP_TOOL_NAME_BYTES} ASCII letters, digits, periods, underscores or hyphens"
             );
         }
-        if let Some(pattern) = &self.mcp_pattern {
+        if let Some(argument) = &self.mcp_argument {
             assert!(
-                (1..=MCP_PATTERN_MAX_BYTES).contains(&pattern.len())
-                    && pattern.bytes().all(|byte| (b' '..=b'~').contains(&byte))
-                    && pattern.trim_ascii() == pattern.as_str(),
-                "network profile {field}.mcp_pattern must be 1–{MCP_PATTERN_MAX_BYTES} printable ASCII bytes with no leading or trailing spaces"
+                self.mcp_pattern.is_none(),
+                "network profile {field} cannot set both mcp_argument and mcp_pattern"
+            );
+            assert!(
+                (1..=MCP_ARGUMENT_NAME_MAX_BYTES).contains(&argument.name.len())
+                    && argument
+                        .name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)),
+                "network profile {field}.mcp_argument.name must be 1–{MCP_ARGUMENT_NAME_MAX_BYTES} ASCII letters, digits, periods, underscores or hyphens"
+            );
+        }
+        if let Some(value) = self.mcp_argument_value() {
+            assert!(
+                (1..=MCP_ARGUMENT_VALUE_MAX_BYTES).contains(&value.len())
+                    && value.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+                    && value.trim_ascii() == value,
+                "network profile {field} MCP argument must be 1–{MCP_ARGUMENT_VALUE_MAX_BYTES} printable ASCII bytes with no leading or trailing spaces"
             );
         }
         assert!(
@@ -267,6 +290,13 @@ impl Peer {
                 .is_none_or(|limit| (1..=MESSAGE_MAX_BYTES).contains(&limit)),
             "network profile {field}.mcp_result_max_bytes must be between 1 and {MESSAGE_MAX_BYTES}"
         );
+    }
+
+    fn mcp_argument_value(&self) -> Option<&str> {
+        self.mcp_argument
+            .as_ref()
+            .map(|argument| argument.value.as_str())
+            .or(self.mcp_pattern.as_deref())
     }
 
     fn source(&self, field: &str, ca_env: &str) -> String {
@@ -282,12 +312,17 @@ impl Peer {
             |limit| format!("text({limit})"),
         );
         let mcp_path = self.mcp_path.as_deref().unwrap_or("/mcp");
-        let mcp_tool = self
-            .mcp_tool
-            .as_deref()
-            .filter(|name| *name != MCP_SEARCH_TOOL)
-            .map_or_else(String::new, |name| format!("; tool({name:?})"));
-        let pattern = self.mcp_pattern.as_deref();
+        let tool = self.mcp_tool.as_deref().unwrap_or(MCP_SEARCH_TOOL);
+        let argument_name = self
+            .mcp_argument
+            .as_ref()
+            .map(|argument| argument.name.as_str());
+        let mcp_tool = match argument_name {
+            Some(name) if name != "pattern" => format!("; tool({tool:?}, {name:?})"),
+            _ if tool != MCP_SEARCH_TOOL => format!("; tool({tool:?})"),
+            _ => String::new(),
+        };
+        let argument_value = self.mcp_argument_value();
         let pages = self.mcp_catalog_pages.unwrap_or(MAX_MCP_CATALOG_PAGES);
         let mcp_result = self
             .mcp_result_max_bytes
@@ -320,7 +355,7 @@ impl Peer {
             "network profile {field}.leaf_sha256 fingerprints must differ"
         );
         format!(
-            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_response}), {mcp_path:?}, {pattern:?}, {pages}, {:?}, &{pins:?}{mcp_result}{mcp_tool})",
+            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_response}), {mcp_path:?}, {argument_value:?}, {pages}, {:?}, &{pins:?}{mcp_result}{mcp_tool})",
             self.hostname, self.port, self.mcp_version,
         )
     }

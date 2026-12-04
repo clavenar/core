@@ -137,11 +137,23 @@ impl<'a> Frame<'a> {
     }
 
     pub fn named_search_request(&mut self, name: &str, pattern: &str) -> fmt::Result {
-        self.write_str(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"#)?;
+        self.tool_request(name, "pattern", pattern)
+    }
+
+    pub fn tool_request(&mut self, name: &str, argument: &str, value: &str) -> fmt::Result {
+        self.write_str(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"#)?;
+        self.tool_arguments(name, argument, value)?;
+        self.write_str("}}")
+    }
+
+    pub fn tool_arguments(&mut self, name: &str, argument: &str, value: &str) -> fmt::Result {
+        self.write_str(r#""name":"#)?;
         self.string(name)?;
-        self.write_str(r#","arguments":{"pattern":"#)?;
-        self.string(pattern)?;
-        self.write_str("}}}")
+        self.write_str(r#","arguments":{"#)?;
+        self.string(argument)?;
+        self.write_char(':')?;
+        self.string(value)?;
+        self.write_char('}')
     }
 
     pub fn list_tools_page_request(&mut self, id: u8, cursor: Value<'_>) -> fmt::Result {
@@ -370,6 +382,16 @@ pub fn validate_named_search_page<'a>(
     pinned_name: &str,
     allow_pattern_header: bool,
 ) -> Option<SearchPage<'a>> {
+    validate_tool_page(list, pinned_name, "pattern", allow_pattern_header)
+}
+
+/// Checks a page for the approved tool and its single required string argument.
+pub fn validate_tool_page<'a>(
+    list: Value<'a>,
+    pinned_name: &str,
+    argument: &str,
+    allow_argument_header: bool,
+) -> Option<SearchPage<'a>> {
     let [tools, next_cursor] = list.fields([b"tools", b"nextCursor"])?;
     if next_cursor.is_some_and(|cursor| !cursor.is_string()) {
         return None;
@@ -385,7 +407,7 @@ pub fn validate_named_search_page<'a>(
         Some(())
     })?;
     let pattern_header = match selected {
-        Some(schema) => validate_search_schema(schema, allow_pattern_header)?,
+        Some(schema) => validate_tool_schema(schema, argument.as_bytes(), allow_argument_header)?,
         None => None,
     };
     Some(SearchPage {
@@ -395,10 +417,11 @@ pub fn validate_named_search_page<'a>(
     })
 }
 
-fn validate_search_schema(
-    schema: Value<'_>,
-    allow_pattern_header: bool,
-) -> Option<Option<Value<'_>>> {
+fn validate_tool_schema<'a>(
+    schema: Value<'a>,
+    argument: &[u8],
+    allow_argument_header: bool,
+) -> Option<Option<Value<'a>>> {
     let [kind, properties, required, additional, _] = schema.fields_only([
         b"type",
         b"properties",
@@ -406,16 +429,16 @@ fn validate_search_schema(
         b"additionalProperties",
         b"title",
     ])?;
-    let [pattern, _, pattern_header] =
+    let [value_type, _, header] =
         properties?
-            .sole_field(b"pattern")?
+            .sole_field(argument)?
             .fields_only([b"type", b"title", b"x-mcp-header"])?;
     (kind?.string_is(b"object")
-        && pattern?.string_is(b"string")
-        && required?.sole_item()?.string_is(b"pattern")
+        && value_type?.string_is(b"string")
+        && required?.sole_item()?.string_is(argument)
         && additional.is_none_or(|value| value.boolean() == Some(false))
-        && pattern_header.is_none_or(|value| allow_pattern_header && value.is_string()))
-    .then_some(pattern_header)
+        && header.is_none_or(|value| allow_argument_header && value.is_string()))
+    .then_some(header)
 }
 
 pub enum SearchResult {

@@ -29,7 +29,8 @@ pub(crate) struct HttpsEndpoint {
     pub https_response: GetResponse,
     pub mcp_path: &'static str,
     pub mcp_tool: &'static str,
-    pub mcp_pattern: &'static str,
+    pub mcp_argument_name: &'static str,
+    pub mcp_argument_value: &'static str,
     pub mcp_catalog_pages: usize,
     pub mcp_version: McpVersion,
     pub mcp_result_max_bytes: usize,
@@ -56,20 +57,24 @@ macro_rules! mcp_result_bytes {
 }
 
 #[cfg(feature = "tls-probe")]
-macro_rules! mcp_tool_name {
+macro_rules! mcp_tool_and_argument {
     () => {
-        clv::mcp::SEARCH_TOOL
+        (clv::mcp::SEARCH_TOOL, "pattern")
     };
     ($name:literal) => {
-        $name
+        ($name, "pattern")
+    };
+    ($name:literal, $argument:literal) => {
+        ($name, $argument)
     };
 }
 
 #[cfg(feature = "tls-probe")]
 macro_rules! https_endpoint {
     ($hostname:literal, $port:literal, $ca:expr, ($https_path:literal, $($https_response:tt)+),
-     $mcp_path:literal, $pattern:expr, $pages:expr, $mcp_version:ident, $pins:expr
-     $(, $result_bytes:literal)? $(; tool($tool:literal))?) => {
+     $mcp_path:literal, $argument_value:expr, $pages:expr, $mcp_version:ident, $pins:expr
+     $(, $result_bytes:literal)? $(; tool($tool:literal $(, $argument:literal)?))?) => {{
+        let (mcp_tool, mcp_argument_name) = mcp_tool_and_argument!($($tool $(, $argument)?)?);
         HttpsEndpoint {
             hostname: $hostname,
             port: $port,
@@ -78,16 +83,17 @@ macro_rules! https_endpoint {
             https_path: $https_path,
             https_response: get_response!($($https_response)+),
             mcp_path: $mcp_path,
-            mcp_tool: mcp_tool_name!($($tool)?),
-            mcp_pattern: match $pattern {
-                Some(pattern) => pattern,
+            mcp_tool,
+            mcp_argument_name,
+            mcp_argument_value: match $argument_value {
+                Some(value) => value,
                 None => "Hello",
             },
             mcp_catalog_pages: $pages,
             mcp_version: McpVersion::$mcp_version,
             mcp_result_max_bytes: mcp_result_bytes!($($result_bytes)?),
         }
-    };
+    }};
 }
 
 macro_rules! network_profile {

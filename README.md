@@ -2430,11 +2430,14 @@ their version and capabilities in each request.
 
 Set `mcp_tool` in a peer section to pin the name of its approved read-only
 tool. The default is `text.search`. A name can contain 1–63 ASCII letters,
-digits, periods, underscores or hyphens. Discovery requires one matching
-descriptor whose only argument is the required string `pattern`. The
-`mcp-list` reply gives the approved name. Set `mcp_pattern` to pin the
-argument. The default is `Hello`. The value takes 1–64 printable ASCII
-bytes with no leading or trailing spaces. A declared `Mcp-Param-*` header
+digits, periods, underscores or hyphens. The `mcp-list` reply gives the
+approved name after verifying its descriptor. Set `mcp_argument` to pin
+the required string property and its value, for example
+`mcp_argument = { name = "query", value = "Hello" }`. The name can contain
+1–32 ASCII letters, digits, periods, underscores or hyphens. The value
+takes 1–64 printable ASCII bytes with no leading or trailing spaces.
+Use `mcp_pattern` by itself to set the value for the default `pattern`
+property. The default value is `Hello`. A declared `Mcp-Param-*` header
 carries the same value as the JSON argument.
 Use `mcp_catalog_pages` to set the peer's discovery limit from one to
 three pages. The default is three. A cursor on the last allowed page

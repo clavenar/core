@@ -306,10 +306,10 @@ impl Scheduler {
         };
         let copied = if status == HttpsStatus::Complete
             && (exchange.kind == HttpsRequest::McpCall
-                || include_body && exchange.kind == HttpsRequest::Probe
-                || include_body && exchange.kind == HttpsRequest::McpList && length != 0)
+                || include_body
+                    && matches!(exchange.kind, HttpsRequest::Probe | HttpsRequest::McpList))
         {
-            if !copy(&exchange.result[..length]) {
+            if length != 0 && !copy(&exchange.result[..length]) {
                 return None;
             }
             Some(length)

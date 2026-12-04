@@ -2905,11 +2905,11 @@ calls the primary peer from the same VM. The eighth peer refuses the
 primary address and CA. Its completed search reply survives a cold boot
 with a read-only journal and no peer traffic.
 
-Peers `peer5` and `peer6` each approve a different MCP tool name. The
-fixture checks the reported discovery name, exact JSON invocation and
-the per-request protocol's `Mcp-Name` header. On each protocol, a catalog
-that omits, duplicates or changes the schema of the approved tool stops
-before invocation.
+Peers `peer5` and `peer6` approve `library.lookup` with `query` and
+`inventory.find` with `term`, respectively. The fixture checks the
+reported discovery name, exact JSON arguments and the per-request MCP
+headers. A catalog that omits, duplicates or changes the schema of the
+approved tool stops before invocation on either protocol.
 
 Use this sequence for a secondary search with a finite allowance.
 

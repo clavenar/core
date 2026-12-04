@@ -1,9 +1,7 @@
 //! MCP initialization, tool discovery and search over HTTPS.
 
 use clv::mcp::{self, FRAME_BYTES, Frame, Value};
-use clv::net::{
-    MAX_MCP_CATALOG_PAGES, MCP_TOKEN_BYTES, MESSAGE_MAX_BYTES, erase_secret, valid_mcp_result_text,
-};
+use clv::net::{MAX_MCP_CATALOG_PAGES, MESSAGE_MAX_BYTES, erase_secret, valid_mcp_result_text};
 use core::fmt::{self, Write};
 
 use super::{ExpectedResponse, Failure, HttpsConnection, RESPONSE_BYTES, sse};
@@ -11,9 +9,9 @@ use crate::http_response::MAX_SESSION_ID_BYTES;
 use crate::profile::McpVersion;
 
 const PER_REQUEST_VERSION: &str = "2026-07-28";
-const PATTERN_HEADER_BYTES: usize = 64;
-// Include room for authorization and content-coding headers at the profile limits.
-const REQUEST_HEADER_BYTES: usize = FRAME_BYTES + MCP_TOKEN_BYTES + 64;
+const ARGUMENT_HEADER_BYTES: usize = 64;
+// The request may include a maximum-size path, tool name, argument header and bearer token.
+const REQUEST_HEADER_BYTES: usize = 1024;
 // Invocation keeps ID 3 on both the single-page and paginated paths.
 const PAGE_IDS: [(u8, &str); MAX_MCP_CATALOG_PAGES] = [(2, "2"), (4, "4"), (5, "5")];
 // Two setup attempts may each use two initialization requests and all discovery pages.
@@ -76,14 +74,14 @@ struct SessionId {
     length: usize,
 }
 
-struct PatternHeader {
-    name: [u8; PATTERN_HEADER_BYTES],
+struct ArgumentHeader {
+    name: [u8; ARGUMENT_HEADER_BYTES],
     length: usize,
 }
 
-impl PatternHeader {
+impl ArgumentHeader {
     fn decode(value: Value<'_>) -> Result<Self, Failure> {
-        let mut name = [0; PATTERN_HEADER_BYTES];
+        let mut name = [0; ARGUMENT_HEADER_BYTES];
         let length = value
             .decode_string(&mut name)
             .ok_or(Failure::InvalidResponse)?;
@@ -104,7 +102,7 @@ impl PatternHeader {
 
 struct PreparedSearch {
     session: Option<SessionId>,
-    pattern_header: Option<PatternHeader>,
+    argument_header: Option<ArgumentHeader>,
 }
 
 impl SessionId {
@@ -254,24 +252,32 @@ fn find_search(
         mcp::LIST_TOOLS_REQUEST.as_bytes()
     };
     let mut found = false;
-    let mut pattern_header = None;
+    let mut argument_header = None;
     for (index, &(_, response_id)) in pages.iter().enumerate() {
         let result = https.post(Method::List, request, session.as_ref(), response)?;
         let list = result.result(response_id, version, Method::List)?;
-        let page = mcp::validate_named_search_page(list, https.endpoint.mcp_tool, per_request)
-            .ok_or(Failure::InvalidResponse)?;
+        let page = mcp::validate_tool_page(
+            list,
+            https.endpoint.mcp_tool,
+            https.endpoint.mcp_argument_name,
+            per_request,
+        )
+        .ok_or(Failure::InvalidResponse)?;
         if page.contains_search {
             if found {
                 return Err(Failure::InvalidResponse);
             }
             found = true;
-            pattern_header = page.pattern_header.map(PatternHeader::decode).transpose()?;
+            argument_header = page
+                .pattern_header
+                .map(ArgumentHeader::decode)
+                .transpose()?;
         }
         let Some(cursor) = page.next_cursor else {
             return found
                 .then_some(PreparedSearch {
                     session,
-                    pattern_header,
+                    argument_header,
                 })
                 .ok_or(Failure::InvalidResponse);
         };
@@ -309,20 +315,19 @@ pub(super) fn call_search(
     let search = prepare_search(https, response)?;
     let version = https.endpoint.mcp_version;
     let tool = https.endpoint.mcp_tool;
-    let pattern = https.endpoint.mcp_pattern;
-    let method = Method::Search(search.pattern_header.as_ref().map(PatternHeader::as_str));
+    let argument = https.endpoint.mcp_argument_name;
+    let value = https.endpoint.mcp_argument_value;
+    let method = Method::Search(search.argument_header.as_ref().map(ArgumentHeader::as_str));
     let mut buffer = [0; FRAME_BYTES];
     let request = if version == McpVersion::PerRequest {
         let mut frame = method.per_request(&mut buffer, 3)?;
-        frame.write_str(r#","name":"#)?;
-        frame.string(tool)?;
-        frame.write_str(r#","arguments":{"pattern":"#)?;
-        frame.string(pattern)?;
-        frame.write_str("}}}")?;
+        frame.write_char(',')?;
+        frame.tool_arguments(tool, argument, value)?;
+        frame.write_str("}}")?;
         frame
     } else {
         let mut frame = Frame::new(&mut buffer);
-        frame.named_search_request(tool, pattern)?;
+        frame.tool_request(tool, argument, value)?;
         frame
     };
     let result = https.post(
@@ -375,11 +380,11 @@ impl HttpsConnection<'_, '_> {
                     "MCP-Protocol-Version: {PER_REQUEST_VERSION}\r\nMcp-Method: {}\r\n",
                     method.name()
                 )?;
-                if let Method::Search(pattern_header) = method {
+                if let Method::Search(argument_header) = method {
                     write!(header, "Mcp-Name: {}\r\n", self.endpoint.mcp_tool)?;
-                    if let Some(name) = pattern_header {
-                        let pattern = self.endpoint.mcp_pattern;
-                        write!(header, "Mcp-Param-{name}: {pattern}\r\n")?;
+                    if let Some(name) = argument_header {
+                        let value = self.endpoint.mcp_argument_value;
+                        write!(header, "Mcp-Param-{name}: {value}\r\n")?;
                     }
                 }
             } else if expected != ExpectedResponse::McpInitialize {
