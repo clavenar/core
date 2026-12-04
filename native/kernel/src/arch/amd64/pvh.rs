@@ -40,9 +40,11 @@ pub(super) unsafe fn from_loader(address: usize) -> Option<BootInfo> {
     let regions = MemoryMap::new(entries, REGION_BYTES)?;
     let module = match start.modules {
         0 => Ok(None),
-        1 => unsafe { records::<Module>(start.modlist, 1) }
-            .map(|records| {
-                let module = &records[0];
+        1 => unsafe { records::<u8>(start.modlist, size_of::<Module>()) }
+            .map(|bytes| {
+                // Qboot writes this record on its 32-bit stack. Its fields can
+                // be four-byte aligned, so borrow only the checked bytes.
+                let module = unsafe { bytes.as_ptr().cast::<Module>().read_unaligned() };
                 Some(ModuleRange {
                     address: module.address,
                     size: module.size,
