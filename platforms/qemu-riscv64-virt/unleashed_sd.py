@@ -11,6 +11,7 @@ from uboot_media import VOLUME_BYTES
 
 
 SD_IMAGE = "clavenar-sifive-unleashed-sd.img"
+SD_PRIVATE_COPY = "unleashed-scratch.img"
 SD_SPL = "sifive-unleashed-spl.bin"
 SD_FORMAT = "sifive-unleashed-gpt"
 SD_BYTES = 32 * 1024 * 1024
@@ -37,6 +38,7 @@ TREE_BYTES = len(EMPTY_EXTENDED_TREE)
 SCRATCH_START = 28 * 1024 * 1024 // SECTOR_BYTES
 SCRATCH_INITIAL = b"CLVDEMO1".ljust(2 * SECTOR_BYTES, b"\0")
 SCRATCH_INITIAL_SHA256 = sha256(SCRATCH_INITIAL).hexdigest()
+SCRATCH_MARKER = b"CLVSAVE1".ljust(SECTOR_BYTES, b"\0")
 TREE_PARTITION = (TREE_START, TREE_START + TREE_BYTES // SECTOR_BYTES - 1,
                   "b99b1a2e-a07e-5d1c-b6f1-b445481d084f", "clavenar-tree", 0)
 SCRATCH_PARTITION = (SCRATCH_START, SCRATCH_START + 1,
@@ -177,3 +179,19 @@ def verify_image(path, metadata):
             image.seek(SCRATCH_START * SECTOR_BYTES)
             if image.read(len(SCRATCH_INITIAL)) != SCRATCH_INITIAL:
                 raise ValueError("the HiFive Unleashed SD scratch partition differs from its initial contents")
+
+
+def confirm_scratch_write(path, initial_sha256):
+    with path.open("rb") as image:
+        raw = image.read(SD_BYTES + 1)
+    offset = (SCRATCH_START + 1) * SECTOR_BYTES
+    end = offset + SECTOR_BYTES
+    if len(raw) != SD_BYTES or raw[offset:end] != SCRATCH_MARKER:
+        raise ValueError("the private SD image lacks the verified scratch marker")
+    contents = memoryview(raw)
+    initial = sha256(contents[:offset])
+    initial.update(bytes(SECTOR_BYTES))
+    initial.update(contents[end:])
+    if initial.hexdigest() != initial_sha256:
+        raise ValueError("the private SD image changed outside the scratch marker sector")
+    return sha256(contents).hexdigest()

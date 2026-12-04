@@ -14,7 +14,7 @@ from boot_bundle import (
 )
 from host_json import decode_json
 from uboot_media import SD_GUEST_INPUT_NAME
-from unleashed_sd import valid_gem_loopback
+from unleashed_sd import confirm_scratch_write, valid_gem_loopback
 
 PROMPT = b"\x1b[32mclsh> \x1b[0m"
 HANDLE = rb"0x[0-9a-f]{16}"
@@ -930,7 +930,7 @@ class MachineGoal:
         self.wasi_reply = None
         self.wasi_import_digest = None
         self.require_gem_loopback = False
-        self.require_sd_scratch = False
+        self.sd_scratch = None
         self.sd_tree = None
         self.sd_tree_audit = False
         self.publication_attempt = None
@@ -1104,12 +1104,17 @@ class MachineGoal:
             except ValueError:
                 self.receipt["failure"] = "gem-loopback-unconfirmed"
                 raise
-        if self.index == 0 and self.require_sd_scratch:
+        if self.index == 0 and self.sd_scratch is not None:
             markers = [line for line in response.splitlines() if line.startswith(b"spi sd scratch ")]
             if markers != [b"spi sd scratch marker written and verified"]:
                 self.receipt["failure"] = "sd-scratch-unconfirmed"
                 raise ValueError("the guest did not confirm the admitted Unleashed SD scratch write")
-            self.receipt["sd_scratch"] = {"state": "write-confirmed", "medium": "temporary-overlay"}
+            try:
+                digest = confirm_scratch_write(self.sd_scratch.path, self.sd_scratch.digest)
+            except (OSError, ValueError):
+                self.receipt["failure"] = "sd-scratch-media-mismatch"
+                raise
+            self.receipt["sd_scratch"] = {"state": "write-confirmed", "medium": "private-copy", "sha256": digest}
         if self.index == 0 and self.sd_tree is not None:
             try:
                 self.receipt["sd_tree"] = confirm_unleashed_tree(response, self.sd_tree, self.sd_tree_audit)

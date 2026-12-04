@@ -1528,10 +1528,11 @@ qemu-system-riscv64 -machine sifive_u,msel=11 -accel tcg,thread=single -smp 5 -m
 The first boot prints `spi sd scratch marker written and verified`.
 The second prints `spi sd scratch marker recovered`.
 
-For `--unleashed-sd` managed goals, the launcher requires the write
-confirmation before sending the first shell command. The machine record
-saves the result under `goal.sd_scratch`. Every managed boot starts
-from the signed image with a fresh temporary overlay.
+For `--unleashed-sd` managed goals with this fixture, the launcher makes a
+private copy of the signed image. Before sending the first shell command,
+it checks the guest confirmation and verifies that the copy differs from
+the signed image only in the marker sector. The machine record saves the
+result and the changed image digest under `goal.sd_scratch`.
 
 Add `--unleashed-gem-loopback` to the SD bundle build to enable the local
 Ethernet DMA check after firmware boot. The signed bundle records the

@@ -4,6 +4,7 @@ import argparse
 from collections.abc import Callable
 from contextlib import ExitStack, closing
 from functools import partial
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -59,7 +60,8 @@ from release_withdrawals import add_withdrawal_options, load_withdrawals
 from uboot_media import VOLUME_BYTES, verify_payloads as verify_uboot, verify_sd_input
 from uefi_media import verify_payloads
 from unleashed_sd import (
-    SD_BYTES, SD_SPL, SPL_MAX_BYTES, boot_firmware as unleashed_sd_firmware, verify_image as verify_unleashed_sd,
+    SD_BYTES, SD_PRIVATE_COPY, SD_SPL, SPL_MAX_BYTES,
+    boot_firmware as unleashed_sd_firmware, verify_image as verify_unleashed_sd,
 )
 from replay_backend import ReplayJournal, journal_files, load_goal_replay
 
@@ -1164,7 +1166,6 @@ def run_command(parser, lease_options, args, boot_sources):
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         goal.require_gem_loopback = sd_firmware is not None and release.get("unleashed_gem_loopback", False)
-        goal.require_sd_scratch = sd_firmware is not None and release["unleashed_sd"].get("scratch", False)
         goal.sd_tree = sd_tree
         goal.sd_tree_audit = sd_tree_audit in (1, 2)
         definition = goal.receipt["definition"]
@@ -1386,6 +1387,10 @@ def run_command(parser, lease_options, args, boot_sources):
                 worker_args.extend(["--journal", str(journal)])
         elif record and args.mode == "replay" and args.journal is None:
             worker_args.extend(["--journal", str(record.directory / "broker.sqlite3")])
+        sd_scratch = None
+        if goal is not None and sd_firmware is not None and release["unleashed_sd"].get("scratch", False):
+            sd_media = release["unleashed_sd"]
+            sd_scratch = args.bundle / sd_media["file"], sd_media["sha256"]
         try:
             if checkpoint_source and definition not in READ_ONLY_RECOVERY_GOALS:
                 try:
@@ -1397,7 +1402,7 @@ def run_command(parser, lease_options, args, boot_sources):
                              scratch=args.scratch_tree, artifact_path=args.artifact_path, review_ms=args.review_ms,
                              goal=goal, journal=journal, retain_checkpoint=args.retain_checkpoint, initrd=command_initrd,
                              checkpoint=checkpoint, keep_tree=args.retain_tree, tree_read_only=tree_read_only,
-                             tree_review_ms=args.tree_review_ms,
+                             tree_review_ms=args.tree_review_ms, sd_scratch=sd_scratch,
                              cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,
                                                                          args.cpu_percent or 100, args.cpu_ms), base=base)
             if code == 0 and (args.rank_result or args.wasi_result):
@@ -1479,8 +1484,16 @@ def run_command(parser, lease_options, args, boot_sources):
                 boot_files = uboot_arguments(image.path, code.path, board=args.board)
             if sd_firmware is not None:
                 sd_media = release["unleashed_sd"]
-                image = snapshot(args.bundle / sd_media["file"], root / sd_media["file"],
-                                 sd_media["sha256"], maximum=SD_BYTES)
+                scratch = Path(os.environ["TMPDIR"]) / SD_PRIVATE_COPY if restricted and sd_media.get("scratch") else None
+                private_copy = scratch is not None and scratch.is_file()
+                if private_copy:
+                    sd_image = scratch
+                    with sd_image.open("rb") as source:
+                        if file_digest(source, "sha256").hexdigest() != sd_media["sha256"]:
+                            raise ValueError("the private SD boot copy differs from the signed image")
+                else:
+                    sd_image = snapshot(args.bundle / sd_media["file"], root / sd_media["file"],
+                                        sd_media["sha256"], maximum=SD_BYTES).path
                 sd_spl = snapshot(args.bundle / SD_SPL, root / SD_SPL,
                                   sd_media["spl_sha256"], maximum=SPL_MAX_BYTES)
                 media = release["uboot_media"]
@@ -1488,11 +1501,11 @@ def run_command(parser, lease_options, args, boot_sources):
                                   media["sha256"], maximum=VOLUME_BYTES)
                 verify_uboot(volume.path, media["kernel_image_sha256"], initrd.digest,
                              gem_loopback=release.get("unleashed_gem_loopback", False))
-                verify_unleashed_sd(image.path, sd_media)
+                verify_unleashed_sd(sd_image, sd_media)
                 if "unleashed_input" in release:
                     verify_sd_input(volume.path, release["unleashed_input"])
                 firmware = sd_firmware
-                boot_files = sd_arguments(image.path)
+                boot_files = sd_arguments(sd_image, private_copy=private_copy)
         except (OSError, ValueError) as error:
             parser.error(str(error))
         identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None,

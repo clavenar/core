@@ -97,10 +97,11 @@ def uefi_arguments(image, code, variables, medium, *, optical_boot_index=UEFI_OP
     return (*drive, "-device", "ich9-usb-ehci1,id=ehci", "-device", "usb-storage,bus=ehci.0,drive=uefiusb,bootindex=1")
 
 
-def sd_arguments(volume):
+def sd_arguments(volume, *, private_copy=False):
     path = str(volume).replace(",", ",,")
-    # The SD controller needs a writable backend. QEMU discards its temporary overlay.
-    return ("-drive", f"if=sd,file={path},format=raw,snapshot=on")
+    # The SD controller needs a writable backend. A leased private copy can be measured by the owner.
+    protection = "cache=writethrough" if private_copy else "snapshot=on"
+    return ("-drive", f"if=sd,file={path},format=raw,{protection}")
 
 
 def uboot_arguments(volume, firmware, *, board=None):

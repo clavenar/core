@@ -12,12 +12,14 @@ from signal import SIGHUP, SIGINT, SIGKILL, SIGTERM, signal
 from subprocess import PIPE, Popen, TimeoutExpired
 import time
 
+from boot_images import snapshot
 from machine_account import accounting
 from machine_checkpoint import checkpoint_image, confirm_native_checkpoint, confirm_terminal, retain_pause
 from machine_artifact import EMPTY_TREE, inspect_scratch, retain_tree, review_deadline
 from machine_goal import NATIVE_CHECKPOINT_GOAL, NATIVE_INSPECT_GOAL
 from machine_record import cancellation_requested, control_endpoint, runtime_directory, retain_read_only
 from machine_resources import Limits, counters, cpu_exhausted, drain, worker_group
+from unleashed_sd import SD_BYTES, SD_PRIVATE_COPY
 
 
 def lease_clock():
@@ -111,7 +113,8 @@ def record_readiness(events, record):
 
 def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None, journal=None,
               cgroup_parent=None, limits=Limits(), base=None, review_ms=None, checkpoint=None,
-              retain_checkpoint=False, keep_tree=False, tree_read_only=False, tree_review_ms=None, initrd=None):
+              retain_checkpoint=False, keep_tree=False, tree_read_only=False, tree_review_ms=None, initrd=None,
+              sd_scratch=None):
     deadline = lease_clock() + milliseconds / 1000
     stopped = None
 
@@ -139,6 +142,10 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 if record:
                     record.update(record.data["state"], derived_initrd_sha256=digest)
                 command = [*command, "--initrd", archive, "--initrd-sha256", digest]
+            if sd_scratch is not None:
+                source, digest = sd_scratch
+                goal.sd_scratch = snapshot(source, Path(directory) / SD_PRIVATE_COPY, digest, maximum=SD_BYTES)
+                goal.sd_scratch.path.chmod(0o600)
             if checkpoint is not None:
                 checkpoint_disk = Path(directory) / "checkpoint.img"
                 if record:
