@@ -1221,9 +1221,13 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_shell(qemu_args=("-initrd", shell_program_archive(path))):
                 self.create_goal("--read-bytes 18")
                 self.expect_line("goal grant-file /hello.txt", b"file granted")
-                run_output = self.shell.command("goal run external")
-                wait_output = self.expect_line("wait external", b"external exited 0x000000000000002a")
-                self.assertIn(HELLO_TEXT, (run_output + wait_output).splitlines())
+                output = self.shell.command("goal run external")
+                # The worker may write after the prompt. Drain its output before
+                # the shell echoes the next command on the same UART.
+                if b"external ELF" not in output.splitlines():
+                    output += self.shell.read_until(b"external ELF\r\n", "external file probe output")
+                self.assertIn(HELLO_TEXT, output.splitlines())
+                self.expect_line("wait external", b"external exited 0x000000000000002a")
                 self.expect_line("goal budget", b"read_bytes=18 read_limit_bytes=18 read_remaining_bytes=0")
 
     def test_timer_uses_firmware_timebase(self):
