@@ -160,6 +160,11 @@ recover it through VirtIO on AMD64 KVM. The verifier checks the private SD
 image against the signed media and the approved tree. Physical board
 validation remains open. [Writable SD journal](README.md#assemble-a-hifive-unleashed-sd-image)
 
+Paired deployment runs with the Unleashed option publish an approved file
+to the blank signed journal and restore it read-only in a fresh SD boot.
+The signed report contains the exported journal bytes and both machine
+receipts for offline verification. [Paired verification](tests/verify_deployment_release.py)
+
 ## Standalone release qualification
 
 The Phase 15 check covers RV64 TCG and AMD64 TCG and KVM on an

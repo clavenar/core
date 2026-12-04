@@ -447,7 +447,7 @@ jobs:
             spl="$RUNNER_TEMP/hifive-unleashed/spl/u-boot-spl.bin"
             fit="$RUNNER_TEMP/hifive-unleashed/u-boot.itb"
             sd_media=(--unleashed-spl "$spl" --unleashed-spl-sha256 "$(pin "$spl")"
-                      --unleashed-fit "$fit" --unleashed-fit-sha256 "$(pin "$fit")")
+                      --unleashed-fit "$fit" --unleashed-fit-sha256 "$(pin "$fit")" --unleashed-writable-tree)
           fi
           current_bundles=$(build_pair "$PWD" "${sd_media[@]}")
           cargo_lock=$(git show "$GITHUB_SHA:Cargo.lock" | sha256sum | cut -d ' ' -f 1)

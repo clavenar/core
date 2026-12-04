@@ -34,6 +34,7 @@ from boot_bundle import (
 )
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES, package_archive
 from host_json import decode_json
+from machine_artifact import latest_tree
 from machine_goal import packaged_wasi_command
 from machine_record import sync_directory
 from native_policy import verification_host
@@ -59,7 +60,10 @@ from release_qualification import (
     verify_wasi_command_import_observation,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
-from unleashed_sd import boot_firmware as unleashed_sd_firmware
+from unleashed_sd import (
+    EMPTY_TREE_RECEIPT, SD_BYTES, TREE_BYTES, boot_firmware as unleashed_sd_firmware, derived_tree_firmware,
+    replace_writable_tree, tree_journal_receipt,
+)
 
 
 SNAPSHOT_RESTORE_FIELDS = ("arch", "accel", "uefi", "uboot", "release", "tree_journal", "manifest_sha256",
@@ -634,6 +638,57 @@ def verify_unleashed_boot_receipt(report, options):
     approved = qualified_unleashed_qemu_digest(report, bundle, require_reproducible=options.require_reproducible)
     if qemu_pin not in (None, approved):
         raise ValueError("the signed Unleashed SD boot differs from the approved QEMU executable")
+    verify_unleashed_publication_receipt(report, bundle, approved)
+
+
+def verify_unleashed_publication_receipt(report, bundle, qemu_pin):
+    sd = bundle.identity["unleashed_sd"]
+    evidence = report_value(report, "acceptance", "unleashed_publication")
+    if "writable_tree" not in sd and evidence is None:
+        return
+    if sd.get("writable_tree") != EMPTY_TREE_RECEIPT or not isinstance(evidence, dict):
+        raise ValueError("the signed Unleashed qualification lacks a publication from its blank SD journal")
+    journal_hex = evidence.get("journal_hex")
+    if (not isinstance(journal_hex, str) or len(journal_hex) != 2 * TREE_BYTES
+            or re.fullmatch(r"[a-f0-9]+", journal_hex) is None):
+        raise ValueError("the signed Unleashed publication lacks its extended journal bytes")
+    journal = bytes.fromhex(journal_hex)
+    tree = tree_journal_receipt(journal)
+    result_pin = sha256(b"approved").hexdigest()
+    if tree["generation"] != 1 or tree["revision"] != 2 or latest_tree(journal).contents.files != {b"/work/note.txt": b"approved"}:
+        raise ValueError("the qualified Unleashed SD journal differs from the reviewed fixture publication")
+
+    published, restored = (evidence.get(label) for label in ("published", "restored"))
+    boot = unleashed_sd_firmware(bundle.identity)
+    with TemporaryDirectory(prefix="clv-unleashed-publication-") as temporary:
+        copy = snapshot(bundle.directory / sd["file"], Path(temporary) / sd["file"], sd["sha256"], maximum=SD_BYTES)
+        copy.path.chmod(0o600)
+        derived_pin = replace_writable_tree(copy.path, journal, sd, read_only=True)
+    derived = derived_tree_firmware(boot, derived_pin, tree["sha256"], read_only=True)
+    common = {"architecture": "rv64", "accelerator": "tcg", "board": "sifive_u", "transport": "standalone",
+              "state": "finished", "readiness": "guest-shell", "qemu_sha256": qemu_pin,
+              "kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256}
+    storage = {key: tree[key] for key in ("batch_sha256", "checksum", "generation", "revision")}
+    for row, firmware, state in ((published, boot, "committed"), (restored, derived, "unchanged")):
+        if (not isinstance(row, dict) or any(row.get(key) != value for key, value in common.items())
+                or report_value(row, "release", "manifest_sha256") != bundle.identity["manifest_sha256"]
+                or row.get("firmware") != firmware or row.get("firmware_request") != firmware
+                or report_value(row, "goal", "state") != "completed"
+                or row.get("storage") != storage | {"state": state, "medium": "unleashed-sd"}):
+            raise ValueError("the Unleashed publication boot receipt differs from the approved SD release or tree")
+    owner = published.get("machine_id")
+    if (not isinstance(owner, str) or re.fullmatch(r"[a-f0-9]{32}", owner) is None or owner == restored.get("machine_id")
+            or report_value(published, "goal", "definition") != "publish-note"
+            or report_value(published, "goal", "batch_sha256") != tree["batch_sha256"]
+            or report_value(published, "goal", "file_update", "output_sha256") != result_pin
+            or report_value(published, "artifact", "sha256") != result_pin
+            or any(report_value(published, "tree", key) != value for key, value in tree.items())
+            or report_value(published, "tree", "state") != "approved"
+            or report_value(restored, "input_tree", "machine_id") != owner
+            or report_value(restored, "input_tree", "sha256") != tree["sha256"]
+            or report_value(restored, "goal", "definition") != "inspect-tree"
+            or report_value(restored, "goal", "sd_tree") != tree):
+        raise ValueError("the Unleashed restore differs from the approved publication and journal bytes")
 
 
 def verify_saved_boot_pins(report, options):
@@ -1548,6 +1603,45 @@ def verify_native_recovery(report, options):
             or directions != {("rv64", "amd64"), ("amd64", "rv64")}):
         raise ValueError("the native recovery evidence differs from the paired release")
     return evidence
+
+
+def qualify_unleashed_publication(report, options):
+    manifest = report["native"]["rv64"]["manifest_sha256"]
+    publisher = load_publisher_key(options.native_publisher_key) if options.native_publisher_key is not None else None
+    bundle = boot_bundle(options.rv64_bundle, manifest, publisher_key=publisher, verify_files=True)
+    sd = bundle.identity["unleashed_sd"]
+    if "writable_tree" not in sd:
+        return None
+    if sd["writable_tree"] != EMPTY_TREE_RECEIPT:
+        raise ValueError("Unleashed publication qualification requires a blank writable SD journal")
+    bridge = [sys.executable, "-Bu", ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"]
+    launch = ["--unleashed-sd", "--standalone", "--bundle", options.rv64_bundle.resolve(), "--bundle-sha256", manifest,
+              "--qemu-executable", options.rv64_unleashed_qemu.resolve(), "--qemu-sha256", options.rv64_unleashed_qemu_sha256,
+              "--lease-ms", "75000"]
+    if options.native_publisher_key is not None:
+        launch.extend(("--bundle-publisher-key", options.native_publisher_key.resolve()))
+
+    def invoke(phase, args, timeout):
+        result = run([*bridge, *args], capture_output=True, timeout=timeout)
+        if result.returncode:
+            detail = result.stderr.decode(errors="replace").strip()[-4096:]
+            raise ValueError(f"the Unleashed SD {phase} exited with status {result.returncode}\n{detail}")
+
+    with TemporaryDirectory(prefix="clv-unleashed-publication-") as temporary:
+        directory = Path(temporary)
+        producer, reader = directory / "producer", directory / "reader"
+        producer_record = producer / "machine.json"
+        invoke("publication", [*launch, "--machine-dir", producer, "--run-goal", "publish-note", "--retain-tree"], 79)
+        saved = decode_json(read_limited(producer_record, 64 * 1024))
+        pin = measured_digest(saved, "retained SD tree", "tree", "sha256")
+        invoke("tree approval", ["--approve-tree", producer, "--tree-sha256", pin], 8)
+        exported = directory / "tree.img"
+        invoke("tree export", ["--export-tree", producer, "--tree-sha256", pin, "--output", exported], 8)
+        invoke("read-only handoff", [*launch, "--machine-dir", reader, "--run-goal", "inspect-tree",
+                                     "--tree-from-machine", producer, "--tree-sha256", pin], 79)
+        return {"published": decode_json(read_limited(producer_record, 64 * 1024)),
+                "restored": decode_json(read_limited(reader / "machine.json", 64 * 1024)),
+                "journal_hex": read_limited(exported, TREE_BYTES).hex()}
 
 
 def confirm_native_upgrade_receipt(report, observed, source, target, accelerator, native_abi):
@@ -2488,6 +2582,8 @@ def run_acceptance(report, options, snapshot_directory=None):
         raise ValueError("the Unleashed SD boot check requires the packaged SIMD workload")
     if "simd_score" in report and (options.qualify_paired or sd_qemu is not None):
         acceptance["simd_score"] = verify_packaged_linear_score(report, options, name="simd_score")
+    if sd_qemu is not None and (publication := qualify_unleashed_publication(report, options)) is not None:
+        acceptance["unleashed_publication"] = publication
     if options.qualify_paired and "float_score" in report:
         fuel_limit = portable_fuel_limit(verify_bundle(hosted, options.manifest_sha256)["build"])
         acceptance["float_score"] = verify_packaged_linear_score(
