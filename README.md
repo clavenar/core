@@ -665,9 +665,10 @@ measurement in the paired report. AMD64 bundles with `microvm_virtio_block`
 also retain the approved tree journal. Offline review can require the ROM digest
 with `--qboot-sha256 SHA256`.
 Set `microvm_snapshots=true` when dispatching the Ubuntu paired deployment
-workflow to include both microVM accelerators. When WASI import inspection
-is required, the workflow also restores the qualified KVM microVM and
-retains its typed reply.
+workflow to include both microVM accelerators. The workflow publishes a
+test tree, saves it with the snapshots and verifies read-only recovery
+on fresh microVMs using the signed release. When WASI import inspection is
+required, it also restores the qualified KVM microVM and retains its typed reply.
 To qualify the packaged Hosted KVM path and its restored output, add
 `--hosted-kvm` and prefix the verifier command with
 `systemd-run --user --wait --pipe --collect --same-dir -p Delegate=yes -p DelegateSubgroup=manager`.

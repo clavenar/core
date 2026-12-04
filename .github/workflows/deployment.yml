@@ -527,21 +527,35 @@ jobs:
           vars=/usr/share/OVMF/OVMF_VARS_4M.fd
           opensbi=/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin
           uboot=/usr/lib/u-boot/qemu-riscv64_smode/uboot.elf
+          amd64_qemu=$(command -v qemu-system-x86_64)
           snapshots=(
             --rv64-qemu-sha256 "$(pin "$(command -v qemu-system-riscv64)")"
-            --amd64-qemu-sha256 "$(pin "$(command -v qemu-system-x86_64)")"
+            --amd64-qemu-sha256 "$(pin "$amd64_qemu")"
             --uefi-code-sha256 "$(pin "$code")" --uefi-vars-sha256 "$(pin "$vars")"
             --rv64-opensbi-sha256 "$(pin "$opensbi")" --rv64-uboot-sha256 "$(pin "$uboot")"
             --native-snapshot-archive "$output/native-snapshots.tar.gz"
             --snapshot-wasi-replies --pin-snapshot-qemu-libraries --pin-snapshot-qemu-cpu --snapshot-systemd-resources
           )
-          qboot_live=()
+          snapshot_live=()
           snapshot_profile=amd64-kvm-usb
           if [[ "$MICROVM_SNAPSHOTS" == true ]]; then
             qboot=/usr/share/qemu/qboot.rom
             test -r "$qboot"
-            snapshots+=(--qboot-sha256 "$(pin "$qboot")")
-            qboot_live=(--qboot-firmware "$qboot")
+            microvm_tree="$RUNNER_TEMP/microvm-tree"
+            qboot_pin=$(pin "$qboot")
+            python3 -Bu platforms/qemu-riscv64-virt/host_bridge.py --arch amd64 --accel kvm --board microvm --standalone \
+              --bundle "${current[1]}.tar.gz" --bundle-sha256 "$(pin "${current[1]}/SHA256SUMS")" \
+              --bundle-publisher-key "$output/publisher.pub" --qemu-sha256 "$(pin "$amd64_qemu")" \
+              --qboot-firmware "$qboot" --qboot-sha256 "$qboot_pin" --lease-ms 12000 \
+              --machine-dir "$microvm_tree" --run-goal publish-note --retain-tree --extended-tree
+            tree_pin=$(python3 -B -c 'import json,sys; print(json.load(sys.stdin)["tree"]["sha256"])' \
+              < "$microvm_tree/machine.json")
+            python3 -Bu platforms/qemu-riscv64-virt/host_bridge.py --approve-tree "$microvm_tree" --tree-sha256 "$tree_pin" \
+              > "$output/microvm-tree-source.json"
+            python3 -Bu platforms/qemu-riscv64-virt/host_bridge.py --export-tree "$microvm_tree" --tree-sha256 "$tree_pin" \
+              --output "$output/microvm-tree.img" > "$output/microvm-tree-export.json"
+            snapshots+=(--qboot-sha256 "$qboot_pin" --tree-journal-sha256 "$tree_pin")
+            snapshot_live=(--qboot-firmware "$qboot" --tree-journal "$output/microvm-tree.img")
             snapshot_profile=amd64-kvm-microvm
           fi
           if [[ -n "$SNAPSHOT_WASI_SAMPLE" ]]; then
@@ -629,7 +643,7 @@ jobs:
             env PATH="$PATH" TMPDIR="$TMPDIR" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" CARGO_NET_OFFLINE=true \
             DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
             python3 -Bu tests/verify_deployment_release.py --qualify-paired --require-native-coverage-host \
-            "${releases[@]}" "${receipts[@]}" "${snapshots[@]}" "${sd_live[@]}" "${qboot_live[@]}" \
+            "${releases[@]}" "${receipts[@]}" "${snapshots[@]}" "${sd_live[@]}" "${snapshot_live[@]}" \
             --bubblewrap /usr/bin/bwrap --native-tap clvtest0 --uefi-code "$code" --uefi-vars "$vars" \
             --rv64-opensbi-firmware "$opensbi" --rv64-uboot-firmware "$uboot" \
             --sign-qualification "$qualifier" > "$output/deployment-signed.json"
@@ -643,10 +657,12 @@ jobs:
             --require-archive-digests \
             --verify-qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
             > "$output/deployment.json"
+          qualification_pin=$(python3 -B -c 'import json,sys; print(json.load(sys.stdin)["qualification_report_sha256"])' \
+            < "$output/deployment.json")
 
           if [[ "$UNLEASHED_SD" == true ]]; then
             sd_goal="$RUNNER_TEMP/unleashed-goal.json"
-            qualification_pin=$(python3 -B - "$output/deployment.json" "$sd_goal" <<'PY'
+            python3 -B - "$output/deployment.json" "$sd_goal" <<'PY'
           import json
           from pathlib import Path
           import sys
@@ -657,9 +673,7 @@ jobs:
                   "expected_imports_sha256": sample["runtime_imports_sha256"],
                   "expected_result_sha256": sample["result_sha256"]}
           Path(sys.argv[2]).write_text(json.dumps(spec, sort_keys=True), encoding="ascii")
-          print(report["qualification_report_sha256"])
           PY
-            )
             python3 -Bu platforms/qemu-riscv64-virt/host_bridge.py --unleashed-sd --standalone \
               --bundle "${current[0]}.tar.gz" --bundle-publisher-key "$output/publisher.pub" \
               --qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
@@ -672,8 +686,6 @@ jobs:
           fi
 
           if [[ "$REQUIRE_WASI_IMPORT_INSPECTION" == true ]]; then
-            qualification_pin=$(python3 -B -c 'import json,sys; print(json.load(sys.stdin)["qualification_report_sha256"])' \
-              < "$output/deployment.json")
             systemd-run --user --pipe --wait --collect --working-directory="$GITHUB_WORKSPACE" \
               -p Delegate=yes -p DelegateSubgroup=manager \
               env PATH="$PATH" TMPDIR="$TMPDIR" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
@@ -683,6 +695,21 @@ jobs:
               --qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
               --qualification-sha256 "$qualification_pin" --systemd-resources \
               --export-wasi-result "$output/qualified-wasi-reply.bin" > "$output/qualified-wasi-restore.json"
+          fi
+
+          if [[ "$MICROVM_SNAPSHOTS" == true ]]; then
+            for accel in tcg kvm; do
+              machine="$RUNNER_TEMP/qualified-microvm-$accel"
+              python3 -Bu platforms/qemu-riscv64-virt/host_bridge.py \
+                --arch amd64 --accel "$accel" --board microvm --standalone \
+                --bundle "${current[1]}.tar.gz" --bundle-publisher-key "$output/publisher.pub" \
+                --qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
+                --qualification-sha256 "$qualification_pin" --require-archive-digest \
+                --qemu-cpu-from-qualification --qboot-firmware "$qboot" --firmware-from-qualification \
+                --lease-ms 12000 --machine-dir "$machine" --run-goal inspect-tree \
+                --tree-from-machine "$microvm_tree" --tree-sha256 "$tree_pin"
+              cp "$machine/machine.json" "$output/qualified-microvm-$accel.json"
+            done
           fi
 
           python3 -B - "$output" "$snapshot_profile" <<'PY'
@@ -766,10 +793,28 @@ jobs:
               expected_snapshots.update(("amd64-tcg-microvm", "amd64-kvm-microvm"))
               qboot = sha256(Path("/usr/share/qemu/qboot.rom").read_bytes()).hexdigest()
               assert report["qualification"]["qboot_sha256"] == qboot
-              for profile in ("amd64-tcg-microvm", "amd64-kvm-microvm"):
+              tree = sha256((output / "microvm-tree.img").read_bytes()).hexdigest()
+              producer = json.loads((output / "microvm-tree-source.json").read_bytes())
+              assert producer["tree"]["sha256"] == tree and producer["tree"]["state"] == "approved"
+              assert producer["storage"]["medium"] == "virtio-mmio"
+              for accel in ("tcg", "kvm"):
+                  profile = f"amd64-{accel}-microvm"
                   entry = report["acceptance"]["native_snapshots"][profile]
                   assert entry["snapshot"]["board"] == entry["restored"]["board"] == "microvm"
                   assert entry["snapshot"]["qboot_sha256"] == entry["restored"]["qboot_sha256"] == qboot
+                  assert entry["snapshot"]["tree_journal"] == entry["restored"]["tree_journal"]
+                  assert entry["snapshot"]["tree_journal"]["sha256"] == tree
+                  assert entry["snapshot"]["tree_journal"]["read_only"] is True
+                  fresh = json.loads((output / f"qualified-microvm-{accel}.json").read_bytes())
+                  assert fresh["state"] == "finished" and fresh["readiness"] == "guest-shell"
+                  assert fresh["board"] == "microvm" and fresh["accelerator"] == accel
+                  assert fresh["qualification_report_sha256"] == report["qualification_report_sha256"]
+                  assert fresh["qualified_archive"] == report["release_archives"]["amd64"]
+                  assert fresh["firmware"] == {"medium": "qboot", "code_sha256": qboot}
+                  runtime = entry["snapshot"]["runtime"]
+                  assert fresh["qemu_sha256"] == runtime["qemu_sha256"] and fresh["qemu_cpu"] == runtime["qemu_cpu"]
+                  assert fresh["input_tree"]["sha256"] == tree and fresh["storage"]["state"] == "unchanged"
+                  assert fresh["storage"]["medium"] == "virtio-mmio"
           assert set(report["acceptance"]["native_snapshots"]) == expected_snapshots
           assert report["qualification"]["profile"] == "paired-qemu-linux"
           assert len(report["acceptance"]["native_upgrade"]) == 4
@@ -785,6 +830,7 @@ jobs:
             ${{ runner.temp }}/deployment/*.json
             ${{ runner.temp }}/deployment/*.log
             ${{ runner.temp }}/deployment/qualified-wasi-reply.bin
+            ${{ runner.temp }}/deployment/microvm-tree.img
             ${{ runner.temp }}/deployment/native-coverage/
             ${{ runner.temp }}/deployment/publisher.pub
             ${{ runner.temp }}/deployment/qualifier.pub
