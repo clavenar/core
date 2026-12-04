@@ -8,6 +8,9 @@ impl Goals {
         let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
+        if goal.pending_worker_outcome.is_some() {
+            return super::worker::outcome_pending();
+        }
         if !matches!(
             goal.summary.state,
             GoalState::Ready | GoalState::Running | GoalState::Succeeded
@@ -133,7 +136,7 @@ impl Goals {
 
 impl Goal {
     pub(super) fn grant_observation(&self) -> Option<GrantObservation<'_>> {
-        if !matches!(self.summary.state, GoalState::Ready | GoalState::Running) {
+        if !self.accepts_work() {
             return None;
         }
         let receipt = self

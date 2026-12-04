@@ -507,6 +507,10 @@ a pinned pre-migration snapshot.
 
 ### Back up Hosted state
 
+With a durable ledger, the daemon exposes a worker's terminal state and
+captured result after its completion commits. It retries the commit if
+the ledger temporarily refuses the write.
+
 Stop the daemon before copying its SQLite ledger. For the packaged
 systemd service, the default state directory is
 `${XDG_STATE_HOME:-$HOME/.local/state}/clavenar-hosted`.

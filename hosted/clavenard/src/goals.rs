@@ -120,9 +120,15 @@ struct Goal {
     output: Option<Vec<u8>>,
     input: Option<InputGrant>,
     usage: Option<ResourceUsage>,
+    pending_worker_outcome: Option<worker::WorkerOutcome>,
 }
 
 impl Goal {
+    fn accepts_work(&self) -> bool {
+        self.pending_worker_outcome.is_none()
+            && matches!(self.summary.state, GoalState::Ready | GoalState::Running)
+    }
+
     fn input_receipt(&self) -> Option<&InputReceipt> {
         self.input.as_ref().map(|grant| &grant.receipt)
     }
@@ -213,6 +219,7 @@ impl Goals {
                         output: stored.output,
                         input: input.map(InputGrant::restored),
                         usage,
+                        pending_worker_outcome: None,
                     },
                 );
             }
@@ -561,6 +568,7 @@ impl Goals {
             output: None,
             input: None,
             usage: None,
+            pending_worker_outcome: None,
         });
         Reply::Goal { goal: summary }
     }
@@ -569,6 +577,9 @@ impl Goals {
         let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
+        if goal.pending_worker_outcome.is_some() {
+            return worker::outcome_pending();
+        }
         let Some(input) = goal.input.as_mut() else {
             return Reply::error(ErrorCode::NotFound, "the goal has no input grant");
         };
@@ -765,6 +776,9 @@ impl Goals {
     fn close(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
         match self.goals.get_mut(id).filter(|goal| goal.owner == owner) {
             Some(goal) => {
+                if goal.pending_worker_outcome.is_some() {
+                    return worker::outcome_pending();
+                }
                 if goal.run.is_some() {
                     return Reply::error(ErrorCode::InvalidState, "the worker is still running");
                 }

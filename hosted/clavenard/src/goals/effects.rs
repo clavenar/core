@@ -108,7 +108,7 @@ impl Goals {
                 "the current definition has no approved MCP tool",
             );
         };
-        if !matches!(goal.summary.state, GoalState::Ready | GoalState::Running) {
+        if !goal.accepts_work() {
             return Reply::error(
                 ErrorCode::InvalidState,
                 "the goal no longer accepts new tool reservations",
@@ -251,7 +251,7 @@ impl Goals {
                 "model reservations need durable state",
             );
         };
-        if !matches!(goal.summary.state, GoalState::Ready | GoalState::Running) {
+        if !goal.accepts_work() {
             return Reply::error(
                 ErrorCode::InvalidState,
                 "the goal no longer accepts new model reservations",
@@ -304,7 +304,7 @@ impl Goals {
                 "the agent definition has no provider",
             );
         };
-        if !matches!(goal.summary.state, GoalState::Ready | GoalState::Running) {
+        if !goal.accepts_work() {
             return Reply::error(
                 ErrorCode::InvalidState,
                 "the goal no longer accepts new model work",

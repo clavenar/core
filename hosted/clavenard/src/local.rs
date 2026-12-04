@@ -130,7 +130,12 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
         goals.reap();
         let watchers: Vec<_> = clients.iter().map(Client::wait_target).collect();
         let workers: Vec<_> = goals.wait_targets().collect();
-        match shutdown.wait(&endpoint.listener, &workers, &watchers)? {
+        match shutdown.wait(
+            &endpoint.listener,
+            &workers,
+            &watchers,
+            goals.outcome_retry_deadline(),
+        )? {
             Wake::Shutdown => break,
             Wake::WorkerChanged => {}
             Wake::Connection => {

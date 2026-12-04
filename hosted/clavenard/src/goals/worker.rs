@@ -1,12 +1,33 @@
 //! Admit, supervise and settle the worker for a Hosted goal.
 
-use super::{Goal, GoalId, GoalState, Goals, persist_outcome, persist_summary, persistence_error};
+use super::{
+    Goal, GoalId, GoalState, GoalSummary, Goals, persist_outcome, persist_summary,
+    persistence_error,
+};
 use crate::backend::Backend;
-use crate::cgroup::Domain;
+use crate::cgroup::{Domain, ResourceUsage};
 use crate::process::{Completion, Run};
 use crate::protocol::{ErrorCode, Reply};
 use crate::sandbox::InputState;
+use crate::store::Store;
 use std::io;
+use std::time::{Duration, Instant};
+
+const OUTCOME_RETRY_DELAY: Duration = Duration::from_millis(250);
+
+pub(super) struct WorkerOutcome {
+    summary: GoalSummary,
+    output: Option<Vec<u8>>,
+    usage: Option<ResourceUsage>,
+    retry_at: Instant,
+}
+
+pub(super) fn outcome_pending() -> Reply {
+    Reply::error(
+        ErrorCode::Unavailable,
+        "the worker outcome is awaiting durable storage",
+    )
+}
 
 impl Goal {
     pub(super) fn finish(
@@ -15,28 +36,75 @@ impl Goal {
         exit_code: Option<i32>,
         output: Option<Vec<u8>>,
     ) {
+        let outcome = self.collect_worker_outcome(state, exit_code, output);
+        self.apply_worker_outcome(outcome);
+    }
+
+    fn collect_worker_outcome(
+        &mut self,
+        state: GoalState,
+        exit_code: Option<i32>,
+        output: Option<Vec<u8>>,
+    ) -> WorkerOutcome {
         self.discard_unstarted_input();
-        if let Some(run) = self.run.take() {
-            self.usage = match run.usage() {
+        let usage = match self.run.take() {
+            Some(run) => match run.usage() {
                 Ok(usage) => usage,
                 Err(error) => {
                     eprintln!("clavenard worker resource accounting: {error}");
                     None
                 }
-            };
-        }
+            },
+            None => self.usage,
+        };
         let (state, exit_code, output) =
             if matches!(state, GoalState::Succeeded | GoalState::Failed)
-                && self.usage.is_some_and(|usage| usage.oom_kills > 0)
+                && usage.is_some_and(|usage| usage.oom_kills > 0)
             {
                 (GoalState::MemoryLimit, None, None)
             } else {
                 (state, exit_code, output)
             };
-        self.summary.state = state;
-        self.summary.outcome = Some(state);
-        self.summary.exit_code = exit_code;
-        self.output = output;
+        let mut summary = self.summary.clone();
+        summary.state = state;
+        summary.outcome = Some(state);
+        summary.exit_code = exit_code;
+        WorkerOutcome {
+            summary,
+            output,
+            usage,
+            retry_at: Instant::now(),
+        }
+    }
+
+    fn apply_worker_outcome(&mut self, outcome: WorkerOutcome) {
+        self.summary = outcome.summary;
+        self.output = outcome.output;
+        self.usage = outcome.usage;
+    }
+
+    fn commit_worker_outcome(&mut self, store: Option<&Store>) -> io::Result<()> {
+        let Some(outcome) = self.pending_worker_outcome.as_mut() else {
+            return Ok(());
+        };
+        if let Some(store) = store
+            && let Err(error) = store.finish(
+                self.owner,
+                &outcome.summary,
+                outcome.output.as_deref(),
+                outcome.usage,
+                self.input.as_ref().map(|input| &input.receipt),
+            )
+        {
+            outcome.retry_at = Instant::now() + OUTCOME_RETRY_DELAY;
+            return Err(error);
+        }
+        let outcome = self
+            .pending_worker_outcome
+            .take()
+            .expect("there is a pending worker outcome");
+        self.apply_worker_outcome(outcome);
+        Ok(())
     }
 }
 
@@ -227,6 +295,9 @@ impl Goals {
         let Some(goal) = self.goals.get_mut(id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
+        if goal.pending_worker_outcome.is_some() {
+            return outcome_pending();
+        }
         match goal.summary.state {
             GoalState::Running => {
                 let run = goal.run.as_mut().expect("running goal has a worker");
@@ -255,7 +326,10 @@ impl Goals {
         };
         let (usage, complete) = match &goal.run {
             Some(run) => (run.usage(), false),
-            None => (Ok(goal.usage), true),
+            None => match &goal.pending_worker_outcome {
+                Some(outcome) => (Ok(outcome.usage), false),
+                None => (Ok(goal.usage), true),
+            },
         };
         match usage {
             Ok(Some(usage)) => Reply::GoalUsage {
@@ -271,8 +345,25 @@ impl Goals {
         }
     }
 
+    pub(crate) fn outcome_retry_deadline(&self) -> Option<Instant> {
+        self.goals
+            .values()
+            .filter_map(|goal| {
+                goal.pending_worker_outcome
+                    .as_ref()
+                    .map(|outcome| outcome.retry_at)
+            })
+            .min()
+    }
+
     pub(super) fn reap_workers(&mut self) {
         for goal in self.goals.values_mut() {
+            if let Some(outcome) = &goal.pending_worker_outcome {
+                if Instant::now() >= outcome.retry_at {
+                    let _ = goal.commit_worker_outcome(self.store.as_ref());
+                }
+                continue;
+            }
             let Some(run) = goal.run.as_mut() else {
                 continue;
             };
@@ -295,6 +386,7 @@ impl Goals {
                     (GoalState::Failed, None, None)
                 }
             };
+            let mut machine_receipt = None;
             if state == GoalState::Succeeded
                 && let Some(Backend::Kvm(machine)) = &self.sandbox
             {
@@ -303,7 +395,7 @@ impl Goals {
                     output.as_deref().unwrap_or_default(),
                     goal.input_receipt(),
                 ) {
-                    Ok(receipt) => goal.summary.machine = Some(receipt),
+                    Ok(receipt) => machine_receipt = Some(receipt),
                     Err(error) => {
                         eprintln!("clavenard machine receipt: {error}");
                         state = GoalState::Failed;
@@ -312,8 +404,12 @@ impl Goals {
                     }
                 }
             }
-            goal.finish(state, exit_code, output);
-            if let Err(error) = persist_outcome(self.store.as_ref(), goal) {
+            let mut outcome = goal.collect_worker_outcome(state, exit_code, output);
+            if let Some(receipt) = machine_receipt {
+                outcome.summary.machine = Some(receipt);
+            }
+            goal.pending_worker_outcome = Some(outcome);
+            if let Err(error) = goal.commit_worker_outcome(self.store.as_ref()) {
                 let _ = persistence_error(error);
             }
         }
@@ -322,13 +418,16 @@ impl Goals {
     pub(super) fn shutdown_workers(&mut self) -> io::Result<()> {
         let mut outcome = Ok(());
         for goal in self.goals.values_mut() {
-            let Some(run) = goal.run.as_mut() else {
+            let saved = if goal.pending_worker_outcome.is_some() {
+                goal.commit_worker_outcome(self.store.as_ref())
+            } else if let Some(run) = goal.run.as_mut() {
+                stop_worker(self.sandbox.as_ref(), run).and_then(|()| {
+                    goal.finish(GoalState::Interrupted, None, None);
+                    persist_outcome(self.store.as_ref(), goal)
+                })
+            } else {
                 continue;
             };
-            let saved = stop_worker(self.sandbox.as_ref(), run).and_then(|()| {
-                goal.finish(GoalState::Interrupted, None, None);
-                persist_outcome(self.store.as_ref(), goal)
-            });
             if let Err(error) = saved {
                 eprintln!("clavenard worker shutdown: {error}");
                 if outcome.is_ok() {

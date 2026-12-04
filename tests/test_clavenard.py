@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from select import select
 import socket
 import sqlite3
 import stat
@@ -2375,6 +2376,46 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(require(self.runtime, "goal-result", "goal-result", id=goal_id), result)
             require(self.runtime, "goal-close", "goal", id=goal_id)
             self.assertEqual(require(self.runtime, "goal-result", "goal-result", id=goal_id), result)
+
+    def test_worker_outcome_retries_before_exposing_the_result(self):
+        state = self.runtime / "state"
+        profile = self.runtime / "profile.json"
+        profile.write_text(json.dumps({
+            "version": 1, "launcher": LAUNCHER, "arguments": ["binary"],
+            "worker": {"file": str(self.worker), "sha256": self.worker_pin},
+        }))
+        with serve(self.runtime, "--sandbox", profile, "--state", state) as process:
+            goal = create(self.runtime, egress="offline")
+            with sqlite3.connect(state / "goals.sqlite3") as database:
+                database.execute("""
+                    CREATE TRIGGER hold_worker_outcome BEFORE UPDATE ON goals
+                    WHEN json_extract(NEW.summary, '$.state') = 'succeeded'
+                    BEGIN SELECT RAISE(ABORT, 'fixture holds worker outcome'); END
+                """)
+            require(self.runtime, "goal-start", "goal", id=goal)
+            readable, _, _ = select([process.stderr], [], [], 4)
+            self.assertTrue(readable, "the worker did not reach its outcome commit")
+            self.assertIn(b"fixture holds worker outcome", process.stderr.readline())
+            self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal)["goal"]["state"], "running")
+            require(self.runtime, "goal-result", "error", id=goal)
+            self.assertEqual(require(self.runtime, "goal-close", "error", id=goal)["code"], "unavailable")
+            with sqlite3.connect(state / "goals.sqlite3") as database:
+                database.execute("DROP TRIGGER hold_worker_outcome")
+            deadline = monotonic() + 4
+            while True:
+                with sqlite3.connect(state / "goals.sqlite3") as database:
+                    summary, output = database.execute("SELECT summary,output FROM goals WHERE id=?", (goal,)).fetchone()
+                if json.loads(summary)["state"] == "succeeded":
+                    break
+                self.assertLess(monotonic(), deadline, "the daemon did not retry the outcome commit while idle")
+                sleep(0.02)
+            self.assertEqual(output, b"\0\xff\n")
+            process.kill()
+            process.wait(timeout=3)
+        with serve(self.runtime, "--state", state):
+            self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal)["goal"]["state"], "succeeded")
+            result = require(self.runtime, "goal-result", "goal-result", id=goal)
+            self.assertEqual(bytes.fromhex(result["stdout_hex"]), b"\0\xff\n")
 
     def test_interrupted_worker_is_never_relaunched(self):
         state = self.runtime / "state"

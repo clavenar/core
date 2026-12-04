@@ -59,6 +59,7 @@ impl Shutdown {
         listener: &UnixListener,
         workers: &[WorkerWait<'_>],
         clients: &[ClientWait<'_>],
+        outcome_retry: Option<Instant>,
     ) -> io::Result<Wake> {
         let mut descriptors = vec![readable(self.0.as_raw_fd()), readable(listener.as_raw_fd())];
         for watch in workers.iter() {
@@ -77,6 +78,7 @@ impl Shutdown {
             .iter()
             .map(|client| client.deadline)
             .chain(workers.iter().map(|watch| watch.deadline))
+            .chain(outcome_retry)
             .min();
         loop {
             let timeout = earliest.map_or(-1, |deadline| {
@@ -109,7 +111,8 @@ impl Shutdown {
             let worker_ready = descriptors[2..client_start]
                 .iter()
                 .any(|fd| fd.revents != 0)
-                || workers.iter().any(|watch| now >= watch.deadline);
+                || workers.iter().any(|watch| now >= watch.deadline)
+                || outcome_retry.is_some_and(|retry| now >= retry);
             if worker_ready {
                 return Ok(Wake::WorkerChanged);
             }
