@@ -611,12 +611,13 @@ def validate_launch_options(args, parser):
         parser.error("--accel kvm requires --arch amd64")
     if args.rv64_vector_bits is not None and (not args.standalone or args.arch != "rv64" or args.board is not None):
         parser.error("--rv64-vector-bits requires a standalone RV64 virt machine")
-    if args.board is not None:
-        if args.arch != "rv64" or args.accel != "tcg" or not args.standalone:
-            parser.error("--board sifive_u requires RV64 TCG and --standalone")
-        if any((args.durable_disk, args.checkpoint_disk, args.scratch_tree and not args.unleashed_sd,
-                args.scratch_checkpoint, args.checkpoint_from_machine)):
-            parser.error("--board sifive_u runs without VirtIO disks")
+    if args.board == "microvm" and (args.arch != "amd64" or not args.standalone or args.uefi_boot):
+        parser.error("--board microvm requires standalone AMD64 ELF boot")
+    if args.board == "sifive_u" and (args.arch != "rv64" or args.accel != "tcg" or not args.standalone):
+        parser.error("--board sifive_u requires RV64 TCG and --standalone")
+    if args.board is not None and any((args.durable_disk, args.checkpoint_disk, args.scratch_tree and not args.unleashed_sd,
+                                       args.scratch_checkpoint, args.checkpoint_from_machine)):
+        parser.error(f"--board {args.board} runs without VirtIO disks")
     checkpoint_disk = args.checkpoint_disk
     if args.mode == "recover" and checkpoint_disk is None:
         parser.error("--mode recover requires --checkpoint-disk")
@@ -757,7 +758,7 @@ def main() -> int:
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg", help="QEMU accelerator")
     parser.add_argument("--opensbi-firmware", type=Path, help="use a measured RV64 OpenSBI firmware image")
     parser.add_argument("--opensbi-sha256", type=digest_argument, help="pin the RV64 OpenSBI firmware")
-    parser.add_argument("--board", choices=("sifive_u",), help="emulated board for a standalone RV64 guest")
+    parser.add_argument("--board", choices=("sifive_u", "microvm"), help="QEMU machine type for a standalone guest")
     parser.add_argument("--unleashed-sd", action="store_true", help="boot the packaged HiFive Unleashed SPL and SD image")
     parser.add_argument("--qemu-executable", type=Path, help="use this executable with the approved QEMU SHA-256")
     parser.add_argument("--uefi-boot", choices=("optical", "usb"), help="boot measured AMD64 UEFI media offline")
@@ -812,6 +813,8 @@ def qualified_firmware_pins(args, report, profile):
 
 def run_command(parser, lease_options, args, boot_sources):
     if args.unleashed_sd:
+        if args.board not in (None, "sifive_u"):
+            parser.error("--unleashed-sd requires the sifive_u board")
         args.board = "sifive_u"
     if (args.qualification is None) != (args.qualification_publisher_key is None):
         parser.error("--qualification and --qualification-publisher-key are used together")
@@ -824,8 +827,9 @@ def run_command(parser, lease_options, args, boot_sources):
     qualified_qemu = args.qemu_from_qualification or args.qemu_cpu_from_qualification
     if qualified_qemu and (args.qualification is None or (args.board is not None and not args.unleashed_sd)):
         parser.error("qualified QEMU pins require a signed reference or packaged Unleashed SD boot profile")
-    if (args.qemu_cpu_from_qualification or args.qemu_cpu_sha256) and not (args.standalone and args.board is None):
-        parser.error("a QEMU CPU pin requires standalone reference boot")
+    if (args.qemu_cpu_from_qualification or args.qemu_cpu_sha256) and not (
+            args.standalone and args.board in (None, "microvm")):
+        parser.error("a QEMU CPU pin requires standalone virt, PC or microvm boot")
     if args.qemu_cpu_sha256 is not None and not (args.qemu_sha256 or qualified_qemu):
         parser.error("a QEMU CPU pin requires a pinned QEMU executable")
     if args.qemu_executable is not None and not (args.qemu_sha256 or qualified_qemu):
@@ -1102,6 +1106,8 @@ def run_command(parser, lease_options, args, boot_sources):
         args.kernel, args.kernel_sha256 = bundle.kernel, bundle.kernel_sha256
         args.initrd, args.initrd_sha256 = bundle.initrd, bundle.initrd_sha256
     if args.native_tap is not None:
+        if args.board == "microvm":
+            parser.error("--native-tap requires a board with a supported Ethernet device")
         if not (args.standalone and args.bundle_sha256 and release and release.get("native_network")):
             parser.error("--native-tap requires --standalone and a pinned native TLS bundle")
         if args.board is not None and not (sd_firmware is not None and release.get("unleashed_gem_boot_data") is True):

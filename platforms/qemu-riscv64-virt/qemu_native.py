@@ -45,6 +45,11 @@ def machine(arch, accel="tcg", *, board=None, opensbi=None, rv64_vector_bits=Non
         or type(rv64_vector_bits) is not int or rv64_vector_bits not in RV64_VECTOR_WIDTHS
     ):
         raise ValueError("the vector width requires a supported RV64 virt CPU")
+    if board == "microvm":
+        if arch != "amd64" or accel not in ("tcg", "kvm") or opensbi is not None:
+            raise ValueError("microvm requires AMD64 TCG or KVM")
+        platform = "microvm,acpi=off,pcie=off,rtc=off,pic=on,pit=on"
+        return ["qemu-system-x86_64", "-machine", platform, "-accel", accel, "-no-reboot"]
     if board is not None:
         if (arch, accel, board) != ("rv64", "tcg", "sifive_u"):
             raise ValueError(f"unsupported native board {arch}/{accel}/{board}")

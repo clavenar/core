@@ -100,6 +100,22 @@ The supervisor returns status 124 at expiry. Sending it SIGTERM cancels the
 machine and returns 143. The supervisor removes its private boot inputs and
 sockets. An explicitly supplied journal or disk persists across runs.
 
+### Run an offline AMD64 microVM
+
+Use the managed launcher with `--board microvm` and a pinned AMD64 bundle.
+QEMU boots the release ELF and initrd through qboot. The machine record
+includes the board, accelerator and result. This profile uses serial and
+the guest's in-memory filesystem and supports TCG and KVM.
+
+```sh
+python3 -B platforms/qemu-riscv64-virt/host_bridge.py \
+  --arch amd64 --accel kvm --board microvm --standalone \
+  --bundle "$amd64_bundle" --bundle-sha256 "$amd64_manifest_sha256" \
+  --bundle-publisher-key "$publisher_key" \
+  --machine-dir target/microvm-rank --lease-ms 12000 \
+  --run-goal local-rank --rank-result | od -An -td4
+```
+
 ### Boot the AMD64 UEFI image
 
 On Debian 13, install `grub-efi-amd64-bin`, `grub-common`, `mtools`,
