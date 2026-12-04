@@ -19,7 +19,7 @@ from test_clavenard import ROOT
 from machine_snapshot import (
     approved_qemu_cpu, approved_qemu_libraries, measure_snapshot_archive, packaged_snapshot_sample,
     required_snapshot_model, saved_native_snapshot, snapshot_import_required, snapshot_resource_receipt,
-    verify_snapshot_collection, verify_snapshot_sample,
+    verify_snapshot_collection, verify_snapshot_qboot_receipts, verify_snapshot_sample,
     verify_snapshot_wasi_inspection, verify_snapshot_wasi_reply,
 )
 from boot_images import digest_argument, snapshot
@@ -440,6 +440,10 @@ def verify_snapshot_tree_receipts(snapshots, expected):
     for profile, entry in snapshots.items():
         saved = saved_native_snapshot(snapshots, profile)
         restored = entry.get("restored") if isinstance(entry, dict) else None
+        if saved.get("board") == "microvm":
+            if "tree_journal" in saved or isinstance(restored, dict) and "tree_journal" in restored:
+                raise ValueError(f"the {profile} snapshot has an unexpected tree journal")
+            continue
         journal = saved.get("tree_journal")
         if (saved.get("version") not in (4, 5) or not isinstance(journal, dict) or journal.get("sha256") != expected
                 or journal.get("read_only") is not True or not isinstance(restored, dict)
@@ -760,6 +764,10 @@ def verify_saved_boot_pins(report, options):
             for arch, directory in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle)):
                 verify_native_qualification(boot_bundle(directory, report["native"][arch]["manifest_sha256"]), report)
     snapshots = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
+    qboot_pin = report_value(report, "qualification", "qboot_sha256")
+    if getattr(options, "qboot_sha256", None) not in (None, qboot_pin):
+        raise ValueError("the signed deployment differs from the approved qboot ROM")
+    verify_snapshot_qboot_receipts(snapshots, qboot_pin)
     verify_wasi_snapshot_receipts(report, snapshots, require_queued=options.snapshot_wasi_replies,
                                   command_samples=snapshot_command_samples(report, options),
                                   require_import_approval=getattr(options, "require_snapshot_wasi_import_approval", False),
@@ -815,7 +823,8 @@ def verify_saved_boot_pins(report, options):
         name = f"{arch}-{accel}"
         profiles = [name]
         if isinstance(snapshots, dict):
-            profiles.extend(f"{name}-{medium}" for medium in ("optical", "usb", "uboot") if f"{name}-{medium}" in snapshots)
+            profiles.extend(f"{name}-{medium}" for medium in ("optical", "usb", "uboot", "microvm")
+                            if f"{name}-{medium}" in snapshots)
         for profile in profiles:
             runtime = saved_native_snapshot(snapshots, profile).get("runtime")
             if not isinstance(runtime, dict) or runtime.get("qemu_sha256") != pin:
@@ -2394,6 +2403,10 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
     if all((options.uefi_code, options.uefi_vars, options.uefi_code_sha256, options.uefi_vars_sha256)):
         profiles.extend((arch, accel, medium) for arch, accel in native_qemu_profiles(options.kvm) if arch == "amd64"
                         for medium in ("optical", "usb"))
+    qboot = getattr(options, "qboot_firmware", None)
+    qboot_pin = getattr(options, "qboot_sha256", None)
+    if qboot is not None:
+        profiles.extend((arch, accel, "microvm") for arch, accel in native_qemu_profiles(options.kvm) if arch == "amd64")
     results = {}
     work = (TemporaryDirectory(prefix="clv-paired-snapshots-") if snapshot_directory is None
             else nullcontext(snapshot_directory))
@@ -2441,11 +2454,14 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             if medium == "uboot":
                 command.extend(("--uboot-firmware", options.rv64_uboot_firmware,
                                 "--uboot-sha256", options.rv64_uboot_sha256))
+            elif medium == "microvm":
+                command.extend(("--board", medium, "--qboot-firmware", qboot, "--qboot-sha256", qboot_pin))
             elif medium is not None:
                 command.extend(("--uefi-boot", medium, "--uefi-code", options.uefi_code,
                                 "--uefi-code-sha256", options.uefi_code_sha256, "--uefi-vars", options.uefi_vars,
                                 "--uefi-vars-sha256", options.uefi_vars_sha256))
-            if options.tree_journal is not None:
+            attach_journal = medium != "microvm" and options.tree_journal is not None
+            if attach_journal:
                 command.extend(("--tree-journal", options.tree_journal,
                                 "--tree-journal-sha256", options.tree_journal_sha256))
             environment = os.environ | {"CLV_TEST_ARCH": arch, "CLV_AMD64_ACCEL": accel}
@@ -2467,7 +2483,7 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             if opensbi_pin is not None:
                 common["opensbi_sha256"] = opensbi_pin
             expected_version = 2
-            if options.tree_journal is not None:
+            if attach_journal:
                 common["tree_journal"] = snapshot.get("tree_journal")
                 expected_version = 4
             if medium == "uboot":
@@ -2476,6 +2492,9 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
                     raise ValueError("the RV64 snapshot differs from the approved U-Boot firmware")
                 common["uboot"] = firmware
                 expected_version = 5
+            elif medium == "microvm":
+                common.update(board=medium, qboot_sha256=qboot_pin)
+                expected_version = 6
             elif medium is not None:
                 common["uefi"] = snapshot.get("uefi")
                 expected_version = max(expected_version, 3)
@@ -2500,6 +2519,7 @@ def verify_native_snapshots(report, options, snapshot_directory=None):
             results[name] = {"snapshot": snapshot, "restored": recovery}
     if options.tree_journal is not None:
         verify_snapshot_tree_receipts(results, options.tree_journal_sha256)
+    verify_snapshot_qboot_receipts(results, qboot_pin)
     verify_wasi_snapshot_receipts(report, results, require_queued=options.snapshot_wasi_replies,
                                   command_samples=command_samples, require_import_approval=require_import_approval,
                                   require_import_inspection=require_import_inspection)
@@ -2868,8 +2888,10 @@ def main():
                         help="require matching QEMU CPU measurements for every snapshot")
     parser.add_argument("--snapshot-systemd-resources", action="store_true",
                         help="run or require snapshots with delegated QEMU resource limits")
-    parser.add_argument("--tree-journal", type=Path, help="attach an approved read-only native journal to each snapshot")
+    parser.add_argument("--tree-journal", type=Path, help="attach an approved read-only journal to the reference snapshots")
     parser.add_argument("--tree-journal-sha256", type=digest_argument, help="pin the tree journal used by the snapshots")
+    parser.add_argument("--qboot-firmware", type=Path, help="include AMD64 microvm snapshots with this measured qboot ROM")
+    parser.add_argument("--qboot-sha256", type=digest_argument, help="pin the qboot ROM for AMD64 microvm snapshots")
     parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
@@ -3033,7 +3055,7 @@ def main():
         if any((options.bubblewrap, options.qualify_paired, options.qualify_standalone,
                 options.measure_native_devices, options.native_snapshots,
                 options.uefi_code, options.uefi_vars, options.rv64_uboot_firmware, options.rv64_opensbi_firmware,
-                options.rv64_unleashed_qemu, options.tree_journal)):
+                options.rv64_unleashed_qemu, options.tree_journal, options.qboot_firmware)):
             parser.error("--verify-qualification checks the saved report without live execution inputs")
         if not (options.revision and options.native_publisher_key and options.hosted_publisher_key):
             parser.error("--verify-qualification requires the revision and bundle publisher keys")
@@ -3048,6 +3070,10 @@ def main():
     if not reviewing and ((options.tree_journal is None) != (options.tree_journal_sha256 is None)
                           or (options.tree_journal is not None and not options.native_snapshots)):
         parser.error("--tree-journal requires a snapshot check and --tree-journal-sha256")
+    if not reviewing and (options.qboot_firmware is None) != (options.qboot_sha256 is None):
+        parser.error("--qboot-firmware and --qboot-sha256 are used together")
+    if options.qboot_firmware is not None and not (options.native_snapshots or options.qualify_paired):
+        parser.error("qboot firmware requires native snapshots")
     if options.qualify_paired:
         required = {
             "--native-publisher-key": options.native_publisher_key,
@@ -3397,6 +3423,8 @@ def main():
                     report["qualification"]["required_snapshot_wasi_import_approval"] = True
                 if options.require_snapshot_wasi_import_inspection:
                     report["qualification"]["required_snapshot_wasi_import_inspection"] = True
+                if options.qboot_sha256 is not None:
+                    report["qualification"]["qboot_sha256"] = options.qboot_sha256
                 if options.required_journal_filesystems:
                     report["qualification"]["required_native_journal_filesystems"] = options.required_journal_filesystems
                 if options.require_native_journal_retirement:

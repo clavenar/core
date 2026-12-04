@@ -69,6 +69,7 @@ OVMF_VARS = "ovmf-vars.fd"
 UBOOT_ELF = "uboot.elf"
 UBOOT_VOLUME = "uboot.img"
 SNAPSHOT_PROFILE = re.compile(r"rv64-tcg(-uboot)?|amd64-(tcg|kvm)(-(optical|usb|microvm))?")
+MAX_SNAPSHOT_PROFILES = 10
 WASI_SNAPSHOT_RESULTS = {
     "linear_score": pack("<Ii", 0, 159),
     "float_score": pack("<If", 0, 22.0),
@@ -987,6 +988,26 @@ def saved_native_snapshot(snapshots, profile):
     return saved if isinstance(saved, dict) else {}
 
 
+def verify_snapshot_qboot_receipts(snapshots, expected):
+    snapshots = snapshots if isinstance(snapshots, dict) else {}
+    profiles = {name for name in snapshots if name.endswith("-microvm")}
+    if not profiles and expected is None:
+        return
+    required = {f"amd64-{accel}-microvm" for accel in ("tcg", "kvm") if f"amd64-{accel}" in snapshots}
+    if (not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None
+            or not required or profiles != required):
+        raise ValueError("the deployment lacks the required microvm profiles and qboot pin")
+    for profile in sorted(profiles):
+        saved = saved_native_snapshot(snapshots, profile)
+        restored = snapshots[profile].get("restored") if isinstance(snapshots[profile], dict) else None
+        if (saved.get("version") != 6 or saved.get("arch") != "amd64" or saved.get("accel") != profile.split("-")[1]
+                or saved.get("board") != "microvm" or saved.get("qboot_sha256") != expected
+                or not isinstance(restored, dict) or restored.get("offline_goal_recovered") is not True
+                or any(restored.get(field) != saved.get(field) for field in
+                       ("arch", "accel", "board", "qboot_sha256", "release", "manifest_sha256", "archive_sha256"))):
+            raise ValueError(f"the {profile} snapshot differs from its approved qboot boot or restore")
+
+
 def measure_snapshot_archive(path):
     with path.open("rb") as archive:
         return {"sha256": file_digest(archive, "sha256").hexdigest(), "bytes": os.fstat(archive.fileno()).st_size}
@@ -996,8 +1017,9 @@ def open_snapshot_collection(report, path, directory):
     acceptance = report.get("acceptance")
     receipts = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
     approval = report.get("native_snapshot_archive")
-    if not isinstance(approval, dict) or not isinstance(receipts, dict) or not 1 <= len(receipts) <= 8:
+    if not isinstance(approval, dict) or not isinstance(receipts, dict) or not 1 <= len(receipts) <= MAX_SNAPSHOT_PROFILES:
         raise ValueError("the signed report lacks the retained native snapshot archive")
+    verify_snapshot_qboot_receipts(receipts, report.get("qualification", {}).get("qboot_sha256"))
     measurements = {}
     for profile in receipts:
         saved = saved_native_snapshot(receipts, profile)

@@ -11,7 +11,7 @@ def verify_payloads(image, directory, kernel_pin, initrd_pin):
     for name in files:
         arguments.extend(("-extract", "/" + name, directory / Path(name).name))
     try:
-        run(["xorriso", "-osirrox", "on", "-indev", image, *arguments],
+        run(["xorriso", "-osirrox", "on", "-indev", f"stdio:{image}", *arguments],
             check=True, capture_output=True, timeout=30)
         loader = directory / "esp-bootx64.efi"
         run(["mcopy", "-i", directory / "efi.img", "::/EFI/BOOT/BOOTX64.EFI", loader],
