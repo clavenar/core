@@ -35,7 +35,9 @@ pub extern "C" fn _start(task: usize) -> ! {
         });
     }
     #[cfg(target_arch = "riscv64")]
-    let status = if features.contains(clv_abi::NativeCpuFeatures::RV64_FD) {
+    let status = if features.contains(clv_abi::NativeCpuFeatures::RV64_V) {
+        check_rv64_vector(task)
+    } else if features.contains(clv_abi::NativeCpuFeatures::RV64_FD) {
         check_rv64_float(task)
     } else {
         5
@@ -100,6 +102,94 @@ fn check_rv64_float(task: usize) -> usize {
     }
     status
 }
+
+#[cfg(target_arch = "riscv64")]
+fn check_rv64_vector(task: usize) -> usize {
+    let mut started = *b"vector task ?\r\n";
+    started[b"vector task ".len()] = b'0' + task as u8;
+    clv::print(&started);
+    unsafe extern "C" {
+        fn riscv64_check_vector(task: usize) -> usize;
+    }
+    // SAFETY: The running kernel advertised that it enables and preserves V.
+    unsafe { riscv64_check_vector(task) }
+}
+
+#[cfg(target_arch = "riscv64")]
+core::arch::global_asm!(
+    r#"
+    .pushsection .text.riscv64_check_vector, "ax", @progbits
+    .option push
+    .option arch, +v
+    .global riscv64_check_vector
+    .hidden riscv64_check_vector
+    .type riscv64_check_vector, @function
+riscv64_check_vector:
+    mv t5, a0
+    csrr t0, vstart
+    csrr t1, vcsr
+    or t0, t0, t1
+    csrr t1, vl
+    or t0, t0, t1
+    bnez t0, .Lvector_initial_failed
+    vsetvli t6, zero, e8, m1, tu, mu
+    .irp reg, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    vmv.x.s t0, v\reg
+    bnez t0, .Lvector_initial_failed
+    addi t0, t5, \reg
+    vmv.v.x v\reg, t0
+    .endr
+    andi t3, t5, 1
+    addi t3, t3, 4
+    vsetvli zero, t3, e8, m1, ta, ma
+    csrr t0, vtype
+    andi t4, t5, 7
+    csrw vcsr, t4
+    csrwi vstart, 1
+    li t2, 20000
+    li a7, {timer_fired}
+.Lvector_loop:
+    ecall
+    csrr t1, vstart
+    li t6, 1
+    bne t1, t6, .Lvector_saved_failed
+    csrr t1, vcsr
+    bne t1, t4, .Lvector_saved_failed
+    csrr t1, vl
+    bne t1, t3, .Lvector_saved_failed
+    csrr t1, vtype
+    bne t1, t0, .Lvector_saved_failed
+    csrw vstart, zero
+    .irp reg, 0, 8, 16, 24, 31
+    vmv.x.s t1, v\reg
+    addi t6, t5, \reg
+    bne t1, t6, .Lvector_saved_failed
+    .endr
+    csrwi vstart, 1
+    addi t2, t2, -1
+    bnez t2, .Lvector_loop
+    beqz a0, .Lvector_saved_failed
+    csrw vstart, zero
+    vsetvli t1, zero, e8, m1, tu, mu
+    addi t1, t1, -1
+    vslidedown.vx v0, v31, t1
+    vmv.x.s t0, v0
+    addi t1, t5, 31
+    bne t0, t1, .Lvector_saved_failed
+    li a0, 0
+    ret
+.Lvector_initial_failed:
+    li a0, 1
+    ret
+.Lvector_saved_failed:
+    li a0, 2
+    ret
+    .size riscv64_check_vector, . - riscv64_check_vector
+    .option pop
+    .popsection
+"#,
+    timer_fired = const clv_abi::SYS_TIMER_FIRED,
+);
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {

@@ -1,6 +1,7 @@
 use crate::arch::riscv64::{
-    boot_payload, contains_ram, has_double_float, idle, initialize_timer, is_qemu_virt,
+    boot_payload, contains_ram, has_double_float, has_vector, idle, initialize_timer, is_qemu_virt,
     select_console, select_plic, select_virtio, stop_before_console, trap, unix_time_offset,
+    vector,
 };
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES, NO_EXTERNAL_FILES};
 use crate::console::write_hex;
@@ -56,6 +57,11 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
     let floating_point = unsafe { has_double_float(dtb, hart) };
     if floating_point {
         uart::write(b"RV64 floating-point context enabled\r\n");
+    }
+    // SAFETY: The boot hart can read the firmware's complete DTB.
+    let vector_enabled = unsafe { has_vector(dtb, hart) } && vector::supported_width();
+    if vector_enabled {
+        uart::write(b"RV64 vector context enabled\r\n");
     }
 
     // SAFETY: OpenSBI passes a readable DTB on the boot hart.
@@ -156,6 +162,7 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
             net_seeds,
             time_offset,
             floating_point,
+            vector_enabled,
             after_paging,
         )
     }

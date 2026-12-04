@@ -91,9 +91,12 @@ binaries when it advertises that ABI.
 Call 0 with `a0 = 0x434c5650` returns the same marker in `a0`, a CPU feature
 mask in `a1` and zero in `a2` and `a3`. Bit 0 reports that the RV64 kernel
 preserves F and D registers for the caller. Bit 1 reports that AMD64 SSE2
-is enabled for the caller. The query is silent. The SDK exposes it as
+is enabled for the caller. Bit 2 reports that RV64 V registers and control
+state are preserved on a hart with 128-bit or 256-bit vector registers.
+The query is silent. The SDK exposes it as
 `clv::running_cpu_features()`, which returns `None` when the marker is
 unavailable. A reply with a zero mask describes an integer-only RV64 task.
+[RISC-V V extension](https://docs.riscv.org/reference/isa/unpriv/v-st-ext)
 
 Call 0 with `a0 = 0x434c5657` returns the same marker in `a0`, the maximum
 file-backed Wasm module size in `a1` and the sealed stdin size limit in

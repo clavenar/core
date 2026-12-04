@@ -2,7 +2,7 @@ use crate::network::Network;
 use clv_abi::{NativeCpuFeatures, TaskCompletion};
 use core::arch::{asm, global_asm};
 
-use super::{fpu, idle, interrupt, timer};
+use super::{fpu, idle, interrupt, timer, vector};
 use crate::console::{write_hex, write_task};
 use crate::drivers::virtio::net::Nic;
 use crate::drivers::virtio::rng::{NetSeeds, Rng};
@@ -24,12 +24,17 @@ global_asm!(
     sstatus_offset = const core::mem::offset_of!(TrapFrame, sstatus),
     fp_status_mask = const fpu::STATUS_MASK,
     fp_fcsr_offset = const fpu::FCSR_OFFSET,
+    vector_status_mask = const vector::STATUS_MASK,
+    vstart_offset = const vector::VSTART_OFFSET,
+    vcsr_offset = const vector::VCSR_OFFSET,
+    vl_offset = const vector::VL_OFFSET,
+    vtype_offset = const vector::VTYPE_OFFSET,
     sum_mask = const SSTATUS_SUM,
 );
 
 const USER_ECALL: usize = 8;
-// Clear SUM, VS, SPP, SPIE and SIE for a new user context. Boot sets FS.
-const USER_STATUS_CLEAR: usize = SSTATUS_SUM | (3 << 9) | (1 << 8) | (1 << 5) | (1 << 1);
+// Clear SUM, SPP, SPIE and SIE for a new user context. Boot sets FS and VS.
+const USER_STATUS_CLEAR: usize = SSTATUS_SUM | (1 << 8) | (1 << 5) | (1 << 1);
 
 #[derive(Clone, Copy)]
 #[repr(C, align(16))]
@@ -41,11 +46,14 @@ pub(crate) struct TrapFrame {
 
 impl TrapFrame {
     pub(crate) fn cpu_features(&self) -> NativeCpuFeatures {
+        let mut mask = 0;
         if self.sstatus & fpu::STATUS_MASK != 0 {
-            NativeCpuFeatures::RV64_FD
-        } else {
-            NativeCpuFeatures::default()
+            mask |= NativeCpuFeatures::RV64_FD.mask();
         }
+        if self.sstatus & vector::STATUS_MASK != 0 {
+            mask |= NativeCpuFeatures::RV64_V.mask();
+        }
+        NativeCpuFeatures::from_mask(mask)
     }
 
     pub(crate) fn advance_syscall(&mut self) {
@@ -103,14 +111,22 @@ unsafe extern "C" {
     fn enter_user(frame: &TrapFrame) -> !;
 }
 
-fn initial_user_status(floating_point: bool) -> usize {
+fn initial_user_status(floating_point: bool, vector_enabled: bool) -> usize {
+    let extensions = fpu::STATUS_MASK | vector::STATUS_MASK;
     let status: usize;
     // SAFETY: Only the boot hart initializes the user status in supervisor mode.
     unsafe {
-        asm!("csrrc {status}, sstatus, {fs}", status = out(reg) status,
-             fs = in(reg) fpu::STATUS_MASK, options(nomem, nostack));
+        asm!("csrrc {status}, sstatus, {extensions}", status = out(reg) status,
+             extensions = in(reg) extensions, options(nomem, nostack));
     }
-    (status & !fpu::STATUS_MASK) | if floating_point { fpu::STATUS_CLEAN } else { 0 }
+    let mut user = status & !extensions;
+    if floating_point {
+        user |= fpu::STATUS_CLEAN;
+    }
+    if vector_enabled {
+        user |= vector::STATUS_CLEAN;
+    }
+    user
 }
 
 /// # Safety
@@ -125,6 +141,7 @@ pub(crate) unsafe fn start(
     net_seeds: NetSeeds,
     unix_time_offset: i64,
     floating_point: bool,
+    vector_enabled: bool,
     after_paging: impl FnOnce(&mut Scheduler, &mut RamFs),
 ) -> ! {
     // Activate the stack guard before constructing the scheduler.
@@ -153,8 +170,13 @@ pub(crate) unsafe fn start(
     supervisor_memory_test::initialize();
     state.network = Network::new(nic, entropy);
     // SAFETY: Only the boot hart starts the scheduler, once per boot.
-    let scheduler =
-        unsafe { Scheduler::new(tasks, initial_user_status(floating_point), unix_time_offset) };
+    let scheduler = unsafe {
+        Scheduler::new(
+            tasks,
+            initial_user_status(floating_point, vector_enabled),
+            unix_time_offset,
+        )
+    };
     let scheduler = state.scheduler.insert(scheduler);
     after_paging(scheduler, &mut state.ramfs);
     uart::set_receive_interrupt(false);

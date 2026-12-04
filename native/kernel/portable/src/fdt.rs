@@ -318,6 +318,17 @@ impl<'a> DeviceTree<'a> {
         )
     }
 
+    /// Identify an RV64 boot hart with the standard V extension.
+    pub fn hart_has_vector(&self, hart: u64) -> Option<bool> {
+        let (path, end) = self.cpu_path(hart)?;
+        let cpu = &path[..end];
+        let extensions = self.find_property(cpu, b"riscv,isa-extensions")?;
+        Some(
+            self.property(cpu, b"riscv,isa-base") == Some(b"rv64i\0")
+                && compatible(extensions, b"v"),
+        )
+    }
+
     fn cpu_path(&self, hart: u64) -> Option<([u8; 128], usize)> {
         let address_cells = self.cells(b"cpus", b"#address-cells", None)?;
         let mut in_cpus = false;

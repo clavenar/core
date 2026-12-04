@@ -34,6 +34,36 @@ supervisor_trap_entry:
     sd t0, {fp_fcsr_offset}(t2)
     csrc sstatus, t1
 .Luser_fp_saved:
+    ld t0, {sstatus_offset}(sp)
+    li t1, {vector_status_mask}
+    and t2, t0, t1
+    beqz t2, .Luser_vector_saved
+    .option push
+    .option arch, +v
+    lla t2, riscv64_active_vector
+    ld t2, 0(t2)
+    csrr t3, vstart
+    sd t3, {vstart_offset}(t2)
+    csrr t3, vcsr
+    sd t3, {vcsr_offset}(t2)
+    csrr t3, vl
+    sd t3, {vl_offset}(t2)
+    csrr t3, vtype
+    sd t3, {vtype_offset}(t2)
+    # Whole-register transfers use the hart width independently of vl and vtype.
+    csrw vstart, zero
+    csrr t4, vlenb
+    slli t4, t4, 3
+    vs8r.v v0, (t2)
+    add t3, t2, t4
+    vs8r.v v8, (t3)
+    add t3, t3, t4
+    vs8r.v v16, (t3)
+    add t3, t3, t4
+    vs8r.v v24, (t3)
+    csrc sstatus, t1
+    .option pop
+.Luser_vector_saved:
 
     mv a0, sp
     csrr a1, scause
@@ -61,6 +91,34 @@ supervisor_trap_entry:
     fscsr t1
     csrw sstatus, t0
 .Luser_fp_restored:
+    li t1, {vector_status_mask}
+    and t1, t0, t1
+    beqz t1, .Luser_vector_restored
+    .option push
+    .option arch, +v
+    lla t2, riscv64_active_vector
+    ld t2, 0(t2)
+    csrw vstart, zero
+    csrr t4, vlenb
+    slli t4, t4, 3
+    vl8re8.v v0, (t2)
+    add t3, t2, t4
+    vl8re8.v v8, (t3)
+    add t3, t3, t4
+    vl8re8.v v16, (t3)
+    add t3, t3, t4
+    vl8re8.v v24, (t3)
+    ld t3, {vtype_offset}(t2)
+    ld t4, {vl_offset}(t2)
+    vsetvl zero, t4, t3
+    ld t3, {vcsr_offset}(t2)
+    csrw vcsr, t3
+    # Restore a user's restart position only after the vector transfers.
+    ld t3, {vstart_offset}(t2)
+    csrw vstart, t3
+    csrw sstatus, t0
+    .option pop
+.Luser_vector_restored:
     lla t0, __stack_top
     csrw sscratch, t0
     .irp reg, 1, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31

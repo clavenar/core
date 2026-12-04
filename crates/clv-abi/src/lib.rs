@@ -514,6 +514,8 @@ impl NativeCpuFeatures {
     pub const RV64_FD: Self = Self(1 << 0);
     /// The AMD64 kernel preserves SSE2 register state.
     pub const AMD64_SSE2: Self = Self(1 << 1);
+    /// The RV64 kernel preserves state for the standard vector extension.
+    pub const RV64_V: Self = Self(1 << 2);
 
     pub const fn from_mask(mask: usize) -> Self {
         Self(mask)

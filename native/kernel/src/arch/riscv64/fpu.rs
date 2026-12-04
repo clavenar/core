@@ -28,6 +28,7 @@ pub(crate) fn activate(task: usize) {
     assert!(task < TASK_COUNT);
     // SAFETY: Only the boot hart changes the active context, with interrupts disabled.
     unsafe { riscv64_active_fp = (&raw mut STATES).cast::<State>().add(task) };
+    super::vector::activate(task);
 }
 
 pub(crate) fn reset(task: usize) {
@@ -39,4 +40,5 @@ pub(crate) fn reset(task: usize) {
             .add(task)
             .write(State::INITIAL);
     }
+    super::vector::reset(task);
 }
