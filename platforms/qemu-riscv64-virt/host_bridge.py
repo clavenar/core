@@ -1307,7 +1307,8 @@ def run_command(parser, lease_options, args, boot_sources):
             parser.error("pause-search requires --scratch-checkpoint")
         if "classification" in goal.receipt and (not args.standalone or not args.bundle_sha256 or args.native_tap):
             parser.error("a classified local goal requires a pinned standalone bundle without a network attachment")
-        if "writable_page_limit" in goal.receipt and (not args.standalone or not args.bundle_sha256 or args.native_tap):
+        if (definition == "pause-search" and "writable_page_limit" in goal.receipt
+                and (not args.standalone or not args.bundle_sha256 or args.native_tap)):
             parser.error("a capped local checkpoint requires a pinned standalone bundle without a network attachment")
         if args.standalone:
             try:
@@ -1449,9 +1450,7 @@ def run_command(parser, lease_options, args, boot_sources):
                 if limit := checkpoint_source.get("writable_page_limit"):
                     if not args.bundle_sha256:
                         raise ValueError("capped checkpoint recovery requires a pinned standalone bundle")
-                    if native_inspection and tuple(map(int, release["version"].split("."))) < (0, 11, 276):
-                        raise ValueError("the pinned release lacks native HTTPS checkpoint writable-page limits")
-                    goal.expect_checkpoint_page_limit(release, limit)
+                    goal.expect_checkpoint_page_limit(release, limit, https=native_inspection)
             except (OSError, ValueError) as error:
                 parser.error(str(error))
         elif publication_checkpoint is not None:

@@ -11,7 +11,7 @@ import stat
 from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES,
     portable_fuel_limit, read_limited, resolve_wasi_import_approval, supports_confidential_goals,
-    supports_internal_goals, supports_local_checkpoint_page_limit, supports_model_token_ceiling,
+    supports_checkpoint_page_limit, supports_internal_goals, supports_model_token_ceiling,
     supports_secret_goals, supports_wasi_import_inspection,
 )
 from host_json import decode_json, measured_digest, qualification_bytes, report_value
@@ -625,9 +625,11 @@ def recovered_model_search(spec, provenance, tree, data, *, before_publication=F
     return steps, reply, expectation
 
 
-def native_steps(spec, release):
+def native_steps(spec, release, *, page_limit=None):
     fields = set(spec) - {"timeout_ms", "tx_bytes", "rx_bytes"}
     checkpoint = spec["definition"] == NATIVE_CHECKPOINT_GOAL
+    if page_limit is not None:
+        fields.remove("writable_page_limit")
     operation = NATIVE_GOALS[spec["definition"]]
     if checkpoint and "operation" in spec:
         fields.remove("operation")
@@ -735,6 +737,9 @@ def native_steps(spec, release):
           rb"https_peer_policy_sha256=(?P<peer_policy_sha256>[0-9a-f]{64})\r?$",
     )
     policy_status = (peer_status, ("goal status", rb"(?m)^deadline_ns=(?P<deadline_ns>[1-9][0-9]*)\r?$"))
+    if page_limit is not None:
+        network += f" --writable-pages {page_limit}"
+        policy_status += (checkpoint_page_limit_step(page_limit),)
     if model_limit is not None:
         network += f" --model-tokens {model_limit}"
         balance = f"model_tokens=available available={model_limit} reserved=0 spent=0".encode("ascii")
@@ -1677,10 +1682,11 @@ class MachineGoal:
             raise ValueError("unrecognized goal specification")
         page_limit = spec.get("writable_page_limit")
         if "writable_page_limit" in spec:
-            if spec["definition"] != "pause-search" or type(page_limit) is not int or not 1 <= page_limit < 1 << 64:
-                raise ValueError("writable_page_limit requires pause-search and a positive 64-bit integer")
-            if not supports_local_checkpoint_page_limit(release or {}):
-                raise ValueError("the pinned release lacks local checkpoint writable-page limits")
+            if (spec["definition"] not in ("pause-search", NATIVE_CHECKPOINT_GOAL)
+                    or type(page_limit) is not int or not 1 <= page_limit < 1 << 64):
+                raise ValueError("writable_page_limit requires a checkpoint search and a positive 64-bit integer")
+            if not supports_checkpoint_page_limit(release or {}, https=spec["definition"] == NATIVE_CHECKPOINT_GOAL):
+                raise ValueError("the pinned release lacks checkpoint writable-page limits")
         classification = spec.get("classification")
         if "classification" in spec:
             if classification == "secret":
@@ -1772,7 +1778,7 @@ class MachineGoal:
         elif spec["definition"] == WASI_COMMAND_GOAL:
             self.steps, measurement = wasi_command_steps(spec, release, sd_input)
         elif spec["definition"] in NATIVE_GOALS:
-            self.steps, network_expectation = native_steps(spec, release)
+            self.steps, network_expectation = native_steps(spec, release, page_limit=page_limit)
             if spec["definition"] == NATIVE_ORGANIZER_GOAL:
                 self.output_path = network_expectation["publication_path"]
                 self.output_data = spec.get("text", ORGANIZER_SOURCE).encode("ascii") + b"\r\n"
@@ -1910,9 +1916,10 @@ class MachineGoal:
             self.steps = (boot, ("agent status", status), *steps)
             self.enforce_local_egress()
 
-    def expect_checkpoint_page_limit(self, release, limit):
-        if not supports_local_checkpoint_page_limit(release or {}):
-            raise ValueError("the pinned release lacks local checkpoint writable-page limits")
+    def expect_checkpoint_page_limit(self, release, limit, *, https=False):
+        if not supports_checkpoint_page_limit(release or {}, https=https):
+            kind = "native HTTPS" if https else "local"
+            raise ValueError(f"the pinned release lacks {kind} checkpoint writable-page limits")
         self.receipt["writable_page_limit"] = limit
         if self.receipt["definition"] == "resume-search":
             self.steps = (*self.steps[:-1], checkpoint_page_limit_step(limit), self.steps[-1])

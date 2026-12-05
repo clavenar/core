@@ -3370,6 +3370,12 @@ limits for a native goal, use `--goal-spec` with these fields.
 {"schema":1,"definition":"native-record-search","peer":"primary","reply":"Hello from MCP","timeout_ms":5000,"tx_bytes":32768,"rx_bytes":32768}
 ```
 
+Use the Core 0.11.277 launcher and pinned 0.11.276 or later guest bundles
+to set `"writable_page_limit":256` on a `native-record-search` spec. The
+launcher checks the guest's budget before dispatch. The retained journal,
+backup and read-only inspection carry the same limit for settled and
+pending operations.
+
 Set `"operation":"mcp-read"` on the same definition to checkpoint a read
 from the selected peer's configured resource. Set `reply` to the exact
 expected text of at most 64 UTF-8 bytes including any final newline.
