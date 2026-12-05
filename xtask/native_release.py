@@ -204,6 +204,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         "native_model_checkpoint_usage": True,
         "native_model_checkpoint_ceiling": True,
         "protected_wasm_reply": 1,
+        "internal_boot_input": 1,
         "confidential_boot_input": 1,
         "secret_boot_input": 1,
         "offline_goal_policy": 1,

@@ -2,6 +2,7 @@ use crate::fs::ramfs::{FileProtection, INITRD_FILE_COUNT, INITRD_FILE_MAX_BYTES,
 use clavenar_kernel_portable::cpio;
 
 const EXTERNAL_FILE_NAMES: [&[u8]; 2] = [b"external.elf", b"external2.elf"];
+const INTERNAL_PREFIX: &[u8] = b"internal/";
 const CONFIDENTIAL_PREFIX: &[u8] = b"confidential/";
 const SECRET_PREFIX: &[u8] = b"secret/";
 pub(crate) const EXTERNAL_IMAGE_COUNT: usize = EXTERNAL_FILE_NAMES.len();
@@ -43,6 +44,8 @@ pub(crate) fn parse<'a>(payload: &'a [u8], assets: &mut InitrdAssets) -> Option<
                     (name, FileProtection::Confidential)
                 } else if let Some(name) = basename.strip_prefix(SECRET_PREFIX) {
                     (name, FileProtection::Secret)
+                } else if let Some(name) = basename.strip_prefix(INTERNAL_PREFIX) {
+                    (name, FileProtection::Internal)
                 } else {
                     (basename, FileProtection::Ordinary)
                 };

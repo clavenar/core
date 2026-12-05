@@ -6720,6 +6720,12 @@ file grant to the guest. The retained local checkpoint binds the label
 and its measured journal tag. Inspection, resume and cancellation
 carry the source label through the existing machine receipt and claim.
 
+For a managed `wasi-command` goal, use a bundle with
+`internal_boot_input=1` for per-run input. The launcher binds the
+approved stdin or file archive to the read-only Internal boot label
+and checks the measured input and result. The machine receipt carries
+the classification and digests.
+
 ### Classify a Native goal as Confidential
 
 Select `--classification confidential` when opening a goal that will read

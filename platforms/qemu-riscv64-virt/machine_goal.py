@@ -1551,8 +1551,8 @@ class MachineGoal:
                 if not supports_secret_goals(release or {}):
                     raise ValueError("the pinned release does not support Secret goals")
             elif classification == "internal":
-                if spec["definition"] not in ("private-search", "pause-search"):
-                    raise ValueError("Internal classification requires a protected local search")
+                if spec["definition"] not in ("private-search", "pause-search", WASI_COMMAND_GOAL):
+                    raise ValueError("Internal classification requires a protected local search or WASI command")
                 if not supports_internal_goals(release or {}):
                     raise ValueError("the pinned release does not support Internal goals")
             elif (classification != "confidential"

@@ -1029,6 +1029,10 @@ checkpoint inspection, resume and cancellation. The launcher checks
 the destination decoder before spending a claim and measures the label
 through recovery and reconciliation.
 
+Core 0.11.242 admits Internal per-run WASI stdin and file archives in
+managed Native goals. The signed bundle advertises the boot-file label.
+The loader binds the label and approved input to the WASI receipt.
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

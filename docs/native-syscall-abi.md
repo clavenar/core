@@ -303,6 +303,8 @@ rejects the archive. Bundles that support these entries record
 `confidential_boot_input=1` in their signed build metadata.
 Core 0.11.235 accepts `wasm/secret/<basename>` for a read-only Secret
 file. Its bundles record `secret_boot_input=1`.
+Core 0.11.242 accepts `wasm/internal/<basename>` for a read-only
+Internal file. Its bundles record `internal_boot_input=1`.
 
 On a protected file, a default boot-shell read returns -2. The boot shell
 uses `a3 = 1` to opt in, as `cat --show-protected <path>` does. Unknown

@@ -344,7 +344,7 @@ def command_boot_archive(bundle, module_path, module_pin, input_path, input_pin,
     if preopened_files and (input_path is None or bundle.identity.get("portable_command_files") != 1):
         raise ValueError("WASI file archives require an approved archive and a release that supports preopened files")
     if input_classification is not None:
-        if input_classification not in ("confidential", "secret"):
+        if input_classification not in ("internal", "confidential", "secret"):
             raise ValueError("unknown WASI input classification")
         if input_path is None or bundle.identity.get(f"{input_classification}_boot_input") != 1:
             label = input_classification.capitalize()
@@ -662,16 +662,17 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if type(support) is not int or support != 1:
             raise ValueError("unrecognized protected Wasm audit representation")
         release["protected_wasm_reply"] = support
-    if "confidential_boot_input" in metadata:
-        support = metadata["confidential_boot_input"]
-        if type(support) is not int or support != 1 or not supports_confidential_goals(release):
-            raise ValueError("invalid Confidential boot input support")
-        release["confidential_boot_input"] = support
-    if "secret_boot_input" in metadata:
-        support = metadata["secret_boot_input"]
-        if type(support) is not int or support != 1 or not supports_secret_goals(release):
-            raise ValueError("invalid Secret boot input support")
-        release["secret_boot_input"] = support
+    for label, supports_goals in (
+        ("confidential", supports_confidential_goals),
+        ("secret", supports_secret_goals),
+        ("internal", supports_internal_goals),
+    ):
+        field = f"{label}_boot_input"
+        if field in metadata:
+            support = metadata[field]
+            if type(support) is not int or support != 1 or not supports_goals(release):
+                raise ValueError(f"invalid {label.capitalize()} boot input support")
+            release[field] = support
     if "offline_goal_policy" in metadata:
         policy = metadata["offline_goal_policy"]
         if type(policy) is not int or policy != 1:
