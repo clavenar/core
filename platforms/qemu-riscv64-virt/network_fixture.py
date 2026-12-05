@@ -809,7 +809,8 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
     if model_tokens is not None:
         command += f" --model-tokens {model_tokens}"
     if egress is not None:
-        command += f" --egress {egress}"
+        flag = "--classification" if egress == "internal" else "--egress"
+        command += f" {flag} {egress}"
     if timeout_ms is not None:
         command += f" --timeout-ms {timeout_ms}"
     if agent_digest is not None:
@@ -871,6 +872,10 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
         raise RuntimeError(f"Incomplete HTTPS audit transcript: {rows!r}")
 
     collect = "--show-protected " if protected else ""
+    if protected and cancel_reason is None:
+        plain = command(f"wait {program}").splitlines()
+        if f"{program} exited (detail protected). Use wait --show-protected.".encode() not in plain:
+            raise RuntimeError("The plain wait did not protect HTTPS completion details")
     status = command(f"wait {collect}{program}")
     if protected:
         withheld = command(f"recv {program}")
@@ -1522,13 +1527,14 @@ def check_egress_denial(host, guest, log, *, operation, policy="guest-only",
     label = {"https-probe": b"HTTPS probe", "native-model-plan": b"native model plan"}.get(
         operation, operation.replace("mcp-", "MCP ").encode()
     )
+    display = "Internal" if policy == "internal" else policy
     budget = finish_https_goal(
-        guest, label + f" denied by {policy} egress policy".encode(),
-        allowance=allowance, expected_denial=expected_denial, protected=policy == "guest-only", program=program,
+        guest, label + f" denied by {display} egress policy".encode(),
+        allowance=allowance, expected_denial=expected_denial, protected=policy != "offline", program=program,
     )
     local_denials = guest_command(guest, "goal audit --https-denials --last-closed")
     peer = profile.selection or "primary"
-    expected_status = f" operation={operation} peer={peer} status=denied by {policy} egress policy".encode()
+    expected_status = f" operation={operation} peer={peer} status=denied by {display} egress policy".encode()
     if b"child=" + launch[1] + expected_status not in local_denials.splitlines():
         raise RuntimeError(f"The admission audit did not record the {policy} denial")
     require_transmit_balance(budget, 0, tx_limit)
@@ -2275,14 +2281,15 @@ def serve_model_exchange(host, guest, trace, *, credentials, profile, case, cach
 
 
 def check_model_exchange(host, guest, *, credentials, profile, case, cached=False, allowance=None,
-                         checkpoint=False, replace_checkpoint=None, hold_reply=None, model_tokens=None):
+                         checkpoint=False, replace_checkpoint=None, hold_reply=None, model_tokens=None,
+                         egress=None):
     operation = "native-model-plan"
     trace = bytearray()
     limit = 32768
     allowance = start_https_goal(
         guest, trace, operation=operation, peer=profile.selection, allowance=allowance,
         tx_limit=limit, rx_limit=limit, checkpoint=checkpoint, replace_checkpoint=replace_checkpoint,
-        model_tokens=model_tokens,
+        model_tokens=model_tokens, egress=egress,
     )
     tx_bytes = serve_model_exchange(host, guest, trace, credentials=credentials, profile=profile, case=case,
                                     cached=cached, hold_reply=hold_reply)
@@ -2305,7 +2312,8 @@ def check_model_exchange(host, guest, *, credentials, profile, case, cached=Fals
         https_status=(f"https_peer={profile.selection} grants=none".encode(),),
         https_outcome=(operation, profile.selection, result), log=trace,
         wire_reply=pack("<BHH", code, 55, 10) if complete else None,
-        https_collected=not (withheld and checkpointed), https_result=not withheld,
+        https_collected=not (withheld and checkpointed), https_result=not withheld and egress != "internal",
+        protected=egress == "internal",
     )
     require_transmit_balance(budget, tx_bytes, limit)
     closed = guest_command(guest, "goal budget --last-closed")
@@ -2417,6 +2425,11 @@ def check_native_model(host, guest, log, *, credentials, profile):
              "Host verified the bounded native model plan and refused unapproved provider replies")
     verified("model_plan_token_reservation",
              "Host verified reserved, measured and released model tokens before and after goal close")
+    check_egress_denial(host, guest, log, operation="mcp-init", policy="internal", profile=profile, tx_limit=32768)
+    check_model_exchange(host, guest, credentials=credentials, profile=profile, case="complete",
+                         cached=True, model_tokens=2080, egress="internal")
+    verified("internal_model_plan_preserves_egress",
+             "Host verified one approved Internal model request, protected replies and a zero-frame MCP denial")
     check_native_model_search(host, guest, credentials=credentials, profile=profile)
 
 
@@ -3313,10 +3326,11 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
         guest_command(guest, "goal close")
         exchange(host, guest, checkpoint=True, model_tokens=initial_ceiling)
 
-    def read_only(host, guest, log, *, state, generation, ceiling, size, expected):
+    def read_only(host, guest, log, *, state, generation, ceiling, size, expected, protected=False):
         status = guest_command(guest, "agent status").splitlines()
+        policy = " egress=internal" if protected else ""
         markers = (
-            f"checkpoint=native-{state} journal_writes=unavailable".encode(),
+            f"checkpoint=native-{state}{policy} journal_writes=unavailable".encode(),
             f"checkpoint_generation={generation:#018x}".encode(),
             b"checkpoint_https_operation=native-model-plan",
             f"checkpoint_model_token_ceiling={ceiling}".encode(),
@@ -3332,8 +3346,13 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
         if (state in ("completed", "failed")
                 and b"checkpoint_model_prompt_tokens=55 generated_tokens=10" not in status):
             raise RuntimeError("The terminal model checkpoint lost its measured token usage")
-        for _ in range(2):
+        if protected:
             reply = guest_command(guest, "recv --checkpoint hello").splitlines()
+            if expected in reply or not any(line.startswith(b"protected checkpoint reply.") for line in reply):
+                raise RuntimeError("A plain receive exposed an Internal checkpoint reply")
+        flags = "--show-protected " if protected else ""
+        for _ in range(2):
+            reply = guest_command(guest, f"recv {flags}--checkpoint hello").splitlines()
             if expected not in reply or (size and b"read_bytes=0 reply_bytes=%d" % size not in reply):
                 raise RuntimeError(f"The model checkpoint did not recover its result: {reply!r}")
         if select([host], [], [], 0.1)[0]:
@@ -3407,6 +3426,22 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
              "Host verified a pending model checkpoint survived interruption without replay")
     verified("model_plan_checkpoint_recovers_token_ceiling",
              "Host verified distinct saved token ceilings after complete, limited and interrupted model exchanges")
+
+    internal_journal = directory / "native-internal-model-checkpoint.img"
+    internal_journal.write_bytes(EMPTY_CHECKPOINT)
+
+    def save_internal(host, guest, log):
+        exchange(host, guest, checkpoint=True, model_tokens=2080, egress="internal")
+
+    boot(image, extra_args=args + checkpoint_journal_args(internal_journal), verify=save_internal)
+    protected = internal_journal.read_bytes()
+    boot(image, extra_args=args + checkpoint_journal_args(internal_journal, read_only=True),
+         verify=partial(read_only, state="completed", generation=2, ceiling=2080, size=5, protected=True,
+                        expected=b"native model action=search prompt_tokens=55 generated_tokens=10"))
+    if internal_journal.read_bytes() != protected:
+        raise RuntimeError("Cold recovery changed the Internal model checkpoint")
+    verified("internal_model_checkpoint_preserves_protected_reply",
+             "Host verified read-only Internal model recovery with protected display and no additional requests")
 
 
 def worker_archive(directory, worker):

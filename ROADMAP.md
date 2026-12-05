@@ -1019,6 +1019,11 @@ Native model checkpoint. The saved reply requires explicit protected
 collection. Local search checkpoints use distinct tags and the reader
 recognizes the earlier Internal local records and native MCP failures.
 
+Core 0.11.240 requires the Native network qualification to check Internal
+model inference and read-only recovery. It verifies the zero-frame MCP
+denial, omission of the protected result from the HTTPS audit, and
+explicit collection of the saved model decision.
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

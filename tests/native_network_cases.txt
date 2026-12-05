@@ -147,6 +147,8 @@ mcp-peers model_plan_honors_goal_token_ceiling
 mcp-peers model_plan_scopes_local_search
 mcp-peers model_plan_requires_egress_and_grant
 mcp-peers model_plan_token_reservation
+mcp-peers internal_model_plan_preserves_egress
+mcp-peers internal_model_checkpoint_preserves_protected_reply
 mcp-modern checkpoint_hello_bearer
 mcp-modern https_2_peers_after_exhaustion
 mcp-modern https_primary_and_secondary_paths
