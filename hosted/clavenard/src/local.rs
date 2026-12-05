@@ -3,7 +3,7 @@
 use crate::backend::{Backend, Backends};
 use crate::broker::Broker;
 use crate::definitions::Definitions;
-use crate::goals::Goals;
+use crate::goals::{EgressPolicy, Goals};
 use crate::protocol::{self, ErrorCode, Operation, Reply, Request, Response, VERSION};
 use crate::publication::PublicationRoot;
 use crate::sandbox::Sandbox;
@@ -82,22 +82,29 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
     let store = state.map(Store::open).transpose()?;
     let default = match (profile, machine) {
         (Some(path), None) => Some(Backend::Linux(Sandbox::load(path)?)),
-        (None, Some(path)) if agents.is_none() && broker.is_none() => {
+        (None, Some(path)) => {
             let state = state.ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "a Goal Machine requires durable state",
                 )
             })?;
-            Some(Backend::Kvm(crate::machine::Machine::load(
-                path, state, runtime,
-            )?))
+            let machine = crate::machine::Machine::load(path, state, runtime)?;
+            if (agents.is_some() || broker.is_some())
+                && machine.info.classification != Some(EgressPolicy::Internal)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Goal Machine inference requires an Internal profile",
+                ));
+            }
+            Some(Backend::Kvm(machine))
         }
         (None, None) => None,
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "select Linux sandboxes or one offline Goal Machine profile",
+                "select Linux sandboxes or one Goal Machine profile",
             ));
         }
     };

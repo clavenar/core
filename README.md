@@ -1210,6 +1210,16 @@ For an Internal checkpoint created with the earlier format,
 displays the original manifest and digest. Standard inspection and
 claim replies show the generation and claim state.
 
+On Hosted 0.11.247 or later, generate a WASI Goal Machine profile
+with `--wasi-classification internal`, an approved import digest and
+either `--wasi-stdin` or `--wasi-files`. Use a Native AMD64 bundle that
+supports Internal boot inputs. Serve the profile with `--machine`,
+`--state` and `--agents`. Supply `--broker` for an Ollama definition.
+Create the Internal goal with its pinned inference definition before
+granting input. The daemon checks the machine's classification and input
+digest and serves the result through the owner's protected display.
+Ledger schema 27 retains this receipt.
+
 ### Run a supervised Hosted goal
 
 On AMD64 Debian 13, install `bubblewrap`, `gcc`, `libc6-dev` and `python3`.

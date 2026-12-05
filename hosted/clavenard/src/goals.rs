@@ -652,6 +652,9 @@ impl Goals {
                 ErrorCode::Unavailable,
                 if egress.protects_result() {
                     "protected goals require a pinned Wasm module in an approved profile"
+                } else if matches!(sandbox, Some(Backend::Kvm(machine)) if machine.info.classification == Some(EgressPolicy::Internal))
+                {
+                    "the selected profile requires an Internal goal"
                 } else {
                     "the selected profile requires a Confidential goal"
                 },

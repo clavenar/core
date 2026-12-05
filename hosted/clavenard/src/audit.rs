@@ -259,12 +259,11 @@ impl Record {
         let Some(machine) = &self.goal.machine else {
             return true;
         };
-        let valid_input = if self.goal.egress == EgressPolicy::Confidential {
-            machine.classification == Some(EgressPolicy::Confidential)
+        let valid_input = if self.goal.egress.protects_result() {
+            machine.classification == Some(self.goal.egress)
                 && self.input.as_ref().is_some_and(|input| {
                     input.state == InputState::Dispatched
-                        && machine.confidential_input_sha256.as_deref()
-                            == Some(input.sha256.as_str())
+                        && machine.protected_input_sha256() == Some(input.sha256.as_str())
                 })
         } else {
             machine.classification.is_none() && self.input.is_none()
@@ -274,7 +273,7 @@ impl Record {
             && self.goal.module_sha256.is_some()
             && self.goal.sandbox_sha256.is_some()
             && valid_input
-            && self.model_operations.is_empty()
+            && (self.goal.egress == EgressPolicy::Internal || self.model_operations.is_empty())
             && self.tool_operations.is_empty()
             && self
                 .output

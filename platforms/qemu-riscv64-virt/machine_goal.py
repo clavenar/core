@@ -1700,7 +1700,9 @@ class MachineGoal:
     def take_protected_wasi_reply(self, record):
         goal = completed_standalone_goal(record, WASI_COMMAND_GOAL)
         reply, self.wasi_reply = self.wasi_reply, None
-        if (goal.get("egress_policy") != "confidential" or goal.get("input_classification") != "confidential"
+        classification = goal.get("classification")
+        if (classification not in ("confidential", "internal") or goal.get("egress_policy") != classification
+                or goal.get("input_classification") != classification
                 or reply is None or len(reply) != goal.get("reply_bytes")
                 or sha256(reply).hexdigest() != goal.get("result_sha256")):
             raise ValueError("the machine did not confirm the protected WASI result")

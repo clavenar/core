@@ -272,6 +272,11 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
                                                     or metadata.get("internal_model_policy") != 1
                                                     or metadata["ledger_schema"] < 26):
         raise ValueError("unrecognized Hosted Internal checkpoint capability")
+    if "native_internal_wasi" in metadata and (type(metadata["native_internal_wasi"]) is not int
+                                               or metadata["native_internal_wasi"] != 1
+                                               or metadata.get("internal_checkpoint_seal") != 1
+                                               or metadata["ledger_schema"] < 27):
+        raise ValueError("unrecognized Internal Goal Machine capability")
     if "publication_backup" in metadata and (type(metadata["publication_backup"]) is not int
                                                or metadata["publication_backup"] not in (2, 3)):
         raise ValueError("unrecognized Hosted publication backup format")
@@ -515,6 +520,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "secret_goal_policy": 1,
                 "internal_model_policy": 1,
                 "internal_checkpoint_seal": 1,
+                "native_internal_wasi": 1,
                 "native_publisher_key": 1,
                 "native_qemu_pin": 1,
                 "native_qemu_cpu_pin": 1,
@@ -1028,10 +1034,11 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
     command_release = release.identity
     sample_selected = "packaged_sample" in (wasi_goal or {})
     classification = (wasi_goal or {}).get("classification")
-    if classification is not None and (classification != "confidential" or not (wasi_stdin or wasi_files)
-                                       or receipt["build"].get("native_confidential_wasi") != 1
-                                       or release.identity.get("confidential_boot_input") != 1):
-        raise ValueError("Confidential Goal Machines require compatible releases and a sealed WASI input grant")
+    if classification is not None:
+        if (classification not in ("confidential", "internal") or not (wasi_stdin or wasi_files)
+                or receipt["build"].get(f"native_{classification}_wasi") != 1
+                or release.identity.get(f"{classification}_boot_input") != 1):
+            raise ValueError("classified Goal Machines require compatible releases and a sealed WASI input grant")
     if wasi_stdin and wasi_files:
         raise ValueError("select one WASI input grant format")
     if sample_selected:
@@ -1392,7 +1399,7 @@ def main():
     workload.add_argument("--wasi-command", type=Path, help="use a user-supplied WASI command module")
     parser.add_argument("--module-sha256", help="pin the exact WASI command module")
     parser.add_argument("--wasi-arg", action="append", default=[], help="append one explicit WASI command argument")
-    parser.add_argument("--wasi-classification", choices=("confidential",), help="classify a WASI Goal Machine")
+    parser.add_argument("--wasi-classification", choices=("confidential", "internal"), help="classify a WASI Goal Machine")
     command_input = parser.add_mutually_exclusive_group()
     command_input.add_argument("--wasi-stdin", action="store_true", help="bind the approved goal input to command stdin")
     command_input.add_argument("--wasi-files", action="store_true",

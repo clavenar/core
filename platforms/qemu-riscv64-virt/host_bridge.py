@@ -1283,8 +1283,8 @@ def run_command(parser, lease_options, args, boot_sources):
             label = goal.receipt["classification"].capitalize()
             parser.error(f"a {label} WASI command exposes a protected result receipt")
         if args.protected_wasi_result:
-            if definition != WASI_COMMAND_GOAL or goal.receipt.get("input_classification") != "confidential":
-                parser.error("protected WASI collection requires an approved Confidential boot input")
+            if definition != WASI_COMMAND_GOAL or goal.receipt.get("input_classification") not in ("confidential", "internal"):
+                parser.error("protected WASI collection requires an approved Confidential or Internal boot input")
             goal.retain_protected_wasi_reply = True
         if per_run_wasi and definition != WASI_COMMAND_GOAL:
             parser.error("per-run WASI files require a wasi-command goal")
