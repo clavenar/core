@@ -207,10 +207,13 @@ def native_mcp_resource_profiles(accelerator):
 
 def confirm_native_mcp_resource(report):
     field = "native_mcp_resource"
+    recovery = "native_mcp_resource_checkpoint"
     acceptance = report["acceptance"]
     qualification = report["qualification"]
     checks = qualification["checks"]
     if field not in report and field not in acceptance and field not in checks:
+        if recovery in acceptance or recovery in checks:
+            raise ValueError("Native MCP resource recovery requires the approved live resource check")
         return
     requested = report_value(report, field)
     peer = report_value(requested, "peer")
@@ -218,7 +221,9 @@ def confirm_native_mcp_resource(report):
     reply_digest = measured_digest(requested, "Native MCP resource reply", "reply_sha256")
     remaining = native_mcp_resource_profiles(qualification["amd64_accelerator"])
     rows = acceptance.get(field)
-    if (set(requested) != {"peer", "reply_bytes", "reply_sha256"} or not isinstance(peer, str)
+    if (set(requested) - {"checkpoint_recovery"} != {"peer", "reply_bytes", "reply_sha256"}
+            or ("checkpoint_recovery" in requested and requested["checkpoint_recovery"] is not True)
+            or not isinstance(peer, str)
             or peer not in NETWORK_PEERS or type(reply_bytes) is not int or not 1 <= reply_bytes <= 64
             or field not in checks or not isinstance(rows, list) or len(rows) != len(remaining)):
         raise ValueError("the signed report lacks the approved Native MCP resource checks")
@@ -252,6 +257,13 @@ def confirm_native_mcp_resource(report):
         policies.add((profile, anchor, policy))
     if len(policies) != 1:
         raise ValueError("Native MCP resource profiles do not share the approved peer policy")
+    if requested.get("checkpoint_recovery") is True:
+        if recovery not in checks:
+            raise ValueError("the signed report lacks the approved Native MCP resource recovery")
+        _, _, policy = policies.pop()
+        confirm_native_mcp_recovery(report, acceptance.get(recovery), peer, reply_digest, resource_policy=policy)
+    elif recovery in acceptance or recovery in checks:
+        raise ValueError("the signed report lacks the Native MCP resource recovery approval")
 
 
 def confirm_native_mcp_checkpoint(report):
@@ -265,10 +277,15 @@ def confirm_native_mcp_checkpoint(report):
     reply = measured_digest(requested, "native MCP reply digest", "reply_sha256")
     rows = acceptance.get(field)
     if (not isinstance(requested, dict) or set(requested) != {"peer", "reply_sha256"}
-            or not isinstance(peer, str) or peer not in NETWORK_PEERS
-            or field not in checks or not isinstance(rows, list) or len(rows) != 2):
+            or not isinstance(peer, str) or peer not in NETWORK_PEERS or field not in checks):
         raise ValueError("the signed report lacks approved paired native MCP recovery")
+    confirm_native_mcp_recovery(report, rows, peer, reply)
 
+
+def confirm_native_mcp_recovery(report, rows, peer, reply, *, resource_policy=None):
+    if not isinstance(rows, list) or len(rows) != 2:
+        raise ValueError("the signed report lacks approved paired native MCP recovery")
+    operation = "mcp-read" if resource_policy is not None else None
     directions = {("rv64", "amd64"), ("amd64", "rv64")}
     machines = set()
     for row in rows:
@@ -291,8 +308,12 @@ def confirm_native_mcp_checkpoint(report):
             raise ValueError("invalid measured native MCP journal")
         journal = bytes.fromhex(journal_hex)
         receipt = native_checkpoint_receipt(journal)
-        if receipt["peer"] != peer or receipt.get("reply_sha256") != reply or "checkpoint_operation" in receipt:
+        if (receipt["peer"] != peer or receipt.get("reply_sha256") != reply
+                or receipt.get("checkpoint_operation") != operation):
             raise ValueError("the native MCP journal differs from the approved reply")
+        if resource_policy is not None and (receipt["peer_policy_sha256"] != resource_policy
+                or max(receipt["network_tx"], receipt["network_rx"]) > NATIVE_RESOURCE_FRAME_LIMIT):
+            raise ValueError("the native MCP resource journal differs from the live peer policy or limits")
 
         inspection = report_value(row, "inspection")
         source = report_value(inspection, "checkpoint_source")
@@ -316,13 +337,13 @@ def confirm_native_mcp_checkpoint(report):
                          "checkpoint_peer": peer, "checkpoint_policy": receipt["peer_policy_sha256"],
                          "checkpoint_generation": f"{receipt['generation']:#018x}",
                          "checkpoint_tx": str(receipt["network_tx"]), "checkpoint_rx": str(receipt["network_rx"]),
-                         "reply_sha256": reply}
+                         "reply_sha256": reply, "checkpoint_operation": operation}
         if (row.get("backup") != backup or qualification_bytes(source) != qualification_bytes(expected_source)
                 or inspection.get("checkpoint") != {"state": "discarded", "phase": "read-only-inspection"}
                 or inspection.get("transport") != "standalone" or inspection.get("broker_session") is not None
                 or any(goal.get(key) != value for key, value in expected_goal.items())
                 or refused.get("state") != "failed" or type(refused.get("tx_limit")) is not int
-                or refused["tx_limit"] != 1):
+                or refused["tx_limit"] != 1 or refused.get("checkpoint_operation") != operation):
             raise ValueError("native MCP recovery lacks the verified read-only result and transmit refusal")
 
 

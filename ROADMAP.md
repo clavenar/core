@@ -123,13 +123,17 @@ read-only boot observes the late pending record.
 The paired TAP check reads the SDK fixture's approved resource on RV64
 TCG, AMD64 TCG and AMD64 KVM. Its signed receipt binds the reply and
 traffic to each release, and records missing-grant and offline denials.
+The deployment workflow also backs up the completed reads and recovers
+them read-only across RV64 and AMD64. The signed report verifies the
+resource journal, backup digest, exact reply and peer policy.
 [Live resource qualification](docs/qemu-walkthroughs.md#read-an-approved-mcp-resource-over-native-https)
 [Native network fixture receipts](docs/qemu-walkthroughs.md#verify-native-network-fixture-receipts)
 
 A settled native MCP result can be backed up, restored, and inspected
 after revoking its producer. RV64 and AMD64 verify successful replies
-and both typed failures. Inspection attaches a read-only journal to an
-offline guest and confirms the same peer policy and traffic totals.
+and typed tool, reply-limit and RPC failures. Inspection attaches a
+read-only journal to an offline guest and confirms the same peer policy
+and traffic totals.
 [Archive and inspect a native result](docs/qemu-walkthroughs.md#run-and-recover-a-managed-native-mcp-call)
 
 Paired deployment can verify that path for one explicitly approved peer

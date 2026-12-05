@@ -2994,6 +2994,11 @@ Set `REPLY` to the approved UTF-8 line. The verifier checks the selected
 peer, the exact reply, finite Ethernet allowances and zero-frame denials
 for missing authority and offline goals. The signed report binds the
 results to the booted releases and peer policy.
+Add `--native-mcp-resource-recovery` to qualify read-only recovery from
+backup in both RV64 and AMD64 directions. Each producer makes one
+additional resource request. The signed report includes both journals
+with their approved sample reply and checks the recovered bytes against
+the live resource audit and peer policy.
 [Paired deployment verification](../README.md#verify-one-deployment-revision)
 
 #### Exercise MCP 2026-07-28

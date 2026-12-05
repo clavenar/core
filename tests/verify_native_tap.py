@@ -32,10 +32,13 @@ def boot_options(bundle, accel, receipt):
             "--lease-ms", "15000", "--machine-dir", receipt]
 
 
-def verify_tiny_allowance(options, directory, request, tap, peer, reply, definition, persistence):
+def verify_tiny_allowance(options, directory, request, tap, peer, reply, definition, persistence, *,
+                          resource_checkpoint=False):
     denied = directory / "budget-denied.json"
-    denied.write_text(json.dumps({"schema": 1, "definition": definition,
-                                  "peer": peer, "reply": reply, "tx_bytes": 1}))
+    workload = {"schema": 1, "definition": definition, "peer": peer, "reply": reply, "tx_bytes": 1}
+    if resource_checkpoint:
+        workload["operation"] = "mcp-read"
+    denied.write_text(json.dumps(workload))
     arguments = [*options[:-1], request]
     completed = run([sys.executable, "-B", PLATFORM / "host_bridge.py", *arguments,
                      "--native-tap", tap, "--goal-spec", denied, *persistence],
@@ -49,8 +52,12 @@ def verify_tiny_allowance(options, directory, request, tap, peer, reply, definit
         assert not (request / "tree.img").exists() and not (request / "candidate.bin").exists()
         return {"machine_id": record["machine_id"], "state": record["state"],
                 "storage": record["storage"]["state"], "artifact": record["artifact"]["state"], "tx_limit": 1}
-    return {"machine_id": record["machine_id"], "state": record["state"],
-            "tx_limit": record["goal"]["tx_limit"]}
+    refusal = {"machine_id": record["machine_id"], "state": record["state"],
+               "tx_limit": record["goal"]["tx_limit"]}
+    if resource_checkpoint:
+        assert record["goal"].get("checkpoint_operation") == "mcp-read"
+        refusal["checkpoint_operation"] = "mcp-read"
+    return refusal
 
 
 def verify_local_miss(options, request, tap, workload):
@@ -331,13 +338,17 @@ def verify_resource_pair(first, second, *, tap, reply, peer, accel, revision):
 
 
 def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=None,
-                recover_backup=False, organizer=False, hosted=None, progress=True):
+                recover_backup=False, organizer=False, hosted=None, progress=True, resource_checkpoint=False):
     if organizer and failure:
         raise ValueError("the organizer check expects a successful publication")
     if hosted is not None and not organizer:
         raise ValueError("Hosted measurement requires the native organizer check")
+    if organizer and resource_checkpoint:
+        raise ValueError("resource recovery requires a standalone checkpoint goal")
     first, second = measured_pair(first, second, revision)
     left, right = first.identity, second.identity
+    if resource_checkpoint and any(entry.get("native_resource_checkpoint") is not True for entry in (left, right)):
+        raise ValueError("both measured releases must support Native MCP resource checkpoints")
     if organizer:
         plans = [release.get("native_organizer", {}).get("plan_sha256") for release in (left, right)]
         if plans[0] != plans[1]:
@@ -371,6 +382,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             definition = NATIVE_ORGANIZER_GOAL if organizer else "native-record-search"
             persistence = ("--retain-tree",) if organizer else ("--scratch-checkpoint", "--retain-checkpoint")
             workload = {"schema": 1, "definition": definition, "peer": peer, **expected}
+            if resource_checkpoint:
+                workload["operation"] = "mcp-read"
             if organizer:
                 text = "Hello from the paired organizer"
                 workload.update(source_name="draft.txt", destination="reviewed-note.txt", text=text,
@@ -397,9 +410,10 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
                 continue
             checkpoint = machine["checkpoint"]
             assert checkpoint["state"] == "retained-native" and checkpoint["generation"] == 2
+            assert checkpoint.get("checkpoint_operation") == workload.get("operation")
             if failure is None:
                 assert checkpoint["phase"] == "native-completed"
-                assert checkpoint["reply_sha256"] == sha256(reply.encode("ascii")).hexdigest()
+                assert checkpoint["reply_sha256"] == sha256(reply.encode("utf-8")).hexdigest()
             else:
                 assert checkpoint["phase"] == "native-failed" and checkpoint["terminal_status"] == failure
                 assert "reply_sha256" not in checkpoint
@@ -421,6 +435,7 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
                 assert inspected["checkpoint_source"]["restored_from"] == source_record["restored_from"]
             assert inspected["goal"].get("reply_sha256") == checkpoint.get("reply_sha256")
             assert inspected["goal"].get("terminal_status") == checkpoint.get("terminal_status")
+            assert inspected["goal"].get("checkpoint_operation") == workload.get("operation")
             if failure and target_release.get("native_checkpoint_status") == 1:
                 assert inspected["goal"]["checkpoint_failure"] == failure
             assert inspected["goal"]["checkpoint_policy"] == checkpoint["peer_policy_sha256"]
@@ -428,7 +443,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             assert status("--cancel-machine", source_directory)["checkpoint"]["state"] == "revoked"
             assert not (source_directory / "checkpoint.img").exists()
             allowance = verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}",
-                                              tap, peer, reply, definition, persistence)
+                                              tap, peer, reply, definition, persistence,
+                                              resource_checkpoint=resource_checkpoint)
             reports.append({
                 "producer": arch, "consumer": target_arch,
                 "producer_machine_id": machine["machine_id"],
@@ -442,7 +458,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
                 "transmit_refusal": allowance,
             })
             if progress:
-                print(f"Verified one native MCP call on {arch} and offline recovery on {target_arch}", flush=True)
+                action = "read" if resource_checkpoint else "call"
+                print(f"Verified one native MCP {action} on {arch} and offline recovery on {target_arch}", flush=True)
     return reports
 
 

@@ -2965,6 +2965,12 @@ def run_acceptance(report, options, snapshot_directory=None):
                 rv64, amd64, tap=options.native_tap, reply=reply.encode("utf-8"), peer=peer,
                 accel="kvm" if options.kvm else "tcg", revision=report["revision"],
             )
+            if options.native_mcp_resource_recovery:
+                acceptance["native_mcp_resource_checkpoint"] = verify_pair(
+                    rv64, amd64, tap=options.native_tap, reply=reply, peer=peer,
+                    accel="kvm" if options.kvm else "tcg", revision=report["revision"],
+                    recover_backup=True, progress=False, resource_checkpoint=True,
+                )
     if options.native_recovery:
         acceptance["native_recovery"] = verify_native_recovery(report, options)
     if options.native_snapshots:
@@ -3135,6 +3141,8 @@ def main():
                         help="qualify an approved MCP checkpoint and cold recovery in both directions")
     parser.add_argument("--native-mcp-resource", nargs=2, metavar=("PEER", "REPLY"),
                         help="qualify an approved resource read and denied traffic on the Native profiles")
+    parser.add_argument("--native-mcp-resource-recovery", action="store_true",
+                        help="also retain and recover the approved MCP resource reply in both directions")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
     parser.add_argument("--wasi-command", type=Path, help="compare one approved WASI command across the three runtimes")
@@ -3442,6 +3450,8 @@ def main():
         if (not options.qualify_standalone or peer not in NETWORK_PEERS or not reply.isprintable()
                 or not 1 <= len(reply.encode("utf-8")) <= 64):
             parser.error("--native-mcp-resource requires standalone qualification, a configured peer and a printable UTF-8 reply of 1–64 bytes")
+    if options.native_mcp_resource_recovery and not options.native_mcp_resource:
+        parser.error("--native-mcp-resource-recovery requires --native-mcp-resource")
     if options.hosted_kvm and options.bubblewrap is None:
         parser.error("--hosted-kvm requires deployment execution with --bubblewrap")
     if options.kvm and options.bubblewrap is None and not options.measure_native_devices:
@@ -3667,6 +3677,8 @@ def main():
                 report["native_mcp_resource"] = {
                     "peer": peer, "reply_bytes": len(approved), "reply_sha256": sha256(approved).hexdigest(),
                 }
+                if options.native_mcp_resource_recovery:
+                    report["native_mcp_resource"]["checkpoint_recovery"] = True
                 confirm_native_mcp_resource(report)
             if options.qualify_paired:
                 report["qualification"]["profile"] = "paired-qemu-linux"
