@@ -15,17 +15,16 @@ const PIPE_SELF: usize = 0;
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.entry")]
 extern "C" fn _start(_task: usize, first: usize, grant: usize, count: usize) -> ! {
-    let mut input = [0u8];
-    if grant != 6
-        || count != 2
-        || syscall(
-            SYS_PIPE_READ,
-            PIPE_SELF,
-            input.as_mut_ptr().expose_provenance(),
-            1,
-            0,
-            0,
-        ) != 0
+    if grant != 6 || count != 2 {
+        exit(1);
+    }
+    let mut buffer = [0u8; 32];
+    let length = read_stdin(&mut buffer);
+    let Some(input) = buffer.get(..length) else {
+        exit(1);
+    };
+    if !input.is_empty()
+        && (!write_stdout(input) || !write_stdout(b"\r\n") || read_stdin(&mut [0u8]) != 0)
     {
         exit(1);
     }
@@ -39,6 +38,17 @@ extern "C" fn _start(_task: usize, first: usize, grant: usize, count: usize) -> 
     });
 }
 
+fn read_stdin(buffer: &mut [u8]) -> usize {
+    syscall(
+        SYS_PIPE_READ,
+        PIPE_SELF,
+        buffer.as_mut_ptr().expose_provenance(),
+        buffer.len(),
+        0,
+        0,
+    )
+}
+
 fn write_file_to_stdout(handle: usize) -> bool {
     let mut buffer = [0u8; 64];
     let count = syscall(
@@ -49,9 +59,12 @@ fn write_file_to_stdout(handle: usize) -> bool {
         0,
         0,
     );
-    let Some(mut remaining) = buffer.get(..count) else {
-        return false;
-    };
+    buffer
+        .get(..count)
+        .is_some_and(|bytes| !bytes.is_empty() && write_stdout(bytes))
+}
+
+fn write_stdout(mut remaining: &[u8]) -> bool {
     while !remaining.is_empty() {
         let written = syscall(
             SYS_PIPE_WRITE,
@@ -66,7 +79,7 @@ fn write_file_to_stdout(handle: usize) -> bool {
         }
         remaining = &remaining[written..];
     }
-    count != 0
+    true
 }
 
 fn exit(status: usize) -> ! {

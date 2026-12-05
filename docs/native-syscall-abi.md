@@ -375,7 +375,8 @@ expects grant kind 5. The program can use the second handle with `open_at`.
 Use `run external --read-handles /input.txt /workspace /settings.txt` for
 an ELF that expects grant kind 6.
 `ask --stdio external --read-handles /input.txt /settings.txt` starts
-such an ELF with stdin at EOF and copies its stdout to the console.
+such an ELF and copies its stdout to the console. Append
+`-- 'one literal'` to send up to 32 bytes before stdin closes.
 
 Call 16 (`wait`) takes the child handle in `a0` and flags in `a1` (0 for
 default or 1 to collect protected detail). On collection, `a0` contains the

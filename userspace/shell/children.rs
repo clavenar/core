@@ -143,7 +143,7 @@ impl Children {
                 }
             }
             Some(program) if program.external_slot().is_some() => {
-                if let Some(handle) = spawn_read_paths(program, directory, false) {
+                if let Some((handle, _)) = spawn_read_paths(program, directory, false) {
                     self.handles[program as usize] = handle;
                 }
             }
@@ -724,10 +724,14 @@ impl Children {
         let (name, text) = split_word(arguments);
         let program = match Program::named(name) {
             Some(program) if program.external_slot().is_some() => {
-                if let Some(handle) = spawn_read_paths(program, text, true) {
+                if let Some((handle, input)) = spawn_read_paths(program, text, true) {
                     self.handles[program as usize] = handle;
+                    let sent = input.is_empty() || pipe::write(handle, input) == Some(input.len());
                     pipe::close_stdin(handle);
                     print_stream(handle);
+                    if !sent {
+                        print(b"cannot write child stdin\r\n");
+                    }
                 }
                 return;
             }
@@ -1243,7 +1247,7 @@ fn grep_pattern(arguments: &[u8]) -> Option<(&[u8], &[u8])> {
 
 // Keep the path and handle tables off the shell command loop's stack frame.
 #[inline(never)]
-fn spawn_read_paths(program: Program, arguments: &[u8], stdio: bool) -> Option<usize> {
+fn spawn_read_paths(program: Program, arguments: &[u8], stdio: bool) -> Option<(usize, &[u8])> {
     let usage = || {
         if stdio { Entry::Ask } else { Entry::Run }.usage();
         None
@@ -1257,7 +1261,7 @@ fn spawn_read_paths(program: Program, arguments: &[u8], stdio: bool) -> Option<u
     let mut paths: [&[u8]; SPAWN_READ_HANDLE_LIMIT] = [&[]; SPAWN_READ_HANDLE_LIMIT];
     let mut count = 0;
     for slot in &mut paths {
-        if arguments.is_empty() {
+        if arguments.is_empty() || (stdio && split_word(arguments).0 == b"--") {
             break;
         }
         let Some((path, rest)) = split_literal(arguments).filter(|(path, _)| !path.is_empty())
@@ -1268,9 +1272,24 @@ fn spawn_read_paths(program: Program, arguments: &[u8], stdio: bool) -> Option<u
         count += 1;
         arguments = rest;
     }
-    if !arguments.is_empty() || count == 0 || (pair && count != 2) {
+    if count == 0 || (pair && count != 2) {
         return usage();
     }
+    let input = match split_word(arguments) {
+        (b"", _) => &b""[..],
+        (b"--", text) if stdio => {
+            let Some((input, b"")) = split_literal(text) else {
+                return usage();
+            };
+            // A whole input buffer fits before the shell starts draining stdout.
+            if input.len() > PIPE_CAPACITY {
+                print(b"stdin literal exceeds pipe capacity\r\n");
+                return None;
+            }
+            input
+        }
+        _ => return usage(),
+    };
     // Keep all source handles open until the kernel installs the child handles.
     let mut sources = [const { None }; SPAWN_READ_HANDLE_LIMIT];
     let mut handles = [0; SPAWN_READ_HANDLE_LIMIT];
@@ -1297,7 +1316,7 @@ fn spawn_read_paths(program: Program, arguments: &[u8], stdio: bool) -> Option<u
     if result.is_none() {
         print_line(&[b"cannot run scoped ", program.name().as_bytes()]);
     }
-    result
+    result.map(|handle| (handle, input))
 }
 
 fn spawn_scoped(

@@ -531,6 +531,15 @@ class GuestOnlyShellTest(unittest.TestCase):
                 )
                 self.assertIn(b"right", output.splitlines())
                 self.expect_line("wait external", b"external exited 0x0000000000000000")
+                command = "ask --stdio external --read-handles /first.txt /second.txt"
+                too_long = "x" * 33
+                self.expect_line(f"{command} -- '{too_long}'", b"stdin literal exceeds pipe capacity")
+                literal = "0123456789abcdef 0123456789abcde"
+                self.assertEqual(len(literal), 32)
+                output = self.expect_line(f"{command} -- '{literal}'", literal.encode())
+                self.assertIn(first.encode(), output.splitlines())
+                self.assertIn(b"right", output.splitlines())
+                self.expect_line("wait external", b"external exited 0x0000000000000000")
 
     def test_external_elf_evaluates_a_wasm_constant(self):
         with TemporaryDirectory(prefix="clavenar-wasm-") as directory:
