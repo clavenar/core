@@ -122,9 +122,9 @@ def publication_path(spec, existing_tree):
 
 def historical_file_spec(spec, approved_base):
     definition = spec.get("definition")
-    if (definition not in ("publish-note", "replace-input")
+    if (definition not in ("publish-note", "replace-input", "delete-input")
             or spec.keys() & {"text", "text_hex", "apply_model_action"}):
-        raise ValueError("a historical file supplies the bytes for a reviewed creation or replacement")
+        raise ValueError("a historical file update uses only the retained generation")
     generation = spec["restore_generation"]
     if approved_base is None or type(generation) is not int or not 1 <= generation < 2**64:
         raise ValueError("file restoration requires an approved tree and a positive generation")
@@ -135,17 +135,24 @@ def historical_file_spec(spec, approved_base):
     path = publication_path(spec, existing_tree=True) if definition == "publish-note" else spec.get("source")
     if not isinstance(path, str):
         raise ValueError("file restoration requires a path")
-    contents = previous.contents.files.get(path.encode("utf-8"))
-    if contents is None:
-        raise ValueError("the requested file is absent from the earlier generation")
+    encoded_path = path.encode("utf-8")
+    contents = previous.contents.files.get(encoded_path)
     resolved = {key: value for key, value in spec.items() if key != "restore_generation"}
-    if re.fullmatch(TREE_TEXT.encode("ascii"), contents):
-        resolved["text"] = contents.decode("ascii")
+    if definition == "delete-input":
+        if contents is not None or encoded_path in previous.contents.directories:
+            raise ValueError("the path must be absent from the earlier generation to undo creation")
+        measurement = {"bytes": None, "sha256": None}
     else:
-        resolved["text_hex"] = contents.hex()
+        if contents is None:
+            raise ValueError("the requested file is absent from the earlier generation")
+        if re.fullmatch(TREE_TEXT.encode("ascii"), contents):
+            resolved["text"] = contents.decode("ascii")
+        else:
+            resolved["text_hex"] = contents.hex()
+        measurement = {"bytes": len(contents), "sha256": sha256(contents).hexdigest()}
     return resolved, {"tree_sha256": approved_base.digest, "generation": generation, "path": path,
                       "checksum": f"{previous.checksum:08x}", "batch_sha256": previous.contents.batch_digest,
-                      "bytes": len(contents), "sha256": sha256(contents).hexdigest()}
+                      **measurement}
 
 
 def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, input_data=None, sd_input=None,

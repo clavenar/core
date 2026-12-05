@@ -902,6 +902,13 @@ a new generation against the current base. The machine receipt records
 the selected slot and file digest under `goal.file_restore`. Approve the
 new tree digest before a later machine uses the result.
 
+To undo a file creation, choose `delete-input` with the current `source`
+and `input_sha256`, and set `restore_generation` to the earlier slot.
+Use the approved current tree and `--tree-file` as in the replacement
+example. The earlier generation must have no entry at that path. The
+reviewed deletion commits a new generation and records `null` for the
+historical file's byte count and hash under `goal.file_restore`.
+
 ## Transfer only the latest committed tree
 
 A full-tree image can retain old file versions in its previous slot.

@@ -585,6 +585,7 @@ def verify_nested_file_restore(source, target, root):
     original = managed(source, before, "publish-note", "--scratch-base", seed, "--scratch-base-sha256",
                        sha256(seed_bytes).hexdigest(), "--retain-tree")["tree"]
     assert review_tree(before, original["sha256"])["state"] == "approved"
+    original_image = (before / "tree.img").read_bytes()
     deleted = root / "nested-deleted"
     base = managed(target, deleted, "delete-input", "--tree-from-machine", before, "--tree-sha256", original["sha256"],
                    "--tree-file", path, "--retain-tree")["tree"]
@@ -620,8 +621,36 @@ def verify_nested_file_restore(source, target, root):
     assert inspected["storage"]["state"] == "unchanged" and inspected["storage"]["generation"] == tree["generation"]
     assert inspected["input_tree"]["sha256"] == tree["sha256"]
     assert (deleted / "tree.img").read_bytes() == base_image and (restored / "tree.img").read_bytes() == image
+
+    rollback = root / "undo-creation"
+    added_path = "/work/note.txt"
+    added_digest = sha256(untouched[added_path.encode()]).hexdigest()
+    seed_generation = latest_tree(seed_bytes)
+    undo = {"schema": 1, "definition": "delete-input", "source": added_path, "input_sha256": added_digest,
+            "restore_generation": seed_generation.generation}
+    undo_base = ("--tree-from-machine", before, "--tree-sha256", original["sha256"], "--retain-tree")
+    managed(target, root / "rollback-present", undo | {"source": path, "input_sha256": digest},
+            *undo_base, "--tree-file", path, succeeds=False)
+    rolled_back = managed(target, rollback, undo, *undo_base, "--tree-file", added_path)
+    prior, undone = tree_slots((rollback / "tree.img").read_bytes(), EXTENDED_TREE)
+    assert prior == latest_tree(original_image) and undone.generation == prior.generation + 1
+    assert undone.contents.files == seed_generation.contents.files and undone.contents.directories == prior.contents.directories
+    assert rolled_back["tree"]["state"] == "pending" and not (rollback / "candidate.bin").exists()
+    undo_history = rolled_back["goal"]["file_restore"]
+    assert undo_history == {"tree_sha256": original["sha256"], "generation": seed_generation.generation,
+                            "path": added_path, "checksum": f"{seed_generation.checksum:08x}",
+                            "batch_sha256": seed_generation.contents.batch_digest, "bytes": None, "sha256": None}
+    assert rolled_back["goal"]["child_id"] != rolled_back["goal"]["reviewer_id"]
+    assert rolled_back["goal"]["batch_sha256"] == undone.contents.batch_digest
+    rollback_pin = rolled_back["tree"]["sha256"]
+    assert review_tree(rollback, rollback_pin)["state"] == "approved"
+    recovered = managed(source, root / "rollback-inspected", "inspect-tree", "--tree-from-machine", rollback,
+                        "--tree-sha256", rollback_pin)
+    assert recovered["storage"]["state"] == "unchanged" and recovered["storage"]["generation"] == undone.generation
+    assert (before / "tree.img").read_bytes() == original_image
     assert seed.read_bytes() == seed_bytes
     return {"history": history, "generation": tree["generation"], "tree_sha256": tree["sha256"],
+            "undo_creation": undo_history | {"result_tree_sha256": rollback_pin},
             "published_by": result["release"]["manifest_sha256"], "inspected_by": inspected["release"]["manifest_sha256"],
             "child_id": goal["child_id"], "reviewer_id": goal["reviewer_id"], "batch_sha256": tree["batch_sha256"]}
 
