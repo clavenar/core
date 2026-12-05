@@ -19,7 +19,9 @@ use crate::machine::MachineReceipt;
 use crate::process::{Run, WorkerWait};
 use crate::protocol::{CreateGoal, ErrorCode, Operation, Reply, valid_id, valid_sha256};
 use crate::publication::PublicationRoot;
-use crate::sandbox::{InputGrant, InputOrigin, InputReceipt, InputState, MAX_INPUT_BYTES};
+use crate::sandbox::{
+    InputGrant, InputOrigin, InputReceipt, InputState, MAX_INPUT_BYTES, valid_workspace_bytes,
+};
 use crate::store::Store;
 pub(crate) use hierarchy::{GoalHierarchy, measured_charge, validate_inventory};
 use serde::{Deserialize, Serialize};
@@ -121,6 +123,8 @@ pub struct GoalSummary {
     pub machine: Option<MachineReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_bytes: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hierarchy: Option<GoalHierarchy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -646,6 +650,7 @@ impl Goals {
             name,
             timeout_ms,
             cpu_ms,
+            workspace_bytes,
             child_cpu_ms,
             child_memory_mib,
             child_deadline_ms,
@@ -720,6 +725,20 @@ impl Goals {
             Ok(sandbox) => sandbox,
             Err(reply) => return reply,
         };
+        if let Some(bytes) = workspace_bytes {
+            if !valid_workspace_bytes(bytes) {
+                return Reply::error(
+                    ErrorCode::InvalidRequest,
+                    "workspace size must be a multiple of 4096 bytes from 4096 to 65536",
+                );
+            }
+            if !matches!(sandbox, Some(Backend::Linux(_))) || child_cpu_ms.is_some() {
+                return Reply::error(
+                    ErrorCode::Unavailable,
+                    "a workspace quota requires a goal that runs a Linux worker",
+                );
+            }
+        }
         if (child_cpu_ms.is_some() || parent.is_some())
             && !matches!(sandbox, Some(backend @ Backend::Linux(_)) if backend.limits().is_some())
         {
@@ -840,6 +859,7 @@ impl Goals {
                     .filter(|backend| {
                         egress.protects_result()
                             || hierarchy.is_some()
+                            || workspace_bytes.is_some()
                             || self.backends.has_alternatives()
                             || matches!(backend, Backend::Kvm(_))
                     })
@@ -848,6 +868,7 @@ impl Goals {
             module_sha256: None,
             machine: None,
             cpu_ms,
+            workspace_bytes,
             hierarchy,
             outcome: None,
             exit_code: None,

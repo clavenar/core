@@ -47,8 +47,8 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard verify-audit FILE [--sha256 HASH]
        clavenard verify-audit FILE --sha256 HASH --source-audit FILE --source-sha256 HASH [--backup DIRECTORY [--backup-sha256 HASH]]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
-       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--model-tokens N] [--inference-requests N] [--model-cost-usd-micros N] [--tool-calls N] [--egress offline | --classification LABEL] [--sandbox-sha256 HASH] [--definition NAME --definition-sha256 HASH]
-       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME --egress offline (--child-cpu-ms N [--child-memory-mib N] [--child-deadline-ms N] [--child-limit N] | --parent GOAL_ID --cpu-ms N [--parent-input GRANT_ID]) [--timeout-ms N] [--sandbox-sha256 HASH]
+       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--workspace-bytes N] [--model-tokens N] [--inference-requests N] [--model-cost-usd-micros N] [--tool-calls N] [--egress offline | --classification LABEL] [--sandbox-sha256 HASH] [--definition NAME --definition-sha256 HASH]
+       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME --egress offline (--child-cpu-ms N [--child-memory-mib N] [--child-deadline-ms N] [--child-limit N] | --parent GOAL_ID --cpu-ms N [--parent-input GRANT_ID] [--workspace-bytes N]) [--timeout-ms N] [--sandbox-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|start|pause|cancel|usage|input-status|audit> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR result ID [--show-protected]
        clavenard goal ABSOLUTE_RUNTIME_DIR events ID [--after SEQ] [--limit N] [--category NAME] [--reason CODE]
@@ -285,6 +285,7 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
     let bad_options = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
     let mut timeout_ms = None;
     let mut cpu_ms = None;
+    let mut workspace_bytes = None;
     let mut child_cpu_ms = None;
     let mut child_memory_mib = None;
     let mut child_deadline_ms = None;
@@ -310,6 +311,9 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
             }
             "--cpu-ms" if cpu_ms.is_none() => {
                 cpu_ms = Some(value.parse().map_err(|_| bad_options())?)
+            }
+            "--workspace-bytes" if workspace_bytes.is_none() => {
+                workspace_bytes = Some(value.parse().map_err(|_| bad_options())?)
             }
             "--child-cpu-ms" if child_cpu_ms.is_none() => {
                 child_cpu_ms = Some(value.parse().map_err(|_| bad_options())?)
@@ -365,6 +369,7 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
         name: name.into(),
         timeout_ms,
         cpu_ms,
+        workspace_bytes,
         child_cpu_ms,
         child_memory_mib,
         child_deadline_ms,

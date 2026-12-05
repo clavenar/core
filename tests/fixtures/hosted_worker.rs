@@ -73,6 +73,17 @@ fn main() -> ExitCode {
             assert_eq!(failure.raw_os_error(), Some(28));
             io::stdout().write_all(&std::fs::read(note).unwrap()).unwrap();
         }
+        Some("workspace-quota") => {
+            let outside = std::fs::write("/outside", b"rejected").unwrap_err();
+            assert_eq!(outside.kind(), io::ErrorKind::ReadOnlyFilesystem);
+            let file = "/work/blocks";
+            let errno = match std::fs::write(file, [1; 8192]) {
+                Ok(()) => 0,
+                Err(error) => error.raw_os_error().unwrap(),
+            };
+            let bytes = std::fs::metadata(file).unwrap().len();
+            println!("{bytes} {errno}");
+        }
         Some("binary") => io::stdout().write_all(b"\0\xff\n").unwrap(),
         Some("limit") => io::stdout().write_all(&[b'x'; 4096]).unwrap(),
         Some("flood") => io::stdout().write_all(&[b'x'; 4097]).unwrap(),

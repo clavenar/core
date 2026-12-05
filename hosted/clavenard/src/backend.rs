@@ -168,10 +168,13 @@ impl Backend {
         domain: Option<Domain>,
         timeout_ms: u32,
         cpu_ms: Option<u32>,
+        workspace_bytes: Option<u32>,
         input: Option<&InputGrant>,
     ) -> io::Result<Run> {
         match self {
-            Self::Linux(sandbox) => sandbox.spawn(domain, timeout_ms, cpu_ms, input),
+            Self::Linux(sandbox) => {
+                sandbox.spawn(domain, timeout_ms, cpu_ms, workspace_bytes, input)
+            }
             Self::Kvm(machine) => machine.spawn(id, domain, timeout_ms, cpu_ms, input),
         }
     }

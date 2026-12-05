@@ -3503,6 +3503,39 @@ class SandboxTest(unittest.TestCase):
             outputs.append(bytes.fromhex(result["stdout_hex"]))
         self.assertEqual(outputs, [b"Hello from the private workspace\n"] * 2)
 
+    def test_owner_workspace_quota_survives_backup_and_limits_writes(self):
+        state = self.runtime / "state"
+        restored = self.runtime / "restored"
+        profile = self.runtime / "profile.json"
+        profile.write_text(json.dumps({
+            "version": 1, "launcher": LAUNCHER, "arguments": ["workspace-quota"],
+            "worker": {"file": str(self.worker), "sha256": self.worker_pin},
+        }))
+        with serve(self.runtime, "--sandbox", profile, "--state", state):
+            sandbox = require(self.runtime, "features", "features")["sandbox"]
+            for invalid in (0, 4097, 69632):
+                refused = require(self.runtime, "goal-create", "error", name="Invalid quota", workspace_bytes=invalid)
+                self.assertEqual(refused["code"], "invalid-request")
+            created = run([DAEMON, "goal", self.runtime, "create", "One workspace page", "--workspace-bytes", "4096"],
+                          capture_output=True, check=True, timeout=3)
+            narrow = json.loads(created.stdout)["result"]["goal"]
+            self.assertEqual(narrow["sandbox_sha256"], sandbox["policy_sha256"])
+            wide = require(self.runtime, "goal-create", "goal", name="Two workspace pages", workspace_bytes=8192)["goal"]
+
+        backup_and_restore(self.runtime, state, restored)
+        with serve(self.runtime, "--sandbox", profile, "--state", restored):
+            for goal, allowance, expected in ((narrow, 4096, b"4096 28\n"), (wide, 8192, b"8192 0\n")):
+                goal_id = goal["id"]
+                self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], goal)
+                require(self.runtime, "goal-start", "goal", id=goal_id)
+                finished = await_outcome(self.runtime, goal_id)
+                self.assertEqual((finished["state"], finished["workspace_bytes"]), ("succeeded", allowance))
+                result = require(self.runtime, "goal-result", "goal-result", id=goal_id)
+                self.assertEqual(bytes.fromhex(result["stdout_hex"]), expected)
+                require(self.runtime, "goal-close", "goal", id=goal_id)
+                audit = require(self.runtime, "goal-audit", "goal-audit", id=goal_id)["packet"]["record"]
+                self.assertEqual(audit["goal"]["workspace_bytes"], allowance)
+
     def test_publication_stops_when_the_configured_directory_is_replaced(self):
         exports = self.runtime / "exports"
         moved = self.runtime / "previous"

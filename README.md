@@ -1281,6 +1281,13 @@ The profile sets the upper limit on CPU time. A goal can narrow it with
 `--cpu-ms`. The process can run for up to three seconds by default, and
 `--timeout-ms` can set a shorter deadline.
 
+`goal create --workspace-bytes 4096` gives a Hosted Linux worker one
+page of writable `/work` storage. Choose a multiple of 4096 up to the
+default 65536 bytes. Linux returns `ENOSPC` when `/work` runs out of space.
+The daemon pins the Linux sandbox at creation and keeps
+the quota in goal status and audit records through backup and restore.
+Each launch starts with a fresh workspace.
+
 For a goal with a pinned model definition, `goal create --model-tokens N`
 sets an owner token ceiling. `--tool-calls N` sets an independent ceiling
 for MCP calls. Each reservation uses the lower of the owner ceiling and

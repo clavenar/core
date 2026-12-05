@@ -22,6 +22,7 @@ use std::process::{Command, Stdio};
 
 pub const MAX_INPUT_BYTES: usize = clv_wasm::MAX_STDIN_BYTES;
 const WORKSPACE_BYTES: u32 = 64 * 1024;
+const WORKSPACE_PAGE_BYTES: u32 = 4096;
 const MAX_PROFILE_BYTES: u64 = 4096;
 const MAX_TREE_RECEIPT_BYTES: u64 = 8192;
 const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
@@ -30,6 +31,12 @@ const MAX_ARGUMENTS: usize = 16;
 const MAX_ARG_BYTES: usize = 256;
 const MAX_RUNTIME_LIBRARIES: usize = 8;
 const MAX_RUNTIME_BYTES: u64 = 8 * 1024 * 1024;
+
+pub(crate) fn valid_workspace_bytes(bytes: u32) -> bool {
+    // The AMD64 Linux profile allocates tmpfs data in whole pages.
+    (WORKSPACE_PAGE_BYTES..=WORKSPACE_BYTES).contains(&bytes)
+        && bytes.is_multiple_of(WORKSPACE_PAGE_BYTES)
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -627,6 +634,7 @@ impl Sandbox {
         domain: Option<Domain>,
         timeout_ms: u32,
         cpu_ms: Option<u32>,
+        workspace_bytes: Option<u32>,
         input: Option<&InputGrant>,
     ) -> io::Result<Run> {
         if let (Some(grant), Some(maximum)) = (input, self.input_max_bytes())
@@ -693,7 +701,11 @@ impl Sandbox {
             ])
             .arg(image_fd.to_string())
             .args(["/worker", "--perms", "0700", "--size"])
-            .arg(WORKSPACE_BYTES.to_string())
+            .arg(
+                workspace_bytes
+                    .unwrap_or(self.info.workspace_bytes)
+                    .to_string(),
+            )
             .args(["--tmpfs", "/work", "--chdir", "/work"]);
         command.arg("--seccomp").arg(filter_fd.to_string());
         if let Some(fd) = input_fd {
@@ -720,7 +732,7 @@ impl Sandbox {
         if !self.runtime.is_empty() {
             command.args(["--setenv", "LD_LIBRARY_PATH", "/lib"]);
         }
-        if !self.runtime.is_empty() || self.requires_input() {
+        if workspace_bytes.is_some() || !self.runtime.is_empty() || self.requires_input() {
             command.args(["--remount-ro", "/"]);
         }
         command.args(["--", "/worker"]).args(&self.arguments);

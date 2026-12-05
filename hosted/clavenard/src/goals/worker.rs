@@ -253,6 +253,12 @@ impl Goals {
                 "the admitted worker memory limit differs from the sandbox",
             );
         }
+        if goal.summary.workspace_bytes.is_some() && !matches!(sandbox, Backend::Linux(_)) {
+            return Reply::error(
+                ErrorCode::Conflict,
+                "the admitted workspace quota requires a Linux worker",
+            );
+        }
         let cpu_ms = match cpu_allowance(Some(sandbox), goal.summary.cpu_ms) {
             Ok(cpu_ms) => cpu_ms,
             Err(reply) => return reply,
@@ -337,6 +343,7 @@ impl Goals {
             domain,
             goal.summary.timeout_ms,
             cpu_ms,
+            goal.summary.workspace_bytes,
             goal.input.as_ref(),
         ) {
             Ok(run) => {

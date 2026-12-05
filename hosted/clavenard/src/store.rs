@@ -12,10 +12,10 @@ use crate::goals::{
 use crate::ledger::{self, Dispatch, ModelBudget, ModelLimits, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
 use crate::process::OUTPUT_LIMIT;
-use crate::protocol::ErrorCode;
+use crate::protocol::{ErrorCode, valid_sha256};
 use crate::publication::{self, Publication, PublicationRoot, PublicationState};
 use crate::reflex::{self, ActionState, GrantObservation, Metrics, Rule, Watch, WatchChange};
-use crate::sandbox::{InputReceipt, InputState};
+use crate::sandbox::{InputReceipt, InputState, valid_workspace_bytes};
 use crate::tool_ledger::{self, ToolBudget, ToolReceipt, ToolResult};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -26,8 +26,8 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-// Version 37 retains the fixed request charge and the owner's model cost ceiling.
-pub const SCHEMA_VERSION: u32 = 37;
+// Version 38 retains the owner's Linux workspace quota in the goal summary.
+pub const SCHEMA_VERSION: u32 = 38;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -167,6 +167,17 @@ impl Store {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "invalid owner or goal record in Hosted state",
+                ));
+            }
+            if summary.workspace_bytes.is_some_and(|bytes| {
+                !valid_workspace_bytes(bytes)
+                    || !summary.sandbox_sha256.as_deref().is_some_and(valid_sha256)
+                    || matches!(summary.hierarchy, Some(GoalHierarchy::Supervisor { .. }))
+                    || summary.machine.is_some()
+            }) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid stored Linux workspace quota",
                 ));
             }
             if !summary.egress.is_grant_controlled() {

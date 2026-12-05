@@ -217,6 +217,8 @@ pub struct CreateGoal {
     pub timeout_ms: Option<u32>,
     pub cpu_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_bytes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_cpu_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_memory_mib: Option<u32>,
