@@ -7,7 +7,7 @@ from struct import pack
 
 from boot_bundle import (
     PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES, WASI_IMPORT_DIGEST_PROBE_SHA256, read_limited, validate_compatible_abi_versions,
-    verify_wasi_command_imports, verify_wasm_module_limits,
+    supports_model_token_ceiling, verify_wasi_command_imports, verify_wasm_module_limits,
 )
 from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
@@ -15,7 +15,7 @@ from host_json import decode_json
 from machine_artifact import EMPTY_EXTENDED_TREE, SECTOR_BYTES, latest_tree, tree_receipt
 from machine_checkpoint import (
     MIN_BYTES as LOCAL_CHECKPOINT_BYTES, MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_FIELDS,
-    MODEL_PLAN_RECORD, native_checkpoint_receipt,
+    MODEL_PLAN_RECORD, MODEL_TOKEN_BUDGET_EXHAUSTED, MODEL_TOKEN_RESERVATION, native_checkpoint_receipt,
 )
 from machine_checkpoint_backup import native_backup_bytes
 from qemu_artifacts import newc_archive
@@ -286,6 +286,13 @@ def confirm_native_mcp_checkpoint(report):
     confirm_native_checkpoint_recovery(report, rows, peer, reply)
 
 
+def native_model_checkpoint_request(native, peer, action):
+    request = {"peer": peer, "action": action}
+    if all(supports_model_token_ceiling(report_value(native, arch) or {}) for arch in ("rv64", "amd64")):
+        request["model_token_ceiling"] = MODEL_TOKEN_RESERVATION
+    return request
+
+
 def confirm_native_model_checkpoint(report):
     field = "native_model_checkpoint"
     acceptance = report["acceptance"]
@@ -294,13 +301,21 @@ def confirm_native_model_checkpoint(report):
         return
     requested = report_value(report, field)
     peer, action = (report_value(requested, key) for key in ("peer", "action"))
-    if (set(requested) != {"peer", "action"} or not isinstance(peer, str) or peer not in NETWORK_PEERS
+    if (not isinstance(peer, str) or peer not in NETWORK_PEERS
             or not isinstance(action, str) or action not in MODEL_PLAN_ACTIONS or field not in checks):
         raise ValueError("the signed report lacks the approved Native model checkpoint recovery")
-    confirm_native_checkpoint_recovery(report, acceptance.get(field), peer, None, model_action=action)
+    # Keep signed reports created before the token ceiling check readable.
+    legacy = {"peer": peer, "action": action}
+    if requested != legacy and qualification_bytes(requested) != qualification_bytes(
+        native_model_checkpoint_request(report["native"], peer, action)
+    ):
+        raise ValueError("the signed report differs from the approved Native model token ceiling")
+    confirm_native_checkpoint_recovery(report, acceptance.get(field), peer, None, model_action=action,
+                                       model_ceiling=requested.get("model_token_ceiling"))
 
 
-def confirm_native_checkpoint_recovery(report, rows, peer, reply, *, resource_policy=None, model_action=None):
+def confirm_native_checkpoint_recovery(report, rows, peer, reply, *, resource_policy=None, model_action=None,
+                                       model_ceiling=None):
     if not isinstance(rows, list) or len(rows) != 2:
         raise ValueError("the signed report lacks both Native HTTPS recovery directions")
     operation = MODEL_PLAN if model_action is not None else "mcp-read" if resource_policy is not None else None
@@ -343,8 +358,21 @@ def confirm_native_checkpoint_recovery(report, rows, peer, reply, *, resource_po
             raise ValueError("invalid Native HTTPS inspection or refusal receipt")
         ids = (row.get("producer_machine_id"), inspection.get("machine_id"), source.get("machine_id"),
                refused.get("machine_id"))
+        token_refusal = row.get("model_token_refusal")
+        if model_ceiling is not None:
+            refusal_id = report_value(token_refusal, "machine_id")
+            expected_refusal = {
+                "machine_id": refusal_id, "state": "failed", "checkpoint_operation": MODEL_PLAN,
+                "model_token_ceiling": model_ceiling - 1, "failure": MODEL_TOKEN_BUDGET_EXHAUSTED,
+                "checkpoint": {"state": "discarded", "phase": "not-dispatched"},
+            }
+            if qualification_bytes(token_refusal) != qualification_bytes(expected_refusal):
+                raise ValueError("the signed report lacks the pre-dispatch model token refusal")
+            ids += (refusal_id,)
+        elif "model_token_refusal" in row:
+            raise ValueError("unexpected model token refusal without an approved ceiling")
         if (any(not isinstance(value, str) or re.fullmatch(r"[a-f0-9]{32}", value) is None for value in ids)
-                or len(set(ids)) != 4 or machines.intersection(ids)):
+                or len(set(ids)) != len(ids) or machines.intersection(ids)):
             raise ValueError("Native HTTPS recovery requires distinct machine identities")
         machines.update(ids)
 
@@ -373,6 +401,9 @@ def confirm_native_checkpoint_recovery(report, rows, peer, reply, *, resource_po
                 "network_tx": receipt["network_tx"], "network_rx": receipt["network_rx"],
                 "tx_limit": NATIVE_RESOURCE_FRAME_LIMIT, "rx_limit": NATIVE_RESOURCE_FRAME_LIMIT,
             }
+            if model_ceiling is not None:
+                expected_live["model_token_ceiling"] = model_ceiling
+                expected_live["model_tokens_spent"] = receipt["model_prompt_tokens"] + receipt["model_generated_tokens"]
             if (not isinstance(live, dict)
                     or qualification_bytes({key: live.get(key) for key in expected_live}) != qualification_bytes(expected_live)
                     or qualification_bytes({key: goal.get(key) for key in measured_plan}) != qualification_bytes(measured_plan)):

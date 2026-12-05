@@ -35,6 +35,10 @@ MODEL_PLAN_ACTIONS = {"search": 1, "skip": 3}
 MODEL_PLAN_RECORD = Struct("<BHH")
 MODEL_USAGE_RECORD = Struct("<HH")
 MODEL_PLAN_FIELDS = ("model_action", "model_prompt_tokens", "model_generated_tokens")
+MODEL_PROMPT_TOKEN_LIMIT = 2048
+MODEL_GENERATED_TOKEN_LIMIT = 32
+MODEL_TOKEN_RESERVATION = MODEL_PROMPT_TOKEN_LIMIT + MODEL_GENERATED_TOKEN_LIMIT
+MODEL_TOKEN_BUDGET_EXHAUSTED = "model-token-budget-exhausted"
 NATIVE_FAILURES = {
     NATIVE_TOOL_FAILED: "mcp-tool-failed",
     NATIVE_REPLY_LIMIT: "checkpoint-reply-limit",
@@ -255,7 +259,7 @@ def confirm_pending_native_checkpoint(path, goal):
 
 
 def native_model_usage(prompt, generated):
-    if not 0 <= prompt <= 2048 or not 0 <= generated <= 32:
+    if not 0 <= prompt <= MODEL_PROMPT_TOKEN_LIMIT or not 0 <= generated <= MODEL_GENERATED_TOKEN_LIMIT:
         raise ValueError("invalid native model checkpoint token usage")
     return {"model_prompt_tokens": prompt, "model_generated_tokens": generated}
 

@@ -232,6 +232,10 @@ def verify_goal_create_support(support):
     return support
 
 
+def supports_model_token_ceiling(release):
+    return bool(release.get("goal_create_support", {}).get("layout_bitmap", 0) & (1 << 11))
+
+
 WASM_MODULE_LIMIT_FIELDS = ("imports", "functions", "types", "locals", "operands", "control_blocks", "call_frames")
 
 

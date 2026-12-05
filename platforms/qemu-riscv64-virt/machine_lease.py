@@ -15,11 +15,12 @@ import time
 from boot_images import BootFile, snapshot
 from machine_account import accounting
 from machine_checkpoint import (
-    MODEL_PLAN_FIELDS, checkpoint_image, confirm_native_checkpoint, confirm_pending_native_checkpoint,
+    MODEL_PLAN_FIELDS, MODEL_TOKEN_BUDGET_EXHAUSTED, checkpoint_image, confirm_native_checkpoint,
+    confirm_pending_native_checkpoint,
     confirm_terminal, retain_pause,
 )
 from machine_artifact import EMPTY_TREE, inspect_scratch, retain_tree, review_deadline
-from machine_goal import MODEL_TOKEN_BUDGET_EXHAUSTED, NATIVE_CHECKPOINT_GOAL, NATIVE_INSPECT_GOAL
+from machine_goal import NATIVE_CHECKPOINT_GOAL, NATIVE_INSPECT_GOAL
 from machine_record import cancellation_requested, control_endpoint, runtime_directory, retain_read_only
 from machine_resources import Limits, counters, cpu_exhausted, drain, worker_group
 from unleashed_sd import SD_BYTES, SD_PRIVATE_COPY, confirm_tree_write, derived_tree_firmware, replace_writable_tree

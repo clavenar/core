@@ -13,12 +13,14 @@ ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = ROOT / "platforms" / "qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
 from boot_bundle import boot_bundle
-from machine_checkpoint import MODEL_PLAN, MODEL_PLAN_ACTIONS
+from machine_checkpoint import MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_TOKEN_BUDGET_EXHAUSTED
 from machine_goal import NATIVE_FAILURE_REPLIES, NATIVE_ORGANIZER_GOAL
 from native_tap import tap_descriptor, tap_name
 from qemu_native import NETWORK_PEERS, virtio
 from qemu_shell import QemuShell
-from release_qualification import NATIVE_RESOURCE_FRAME_LIMIT, native_mcp_resource_profiles
+from release_qualification import (
+    NATIVE_RESOURCE_FRAME_LIMIT, native_mcp_resource_profiles, native_model_checkpoint_request,
+)
 
 
 def status(*options):
@@ -75,6 +77,27 @@ def verify_local_miss(options, request, tap, workload):
     assert not (request / "candidate.bin").exists() and not (request / "tree.img").exists()
     return {"machine_id": observed["machine_id"], "state": observed["state"],
             "storage": observed["storage"]["state"], "artifact": observed["artifact"]["state"]}
+
+
+def verify_model_token_refusal(options, machine, tap, workload, persistence):
+    denied = machine.with_suffix(".json")
+    ceiling = workload["model_tokens"] - 1
+    denied.write_text(json.dumps(workload | {"model_tokens": ceiling}))
+    result = run([sys.executable, "-B", PLATFORM / "host_bridge.py", *options[:-1], machine,
+                  "--native-tap", tap, "--goal-spec", denied, *persistence], cwd=ROOT,
+                 capture_output=True, timeout=25)
+    assert result.returncode == 1, result.stderr
+    observed = status("--machine-status", machine)
+    goal = observed["goal"]
+    assert observed["state"] == goal["state"] == "failed" and observed["broker_session"] is None
+    assert observed["checkpoint"] == {"state": "discarded", "phase": "not-dispatched"}
+    assert goal["failure"] == MODEL_TOKEN_BUDGET_EXHAUSTED and goal["model_token_ceiling"] == ceiling
+    assert goal["checkpoint_operation"] == MODEL_PLAN and "child_id" not in goal
+    assert "model_tokens_spent" not in goal and not (machine / "checkpoint.img").exists()
+    return {"machine_id": observed["machine_id"], "state": observed["state"],
+            "checkpoint": observed["checkpoint"], **{key: goal[key] for key in (
+                "checkpoint_operation", "model_token_ceiling", "failure",
+            )}}
 
 
 def archive_and_restore(root, producer, machine, saved):
@@ -356,6 +379,10 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
     if model_checkpoint and reply not in MODEL_PLAN_ACTIONS:
         raise ValueError("the Native model checkpoint expects a search or skip decision")
     operation = MODEL_PLAN if model_checkpoint else "mcp-read" if resource_checkpoint else None
+    model_ceiling = None
+    if model_checkpoint:
+        native = {first.arch: left, second.arch: right}
+        model_ceiling = native_model_checkpoint_request(native, peer, reply).get("model_token_ceiling")
     if organizer:
         plans = [release.get("native_organizer", {}).get("plan_sha256") for release in (left, right)]
         if plans[0] != plans[1]:
@@ -391,6 +418,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             workload = {"schema": 1, "definition": definition, "peer": peer, **expected}
             if operation is not None:
                 workload["operation"] = operation
+            if model_ceiling is not None:
+                workload["model_tokens"] = model_ceiling
             if organizer:
                 text = "Hello from the paired organizer"
                 workload.update(source_name="draft.txt", destination="reviewed-note.txt", text=text,
@@ -470,6 +499,10 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             }
             if model_checkpoint:
                 row["producer_goal"] = machine["goal"]
+            if model_ceiling is not None:
+                row["model_token_refusal"] = verify_model_token_refusal(
+                    source_args, root / f"denied-model-tokens-{index}", tap, workload, persistence,
+                )
             reports.append(row)
             if progress:
                 action = "model plan" if model_checkpoint else "MCP read" if resource_checkpoint else "MCP call"

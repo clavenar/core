@@ -64,7 +64,7 @@ from release_qualification import (
     confirm_retained_sdk_result, confirm_retained_wasi_results,
     confirm_rv64_vector_receipts,
     confirm_wasi_command_import_receipts, confirm_wasi_file_receipts,
-    measured_digest, qualified_unleashed_qemu_digest,
+    measured_digest, native_model_checkpoint_request, qualified_unleashed_qemu_digest,
     qualification_bytes, qualification_digest, read_signed_qualification, report_value, require_native_journal_filesystems,
     require_native_journal_retirement, require_native_publication_retirement, require_wasi_command_imports,
     retained_worker_import_receipt, verify_native_qualification, verify_snapshot_qboot_receipts,
@@ -3574,7 +3574,7 @@ def main():
                 raise ValueError("the signed qualification differs from the requested RV64 vector width")
             if options.native_model_checkpoint:
                 peer, action = options.native_model_checkpoint
-                if qualified.get("native_model_checkpoint") != {"peer": peer, "action": action}:
+                if qualified.get("native_model_checkpoint") != native_model_checkpoint_request(report["native"], peer, action):
                     raise ValueError("the signed qualification lacks the requested Native model checkpoint recovery")
             verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256,
                                  previous_qualification=previous_approval, hosted_bundle=options.hosted_bundle)
@@ -3702,7 +3702,7 @@ def main():
                 confirm_native_mcp_resource(report)
             if options.native_model_checkpoint:
                 peer, action = options.native_model_checkpoint
-                report["native_model_checkpoint"] = {"peer": peer, "action": action}
+                report["native_model_checkpoint"] = native_model_checkpoint_request(report["native"], peer, action)
                 confirm_native_model_checkpoint(report)
             if options.qualify_paired:
                 report["qualification"]["profile"] = "paired-qemu-linux"

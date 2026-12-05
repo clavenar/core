@@ -3224,8 +3224,11 @@ For a paired deployment with a configured model peer, use
 The verifier runs the approved model plan and restores its backup in both
 Native directions. It also checks that a one-byte transmit allowance
 prevents provider traffic. The signed report binds the original decision
-and token counts to the journal and the cold inspection. Use the same
-option with `--verify-qualification` to require this evidence offline.
+and token counts to the journal and the cold inspection. When both
+releases support goal creation layout 12, the verifier checks the
+settled charge under a 2,080-token ceiling and a separate pre-dispatch
+refusal at 2,079 tokens in each direction. Use the same option with
+`--verify-qualification` to require this evidence offline.
 
 ### Run and recover a native organizer publication
 

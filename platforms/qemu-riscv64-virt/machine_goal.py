@@ -10,11 +10,13 @@ import stat
 
 from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
-    portable_fuel_limit, read_limited, resolve_wasi_import_approval, supports_wasi_import_inspection,
+    portable_fuel_limit, read_limited, resolve_wasi_import_approval, supports_model_token_ceiling,
+    supports_wasi_import_inspection,
 )
 from host_json import decode_json
 from machine_checkpoint import (
-    MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_RECORD, native_model_plan_receipt, native_model_usage,
+    MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_RECORD, MODEL_TOKEN_BUDGET_EXHAUSTED,
+    native_model_plan_receipt, native_model_usage,
     valid_native_checkpoint_text,
 )
 from qemu_native import NETWORK_PEERS
@@ -272,7 +274,6 @@ CANCEL_SEARCH = (
 
 NATIVE_INSPECT_GOAL = "inspect-native-search"
 READ_ONLY_RECOVERY_GOALS = ("inspect-search", NATIVE_INSPECT_GOAL)
-MODEL_TOKEN_BUDGET_EXHAUSTED = "model-token-budget-exhausted"
 NATIVE_FAILURE_REPLIES = {
     "mcp-tool-failed": b"MCP call tool failed",
     "mcp-rpc-error": b"MCP call RPC error",
@@ -391,7 +392,7 @@ def native_steps(spec, release):
     if "model_tokens" in fields:
         if not model or type(model_limit) is not int or not 0 <= model_limit < 2**64:
             raise ValueError("model_tokens requires a Native model plan and an unsigned 64-bit integer")
-        if not release.get("goal_create_support", {}).get("layout_bitmap", 0) & (1 << 11):
+        if not supports_model_token_ceiling(release):
             raise ValueError("the measured release does not support goal model token ceilings")
         fields.remove("model_tokens")
     organizer = spec["definition"] == NATIVE_ORGANIZER_GOAL
