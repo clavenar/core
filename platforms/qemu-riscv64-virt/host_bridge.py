@@ -1277,6 +1277,8 @@ def run_command(parser, lease_options, args, boot_sources):
             parser.error(f"{definition} requires --scratch-checkpoint")
         if definition == "pause-search" and not args.scratch_checkpoint:
             parser.error("pause-search requires --scratch-checkpoint")
+        if "classification" in goal.receipt and (not args.standalone or not args.bundle_sha256 or args.native_tap):
+            parser.error("Confidential search requires a pinned standalone bundle without a network attachment")
         if args.standalone:
             try:
                 goal.use_standalone()
@@ -1410,6 +1412,10 @@ def run_command(parser, lease_options, args, boot_sources):
             try:
                 seed = native_checkpoint_seed if native_inspection else checkpoint_seed
                 checkpoint, checkpoint_source = seed(args.checkpoint_from_machine, args.checkpoint_sha256)
+                if checkpoint_source.get("classification") == "confidential":
+                    if not args.bundle_sha256:
+                        raise ValueError("Confidential recovery requires a pinned standalone bundle")
+                    goal.expect_confidential_checkpoint(release)
             except (OSError, ValueError) as error:
                 parser.error(str(error))
         elif publication_checkpoint is not None:
@@ -1505,10 +1511,13 @@ def run_command(parser, lease_options, args, boot_sources):
             if read_only_checkpoint:
                 worker_args.append("--checkpoint-read-only")
         if checkpoint_source and not read_only_checkpoint:
-            record.update("starting", checkpoint_completion={
+            completion = {
                 "state": "unconfirmed", "source_sha256": checkpoint_source["sha256"],
                 "phase": "completed" if definition == "resume-search" else "cancelled",
-            })
+            }
+            if "classification" in checkpoint_source:
+                completion["classification"] = checkpoint_source["classification"]
+            record.update("starting", checkpoint_completion=completion)
         if record and provenance:
             record.update("starting", input_artifact=provenance)
         if record and tree_source:

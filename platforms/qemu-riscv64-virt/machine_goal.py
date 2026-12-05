@@ -10,7 +10,7 @@ import stat
 
 from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
-    portable_fuel_limit, read_limited, resolve_wasi_import_approval, supports_model_token_ceiling,
+    portable_fuel_limit, read_limited, resolve_wasi_import_approval, supports_confidential_goals, supports_model_token_ceiling,
     supports_wasi_import_inspection,
 )
 from host_json import decode_json
@@ -1430,6 +1430,11 @@ class MachineGoal:
         if (not isinstance(spec, dict) or type(spec.get("schema")) is not int or spec["schema"] != 1
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
+        if "classification" in spec:
+            if spec["classification"] != "confidential" or spec["definition"] not in ("private-search", "pause-search"):
+                raise ValueError("Confidential classification requires a protected local search goal")
+            if not supports_confidential_goals(release or {}):
+                raise ValueError("the pinned release does not support Confidential goals")
         self.offline_policy_supported = (release or {}).get("offline_goal_policy") == 1
         hex_supported = (release or {}).get("hex_file_grants") is True
         separate_publication = spec["definition"] in ("replace-input", "delete-input")
@@ -1514,7 +1519,7 @@ class MachineGoal:
                 spec, provenance, tree, input_data,
             )
             self.steps = SEARCHES[NATIVE_INSPECT_GOAL]
-        elif set(spec) == {"schema", "definition"}:
+        elif spec.keys() - {"classification"} == {"schema", "definition"}:
             self.steps = SEARCHES[spec["definition"]]
         else:
             raise ValueError("unexpected fields for a search goal")
@@ -1524,6 +1529,8 @@ class MachineGoal:
             source = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode("ascii")
         self.receipt = {"definition": spec["definition"], "spec_sha256": sha256(source).hexdigest(),
                         "state": "running", "steps_completed": 0}
+        if "classification" in spec:
+            self.receipt["classification"] = spec["classification"]
         if apply_model_action:
             self.receipt.update(search)
 
@@ -1601,17 +1608,34 @@ class MachineGoal:
             raise ValueError("the selected goal requires a service transport")
         if self.steps[0][1] == b"host bridge ready":
             self.steps = ((None, b"Clavenar kernel booted"), *self.steps[1:])
-        if self.offline_policy_supported and self.receipt["definition"] not in NATIVE_GOALS:
+        if (self.offline_policy_supported or "classification" in self.receipt) and self.receipt["definition"] not in NATIVE_GOALS:
+            self.enforce_local_egress()
+
+    def expect_confidential_checkpoint(self, release):
+        if not supports_confidential_goals(release or {}):
+            raise ValueError("the pinned release cannot recover a Confidential checkpoint")
+        self.receipt["classification"] = "confidential"
+        definition = self.receipt["definition"]
+        boot, *steps = RECOVERY_GOALS[definition]
+        if definition == "inspect-search":
+            status = b"checkpoint=paused egress=confidential journal_writes=unavailable"
+            self.steps = (boot, ("agent status", status), steps[-1])
+        else:
+            status = b"checkpoint=paused egress=confidential journal_writes=available"
+            self.steps = (boot, ("agent status", status), *steps)
             self.enforce_local_egress()
 
     def enforce_local_egress(self):
         steps = []
         for command, result in self.steps:
             if command == "agent resume" and self.receipt["definition"] == "resume-search":
-                policy = "guest-only"
+                policy = self.receipt.get("classification", "guest-only")
             elif command is not None and command.startswith("goal create "):
                 policy = "guest-only" if " --egress guest-only" in command else "offline"
-                if policy == "offline":
+                if self.receipt.get("classification") == "confidential":
+                    policy = "confidential"
+                    command = command.replace(" --egress guest-only", " --classification confidential", 1)
+                elif policy == "offline":
                     command = command.replace("goal create ", "goal create --egress offline ", 1)
             else:
                 steps.append((command, result))

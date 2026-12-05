@@ -6696,6 +6696,16 @@ recorded when the local search pauses on a checkpoint disk. After a cold
 boot, `agent status` shows the saved classification and `agent resume`
 applies it to the continued goal. [Local checkpoint setup](#resume-a-local-search-checkpoint)
 
+In a managed standalone launch, include `"classification":"confidential"`
+in the pinned `private-search` or `pause-search` goal specification. Use
+`--scratch-checkpoint --retain-checkpoint` to save a `pause-search` goal.
+Inspect, resume and cancel inherit the classification from the pinned
+checkpoint. The launcher checks the destination bundle's advertised
+policy before recording a claim. The machine records the classification
+and the checkpoint receipt. The private disk retains the protected reply
+for collection by the trusted shell.
+[Managed checkpoint handoff](#hand-a-paused-search-to-another-native-machine)
+
 ### Use a guest-only goal
 
 Choose `--egress guest-only` at goal creation to block native HTTPS and

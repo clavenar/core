@@ -22,6 +22,8 @@ SLOT_HEADER = Struct("<IIQ")
 SLOT_CHECKSUM_OFFSET = SECTOR - 4
 GUEST_ONLY_PAUSED = 0x81
 GUEST_ONLY_COMPLETED = 0x83
+CONFIDENTIAL_PAUSED = 0x21
+CONFIDENTIAL_COMPLETED = 0x23
 NATIVE_PENDING = 9
 NATIVE_COMPLETED = 10
 NATIVE_TOOL_FAILED = 15
@@ -82,19 +84,24 @@ def _paused_payload(data):
         raise ValueError("expected an initial local checkpoint")
     paused = _slot_payload(data[SECTOR:2 * SECTOR], 1)
     # Older records omit the helper read limit or both budget extensions.
-    if not paused or len(paused) not in (93, 125, 133) or paused[0] != GUEST_ONLY_PAUSED:
-        raise ValueError("expected a verified guest-only pause in generation one")
+    if not paused or len(paused) not in (93, 125, 133) or paused[0] not in (GUEST_ONLY_PAUSED, CONFIDENTIAL_PAUSED):
+        raise ValueError("expected a verified protected pause in generation one")
     return paused
 
 
 def pause_receipt(data):
-    _paused_payload(data)
-    return {"state": "retained", "phase": "paused", "generation": 1,
-            "bytes": len(data), "sha256": sha256(data).hexdigest()}
+    paused = _paused_payload(data)
+    receipt = {"state": "retained", "phase": "paused", "generation": 1,
+               "bytes": len(data), "sha256": sha256(data).hexdigest()}
+    if paused[0] == CONFIDENTIAL_PAUSED:
+        receipt["classification"] = "confidential"
+    return receipt
 
 
-def retain_pause(path, directory):
+def retain_pause(path, directory, *, classification=None):
     receipt = pause_receipt(checkpoint_image(path))
+    if receipt.get("classification") != classification:
+        raise ValueError("the checkpoint classification differs from the admitted goal")
     retain_read_only(path, directory / "checkpoint.img")
     return receipt
 
@@ -112,8 +119,11 @@ def checkpoint_seed(directory, expected):
         data = checkpoint_image(directory / "checkpoint.img")
         if pause_receipt(data) != receipt:
             raise ValueError("checkpoint bytes differ from the producer receipt")
-        return data, {"machine_id": machine["machine_id"], "architecture": machine["architecture"],
-                      "sha256": expected, "generation": receipt["generation"]}
+        source = {"machine_id": machine["machine_id"], "architecture": machine["architecture"],
+                  "sha256": expected, "generation": receipt["generation"]}
+        if "classification" in receipt:
+            source["classification"] = receipt["classification"]
+        return data, source
 
 
 def claim_checkpoint(directory, source, consumer, definition):
@@ -123,7 +133,8 @@ def claim_checkpoint(directory, source, consumer, definition):
         machine = load_state(directory)
         receipt = machine.get("checkpoint", {})
         if (machine["machine_id"] != source["machine_id"] or machine["state"] != "finished"
-                or receipt.get("state") != "retained" or receipt.get("sha256") != source["sha256"]):
+                or receipt.get("state") != "retained" or receipt.get("sha256") != source["sha256"]
+                or receipt.get("classification") != source.get("classification")):
             raise ValueError("the source checkpoint is no longer available")
         receipt.update(state="claimed", consumer_id=consumer, operation=definition)
         write_state(directory, machine)
@@ -133,11 +144,13 @@ def confirm_terminal(image, original, phase):
     # The second slot must settle the identical paused definition, reply and budgets.
     if len(image) != MIN_BYTES or image[:2 * SECTOR] != original[:2 * SECTOR]:
         raise ValueError("the checkpoint lost its original pause")
+    paused = _paused_payload(original)
+    confidential = paused[0] == CONFIDENTIAL_PAUSED
     if phase == "cancelled":
         expected = CANCELLED
     else:
-        expected = bytearray(_paused_payload(original))
-        expected[0] = GUEST_ONLY_COMPLETED
+        expected = bytearray(paused)
+        expected[0] = CONFIDENTIAL_COMPLETED if confidential else GUEST_ONLY_COMPLETED
         pack_into("<QQ", expected, REPLY_BALANCE_OFFSET, 36, 0)
     if _slot_payload(image[2 * SECTOR:], 2) != expected:
         raise ValueError("unconfirmed local checkpoint transition")
@@ -145,6 +158,8 @@ def confirm_terminal(image, original, phase):
     checksum = unpack_from("<I", image, len(image) - 4)[0]
     receipt = {"state": "confirmed", "phase": phase, "generation": 2,
                "source_sha256": sha256(original).hexdigest(), "checksum": f"{checksum:08x}"}
+    if confidential:
+        disposition["classification"] = receipt["classification"] = "confidential"
     return disposition, receipt
 
 
@@ -164,7 +179,9 @@ def reconcile_checkpoint(directory, digest, consumer_directory):
         if (claim.get("state") not in ("claimed", "revoked") or claim.get("sha256") != digest
                 or claim.get("consumer_id") != consumer["machine_id"]
                 or admitted.get("machine_id") != machine["machine_id"] or admitted.get("sha256") != digest
-                or completion.get("source_sha256") != digest or phase is None or completion.get("phase") != phase):
+                or completion.get("source_sha256") != digest or phase is None or completion.get("phase") != phase
+                or admitted.get("classification") != claim.get("classification")
+                or completion.get("classification") != claim.get("classification")):
             raise ValueError("the consumer does not match the recorded checkpoint claim")
         state = completion.get("state")
         if state == "confirmed":

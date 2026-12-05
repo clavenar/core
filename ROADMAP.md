@@ -922,6 +922,11 @@ the classification through local checkpoint pause and resume. The policy
 roster checks that a mismatched checkpoint classification blocks recovery.
 [Confidential goal](docs/qemu-walkthroughs.md#classify-a-native-goal-as-confidential)
 
+Core 0.11.222 carries Confidential classification through managed local
+search and checkpoint handoff. A pinned destination release must support
+the policy before inspection, resume or cancellation. The reconciled
+receipt binds the classification to the original claim.
+
 Managed local goals confirm their egress policy from guest status when
 the pinned release advertises offline policy support. Publication and
 classifier goals use `offline`. Protected search confirms `guest-only`
