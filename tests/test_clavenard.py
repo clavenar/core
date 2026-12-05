@@ -2070,6 +2070,65 @@ class SandboxTest(unittest.TestCase):
         }))
         self.enterContext(serve(self.runtime, "--sandbox", profile, *options))
 
+    def test_worker_deadline_event_recovers_with_the_outcome(self):
+        state = self.runtime / "state"
+        profile = self.runtime / "deadline.json"
+        profile.write_text(json.dumps({
+            "version": 1, "launcher": LAUNCHER, "arguments": ["child"],
+            "worker": {"file": str(self.worker), "sha256": self.worker_pin},
+        }))
+        with serve(self.runtime, "--state", state, "--sandbox", profile) as running:
+            goal = create(self.runtime, timeout_ms=200)
+            rule = {"category": "worker-deadline", "reason": "limit", "threshold": 1}
+            tracked = require(self.runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)["watch"]
+            with ledger_connection(state / "goals.sqlite3") as database:
+                database.execute("""
+                    CREATE TRIGGER hold_worker_event BEFORE INSERT ON goal_events
+                    BEGIN SELECT RAISE(ABORT, 'fixture holds worker event'); END
+                """)
+            require(self.runtime, "goal-start", "goal", id=goal)
+            readable, _, _ = select([running.stderr], [], [], 4)
+            self.assertTrue(readable, "the timed-out worker did not stage its event")
+            self.assertIn(b"fixture holds worker event", running.stderr.readline())
+            self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal)["goal"]["state"],
+                             "running")
+            self.assertEqual(require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"],
+                             tracked)
+            self.assertEqual(require(self.runtime, "goal-events", "goal-events", id=goal)["log"]["events"],
+                             [])
+            running.kill()
+            running.wait(timeout=3)
+
+        restored = self.runtime / "restored"
+        backup = backup_and_restore(self.runtime, state, restored)
+        self.assertEqual(backup["backup"]["schema"], 30)
+        with ledger_connection(restored / "goals.sqlite3") as database:
+            staged, = database.execute("SELECT summary FROM pending_worker_outcomes").fetchone()
+            self.assertEqual(json.loads(staged)["state"], "timed-out")
+            database.execute("DROP TRIGGER hold_worker_event")
+        with serve(self.runtime, "--state", restored):
+            self.assertEqual(await_outcome(self.runtime, goal)["state"], "timed-out")
+            event = {"sequence": 1, "category": "worker-deadline", "reason": "limit"}
+            log = require(self.runtime, "goal-events", "goal-events", id=goal)["log"]
+            self.assertEqual(log["events"], [event])
+            self.assertEqual(log["counters"], [{
+                "category": "worker-deadline", "reason": "limit", "total": 1,
+            }])
+            fired = require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"]
+            self.assertEqual((fired["state"], fired["trigger"]), ("triggered", event))
+            require(self.runtime, "goal-close", "goal", id=goal)
+        with serve(self.runtime, "--state", restored):
+            self.assertEqual(require(self.runtime, "goal-events", "goal-events", id=goal)["log"], log)
+            self.assertEqual(require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"], fired)
+
+    def test_worker_output_limit_records_one_event(self):
+        self.start_profile("flood", "--state", self.runtime / "state")
+        goal = create(self.runtime)
+        require(self.runtime, "goal-start", "goal", id=goal)
+        self.assertEqual(await_outcome(self.runtime, goal)["state"], "output-limit")
+        log = require(self.runtime, "goal-events", "goal-events", id=goal)["log"]
+        self.assertEqual(log["events"], [{"sequence": 1, "category": "worker-output-limit", "reason": "limit"}])
+
     def test_pinned_glibc_program_reads_only_its_sealed_input(self):
         loader = Path("/lib64/ld-linux-x86-64.so.2")
         system_libc = Path("/usr/lib/x86_64-linux-gnu/libc.so.6")
@@ -2346,7 +2405,7 @@ class SandboxTest(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
     def test_concurrent_workers_have_independent_cpu_and_admission_limits(self):
         config, parent = self.delegated_profile("burn")
-        with serve(self.runtime, "--config", config):
+        with serve(self.runtime, "--config", config, "--state", self.runtime / "state"):
             longer = create(self.runtime, "Keep running", cpu_ms=1000)
             shorter = create(self.runtime, "Exhaust a smaller budget", cpu_ms=100)
             queued = create(self.runtime, "Needs a free worker slot")
@@ -2360,6 +2419,8 @@ class SandboxTest(unittest.TestCase):
                 self.assertIn("populated 1", (group / "cgroup.events").read_text())
                 self.assertEqual((group / "memory.max").read_text().strip(), str(64 * 1024**2))
             self.assertEqual(await_outcome(self.runtime, shorter)["state"], "cpu-limit")
+            log = require(self.runtime, "goal-events", "goal-events", id=shorter)["log"]
+            self.assertEqual(log["events"], [{"sequence": 1, "category": "worker-cpu-limit", "reason": "limit"}])
             self.assertFalse(domains[shorter].exists())
             self.assertTrue(domains[longer].exists())
             usage = require(self.runtime, "goal-usage", "goal-usage", id=shorter)
@@ -2369,6 +2430,16 @@ class SandboxTest(unittest.TestCase):
             require(self.runtime, "goal-cancel", "goal", id=longer)
             require(self.runtime, "goal-cancel", "goal", id=queued)
             self.assertEqual(require(self.runtime, "features", "features")["active_workers"], 0)
+
+    @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
+    def test_worker_memory_limit_records_one_event(self):
+        config, _ = self.delegated_profile("allocate")
+        with serve(self.runtime, "--config", config, "--state", self.runtime / "state"):
+            goal = create(self.runtime)
+            require(self.runtime, "goal-start", "goal", id=goal)
+            self.assertEqual(await_outcome(self.runtime, goal)["state"], "memory-limit")
+            log = require(self.runtime, "goal-events", "goal-events", id=goal)["log"]
+            self.assertEqual(log["events"], [{"sequence": 1, "category": "worker-memory-limit", "reason": "limit"}])
 
     @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
     def test_revocation_drains_only_the_matching_concurrent_worker(self):

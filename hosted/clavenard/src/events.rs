@@ -1,9 +1,9 @@
 //! Bounded denial events for an authenticated goal owner.
 
-use crate::goals::GoalId;
+use crate::goals::{GoalId, GoalState};
 use crate::protocol::{ErrorCode, Operation, Reply};
 use crate::reflex::{GrantObservation, Watch};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io;
@@ -37,6 +37,22 @@ pub enum EventCategory {
     ToolDispatch,
     PublicationApprove,
     PublicationCommit,
+    WorkerDeadline,
+    WorkerCpuLimit,
+    WorkerMemoryLimit,
+    WorkerOutputLimit,
+}
+
+impl EventCategory {
+    pub fn for_worker_limit(state: GoalState) -> Option<Self> {
+        match state {
+            GoalState::TimedOut => Some(Self::WorkerDeadline),
+            GoalState::CpuLimit => Some(Self::WorkerCpuLimit),
+            GoalState::MemoryLimit => Some(Self::WorkerMemoryLimit),
+            GoalState::OutputLimit => Some(Self::WorkerOutputLimit),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -226,9 +242,21 @@ pub fn record(
     grant: Option<GrantObservation<'_>>,
 ) -> io::Result<Option<Watch>> {
     let tx = database.unchecked_transaction().map_err(io::Error::other)?;
-    let sequence = next_sequence(latest(&tx, goal)?)?;
+    let pending = append(&tx, goal, category, reason, grant)?;
+    tx.commit().map_err(io::Error::other)?;
+    Ok(pending)
+}
+
+pub fn append(
+    tx: &Transaction<'_>,
+    goal: &GoalId,
+    category: EventCategory,
+    reason: ErrorCode,
+    grant: Option<GrantObservation<'_>>,
+) -> io::Result<Option<Watch>> {
+    let sequence = next_sequence(latest(tx, goal)?)?;
     let pending = crate::reflex::observe(
-        &tx,
+        tx,
         goal,
         DenialEvent {
             sequence,
@@ -255,7 +283,6 @@ pub fn record(
         params![goal.as_str(), sequence.saturating_sub(RETAINED_EVENTS)],
     )
     .map_err(io::Error::other)?;
-    tx.commit().map_err(io::Error::other)?;
     Ok(pending)
 }
 

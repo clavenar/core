@@ -6,6 +6,7 @@ use super::{
 };
 use crate::backend::Backend;
 use crate::cgroup::Domain;
+use crate::events::EventCategory;
 use crate::process::{Completion, Run};
 use crate::protocol::{ErrorCode, Reply};
 use crate::sandbox::InputState;
@@ -93,19 +94,26 @@ impl Goal {
         let Some(outcome) = self.pending_worker_outcome.as_mut() else {
             return Ok(());
         };
-        let persisted = store.map_or(Ok(()), |store| {
-            if !outcome.staged {
-                store.stage_worker_outcome(self.owner, &self.summary, &outcome.result)?;
-                outcome.staged = true;
-            }
-            store.finish(
-                self.owner,
-                &outcome.result.summary,
-                outcome.result.output.as_deref(),
-                outcome.result.usage,
-                self.input.as_ref().map(|input| &input.receipt),
-            )
-        });
+        let limit_event = EventCategory::for_worker_limit(outcome.result.summary.state);
+        let persisted = store.map_or_else(
+            || match self.volatile_events.as_mut().zip(limit_event) {
+                Some((events, category)) => events.record(category, ErrorCode::Limit),
+                None => Ok(()),
+            },
+            |store| {
+                if !outcome.staged {
+                    store.stage_worker_outcome(self.owner, &self.summary, &outcome.result)?;
+                    outcome.staged = true;
+                }
+                store.finish(
+                    self.owner,
+                    &outcome.result.summary,
+                    outcome.result.output.as_deref(),
+                    outcome.result.usage,
+                    self.input.as_ref().map(|input| &input.receipt),
+                )
+            },
+        );
         if let Err(error) = persisted {
             outcome.retry_at = Instant::now() + OUTCOME_RETRY_DELAY;
             return Err(error);

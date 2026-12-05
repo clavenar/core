@@ -24,7 +24,8 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-pub const SCHEMA_VERSION: u32 = 29;
+// Version 30 admits worker limit categories in goal events and reflex records.
+pub const SCHEMA_VERSION: u32 = 30;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -461,13 +462,20 @@ impl Store {
             params![summary.id.as_str(), owner, text, stdout, usage, input]).map_err(io::Error::other)?;
         verify_change(changed)?;
         delete_worker_domain(&tx, &summary.id)?;
-        tx.execute(
-            "DELETE FROM pending_worker_outcomes WHERE goal_id=?1",
-            [summary.id.as_str()],
-        )
-        .map_err(io::Error::other)?;
+        let settled = tx
+            .execute(
+                "DELETE FROM pending_worker_outcomes WHERE goal_id=?1",
+                [summary.id.as_str()],
+            )
+            .map_err(io::Error::other)?;
         ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
         tool_ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
+        // Consume the staged outcome and record its event in the same commit.
+        if settled != 0
+            && let Some(category) = EventCategory::for_worker_limit(summary.state)
+        {
+            let _ = events::append(&tx, &summary.id, category, ErrorCode::Limit, None)?;
+        }
         if summary.state == GoalState::Cancelled {
             checkpoint::cancel_pending(&tx, &summary.id)?;
         }

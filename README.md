@@ -1506,6 +1506,12 @@ the active generation keeps its original deadline. The daemon freezes
 the watch counters at expiry and reports `expired` if it was still
 armed. You can collect an alert that fired before the deadline.
 
+Worker stops caused by a limit record one `limit` event when the terminal
+outcome commits. The categories are `worker-deadline`, `worker-cpu-limit`,
+`worker-memory-limit` and `worker-output-limit`. A watch can subscribe to
+one of those categories. The owner sees the same event and watch state
+after a daemon restart or backup restore.
+
 ```sh
 clavenard reflex "$runtime" arm "$goal" input-grant invalid-request 2 --timeout-ms 30000
 clavenard reflex "$runtime" status "$goal"
