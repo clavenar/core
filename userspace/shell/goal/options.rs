@@ -34,6 +34,7 @@ pub(crate) struct GoalOptions<'a> {
     pub allow_mcp_list: bool,
     pub allow_mcp_call: bool,
     pub allow_mcp_read: bool,
+    pub allow_native_model_plan: bool,
     pub preserve_files: [Option<&'a [u8]>; MAX_GOAL_RENAMES],
     pub required_text: Option<RenameText>,
     pub replacement_bytes: Option<usize>,
@@ -166,6 +167,13 @@ impl<'a> GoalOptions<'a> {
                     if matches!(command, GoalCommand::Create) && !options.allow_mcp_read =>
                 {
                     options.allow_mcp_read = true;
+                    rest
+                }
+                GoalFlag::AllowNativeModelPlan
+                    if matches!(command, GoalCommand::Create)
+                        && !options.allow_native_model_plan =>
+                {
+                    options.allow_native_model_plan = true;
                     rest
                 }
                 GoalFlag::HttpsPeer

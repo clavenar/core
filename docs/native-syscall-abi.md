@@ -472,6 +472,8 @@ queued reply.
 | 26 `WasiExited` | 4–64 bytes | Unsigned little-endian 32-bit WASI command status followed by captured stdout. |
 | 27 `WasiImportDigest` | 32 bytes | SHA-256 of the sorted JSON list of declared WASI imports and its trailing newline. |
 | 28 `McpReadFailed` | 1 byte | Failure status for the [native MCP resource read](#goal-authorized-https). |
+| 29 `NativeModelPlan` | 5 bytes | One action byte, then two little-endian `u16` values for prompt and generated tokens. Actions 1 and 3 select search and skip. |
+| 30 `NativeModelPlanFailed` | 1 byte | HTTPS status for a failed [native model plan](#native-https-model-plan). |
 
 For `ReadFile`, `hello` and the external Rust example open the requested path
 through their directory grants using `open_at`. They exit with status 0
@@ -654,7 +656,8 @@ and the boot offset. Only `netd` can call it.
 On a `tls-probe` build, policy bits 8–11 independently grant one
 HTTPS GET probe, MCP initialization, MCP tool discovery, or MCP tool call,
 respectively. Bit 22 grants one MCP resource read on a peer that pins a resource
-URI. The GET and MCP use the selected peer's configured paths,
+URI. Bit 23 grants one native model plan on a peer that pins an Ollama
+model. The GET and MCP use the selected peer's configured paths,
 which default to `/probe` and `/mcp`. A goal selects one configured peer
 for all its HTTPS grants. Bits 12, 16 and 21 of the [goal policy](#goal-creation) encode
 the selection. The default profile configures the primary peer at
@@ -671,17 +674,17 @@ For a guest-only goal, submit returns status 10 before grant consumption
 or queueing an exchange.
 Admission consumes the operation's grant and binds the operation and peer
 to the calling agent's live goal and boot-unique child launch. The GET uses the launch handle
-as its request ID. Each MCP operation receives a fresh request ID for the
+as its request ID. Each MCP and model operation receives a fresh request ID for the
 whole exchange. The deadline is the earlier of the peer's configured
 timeout from admission and the goal deadline. The default timeout is
 five seconds.
 
 | Operation in `a0` | Caller and arguments | Result |
 | --- | --- | --- |
-| 3 submit | Live goal agent, operation selector in `a1` (0 for GET, 1 for MCP initialization, 2 for MCP tool discovery, 3 for MCP tool call, 4 for MCP resource read) | Request ID in `a0`, or -1 with the denial, timeout or availability status in `a1` |
-| 4 collect result | Submitting agent, request ID in `a1`, flags in `a4` (bit 0 waits, bit 1 requests GET or MCP discovery text). For a text result, writable user destination in `a2` and capacity in `a3`. | Final status in `a0` and copied length in `a1` when returning text. A pending poll returns 0. An invalid mode, request or result buffer returns -1. |
+| 3 submit | Live goal agent, operation selector in `a1` (0 for GET, 1 for MCP initialization, 2 for MCP tool discovery, 3 for MCP tool call, 4 for MCP resource read, 5 for model plan) | Request ID in `a0`, or -1 with the denial, timeout or availability status in `a1` |
+| 4 collect result | Submitting agent, request ID in `a1`, flags in `a4` (bit 0 waits, bit 1 requests GET or MCP discovery text). For a result, writable user destination in `a2` and capacity in `a3`. | Final status in `a0` and copied length in `a1` when returning a result. A pending poll returns 0. An invalid mode, request or result buffer returns -1. |
 | 5 take | `netd`, with optional stack destination in `a1` and capacity 128 in `a2` for the one-use bearer token | 0 while idle, or request ID in `a0`, packed peer and IPv4 in `a1`, absolute deadline in nanoseconds in `a2` and operation selector in `a3` |
-| 6 complete | `netd`, request ID in `a1` and service status in `a2`. For a successful GET, MCP discovery with a configured name, MCP call or resource read, user source in `a3` and length in `a4`. | 0 with the recorded final status in `a1`, or -1 for an invalid status, result buffer or stale request |
+| 6 complete | `netd`, request ID in `a1` and service status in `a2`. For a successful GET, MCP discovery with a configured name, MCP call, resource read or model plan, user source in `a3` and length in `a4`. | 0 with the recorded final status in `a1`, or -1 for an invalid status, result buffer or stale request |
 | 8 set MCP token | Boot shell, ready goal handle in `a1`, user source in `a2` and token length in `a3` | 0 on success or -1 for an invalid token, caller or goal |
 
 The HTTPS probe supplies the verified GET body to requesting callers.
@@ -696,6 +699,17 @@ A peer with a non-default `mcp_tool` supplies its approved name and a
 trailing newline on successful discovery. The default `text.search`
 profile supplies status alone. The boot agent sends either name through
 its ordinary reply budget.
+
+#### Native HTTPS model plan
+
+The grant authorizes one status check and one fixed planning request to
+the selected peer. `netd` sends the chat request only if the peer reports
+that cloud processing is disabled. The request names the build-approved
+model and caps the prompt and generation at 2,048 and 32 tokens.
+The response must name that model, contain a completed search or skip
+decision and report token usage within those limits. The five-byte reply
+uses the goal's reply allowance and its digest is retained in the HTTPS
+result audit. [Native model walkthrough](qemu-walkthroughs.md#ask-for-a-native-model-plan)
 
 Operation 8 requires an MCP grant and an egress-enabled goal. The token can
 contain up to 128 ASCII bearer-token bytes. A successful MCP submission
@@ -1125,10 +1139,10 @@ initialization, discovery, or invocation, respectively. Bits 12, 16
 and 21 encode the HTTPS peer selector from least to most significant.
 Values 0–3 select primary, secondary, tertiary and quaternary. Values
 4–7 select peer5 through peer8. Goal creation fails if the selected slot
-is unconfigured. Bit 22 grants one resource read. It requires a pinned
-URI in the selected peer profile.
+is unconfigured. Bit 22 grants one resource read on a peer with a pinned
+URI. Bit 23 grants one model plan on a peer with a pinned Ollama model.
 The owner can read it through view 2 of call 35. The mask in `a1` uses
-bits 0–4 for the probe, initialization, discovery, invocation and resource read grants
+bits 0–5 for the probe, initialization, discovery, invocation, resource read and model plan grants
 respectively. Admission clears the operation's bit. The configured
 peer timeout in milliseconds is returned in `a2`. The shell reads
 these settings through `goal status --https`.
@@ -1829,6 +1843,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or
 | Bit 21 only | `WasmMetered` (tag 29) | A little-endian `u16` options word with bit 15 enabling WASI stdout, bit 11 selecting command entry and bits 0–10 holding fuel 0–2047. An argument count and its encoded arguments precede 1–64 module bytes. |
 | Bit 22 only | `WasmFileMetered` (tag 30) | The same options and argument fields followed by a relative path of 1–64 bytes. Bit 14 adds a 32-byte module SHA-256 after the options word. Bit 13 adds the one-byte length and 1–64 bytes of the stdin path after the optional module digest. Bit 12 requires bit 13 and adds a 32-byte stdin SHA-256 after the stdin path. These fields precede the argument count. Admission requires a directory grant. |
 | Bit 23 only | `McpRead` (tag 31) | Empty request for `hello`, `external` or `external2`. Call 77 admits the [goal's configured resource read](#goal-authorized-https). |
+| Bit 24 only | `NativeModelPlan` (tag 32) | Empty request for `hello`, `external` or `external2`. Call 77 admits the [goal's configured model plan](#native-https-model-plan). |
 
 For fuel from 2,048 through 8,191, ABI 0.0.224 extends the header of tags
 29 and 30. A little-endian `u16` marker `0x1000` is followed by a `u16`
@@ -2391,6 +2406,7 @@ denials display `caller=member` and the calling child's launch handle in
 | 7 | Host-backed checkpoint launch (`host-checkpoint`) | 14 |
 | 8 | Direct UART write (`console-write`) | 15 |
 | 9 | Native MCP resource read (`mcp-read`) | 23 |
+| 10 | Native model plan (`native-model-plan`) | 25 |
 
 `goal observe --replay-egress` evaluates the threshold against the total in
 `a2` from one call 50 snapshot. `--operation NAME` selects the corresponding
@@ -2406,10 +2422,11 @@ admission denials, including after goal close. Each row has four little-endian
 selector and refusal status. These denials have no request ID and use no
 Ethernet budget. The shell displays them with `goal audit --https-denials`.
 View 4 returns the full retained rows and counts the selected operation
-across the goal's lifetime. Selectors 1–5 count HTTPS GET, MCP initialization,
-discovery, tool invocation or resource read, respectively.
+across the goal's lifetime. Selectors 1–6 count HTTPS GET, MCP initialization,
+discovery, tool invocation, resource read or model plan, respectively.
 Monitor selector 17 subscribes to every admission refusal. Selectors 18–22
-subscribe to the same operations individually. The denial-event
+subscribe to GET and the four MCP operations individually. Selector 24
+subscribes to model plan refusals. The denial-event
 layout carries the child launch in word 1 and packs the
 operation, peer and status into the first three bytes of word 2. The
 remaining bytes are zero and word 3 contains event code 9.
@@ -2434,8 +2451,8 @@ Set `a4=2` to include those counts and an eighth word with the monotonic
 elapsed time in nanoseconds. It runs from admission until the kernel
 records the terminal status or cancellation.
 Set `a4=3` to append the verified result length in word 8 and its SHA-256
-in words 9–12. A successful GET, tool invocation or resource read records the hash of the
-bytes accepted from `netd`. An exchange without result bytes uses all ones
+in words 9–12. A successful GET, tool invocation, resource read or model plan
+records the hash of the bytes accepted from `netd`. An exchange without result bytes uses all ones
 in word 8 and zeros in words 9–12. The history stores the fingerprint.
 Set `a4=4` to append word 13, which is 1 once the original caller collects
 the terminal status and any requested text. It starts at 0. A failed

@@ -76,7 +76,7 @@ pub fn submit_https(kind: HttpsRequest) -> Result<PendingHttps, HttpsStatus> {
 }
 
 impl PendingHttps {
-    /// Wait for the exchange to finish and collect any verified text.
+    /// Wait for the exchange to finish and collect its verified result.
     pub fn wait(self, output: &mut [u8]) -> Result<&[u8], HttpsStatus> {
         let mode = if matches!(self.kind, HttpsRequest::Probe | HttpsRequest::McpList) {
             HTTPS_RESULT_WAIT | HTTPS_RESULT_BODY
@@ -99,6 +99,7 @@ impl PendingHttps {
                         | HttpsRequest::McpList
                         | HttpsRequest::McpCall
                         | HttpsRequest::McpRead
+                        | HttpsRequest::ModelPlan
                 ) =>
             {
                 output.get(..length).ok_or(HttpsStatus::InvalidResponse)
@@ -117,6 +118,7 @@ pub fn reply_to_https_request(request: RequestKind) -> Option<usize> {
         RequestKind::McpList => (HttpsRequest::McpList, ReplyKind::McpListFailed),
         RequestKind::McpCall => (HttpsRequest::McpCall, ReplyKind::McpCallFailed),
         RequestKind::McpRead => (HttpsRequest::McpRead, ReplyKind::McpReadFailed),
+        RequestKind::NativeModelPlan => (HttpsRequest::ModelPlan, ReplyKind::NativeModelPlanFailed),
         _ => return None,
     };
     let mut buffer = [0; MESSAGE_MAX_BYTES];
@@ -127,7 +129,12 @@ pub fn reply_to_https_request(request: RequestKind) -> Option<usize> {
                 HttpsRequest::McpList if text.is_empty() => MCP_LIST_REPLY,
                 _ => text,
             };
-            usize::from(!super::send_reply(ReplyKind::Matches, reply))
+            let kind = if operation == HttpsRequest::ModelPlan {
+                ReplyKind::NativeModelPlan
+            } else {
+                ReplyKind::Matches
+            };
+            usize::from(!super::send_reply(kind, reply))
         }
         Err(status) => {
             super::send_reply(failure, &[status as u8]);

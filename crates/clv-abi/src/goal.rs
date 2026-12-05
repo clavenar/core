@@ -1005,6 +1005,8 @@ pub struct CreatePolicy {
     pub allow_mcp_call: bool,
     /// Authorize one read of the peer's approved MCP resource.
     pub allow_mcp_read: bool,
+    /// Authorize one bounded decision from the peer's approved inference model.
+    pub allow_native_model_plan: bool,
     /// Select the peer for all HTTPS grants in this goal.
     pub https_peer: HttpsPeer,
     /// Bound the cumulative request-tagged HTTPS Ethernet frames sent by netd.
@@ -1035,6 +1037,7 @@ impl CreatePolicy {
     const OFFLINE: usize = 1 << 20;
     const HTTPS_PEER_HIGH: usize = 1 << 21;
     const ALLOW_MCP_READ: usize = 1 << 22;
+    const ALLOW_NATIVE_MODEL_PLAN: usize = 1 << 23;
 
     pub fn publication_reviewer(&self) -> Option<Program> {
         self.required_reviewer
@@ -1081,6 +1084,9 @@ impl CreatePolicy {
         }
         if self.allow_mcp_read {
             words[1] |= Self::ALLOW_MCP_READ;
+        }
+        if self.allow_native_model_plan {
+            words[1] |= Self::ALLOW_NATIVE_MODEL_PLAN;
         }
         let peer = self.https_peer as usize;
         if peer & 1 != 0 {
@@ -1129,6 +1135,7 @@ impl CreatePolicy {
         let allow_mcp_list = words[1] & Self::ALLOW_MCP_LIST != 0;
         let allow_mcp_call = words[1] & Self::ALLOW_MCP_CALL != 0;
         let allow_mcp_read = words[1] & Self::ALLOW_MCP_READ != 0;
+        let allow_native_model_plan = words[1] & Self::ALLOW_NATIVE_MODEL_PLAN != 0;
         let egress = match words[1] & (Self::GUEST_ONLY | Self::OFFLINE) {
             0 => EgressPolicy::Scoped,
             Self::GUEST_ONLY => EgressPolicy::GuestOnly,
@@ -1164,6 +1171,7 @@ impl CreatePolicy {
             | Self::ALLOW_MCP_LIST
             | Self::ALLOW_MCP_CALL
             | Self::ALLOW_MCP_READ
+            | Self::ALLOW_NATIVE_MODEL_PLAN
             | Self::HTTPS_PEER_LOW
             | Self::HTTPS_PEER_MIDDLE
             | Self::HTTPS_PEER_HIGH
@@ -1189,6 +1197,7 @@ impl CreatePolicy {
             allow_mcp_list,
             allow_mcp_call,
             allow_mcp_read,
+            allow_native_model_plan,
             https_peer,
             https_tx_limit,
             https_rx_limit,
@@ -1659,6 +1668,8 @@ impl GoalMonitorKind {
     const HTTPS_DENIAL_TRIGGER: usize = 17;
     // Selector 16 is already assigned, so resource egress follows the HTTPS range.
     const MCP_READ_EGRESS_TRIGGER: usize = 23;
+    const MODEL_PLAN_HTTPS_TRIGGER: usize = 24;
+    const MODEL_PLAN_EGRESS_TRIGGER: usize = 25;
 
     pub const fn register(self) -> usize {
         match self {
@@ -1671,9 +1682,13 @@ impl GoalMonitorKind {
             Self::ReplyBudgetDenial => 6,
             Self::EgressDenial(None) => Self::EGRESS_TRIGGER,
             Self::EgressDenial(Some(EgressOperation::McpRead)) => Self::MCP_READ_EGRESS_TRIGGER,
+            Self::EgressDenial(Some(EgressOperation::NativeModelPlan)) => {
+                Self::MODEL_PLAN_EGRESS_TRIGGER
+            }
             Self::EgressDenial(Some(operation)) => Self::EGRESS_TRIGGER + operation as usize,
             Self::FileStageDenial => Self::FILE_STAGE_TRIGGER,
             Self::HttpsDenial(None) => Self::HTTPS_DENIAL_TRIGGER,
+            Self::HttpsDenial(Some(HttpsRequest::ModelPlan)) => Self::MODEL_PLAN_HTTPS_TRIGGER,
             Self::HttpsDenial(Some(operation)) => {
                 Self::HTTPS_DENIAL_TRIGGER + 1 + operation as usize
             }
@@ -1694,6 +1709,12 @@ impl GoalMonitorKind {
             Self::HTTPS_DENIAL_TRIGGER => Some(Self::HttpsDenial(None)),
             Self::MCP_READ_EGRESS_TRIGGER => {
                 Some(Self::EgressDenial(Some(EgressOperation::McpRead)))
+            }
+            Self::MODEL_PLAN_HTTPS_TRIGGER => {
+                Some(Self::HttpsDenial(Some(HttpsRequest::ModelPlan)))
+            }
+            Self::MODEL_PLAN_EGRESS_TRIGGER => {
+                Some(Self::EgressDenial(Some(EgressOperation::NativeModelPlan)))
             }
             value if value > Self::HTTPS_DENIAL_TRIGGER => {
                 match HttpsRequest::from_raw(value - Self::HTTPS_DENIAL_TRIGGER - 1) {

@@ -137,6 +137,8 @@ mcp-peers mcp_secondary_rejects_primary_ca
 mcp-peers mcp_secondary_requires_grant
 mcp-peers mcp_tertiary_requires_boolean
 mcp-peers mcp_tertiary_result_limit
+mcp-peers model_plan_checks_local_provider_and_reply
+mcp-peers model_plan_requires_egress_and_grant
 mcp-modern checkpoint_hello_bearer
 mcp-modern https_2_peers_after_exhaustion
 mcp-modern https_primary_and_secondary_paths

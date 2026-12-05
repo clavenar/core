@@ -2454,6 +2454,11 @@ Use `mcp_catalog_pages` to set the peer's discovery limit from one to
 three pages. The default is three. A cursor on the last allowed page
 ends the operation with a catalog page limit result.
 
+Set `ollama_model = "qwen2.5:0.5b"` on an approved HTTPS peer to enable
+native model plans. The peer must serve Ollama in local-only mode and
+have the pinned model installed.
+[Native model plan walkthrough](docs/qemu-walkthroughs.md#ask-for-a-native-model-plan)
+
 Set `mcp_result_max_bytes` from 1 to 64 to limit the decoded UTF-8 text
 from an approved tool call. Both MCP revisions use the same
 limit. Its default is 64 bytes. A larger result returns an invalid

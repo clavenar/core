@@ -8,6 +8,7 @@ use clv_abi::audit::{EncodedDenialAlert, EncodedPublicationObservation};
 use clv_abi::goal::{
     EncodedDenialWatchRequest, EncodedGoalObservation, EncodedRenameReviewReceipt,
 };
+use clv_abi::model::PLAN_BYTES;
 use clv_abi::wasm::{
     EvaluationReply, MAX_METERED_BYTES, MAX_REQUEST_BYTES, MIN_METERED_BYTES, MIN_REQUEST_BYTES,
 };
@@ -74,7 +75,8 @@ impl MessageKind {
                 | RequestKind::McpInit
                 | RequestKind::McpList
                 | RequestKind::McpCall
-                | RequestKind::McpRead,
+                | RequestKind::McpRead
+                | RequestKind::NativeModelPlan,
             ) => length == 0,
             Self::Request(RequestKind::WatchDenials) => {
                 length == size_of::<EncodedDenialWatchRequest>()
@@ -90,6 +92,7 @@ impl MessageKind {
             Self::Reply(ReplyKind::RenameReviewed) => {
                 length == size_of::<EncodedRenameReviewReceipt>()
             }
+            Self::Reply(ReplyKind::NativeModelPlan) => length == PLAN_BYTES,
             Self::Reply(
                 kind @ (ReplyKind::WasmValue
                 | ReplyKind::WasmOutput
@@ -108,7 +111,8 @@ impl MessageKind {
                 | ReplyKind::McpInitFailed
                 | ReplyKind::McpListFailed
                 | ReplyKind::McpCallFailed
-                | ReplyKind::McpReadFailed,
+                | ReplyKind::McpReadFailed
+                | ReplyKind::NativeModelPlanFailed,
             ) => length == 1,
             Self::Reply(
                 ReplyKind::Denied

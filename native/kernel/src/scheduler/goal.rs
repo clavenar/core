@@ -215,6 +215,7 @@ impl Goal {
             (policy.allow_mcp_list, HttpsRequest::McpList),
             (policy.allow_mcp_call, HttpsRequest::McpCall),
             (policy.allow_mcp_read, HttpsRequest::McpRead),
+            (policy.allow_native_model_plan, HttpsRequest::ModelPlan),
         ]
         .into_iter()
         .filter(|(allowed, _)| *allowed)
@@ -618,8 +619,10 @@ impl Scheduler {
         } else {
             None
         };
-        let (_, _, _, resource_enabled) = https::peer_settings(policy.https_peer)?;
-        if policy.allow_mcp_read && !resource_enabled {
+        let (_, _, _, resource_enabled, model_enabled) = https::peer_settings(policy.https_peer)?;
+        if policy.allow_mcp_read && !resource_enabled
+            || policy.allow_native_model_plan && !model_enabled
+        {
             return None;
         }
         for id in policy.allowed_tools.into_iter().flatten() {
@@ -672,7 +675,7 @@ impl Scheduler {
 
     pub(crate) fn goal_https_status(&self, handle: usize) -> Option<(HttpsPeer, u8, usize)> {
         let goal = self.shell_goal(handle)?;
-        let (_, _, timeout_ns, _) = https::peer_settings(goal.https_peer)?;
+        let (_, _, timeout_ns, _, _) = https::peer_settings(goal.https_peer)?;
         Some((
             goal.https_peer,
             goal.https_grants,

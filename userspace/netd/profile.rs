@@ -40,6 +40,7 @@ pub(crate) struct HttpsEndpoint {
     pub mcp_tool: &'static str,
     pub mcp_arguments: &'static [(&'static str, ToolArgument<'static>)],
     pub mcp_resource: Option<McpResource>,
+    pub ollama_model: Option<&'static str>,
     pub mcp_catalog_pages: usize,
     pub mcp_version: McpVersion,
     pub mcp_result_max_bytes: usize,
@@ -115,13 +116,24 @@ macro_rules! mcp_resource {
 }
 
 #[cfg(feature = "tls-probe")]
+macro_rules! ollama_model {
+    () => {
+        None
+    };
+    ($model:literal) => {
+        Some($model)
+    };
+}
+
+#[cfg(feature = "tls-probe")]
 macro_rules! https_endpoint {
     ($hostname:literal, $port:literal, $ca:expr, ($https_path:literal, $($https_response:tt)+),
      $mcp_path:literal, $argument_value:expr, $pages:expr, $mcp_version:ident, $pins:expr
      $(, $result_bytes:literal)? $(; tool($tool:literal $(, $argument:literal)?))?
      $(=> resource($uri:literal, $resource_limit:literal))?
      $(; scalar($kind:ident($value:expr)))?
-     $(; arguments($pair:expr))?) => {{
+     $(; arguments($pair:expr))?
+     $(; ollama($model:literal))?) => {{
         const TOOL: (&str, &str) = mcp_tool_and_argument!($($tool $(, $argument)?)?);
         const ARGUMENTS: &[(&str, ToolArgument<'static>)] = mcp_arguments!(
             TOOL.1, mcp_argument_value!($argument_value $(, $kind, $value)?) $(, $pair)?
@@ -137,6 +149,7 @@ macro_rules! https_endpoint {
             mcp_tool: TOOL.0,
             mcp_arguments: ARGUMENTS,
             mcp_resource: mcp_resource!($($uri, $resource_limit)?),
+            ollama_model: ollama_model!($($model)?),
             mcp_catalog_pages: $pages,
             mcp_version: McpVersion::$mcp_version,
             mcp_result_max_bytes: mcp_result_bytes!($($result_bytes)?),

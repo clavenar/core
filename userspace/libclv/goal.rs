@@ -185,6 +185,7 @@ pub fn create_with_timeout(
             allow_mcp_list: false,
             allow_mcp_call: false,
             allow_mcp_read: false,
+            allow_native_model_plan: false,
             https_peer: Default::default(),
             https_tx_limit: None,
             https_rx_limit: None,

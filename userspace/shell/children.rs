@@ -868,6 +868,7 @@ fn agent_run_args<'a>(
                     | GoalFlag::McpList
                     | GoalFlag::McpCall
                     | GoalFlag::McpRead
+                    | GoalFlag::NativeModelPlan
                     | GoalFlag::Wasm
                     | GoalFlag::WasmFile
             );
@@ -957,6 +958,7 @@ fn agent_run_args<'a>(
             GoalFlag::McpList if args.is_empty() => agent::RunRequest::McpList,
             GoalFlag::McpCall if args.is_empty() => agent::RunRequest::McpCall,
             GoalFlag::McpRead if args.is_empty() => agent::RunRequest::McpRead,
+            GoalFlag::NativeModelPlan if args.is_empty() => agent::RunRequest::NativeModelPlan,
             GoalFlag::Wasm | GoalFlag::WasmFile => {
                 let file = matches!(flag, GoalFlag::WasmFile);
                 let (input, rest) = if file {
@@ -1272,6 +1274,21 @@ pub(super) fn https_status_label(status: clv_abi::net::HttpsStatus) -> &'static 
     }
 }
 
+#[inline(never)]
+fn display_model_plan(bytes: &[u8]) {
+    let Some(plan) = clv_abi::model::ModelPlan::decode(bytes) else {
+        return print(b"native model plan invalid response\r\n");
+    };
+    print_line(&[
+        b"native model action=",
+        plan.action.name(),
+        b" prompt_tokens=",
+        decimal(usize::from(plan.prompt_tokens), &mut [0; DIGITS]),
+        b" generated_tokens=",
+        decimal(usize::from(plan.generated_tokens), &mut [0; DIGITS]),
+    ]);
+}
+
 pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
     match kind {
         ReplyKind::FileData if bytes.is_empty() => print(b"empty file\r\n"),
@@ -1320,11 +1337,13 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
         ReplyKind::WasmFuelExhausted => print(b"Wasm execution limit reached\r\n"),
         ReplyKind::WasmDigestMismatch => print(b"Wasm module digest mismatch\r\n"),
         ReplyKind::WasmInputFailed => print(b"cannot read Wasm stdin\r\n"),
+        ReplyKind::NativeModelPlan => display_model_plan(bytes),
         ReplyKind::HttpsFailed
         | ReplyKind::McpInitFailed
         | ReplyKind::McpListFailed
         | ReplyKind::McpCallFailed
-        | ReplyKind::McpReadFailed => {
+        | ReplyKind::McpReadFailed
+        | ReplyKind::NativeModelPlanFailed => {
             use clv_abi::net::HttpsStatus;
             let status = bytes
                 .first()
@@ -1334,6 +1353,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 ReplyKind::McpListFailed => b"MCP list",
                 ReplyKind::McpCallFailed => b"MCP call",
                 ReplyKind::McpReadFailed => b"MCP read",
+                ReplyKind::NativeModelPlanFailed => b"native model plan",
                 _ => b"HTTPS probe",
             };
             let reason = status

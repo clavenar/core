@@ -339,7 +339,7 @@ fn goal_timeout_units_are_milliseconds() {
 
 #[test]
 fn unknown_goal_policy_bits_are_rejected() {
-    assert!(decode_goal_fields(11, 35, &[(2, 1 << 23)]).is_none());
+    assert!(decode_goal_fields(11, 35, &[(2, 1 << 24)]).is_none());
 }
 
 #[test]
@@ -347,6 +347,9 @@ fn resource_grant_and_watch_selectors_preserve_existing_policy() {
     let request = decode_goal_fields(11, 35, &[(2, 1 << 22)]).unwrap();
     assert!(request.policy.allow_mcp_read);
     assert!(!request.policy.allow_mcp_call);
+    assert!(!request.policy.allow_native_model_plan);
+    let plan = decode_goal_fields(11, 35, &[(2, 1 << 23)]).unwrap();
+    assert!(plan.policy.allow_native_model_plan && !plan.policy.allow_mcp_read);
     let selectors = [
         (16, GoalMonitorKind::FileStageDenial),
         (
@@ -356,6 +359,14 @@ fn resource_grant_and_watch_selectors_preserve_existing_policy() {
         (
             23,
             GoalMonitorKind::EgressDenial(Some(EgressOperation::McpRead)),
+        ),
+        (
+            24,
+            GoalMonitorKind::HttpsDenial(Some(HttpsRequest::ModelPlan)),
+        ),
+        (
+            25,
+            GoalMonitorKind::EgressDenial(Some(EgressOperation::NativeModelPlan)),
         ),
     ];
     for (selector, watch) in selectors {

@@ -2,12 +2,12 @@ use clv_abi::agent::{
     AGENT_STATUS_CHECKPOINT, AGENT_STATUS_CHECKPOINT_EXECUTABLE, AGENT_STATUS_CHECKPOINT_NATIVE,
     EncodedDefinitionPin, LAUNCH_REQUEST_MAX_BYTES, NATIVE_CHECKPOINT_METADATA_BYTES,
     RECV_CHECKPOINT, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE,
-    RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_MCP_READ, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT,
-    RUN_PROPOSE_REPLACEMENT, RUN_READ_FILE, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
-    RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
-    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, RUN_WASM, RUN_WASM_FILE, RUN_WASM_FILE_METERED,
-    RUN_WASM_FILE_WITH_ARGS, RUN_WASM_METERED, RUN_WASM_WITH_ARGS, SHA256_BYTES,
-    encode_granted_file_pair, encode_rename_pair,
+    RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_MCP_READ, RUN_NATIVE_MODEL_PLAN,
+    RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_READ_FILE, RUN_REPLY_LIMIT,
+    RUN_STAGE_CREATION, RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME,
+    RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, RUN_WASM, RUN_WASM_FILE,
+    RUN_WASM_FILE_METERED, RUN_WASM_FILE_WITH_ARGS, RUN_WASM_METERED, RUN_WASM_WITH_ARGS,
+    SHA256_BYTES, encode_granted_file_pair, encode_rename_pair,
 };
 pub use clv_abi::agent::{
     AgentLaunch, AgentLaunchError, AgentStatus, CURRENT_AGENT, CheckpointExecutableStatus,
@@ -123,6 +123,7 @@ pub enum RunRequest<'a> {
     McpList,
     McpCall,
     McpRead,
+    NativeModelPlan,
     CheckpointMcpCall,
     CheckpointMcpRead,
     ReplaceNativeCheckpoint(u64),
@@ -238,6 +239,10 @@ pub fn try_launch(
             if matches!(request, RunRequest::CheckpointMcpRead) {
                 flags |= RUN_CHECKPOINT;
             }
+            &[]
+        }
+        RunRequest::NativeModelPlan => {
+            flags |= RUN_NATIVE_MODEL_PLAN;
             &[]
         }
         RunRequest::McpCall | RunRequest::CheckpointMcpCall => {

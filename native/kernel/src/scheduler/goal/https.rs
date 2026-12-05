@@ -7,7 +7,7 @@ use clv_abi::net::{
     HttpsAuditWithTiming, HttpsAuditWithTraffic, HttpsDenial, HttpsPeer, HttpsRequest,
     HttpsResultDigest, HttpsStatus, McpToken, valid_mcp_token,
 };
-use clv_abi::{MESSAGE_MAX_BYTES, TaskCompletion};
+use clv_abi::{MESSAGE_MAX_BYTES, TaskCompletion, model::ModelPlan};
 use core::task::Poll;
 use sha2::{Digest, Sha256};
 
@@ -17,7 +17,7 @@ use crate::arch::monotonic_nanos;
 use crate::fs::ramfs::{RamFs, RenameSourceVersion};
 use crate::programs::{NETD_TASK_INDEX, SHELL_TASK_INDEX};
 
-type PeerSettings = ([u8; 4], bool, u64, bool);
+type PeerSettings = ([u8; 4], bool, u64, bool, bool);
 
 const PEER_SETTINGS: [Option<PeerSettings>; HttpsPeer::COUNT] =
     include!(concat!(env!("OUT_DIR"), "/https-peer-settings.rs"));
@@ -207,11 +207,14 @@ impl Scheduler {
                 clv_abi::audit::EgressDenial::Offline => HttpsStatus::Offline,
             });
         }
-        let (ipv4, bearer_required, timeout_ns, resource_enabled) =
+        let (ipv4, bearer_required, timeout_ns, resource_enabled, model_enabled) =
             peer_settings(goal.https_peer).ok_or(HttpsStatus::Denied)?;
         let address = goal.https_peer.address_register(ipv4);
         let grant = kind.grant_bit();
-        if goal.https_grants & grant == 0 || kind == HttpsRequest::McpRead && !resource_enabled {
+        if goal.https_grants & grant == 0
+            || kind == HttpsRequest::McpRead && !resource_enabled
+            || kind == HttpsRequest::ModelPlan && !model_enabled
+        {
             return Err(HttpsStatus::Denied);
         }
         let search_source = if kind == HttpsRequest::McpCall && native_organizer {
@@ -225,7 +228,7 @@ impl Scheduler {
         } else {
             None
         };
-        if kind != HttpsRequest::Probe && bearer_required && goal.mcp_token.is_none() {
+        if kind.is_mcp() && bearer_required && goal.mcp_token.is_none() {
             return Err(HttpsStatus::AuthenticationRequired);
         }
         let now = monotonic_nanos();
@@ -248,7 +251,8 @@ impl Scheduler {
             HttpsRequest::McpInit
             | HttpsRequest::McpList
             | HttpsRequest::McpCall
-            | HttpsRequest::McpRead => {
+            | HttpsRequest::McpRead
+            | HttpsRequest::ModelPlan => {
                 let id = self.next_handle;
                 self.next_handle = id.checked_add(1).ok_or(HttpsStatus::Unavailable)?;
                 id
@@ -269,7 +273,7 @@ impl Scheduler {
             token: None,
             result: [0; MESSAGE_MAX_BYTES],
         });
-        if kind != HttpsRequest::Probe
+        if kind.is_mcp()
             && let Some(token) = goal.mcp_token.as_ref()
         {
             let bytes = token.as_bytes();
@@ -311,9 +315,11 @@ impl Scheduler {
             network_status
         };
         let copied = if status == HttpsStatus::Complete
-            && (matches!(exchange.kind, HttpsRequest::McpCall | HttpsRequest::McpRead)
-                || include_body
-                    && matches!(exchange.kind, HttpsRequest::Probe | HttpsRequest::McpList))
+            && (matches!(
+                exchange.kind,
+                HttpsRequest::McpCall | HttpsRequest::McpRead | HttpsRequest::ModelPlan
+            ) || include_body
+                && matches!(exchange.kind, HttpsRequest::Probe | HttpsRequest::McpList))
         {
             if length != 0 && !copy(&exchange.result[..length]) {
                 return None;
@@ -362,7 +368,9 @@ impl Scheduler {
             goal.handle == handle
                 && goal.status() == GoalStatus::Ready
                 && goal.external_egress_denial().is_none()
-                && goal.https_grants & !HttpsRequest::Probe.grant_bit() != 0
+                && HttpsRequest::ALL
+                    .into_iter()
+                    .any(|kind| kind.is_mcp() && goal.https_grants & kind.grant_bit() != 0)
         }) else {
             return false;
         };
@@ -560,6 +568,14 @@ impl Scheduler {
             0
         };
         let launch = exchange.launch;
+        let (status, length) = if status == HttpsStatus::Complete
+            && exchange.kind == HttpsRequest::ModelPlan
+            && ModelPlan::decode(&exchange.result[..length]).is_none()
+        {
+            (HttpsStatus::InvalidResponse, 0)
+        } else {
+            (status, length)
+        };
         let receipt = if exchange.has_mcp_receipt(status)
             && let Some(goal) = self
                 .goal

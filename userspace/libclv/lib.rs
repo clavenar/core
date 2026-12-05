@@ -11,6 +11,7 @@ pub mod mcp;
 pub mod net;
 pub mod pipe;
 pub mod wasm;
+pub use clv_abi::model;
 
 use clv_abi::agent::{RECV_PROTECTED, RECV_SHOW_PROTECTED};
 use clv_abi::{

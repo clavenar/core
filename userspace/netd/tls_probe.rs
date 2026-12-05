@@ -1,4 +1,5 @@
 mod mcp;
+mod model;
 mod sse;
 
 use clv::mcp::{FRAME_BYTES, Frame};
@@ -134,6 +135,7 @@ fn report(
                 HttpsRequest::McpList => b"netd MCP discovery complete\r\n",
                 HttpsRequest::McpCall => b"netd MCP call complete\r\n",
                 HttpsRequest::McpRead => b"netd MCP resource read complete\r\n",
+                HttpsRequest::ModelPlan => b"netd native model plan complete\r\n",
             },
         ),
         Err(Failure::EntropyUnavailable) => (
@@ -270,6 +272,7 @@ fn exchange(
         HttpsRequest::McpList => mcp::discover(&mut https, &mut response, output),
         HttpsRequest::McpCall => mcp::call_search(&mut https, &mut response, output),
         HttpsRequest::McpRead => mcp::read_resource(&mut https, &mut response, output),
+        HttpsRequest::ModelPlan => model::plan(&mut https, &mut response, output),
     })();
     if !token.is_empty() {
         // A peer may echo a credential before a response can be validated.

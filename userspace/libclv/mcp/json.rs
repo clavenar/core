@@ -14,6 +14,10 @@ pub(super) fn parse(frame: &[u8]) -> Option<Value<'_>> {
 }
 
 impl<'a> Value<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Option<Self> {
+        parse(bytes)
+    }
+
     pub fn fields<const N: usize>(self, keys: [&[u8]; N]) -> Option<[Option<Self>; N]> {
         self.object_fields(keys, false)
     }
@@ -103,6 +107,14 @@ impl<'a> Value<'a> {
         self.0.starts_with(b"[")
     }
 
+    pub fn is_empty_array(self) -> bool {
+        self.try_for_each_item(|_| None).is_some()
+    }
+
+    pub fn is_null(self) -> bool {
+        self.0 == b"null"
+    }
+
     pub fn is_string(self) -> bool {
         self.0.starts_with(b"\"")
     }
@@ -121,6 +133,11 @@ impl<'a> Value<'a> {
                 .0
                 .iter()
                 .all(|byte| !matches!(byte, b'.' | b'e' | b'E'))
+    }
+
+    pub fn unsigned_u16(self) -> Option<u16> {
+        self.integer().then_some(())?;
+        self.encoded()?.parse().ok()
     }
 
     pub(super) fn encoded(self) -> Option<&'a str> {

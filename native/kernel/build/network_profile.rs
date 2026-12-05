@@ -97,6 +97,7 @@ struct Peer {
     mcp_argument: Option<McpArgument>,
     mcp_arguments: Option<BTreeMap<String, McpArgumentValue>>,
     mcp_resource: Option<McpResource>,
+    ollama_model: Option<String>,
     mcp_catalog_pages: Option<usize>,
     mcp_result_max_bytes: Option<usize>,
     #[serde(default)]
@@ -359,6 +360,15 @@ impl Peer {
                 "network profile {field}.mcp_resource.max_bytes must be between 1 and {MESSAGE_MAX_BYTES}"
             );
         }
+        if let Some(model) = &self.ollama_model {
+            assert!(
+                (1..=64).contains(&model.len())
+                    && model
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-:/".contains(&byte)),
+                "network profile {field}.ollama_model must be a model name of 1–64 ASCII bytes"
+            );
+        }
         assert!(
             self.mcp_catalog_pages
                 .is_none_or(|pages| (1..=MAX_MCP_CATALOG_PAGES).contains(&pages)),
@@ -431,6 +441,10 @@ impl Peer {
                     resource.max_bytes.unwrap_or(MESSAGE_MAX_BYTES)
                 )
             });
+        let ollama_model = self
+            .ollama_model
+            .as_ref()
+            .map_or_else(String::new, |model| format!("; ollama({model:?})"));
         let pages = self.mcp_catalog_pages.unwrap_or(MAX_MCP_CATALOG_PAGES);
         let mcp_result = self
             .mcp_result_max_bytes
@@ -463,17 +477,18 @@ impl Peer {
             "network profile {field}.leaf_sha256 fingerprints must differ"
         );
         format!(
-            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_response}), {mcp_path:?}, {argument_value:?}, {pages}, {:?}, &{pins:?}{mcp_result}{mcp_tool}{mcp_resource}{argument_type}{argument_pair})",
+            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_response}), {mcp_path:?}, {argument_value:?}, {pages}, {:?}, &{pins:?}{mcp_result}{mcp_tool}{mcp_resource}{argument_type}{argument_pair}{ollama_model})",
             self.hostname, self.port, self.mcp_version,
         )
     }
 
-    fn kernel_settings(&self) -> ([u8; 4], bool, u64, bool) {
+    fn kernel_settings(&self) -> ([u8; 4], bool, u64, bool, bool) {
         (
             self.ipv4.octets(),
             self.mcp_bearer_required,
             self.https_timeout_ms.unwrap_or(HTTPS_TIMEOUT_MAX_MS) * 1_000_000,
             self.mcp_resource.is_some(),
+            self.ollama_model.is_some(),
         )
     }
 }
@@ -537,8 +552,13 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
         println!("cargo:rerun-if-env-changed=CLV_TLS_CA_DER");
         let mut settings = [None; HttpsPeer::COUNT];
         let mut roots = [const { None }; HttpsPeer::COUNT];
-        settings[HttpsPeer::Primary as usize] =
-            Some((HTTPS_PROBE_IPV4, false, HTTPS_PROBE_TIMEOUT_NS, false));
+        settings[HttpsPeer::Primary as usize] = Some((
+            HTTPS_PROBE_IPV4,
+            false,
+            HTTPS_PROBE_TIMEOUT_NS,
+            false,
+            false,
+        ));
         roots[HttpsPeer::Primary as usize] = env::var_os("CLV_TLS_CA_DER").map(PathBuf::from);
         (default_source, settings, roots)
     };
@@ -564,7 +584,7 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
                 let path = path?;
                 let staged = output.join(format!("{}-ca.der", section.name));
                 let anchor_digest = stage_ca(&path, &staged, expected.as_mut());
-                let (ipv4, bearer_required, timeout_ns, _) =
+                let (ipv4, bearer_required, timeout_ns, _, _) =
                     settings[index].expect("peer settings");
                 let mut digest = Sha256::new();
                 digest.update(b"clavenar-https-peer-policy-v1\0");

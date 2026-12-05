@@ -10,6 +10,7 @@ pub mod audit;
 pub mod bridge;
 pub mod budget;
 pub mod goal;
+pub mod model;
 pub mod net;
 mod program;
 pub mod tool;
@@ -191,6 +192,7 @@ pub enum RequestKind {
     WasmMetered = 29,
     WasmFileMetered = 30,
     McpRead = 31,
+    NativeModelPlan = 32,
 }
 
 impl RequestKind {
@@ -219,6 +221,7 @@ impl RequestKind {
             value if value == Self::McpList as usize => Some(Self::McpList),
             value if value == Self::McpCall as usize => Some(Self::McpCall),
             value if value == Self::McpRead as usize => Some(Self::McpRead),
+            value if value == Self::NativeModelPlan as usize => Some(Self::NativeModelPlan),
             value if value == Self::StageReplacement as usize => Some(Self::StageReplacement),
             value if value == Self::ProposeReplacement as usize => Some(Self::ProposeReplacement),
             value if value == Self::StageGrantedFilePair as usize => {
@@ -280,6 +283,8 @@ pub enum ReplyKind {
     /// SHA-256 of the sorted JSON list of declared WASI imports.
     WasiImportDigest = 27,
     McpReadFailed = 28,
+    NativeModelPlan = 29,
+    NativeModelPlanFailed = 30,
 }
 
 impl ReplyKind {
@@ -307,6 +312,10 @@ impl ReplyKind {
             value if value == Self::McpListFailed as usize => Some(Self::McpListFailed),
             value if value == Self::McpCallFailed as usize => Some(Self::McpCallFailed),
             value if value == Self::McpReadFailed as usize => Some(Self::McpReadFailed),
+            value if value == Self::NativeModelPlan as usize => Some(Self::NativeModelPlan),
+            value if value == Self::NativeModelPlanFailed as usize => {
+                Some(Self::NativeModelPlanFailed)
+            }
             value if value == Self::WasmValue as usize => Some(Self::WasmValue),
             value if value == Self::WasmRejected as usize => Some(Self::WasmRejected),
             value if value == Self::WasmTrapped as usize => Some(Self::WasmTrapped),

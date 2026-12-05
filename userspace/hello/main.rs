@@ -121,7 +121,8 @@ extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usi
                 | RequestKind::McpInit
                 | RequestKind::McpList
                 | RequestKind::McpCall
-                | RequestKind::McpRead),
+                | RequestKind::McpRead
+                | RequestKind::NativeModelPlan),
             ..
         }) => net::reply_to_https_request(kind).unwrap_or(1),
         Some(LaunchRequest::Received {

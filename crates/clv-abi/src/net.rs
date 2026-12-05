@@ -169,23 +169,35 @@ pub enum HttpsRequest {
     McpList = 2,
     McpCall = 3,
     McpRead = 4,
+    ModelPlan = 5,
 }
 
 impl HttpsRequest {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Probe,
         Self::McpInit,
         Self::McpList,
         Self::McpCall,
         Self::McpRead,
+        Self::ModelPlan,
     ];
+
+    pub const fn is_mcp(self) -> bool {
+        matches!(
+            self,
+            Self::McpInit | Self::McpList | Self::McpCall | Self::McpRead
+        )
+    }
 
     pub const fn grant_bit(self) -> u8 {
         1 << self as u8
     }
 
     pub const fn audits_result(self) -> bool {
-        matches!(self, Self::Probe | Self::McpCall | Self::McpRead)
+        matches!(
+            self,
+            Self::Probe | Self::McpCall | Self::McpRead | Self::ModelPlan
+        )
     }
 
     pub const fn from_raw(value: usize) -> Option<Self> {
@@ -195,6 +207,7 @@ impl HttpsRequest {
             2 => Some(Self::McpList),
             3 => Some(Self::McpCall),
             4 => Some(Self::McpRead),
+            5 => Some(Self::ModelPlan),
             _ => None,
         }
     }

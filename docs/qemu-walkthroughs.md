@@ -1264,8 +1264,8 @@ The loader accepts static, little-endian ELF64 executables with a
 read/execute segment at `0x00400000`. An external ELF may also supply a
 separate read/write segment. The first instruction at the entry
 must be 16-bit aligned and entirely present in the file-backed segment.
-The build and loader use the same image limits. The RV64 shell gets 112 KiB,
-`hello` 112 KiB, `echo` 16 KiB, `grep` 32 KiB and TLS-enabled `netd` 208 KiB.
+The build and loader use the same image limits. The RV64 shell gets 116 KiB,
+`hello` 112 KiB, `echo` 16 KiB, `grep` 32 KiB and TLS-enabled `netd` 212 KiB.
 The standard mapped limit is 112 KiB. [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 When linking directly with `userspace/user.ld`, pass the applicable
@@ -3007,6 +3007,29 @@ additional resource request. The signed report includes both journals
 with their approved sample reply and checks the recovered bytes against
 the live resource audit and peer policy.
 [Paired deployment verification](../README.md#verify-one-deployment-revision)
+
+#### Ask for a native model plan
+
+Set `ollama_model = "qwen2.5:0.5b"` on the peer whose HTTPS endpoint
+serves a local-only Ollama instance. Use the installed model's exact name.
+The guest checks `GET /api/status` before sending one `POST /api/chat`
+with a fixed planning prompt. [Ollama chat API](https://docs.ollama.com/api/chat)
+
+```text
+goal create --https-peer secondary --allow-native-model-plan --reply-bytes 5
+agent run hello --native-model-plan
+wait hello
+recv hello
+goal budget
+goal audit --https-results
+goal close
+```
+
+`recv` prints the model's search or skip decision and the reported prompt
+and generated token counts. The audit binds the five-byte typed reply to
+the request, calling launch and selected peer. The boot owner can exercise
+local denials and invalid provider replies with the `mcp-peers` fixture.
+[Native HTTPS model ABI](native-syscall-abi.md#native-https-model-plan)
 
 #### Exercise MCP 2026-07-28
 

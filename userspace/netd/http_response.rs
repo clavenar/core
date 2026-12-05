@@ -87,6 +87,8 @@ pub(super) enum ExpectedResponse {
     #[cfg(feature = "tls-probe")]
     Text(usize),
     #[cfg(feature = "tls-probe")]
+    Json,
+    #[cfg(feature = "tls-probe")]
     McpInitialize,
     #[cfg(feature = "tls-probe")]
     McpReply,
@@ -115,7 +117,10 @@ impl ExpectedResponse {
 
     #[cfg(feature = "tls-probe")]
     fn requires_media_type(self) -> bool {
-        matches!(self, Self::Text(_) | Self::McpInitialize | Self::McpReply)
+        matches!(
+            self,
+            Self::Text(_) | Self::Json | Self::McpInitialize | Self::McpReply
+        )
     }
 }
 
@@ -212,8 +217,10 @@ fn final_response_head(
             framing = Some(Framing::Chunked);
         }
         #[cfg(feature = "tls-probe")]
-        if !matches!(expected, ExpectedResponse::Ok | ExpectedResponse::Text(_))
-            && header.name.eq_ignore_ascii_case("MCP-Session-Id")
+        if !matches!(
+            expected,
+            ExpectedResponse::Ok | ExpectedResponse::Text(_) | ExpectedResponse::Json
+        ) && header.name.eq_ignore_ascii_case("MCP-Session-Id")
         {
             if session.is_some()
                 || header.value.is_empty()
@@ -235,10 +242,10 @@ fn final_response_head(
                 .unwrap_or_default();
             let mime = mime.trim_ascii();
             let sse = mime.eq_ignore_ascii_case(b"text/event-stream");
-            let supported = if matches!(expected, ExpectedResponse::Text(_)) {
-                mime.eq_ignore_ascii_case(b"text/plain")
-            } else {
-                sse || mime.eq_ignore_ascii_case(b"application/json")
+            let supported = match expected {
+                ExpectedResponse::Text(_) => mime.eq_ignore_ascii_case(b"text/plain"),
+                ExpectedResponse::Json => mime.eq_ignore_ascii_case(b"application/json"),
+                _ => sse || mime.eq_ignore_ascii_case(b"application/json"),
             };
             if event_stream.replace(sse).is_some() || !supported {
                 return Err(InvalidResponse);

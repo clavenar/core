@@ -94,6 +94,8 @@ keywords!(GoalFlag {
     McpCall => "--mcp-call",
     AllowMcpRead => "--allow-mcp-read",
     McpRead => "--mcp-read",
+    AllowNativeModelPlan => "--allow-native-model-plan",
+    NativeModelPlan => "--native-model-plan",
     Wasm => "--wasm",
     WasmFile => "--wasm-file",
     PreserveFile => "--preserve-file",

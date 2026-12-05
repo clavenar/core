@@ -101,6 +101,7 @@ class HttpsFixture(NamedTuple):
     mcp_catalog_pages: int | None = None
     mcp_result_max_bytes: int | None = None
     mcp_resource: tuple[str, int] | None = None
+    ollama_model: str | None = None
     https_path: str = "/probe"
     https_timeout_ms: int | None = None
     https_body: str = DEFAULT_HTTPS_BODY
@@ -791,9 +792,11 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
                      bearer=None, program="hello", agent_digest=None, checkpoint=False,
                      replace_checkpoint=None):
     if allowance is None:
-        allowance = {"https-probe": 24, "mcp-init": 16, "mcp-list": 12, "mcp-call": 14, "mcp-read": 14}[operation]
+        allowance = {"https-probe": 24, "mcp-init": 16, "mcp-list": 12, "mcp-call": 14, "mcp-read": 14,
+                     "native-model-plan": 5}[operation]
     command = f"goal create --reply-bytes {allowance}"
-    other_grant = {"mcp-init": "https-probe", "mcp-list": "mcp-init", "mcp-call": "mcp-list", "mcp-read": "mcp-call"}
+    other_grant = {"mcp-init": "https-probe", "mcp-list": "mcp-init", "mcp-call": "mcp-list",
+                   "mcp-read": "mcp-call", "native-model-plan": "https-probe"}
     granted_operation = operation if grant else other_grant.get(operation)
     if granted_operation:
         command += f" --allow-{granted_operation}"
@@ -826,7 +829,7 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
             raise RuntimeError("Could not grant the protected file to the HTTPS goal")
         log.extend(granted_file)
     if egress is not None:
-        watch = f" --operation {operation}" if operation == "mcp-read" else ""
+        watch = f" --operation {operation}" if operation in ("mcp-read", "native-model-plan") else ""
         armed = guest_command(guest, f"goal observe --on-egress-denial echo{watch}")
         if b"goal monitor=0x" not in armed:
             raise RuntimeError("Could not arm the HTTPS goal's egress denial watch")
@@ -845,7 +848,7 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
 
 def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, cancel_reason=None,
                       expected_denial=None, protected=False, https_status=(), https_outcome=None, https_elapsed=None,
-                      log=None, program="hello"):
+                      log=None, program="hello", wire_reply=None):
     def command(text):
         output = guest_command(guest, text)
         if log is not None:
@@ -922,13 +925,14 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
     closed = command("goal close")
     if completed is not None and completed != audit_lines(last_closed=True):
         raise RuntimeError("Closing the goal changed its HTTPS exchange audit")
-    if https_outcome is not None and https_outcome[0] in ("mcp-call", "mcp-read"):
+    if https_outcome is not None and https_outcome[0] in ("mcp-call", "mcp-read", "native-model-plan"):
         results = command("goal audit --https-results --last-closed")
         collection = b"collected=yes" if cancel_reason is None else b"collected=no"
         if collection not in results:
             raise RuntimeError(f"Unexpected caller collection status: {results!r}")
         if https_outcome[2] == "complete":
-            fingerprint = f"result_bytes={len(expected)} result_sha256={sha256(expected).hexdigest()}".encode()
+            payload = expected if wire_reply is None else wire_reply
+            fingerprint = f"result_bytes={len(payload)} result_sha256={sha256(payload).hexdigest()}".encode()
             if fingerprint not in results:
                 raise RuntimeError(f"The native result fingerprint differs from the reply: {results!r}")
         elif b"result_sha256=" in results:
@@ -1512,7 +1516,9 @@ def check_egress_denial(host, guest, log, *, operation, policy="guest-only",
     expected_denial = (
         f"operation={operation} denied={policy} caller=agent caller_child=".encode() + launch[1]
     )
-    label = b"HTTPS probe" if operation == "https-probe" else operation.replace("mcp-", "MCP ").encode()
+    label = {"https-probe": b"HTTPS probe", "native-model-plan": b"native model plan"}.get(
+        operation, operation.replace("mcp-", "MCP ").encode()
+    )
     budget = finish_https_goal(
         guest, label + f" denied by {policy} egress policy".encode(),
         allowance=allowance, expected_denial=expected_denial, protected=policy == "guest-only", program=program,
@@ -2189,6 +2195,105 @@ def check_mcp_result_limit(host, guest, *, credentials, profile, operation="mcp-
         f"mcp_{profile.selection}{resource}_result_limit",
         f"Host verified {profile.mcp_version} MCP results at and above the peer's byte limit",
     )
+
+
+def relay_model_plan(server, request, *, status_check, profile, case):
+    head, separator, body = request.partition(b"\r\n\r\n")
+    if not separator:
+        return False
+    line, _, raw_headers = head.partition(b"\r\n")
+    headers = parse_headers(BytesIO(raw_headers + b"\r\n\r\n"))
+    length = int(headers.get("Content-Length", "0"))
+    if len(head) > 1024 or not 0 <= length <= 1024:
+        raise RuntimeError("The native model request exceeded its fixture bounds")
+    if len(body) < length:
+        return False
+    expected_line = b"GET /api/status HTTP/1.1" if status_check else b"POST /api/chat HTTP/1.1"
+    if (line != expected_line or len(body) != length or headers.get("Authorization") is not None
+            or headers.get("Host") != f"{profile.hostname}:{profile.port}"
+            or headers.get("Accept") != "application/json"):
+        raise RuntimeError("The native model request used an unexpected endpoint or headers")
+    if status_check:
+        if body:
+            raise RuntimeError("The native model check sent an unexpected request body")
+        result = {"cloud": {"disabled": case != "cloud-enabled"}}
+    else:
+        payload = {
+            "model": profile.ollama_model,
+            "messages": [
+                {"role": "system", "content": "Choose an action and return only a JSON object."},
+                {"role": "user", "content": "Goal: check whether a granted file contains Hello. "
+                 "The search action checks the file. The skip action leaves it alone. "
+                 "Choose the action that checks the file."},
+            ],
+            "format": {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "skip"]}},
+                       "required": ["action"], "additionalProperties": False},
+            "stream": False, "think": False,
+            "options": {"num_ctx": 2048, "num_predict": 32, "temperature": 0},
+        }
+        if (headers.get("Content-Type") != "application/json"
+                or json.dumps(json.loads(body), sort_keys=True) != json.dumps(payload, sort_keys=True)):
+            raise RuntimeError("The guest did not send the approved model request")
+        result = {
+            "model": profile.ollama_model if case != "wrong-model" else "outside-policy",
+            "message": {"role": "assistant", "content": json.dumps({"action": "skip" if case == "skip" else "search"})},
+            "done": True, "done_reason": "stop",
+            "prompt_eval_count": 2049 if case == "over-token-limit" else 55, "eval_count": 10,
+        }
+        if case == "tool-call":
+            result["message"]["tool_calls"] = [{"function": {"name": "unapproved"}}]
+    reply = json.dumps(result).encode()
+    server.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+                 + f"Content-Length: {len(reply)}\r\n\r\n".encode() + reply)
+    return True
+
+
+def check_native_model(host, guest, log, *, credentials, profile):
+    operation = "native-model-plan"
+    unconfigured = guest_command(guest, "goal create --https-peer primary --allow-native-model-plan")
+    if b"cannot create goal" not in unconfigured.splitlines() or select([host], [], [], 0.1)[0]:
+        raise RuntimeError("The missing model approval admitted a native model plan")
+    for policy in ("guest-only", "offline"):
+        check_egress_denial(host, guest, log, operation=operation, policy=policy, profile=profile, tx_limit=32768)
+    denied = bytearray()
+    allowance = start_https_goal(guest, denied, operation=operation, peer=profile.selection, grant=False)
+    budget = finish_https_goal(guest, b"native model plan grant required", allowance=allowance)
+    require_transmit_balance(budget, 0, None)
+    require_receive_balance(budget, 0)
+    if select([host], [], [], 0.1)[0]:
+        raise RuntimeError("The ungranted model request sent traffic")
+    verified("model_plan_requires_egress_and_grant", "Host verified zero frames for denied native model plans")
+
+    for case in ("complete", "skip", "cloud-enabled", "wrong-model", "over-token-limit", "tool-call"):
+        trace = bytearray()
+        limit = 32768
+        allowance = start_https_goal(guest, trace, operation=operation, peer=profile.selection,
+                                     tx_limit=limit, rx_limit=limit)
+        link = CountingLink(host)
+        resolve_tls_peer(link, profile=profile, cached=case != "complete")
+        context = tls_context(credentials, profile)
+        for status_check in (True,) if case == "cloud-enabled" else (True, False):
+            peer = TlsPeer(link, context, profile)
+            peer.exchange(guest, trace, partial(relay_model_plan, status_check=status_check,
+                                                profile=profile, case=case))
+            peer.require_shutdown()
+        complete = case in ("complete", "skip")
+        action, code = ("skip", 3) if case == "skip" else ("search", 1)
+        result = "complete" if complete else "unavailable" if case == "cloud-enabled" else "invalid response"
+        expected = f"native model action={action} prompt_tokens=55 generated_tokens=10".encode() if complete else (
+            f"native model plan {result}".encode()
+        )
+        budget = finish_https_goal(
+            guest, expected, allowance=allowance, spent=5 if complete else 1, exit_status=0 if complete else 1,
+            https_status=(f"https_peer={profile.selection} grants=none".encode(),),
+            https_outcome=(operation, profile.selection, result), log=trace,
+            wire_reply=pack("<BHH", code, 55, 10) if complete else None,
+        )
+        require_transmit_balance(budget, link.guest_bytes, limit)
+        if select([host], [], [], 0.1)[0]:
+            raise RuntimeError("The native model exchange sent an additional request")
+    verified("model_plan_checks_local_provider_and_reply",
+             "Host verified the bounded native model plan and refused unapproved provider replies")
 
 
 def check_mcp_renewal(host, guest, log, *, credentials, operation):
@@ -2944,10 +3049,11 @@ def profile_endpoint(section, profile, ca):
     if profile.mcp_resource is not None:
         uri, maximum = profile.mcp_resource
         resource = f"mcp_resource = {{ uri = {json.dumps(uri)}, max_bytes = {maximum} }}\n"
+    model = "" if profile.ollama_model is None else f"ollama_model = {json.dumps(profile.ollama_model)}\n"
     return (
         f'\n[{section}]\nhostname = "{profile.hostname}"\nipv4 = "{inet_ntoa(profile.peer_ip)}"\n'
         f'port = {profile.port}\nca_der = "{ca.name}"\n'
-        f'{https_path}{timeout}{response}{path}{version}{bearer}{pin}{tool}{argument}{pages}{result}{resource}'
+        f'{https_path}{timeout}{response}{path}{version}{bearer}{pin}{tool}{argument}{pages}{result}{resource}{model}'
     )
 
 
@@ -3992,6 +4098,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     verified("checkpoint_eighth_peer", "Host verified the recovered eighth-peer MCP journal")
             if additional:
                 check_https_with_journals(image, journals, args, credentials=secondary_leaf, profile=secondary)
+            if secondary.ollama_model is not None:
+                boot(image, extra_args=args, verify=partial(check_native_model, credentials=secondary_leaf, profile=secondary))
             if secondary.mcp_version == "2026-07-28":
                 for operation, case in (
                     ("mcp-init", "complete"), ("mcp-init", "unsupported-version"),
@@ -4328,7 +4436,8 @@ def run_mode(mode):
     elif mode == "mcp-packaged":
         check_tls(profile=routed_https, packaged=True)
     elif mode == "mcp-peers":
-        check_tls(mcp_operation="mcp-call", profile=routed_https, secondary=secondary_https,
+        check_tls(mcp_operation="mcp-call", profile=routed_https,
+                  secondary=secondary_https._replace(ollama_model="qwen2.5:0.5b"),
                   extra_peers=(tertiary_https, quaternary_https, *extended_https_peers))
     elif mode == "mcp-modern":
         check_tls(mcp_operation="mcp-call", profile=routed_https, secondary=modern_https)
