@@ -37,7 +37,8 @@ WASI_REPLY_LINE = (rb"(?m)^WASI exit status (?P<wasi_status>[0-9]{1,10})\r?$"
                    rb"(?:\nWasm stdout \"" + WASI_STDOUT + rb"\"\r?$)?")
 
 
-BATCH = rb"(?m)^file batch base=(?P<base_revision>[0-9]+) entries=1 sha256=(?P<batch_sha256>[0-9a-f]{64})\r?$"
+FILE_BATCH = rb"(?m)^file batch base=(?P<base_revision>[0-9]+) entries=%d sha256=(?P<batch_sha256>[0-9a-f]{64})\r?$"
+BATCH = FILE_BATCH % 1
 REVIEW = (rb"(?ms)^reviewed by supervisor=(?P<reviewer_id>" + HANDLE + rb") goal=(?P<review_goal>"
           + HANDLE + rb").*ready to commit")
 COMMIT_REVIEWED_BATCH = "goal commit --digest {batch_sha256}"
@@ -168,7 +169,8 @@ def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, in
     if isinstance(spec, dict) and "restore_generation" in spec:
         spec, restored = historical_file_spec(spec, approved_base)
     goal = MachineGoal(spec, source=data, provenance=provenance, release=release,
-                       tree=tree, bundle=bundle, input_data=input_data, sd_input=sd_input, sd_tree=sd_tree)
+                       tree=tree, bundle=bundle, input_data=input_data, sd_input=sd_input, sd_tree=sd_tree,
+                       approved_base=approved_base)
     if restored is not None:
         goal.receipt["file_restore"] = restored
     return goal
@@ -486,10 +488,11 @@ ORGANIZER_SOURCE = "approved Hello from work"
 NATIVE_GOALS = {"native-probe": "https-probe", NATIVE_SEARCH: "mcp-call",
                 NATIVE_CHECKPOINT_GOAL: "mcp-call", NATIVE_ORGANIZER_GOAL: "mcp-call"}
 MEASURE_INPUT_GOAL = "measure-input"
+UPDATE_TREE_GOAL = "update-tree"
 WASI_COMMAND_GOAL = "wasi-command"
 INPUT_METRICS = {"bytes": ("text_bytes", 64), "words": ("text_words", 40)}
 COUNTER_GUEST_FILE = ".clv-file-counter.wasm"
-DEFINITIONS = ("publish-note", "rename-input", "replace-input", "delete-input", "inspect-tree", MEASURE_INPUT_GOAL,
+DEFINITIONS = ("publish-note", "rename-input", "replace-input", "delete-input", "inspect-tree", UPDATE_TREE_GOAL, MEASURE_INPUT_GOAL,
                "local-rank", WASI_COMMAND_GOAL, "reflex-revoke", *SEARCHES, *NATIVE_GOALS)
 SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 
@@ -1265,9 +1268,75 @@ def file_update(definition, provenance, output, digest):
     return update
 
 
+def update_tree_steps(spec, base, hex_supported):
+    changes = spec.get("changes")
+    if (base is None or spec.keys() != {"schema", "definition", "changes"}
+            or not isinstance(changes, list) or len(changes) != 2 or not all(isinstance(item, dict) for item in changes)):
+        raise ValueError("update-tree requires an approved tree and two exact file changes")
+    expected = base.files.copy()
+    sources = set()
+    updates, grants, actions = [], [], []
+    replacement_bytes = 0
+    for change in changes:
+        source = change.get("source")
+        operation = change.get("operation")
+        if not isinstance(source, str) or not re.fullmatch(WORK_FILE_PATH, source) or len(source) > 64:
+            raise ValueError("a tree update requires a shell-safe file path under /work within 64 bytes")
+        path = source.encode("ascii")
+        current = base.files.get(path)
+        if path in sources or current is None or change.get("input_sha256") != sha256(current).hexdigest():
+            raise ValueError("each tree update requires a distinct file and its approved digest")
+        sources.add(path)
+        required = {"operation", "source", "input_sha256"}
+        provenance = {"guest_path": source, "sha256": change["input_sha256"]}
+        if operation == "replace" and change.keys() - {"text", "text_hex"} == required:
+            data, literal, option = reviewed_file_bytes(change, hex_supported)
+            if data == current:
+                raise ValueError("replacement bytes match the existing approved file")
+            expected[path] = data
+            replacement_bytes += len(data)
+            grants.append((f"goal grant-file --stage-write {literal} {source}{option}", b"file granted"))
+            actions.append("write")
+            updates.append(file_update("replace-input", provenance, source, sha256(data).hexdigest()))
+        elif operation == "delete" and change.keys() == required:
+            del expected[path]
+            grants.append((f"goal grant-file --stage-delete {source}", b"file granted"))
+            actions.append("delete")
+            updates.append(file_update("delete-input", provenance, None, None))
+        elif operation == "rename" and change.keys() == required | {"destination"}:
+            name = change["destination"]
+            if not isinstance(name, str) or not re.fullmatch(SHELL_PATH_COMPONENT, name):
+                raise ValueError("a tree rename requires a shell-safe destination basename")
+            destination = source.rsplit("/", 1)[0] + "/" + name
+            encoded = destination.encode("ascii")
+            if encoded in base.files or encoded in base.directories or encoded in expected:
+                raise ValueError("the rename destination must be unused in the approved tree and requested batch")
+            expected[encoded] = expected.pop(path)
+            grants.append((f"goal grant-file --stage-rename --destination {name} {source}", b"file granted"))
+            actions.append("rename")
+            updates.append(file_update("rename-input", provenance, destination, provenance["sha256"]))
+        else:
+            raise ValueError("a tree update must specify an exact replacement, deletion or rename")
+    create = (f"goal create --durable --publish-under /work --publish-limit 2 --replacement-bytes {replacement_bytes} "
+              "--require-rename-review echo")
+    committed = b"rename committed" if actions == ["rename", "rename"] else b"file changes committed"
+    steps = (
+        (None, b"durable rename journal ready"),
+        (create, CREATED),
+        *grants,
+        ("agent run hello --stage-file-pair " + " ".join(actions), LAUNCHED),
+        ("wait hello", b"hello exited 0x0000000000000000"),
+        ("goal diff --digest", FILE_BATCH % 2),
+        ("goal diff --via echo", REVIEW),
+        (COMMIT_REVIEWED_BATCH, committed),
+        ("goal close", b"goal closed"),
+    )
+    return steps, expected, updates
+
+
 class MachineGoal:
     def __init__(self, spec, *, source=None, provenance=None, release=None, tree=None, bundle=None,
-                 input_data=None, sd_input=None, sd_tree=None):
+                 input_data=None, sd_input=None, sd_tree=None, approved_base=None):
         if (not isinstance(spec, dict) or type(spec.get("schema")) is not int or spec["schema"] != 1
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
@@ -1290,6 +1359,7 @@ class MachineGoal:
         self.sd_tree_audit = False
         self.publication_attempt = None
         self.publication_status_requested = False
+        file_updates = None
         if spec["definition"] == "publish-note":
             self.steps, self.output_path, self.output_data = publication(spec, existing_tree=tree is not None,
                                                                         hex_supported=hex_supported)
@@ -1332,6 +1402,8 @@ class MachineGoal:
             if from_sd:
                 tree = sd_tree | {"format": "extended-tree"}
             self.steps = inspect_tree(spec, tree, from_sd=from_sd)
+        elif spec["definition"] == UPDATE_TREE_GOAL:
+            self.steps, self.expected_tree_files, file_updates = update_tree_steps(spec, approved_base, hex_supported)
         elif spec["definition"] == MEASURE_INPUT_GOAL:
             self.steps, measurement = measure_input_steps(spec, provenance, tree, release, bundle, input_data,
                                                           from_sd=sd_tree is not None)
@@ -1377,6 +1449,8 @@ class MachineGoal:
         change = file_update(spec["definition"], provenance, self.output_path, self.output_sha256)
         if change:
             self.receipt["file_update"] = change
+        if file_updates is not None:
+            self.receipt["file_updates"] = file_updates
 
         if spec["definition"] in ("inspect-tree", MEASURE_INPUT_GOAL):
             self.receipt["tree_sha256"] = tree["sha256"]

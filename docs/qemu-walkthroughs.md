@@ -909,6 +909,35 @@ example. The earlier generation must have no entry at that path. The
 reviewed deletion commits a new generation and records `null` for the
 historical file's byte count and hash under `goal.file_restore`.
 
+## Apply a reviewed pair to an approved tree
+
+Use the `update-tree` goal to stage two changes in one durable batch.
+Read `--tree-inventory` to obtain the current digest of each selected
+file. For example, save the following as `pair.json` with those digests.
+
+```json
+{
+  "schema": 1,
+  "definition": "update-tree",
+  "changes": [
+    {"operation": "replace", "source": "/work/left.bin", "input_sha256": "LEFT_SHA256", "text_hex": "00ff0a"},
+    {"operation": "rename", "source": "/work/right.bin", "input_sha256": "RIGHT_SHA256", "destination": "right.saved"}
+  ]
+}
+```
+
+Use `--standalone --goal-spec pair.json` with the pinned release,
+`--tree-from-machine`, `--tree-sha256`, `--retain-tree` and a new
+`--machine-dir`. Each operation selects a distinct current file under
+`/work`. A replacement supplies `text` or `text_hex`. A rename supplies
+an unused basename in the same directory. A deletion supplies the
+source and its digest.
+
+The guest stages both grants in one agent launch. A separate reviewer
+checks the batch digest before the guest commits. The machine receipt
+records both changes under `goal.file_updates`. Approve the resulting
+tree digest before using it as another machine's input.
+
 ## Transfer only the latest committed tree
 
 A full-tree image can retain old file versions in its previous slot.

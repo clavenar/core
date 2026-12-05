@@ -103,6 +103,10 @@ Core 0.11.210 can also undo a file creation by verifying absence in the
 earlier generation and committing an independently reviewed deletion.
 [Undo a file creation](docs/qemu-walkthroughs.md#restore-one-file-as-a-reviewed-update)
 
+Core 0.11.212 stages two exact replacements, deletions or renames through
+one managed agent launch and one independently reviewed durable commit.
+[Apply a reviewed pair](docs/qemu-walkthroughs.md#apply-a-reviewed-pair-to-an-approved-tree)
+
 Hosted ledger schema 22 accepts the approved Native file receipt for a
 retained subdirectory of `/work`. The Hosted grant records the file,
 journal and backup digests with the selected path and approving machine.

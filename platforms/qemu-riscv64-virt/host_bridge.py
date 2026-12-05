@@ -41,7 +41,7 @@ from machine_resources import Limits, systemd_parent
 from machine_goal import (
     COUNTER_GUEST_FILE, DEFINITIONS, INPUT_METRICS, MEASURE_INPUT_GOAL, NATIVE_CHECKPOINT_GOAL, NATIVE_INSPECT_GOAL,
     NATIVE_GOALS, NATIVE_ORGANIZER_GOAL, READ_ONLY_RECOVERY_GOALS,
-    RECOVERY_GOALS, SERVICE_MODES, WASI_COMMAND_GOAL, default_goal, public_rank_result, public_wasi_result, read_goal,
+    RECOVERY_GOALS, SERVICE_MODES, UPDATE_TREE_GOAL, WASI_COMMAND_GOAL, default_goal, public_rank_result, public_wasi_result, read_goal,
 )
 from machine_lease import notify_ready, owned_command, supervise
 from firecracker_native import MAX_FIRECRACKER_BYTES, run_firecracker
@@ -1309,7 +1309,11 @@ def run_command(parser, lease_options, args, boot_sources):
         parser.error("tree handoff requires a standalone machine record")
     if args.add_to_tree and definition != "publish-note":
         parser.error("--add-to-tree requires the publish-note goal")
-    file_update = args.tree_file is not None and definition in ("rename-input", "replace-input", "delete-input")
+    if definition == UPDATE_TREE_GOAL and args.tree_file is not None:
+        parser.error("update-tree selects both files in the goal specification")
+    file_update = definition == UPDATE_TREE_GOAL or (
+        args.tree_file is not None and definition in ("rename-input", "replace-input", "delete-input")
+    )
     if file_update and not args.retain_tree:
         parser.error("a tree file update requires --retain-tree")
     tree_read_only = tree_source is not None and not (file_update or args.add_to_tree)
