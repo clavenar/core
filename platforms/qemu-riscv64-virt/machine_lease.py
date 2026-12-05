@@ -86,6 +86,18 @@ def notify_ready(identity, session, journal=None, *, readiness="service-handshak
         events.send(json.dumps(receipt).encode("ascii"))
 
 
+def receive_secret_initrd_digest():
+    descriptor = int(os.getenv("CLV_MACHINE_EVENT_FD", "-1"))
+    with socket.socket(fileno=os.dup(descriptor)) as events:
+        try:
+            digest = events.recv(65, socket.MSG_DONTWAIT)
+        except BlockingIOError as error:
+            raise ValueError("the supervisor did not supply a Secret initrd digest") from error
+    if len(digest) != 64:
+        raise ValueError("the supervisor must supply one Secret initrd digest")
+    return digest.decode("ascii")
+
+
 def record_readiness(events, record):
     if record is None or record.data["state"] not in ("booting", "running") or "kernel_sha256" in record.data:
         return
@@ -163,7 +175,13 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 if record:
                     record.update(record.data["state"], derived_initrd_sha256=archive.digest,
                                   **({"derived_initrd_storage": "sealed-memory"} if secret else {}))
-                command = [*command, "--initrd", archive.path, "--initrd-sha256", archive.digest]
+                command = [*command, "--initrd", archive.path]
+                if secret:
+                    # Queue the approval before starting the worker. The same
+                    # private socket carries its boot measurement back.
+                    owner_events.send(archive.digest.encode("ascii"))
+                else:
+                    command.extend(("--initrd-sha256", archive.digest))
             sd_copy = sd_media = None
             if sd_boot is not None:
                 source, sd_media = sd_boot

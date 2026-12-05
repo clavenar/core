@@ -45,7 +45,7 @@ from machine_goal import (
     RECOVERY_GOALS, SERVICE_MODES, UPDATE_TREE_GOAL, WASI_COMMAND_GOAL, goal_from_spec, default_goal,
     public_rank_result, public_wasi_result, read_goal_spec,
 )
-from machine_lease import notify_ready, owned_command, supervise
+from machine_lease import notify_ready, owned_command, receive_secret_initrd_digest, supervise
 from firecracker_native import MAX_FIRECRACKER_BYTES, run_firecracker
 from mcp_backend import search_fixture
 from ollama_backend import (
@@ -1635,8 +1635,10 @@ def run_command(parser, lease_options, args, boot_sources):
                 qboot = snapshot(args.qboot_firmware, root / QBOOT_ROM, args.qboot_sha256, maximum=MAX_QBOOT_BYTES)
                 firmware = {"medium": "qboot", "code_sha256": qboot.digest}
             kernel = snapshot(args.kernel, root / "kernel.elf", args.kernel_sha256)
-            if restricted and os.getenv("CLV_LEASED_SECRET_INITRD") == "1":
-                initrd = verify_sealed_boot_file(args.initrd, args.initrd_sha256)
+            if restricted and os.environ.pop("CLV_LEASED_SECRET_INITRD", None) == "1":
+                if args.initrd is None or args.initrd_sha256 is not None:
+                    raise ValueError("the Secret initrd requires a private supervisor approval")
+                initrd = verify_sealed_boot_file(args.initrd, receive_secret_initrd_digest())
             else:
                 initrd = snapshot(args.initrd, root / "initrd", args.initrd_sha256) if args.initrd else None
             if args.uefi_boot:
