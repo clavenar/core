@@ -139,7 +139,8 @@ and traffic totals.
 
 Paired deployment can verify that path for one explicitly approved peer
 and reply. The official TAP fixture uses the secondary profile's named
-tool and argument. The signed report includes both journals and checks
+tool with an approved string query and a boolean that disables history.
+The signed report includes both journals and checks
 their backup digests, cold offline recovery and transmit refusals.
 [Paired native checkpoints](docs/qemu-walkthroughs.md#run-and-recover-a-managed-native-mcp-call)
 

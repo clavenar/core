@@ -377,7 +377,7 @@ jobs:
           ipv4 = "203.0.113.8"
           ca_der = "ca.der"
           mcp_tool = "workspace.lookup"
-          mcp_argument = { name = "query", value = "approved workspace" }
+          mcp_arguments = { query = "approved workspace", include_history = false }
           mcp_resource = { uri = "catalog://lab/approved-notes", max_bytes = 18 }
           EOF
       - name: Build and verify the paired release
@@ -690,12 +690,13 @@ jobs:
 
           import uvicorn
           from mcp_fixture import server
+          from pydantic import StrictBool
 
           @server.tool(name="workspace.lookup", structured_output=False)
-          def lookup(query: str) -> str:
-              if query != "approved workspace":
-                  raise ValueError("the fixture only accepts the approved query")
-              print("tools/call workspace.lookup", flush=True)
+          def lookup(query: str, include_history: StrictBool) -> str:
+              if query != "approved workspace" or include_history is not False:
+                  raise ValueError("the fixture only accepts the approved query with history disabled")
+              print("tools/call workspace.lookup include_history=false", flush=True)
               return "Hello from approved lookup"
 
           fixture = Path(sys.argv[1])
@@ -733,7 +734,7 @@ jobs:
             network_calls=3
           fi
           test "$(grep -c '^tools/call text.search$' "$output/https.log")" -eq "$network_calls"
-          test "$(grep -c '^tools/call workspace.lookup$' "$output/https.log")" -eq 2
+          test "$(grep -c '^tools/call workspace.lookup include_history=false$' "$output/https.log")" -eq 2
           test "$(grep -c '^resources/read catalog://lab/approved-notes$' "$output/https.log")" -eq 5
           python3 -Bu tests/verify_deployment_release.py "${releases[@]}" "${snapshots[@]}" \
             --native-coverage-directory "$output/native-coverage" --require-native-coverage-host \
