@@ -49,6 +49,9 @@ const GUEST_ONLY_COMPLETED: u8 = COMPLETED | GUEST_ONLY;
 const OFFLINE: u8 = 1 << 6;
 const OFFLINE_PAUSED: u8 = PAUSED | OFFLINE;
 const OFFLINE_COMPLETED: u8 = COMPLETED | OFFLINE;
+const CONFIDENTIAL: u8 = 1 << 5;
+const CONFIDENTIAL_PAUSED: u8 = PAUSED | CONFIDENTIAL;
+const CONFIDENTIAL_COMPLETED: u8 = COMPLETED | CONFIDENTIAL;
 const PIN_BYTES: usize = size_of::<EncodedDefinitionPin>();
 const BUDGET_BYTES: usize = 5 * size_of::<u64>();
 const REPLY_BYTES: usize = HELLO_FILE_CONTENTS.len();
@@ -207,6 +210,7 @@ impl GreetingCheckpoint {
                 EgressPolicy::Scoped => 0,
                 EgressPolicy::GuestOnly => GUEST_ONLY,
                 EgressPolicy::Offline => OFFLINE,
+                EgressPolicy::Confidential => CONFIDENTIAL,
             };
         bytes[1..1 + PIN_BYTES].copy_from_slice(&self.definition);
         let (budget, rest) = bytes[1 + PIN_BYTES..].split_at_mut(BUDGET_BYTES);
@@ -235,10 +239,11 @@ impl GreetingCheckpoint {
     }
 
     fn decode(bytes: &[u8], tag: u8) -> Option<Self> {
-        let egress = match tag & (GUEST_ONLY | OFFLINE) {
+        let egress = match tag & (GUEST_ONLY | OFFLINE | CONFIDENTIAL) {
             0 => EgressPolicy::Scoped,
             GUEST_ONLY => EgressPolicy::GuestOnly,
             OFFLINE => EgressPolicy::Offline,
+            CONFIDENTIAL => EgressPolicy::Confidential,
             _ => return None,
         };
         let (definition, rest) = bytes.split_first_chunk::<PIN_BYTES>()?;
@@ -319,7 +324,7 @@ impl CheckpointRecord {
         }
         match payload {
             [
-                tag @ (PAUSED | GUEST_ONLY_PAUSED | OFFLINE_PAUSED),
+                tag @ (PAUSED | GUEST_ONLY_PAUSED | OFFLINE_PAUSED | CONFIDENTIAL_PAUSED),
                 bytes @ ..,
             ] => {
                 let checkpoint = GreetingCheckpoint::decode(bytes, *tag)?;
@@ -328,7 +333,10 @@ impl CheckpointRecord {
                     .then_some(Self::Paused(checkpoint))
             }
             [
-                tag @ (COMPLETED | GUEST_ONLY_COMPLETED | OFFLINE_COMPLETED),
+                tag @ (COMPLETED
+                | GUEST_ONLY_COMPLETED
+                | OFFLINE_COMPLETED
+                | CONFIDENTIAL_COMPLETED),
                 bytes @ ..,
             ] => {
                 let checkpoint = GreetingCheckpoint::decode(bytes, *tag)?;

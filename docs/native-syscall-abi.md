@@ -167,7 +167,7 @@ Call 0 with `a0 = 0x434c5647` returns the same marker in `a0`, a bitmap
 of goal creation request layouts in `a1`, a bitmap of accepted egress policies
 in `a2` and the largest request size in bytes in `a3`. Layout version
 `n` occupies bit `n - 1`. Each egress policy occupies the bit at its
-numeric value. The current kernel returns `0x7ff`, `0x7` and `280`.
+numeric value. The current kernel returns `0xfff`, `0xf` and `288`.
 This query is silent on kernels that implement it. The SDK exposes it as
 `clv::goal::running_create_support()`. The wrapper returns `None` if an
 older kernel replies with the ordinary probe result. A reply with this
@@ -875,7 +875,7 @@ agent's reply-byte allowance.
 | --- | --- | --- |
 | 33 `goal_create` | `a0` user request address, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6, 136 for version 7, 208 for version 8, 216 for version 9, 248 for version 10, 280 for version 11, 288 for version 12). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
-| 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for the guest-only flag, 2 for HTTPS policy, 5 for the selected HTTPS peer policy fingerprint, 7 for egress policy). Set `a0=0` for views 3 (rename journal) and 4 (durable batch digest). Views 4 and 5 take the output address in `a2` and capacity in `a3`. | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). View 1 returns the guest-only flag. View 7 returns 0 for grant-controlled, 1 for guest-only or 2 for offline. The HTTPS view returns the peer, unused grant mask and peer exchange timeout in milliseconds in `a0`–`a2`. View 3 returns the format, writable flag, generation and CRC-32 in `a0`–`a3`. View 4 returns 32 in `a0`, generation in `a1`, CRC-32 in `a2` and committed RamFS revision or zero in `a3`. View 5 copies 32 bytes and returns their count in `a0`. Failure returns -1 in `a0`. |
+| 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for the guest-only flag, 2 for HTTPS policy, 5 for the selected HTTPS peer policy fingerprint, 7 for egress policy). Set `a0=0` for views 3 (rename journal) and 4 (durable batch digest). Views 4 and 5 take the output address in `a2` and capacity in `a3`. | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). View 1 returns the guest-only flag, which is set for guest-only and Confidential goals. View 7 returns 0 for grant-controlled, 1 for guest-only, 2 for offline or 3 for Confidential. The HTTPS view returns the peer, unused grant mask and peer exchange timeout in milliseconds in `a0`–`a2`. View 3 returns the format, writable flag, generation and CRC-32 in `a0`–`a3`. View 4 returns 32 in `a0`, generation in `a1`, CRC-32 in `a2` and committed RamFS revision or zero in `a3`. View 5 copies 32 bytes and returns their count in `a0`. Failure returns -1 in `a0`. |
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved goal snapshot](#replay-after-goal-close), 1 while running |
 | 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success in goal mode, `a1` is 1 if this call discarded a staged batch, and `a3` holds its discarded content flags. On error, `a2` carries the cancellation reason. |
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |
@@ -1165,8 +1165,11 @@ The shell displays `egress=guest-only` from the policy view of call 35.
 Bit 20 selects offline egress. Native HTTPS and host-broker requests and
 external checkpoint launches fail before dispatch or journal writes. The
 owner can collect normal console output and approve local file publication.
-Bits 14 and 20 are mutually exclusive. Clearing both selects grant-controlled
-egress. [Offline walkthrough](qemu-walkthroughs.md#keep-a-reviewed-goal-offline) · [Guest-only walkthrough](qemu-walkthroughs.md#use-a-guest-only-goal)
+ABI 0.0.257 uses bit 25 to select Confidential classification at goal
+creation. The guest-only input and output rules apply throughout the goal.
+The shell displays `egress=confidential`. Bits 14, 20 and 25 are mutually
+exclusive. Clearing all three selects grant-controlled egress.
+[Confidential walkthrough](qemu-walkthroughs.md#classify-a-native-goal-as-confidential) · [Offline walkthrough](qemu-walkthroughs.md#keep-a-reviewed-goal-offline) · [Guest-only walkthrough](qemu-walkthroughs.md#use-a-guest-only-goal)
 
 Bit 15 enables a finite HTTPS receive allowance in versions 7–12, including a
 zero-byte allowance. Earlier versions and requests with bit 15 clear have
@@ -2075,8 +2078,11 @@ search's read. The kernel charges reply bytes for forwarding the saved
 result. Forwarding uses zero user-mode CPU time. The continuation has
 reply authority and fresh audit histories.
 Tags 1 and 3 represent ordinary paused and completed records. Tags 0x81
-and 0x83 represent the corresponding guest-only records. A failed or
-unconfirmed write leaves the reply private in the running guest.
+and 0x83 select guest-only, 0x41 and 0x43 select offline, and 0x21 and 0x23
+select Confidential. Both retained records must use the same policy.
+For Confidential, the checkpoint status query reports policy value 4 in
+`a1`. A failed or unconfirmed write leaves the reply private in the running
+guest.
 
 The 125- and 133-byte local result formats carry four little-endian 64-bit
 CPU fields after the original 93 bytes. The first pair is the goal limit

@@ -184,12 +184,15 @@ fn rejects_unadvertised_goal_creation_layouts() {
 
 #[test]
 fn goal_creation_capability_registers_stay_stable() {
-    let registers = [0x434c_5647, 0xfff, 0x7, 288];
+    let registers = [0x434c_5647, 0xfff, 0xf, 288];
     assert_eq!(GoalCreateSupport::CURRENT.registers(), registers);
     assert_eq!(
         GoalCreateSupport::from_registers(registers),
         Some(GoalCreateSupport::CURRENT)
     );
+    let legacy = GoalCreateSupport::from_registers([0x434c_5647, 0xfff, 0x7, 288]).unwrap();
+    assert!(legacy.supports_egress(EgressPolicy::GuestOnly));
+    assert!(!legacy.supports_egress(EgressPolicy::Confidential));
     assert_eq!(GoalCreateSupport::from_registers([42, 0, 0, 0]), None);
 }
 
@@ -574,11 +577,12 @@ fn native_egress_selector_values_are_stable() {
         (0, EgressPolicy::Scoped),
         (1, EgressPolicy::GuestOnly),
         (2, EgressPolicy::Offline),
+        (3, EgressPolicy::Confidential),
     ] {
         assert_eq!(EgressPolicy::from_raw(raw), Some(policy));
         assert_eq!(policy as usize, raw);
     }
-    assert_eq!(EgressPolicy::from_raw(3), None);
+    assert_eq!(EgressPolicy::from_raw(4), None);
 }
 
 #[test]

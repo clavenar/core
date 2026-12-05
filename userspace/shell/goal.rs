@@ -1606,6 +1606,7 @@ fn print_checkpoint_status() {
             Some(goal::EgressPolicy::GuestOnly) => b" egress=guest-only",
             Some(goal::EgressPolicy::Scoped) => b" egress=grant-controlled",
             Some(goal::EgressPolicy::Offline) => b" egress=offline",
+            Some(goal::EgressPolicy::Confidential) => b" egress=confidential",
             None => b"",
         };
         let writes: &[u8] = if status.writable {

@@ -76,6 +76,7 @@ entries! {
         "  --reply-bytes N" => "Limit reply bytes",
         "  --egress guest-only" => "Keep protected data and output inside the guest",
         "  --egress offline" => "Block native HTTPS and host-broker requests for this goal",
+        "  --classification confidential" => "Classify the goal before admitting protected data",
         "  --read-bytes N" => "Limit all file reads in bytes",
         "  --read-under <dir>" => "Limit file reads to this directory tree",
         "  --helper-read-bytes N" => "Limit helper reads in bytes",

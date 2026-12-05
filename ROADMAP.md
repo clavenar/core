@@ -916,6 +916,12 @@ bytes for denied launches, and local checkpoint recovery with the policy
 intact. The same goal still permits independently reviewed local file
 publication. [Offline policy](docs/qemu-walkthroughs.md#keep-a-reviewed-goal-offline)
 
+Core 0.11.221 and ABI 0.0.257 add the Native Confidential goal profile.
+It applies guest-only restrictions before input admission and preserves
+the classification through local checkpoint pause and resume. The policy
+roster checks that a mismatched checkpoint classification blocks recovery.
+[Confidential goal](docs/qemu-walkthroughs.md#classify-a-native-goal-as-confidential)
+
 Managed local goals confirm their egress policy from guest status when
 the pinned release advertises offline policy support. Publication and
 classifier goals use `offline`. Protected search confirms `guest-only`

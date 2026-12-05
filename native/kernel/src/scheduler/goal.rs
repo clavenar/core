@@ -200,7 +200,7 @@ impl Goal {
     fn external_egress_denial(&self) -> Option<EgressDenial> {
         match self.egress {
             EgressPolicy::Scoped => None,
-            EgressPolicy::GuestOnly => Some(EgressDenial::GuestOnly),
+            EgressPolicy::GuestOnly | EgressPolicy::Confidential => Some(EgressDenial::GuestOnly),
             EgressPolicy::Offline => Some(EgressDenial::Offline),
         }
     }

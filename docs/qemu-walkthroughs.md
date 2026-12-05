@@ -6674,6 +6674,28 @@ returns a policy denial before dispatch. `goal audit --last-closed --egress`
 shows `denied=offline` and the authenticated caller. A local search can save
 and recover a checkpoint with the same policy.
 
+### Classify a Native goal as Confidential
+
+Select `--classification confidential` when opening a goal that will read
+protected data. The label applies to the agent and its helpers for the
+life of the goal. The guest blocks external requests and holds the reply
+for explicit collection by the trusted shell.
+
+```text
+goal create --classification confidential --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 36
+goal grant-file --delegate-to grep --argument Hello /hello.txt
+agent run hello --mock find-greeting@2
+wait hello
+recv --show-protected hello
+goal status
+goal close
+```
+
+`goal status` shows `egress=confidential`. The same classification is
+recorded when the local search pauses on a checkpoint disk. After a cold
+boot, `agent status` shows the saved classification and `agent resume`
+applies it to the continued goal. [Local checkpoint setup](#resume-a-local-search-checkpoint)
+
 ### Use a guest-only goal
 
 Choose `--egress guest-only` at goal creation to block native HTTPS and

@@ -637,6 +637,7 @@ impl CheckpointStatus {
             Some(EgressPolicy::GuestOnly) => 1,
             None => 2,
             Some(EgressPolicy::Offline) => 3,
+            Some(EgressPolicy::Confidential) => 4,
         };
         (
             self.state as usize,
@@ -674,6 +675,7 @@ impl CheckpointStatus {
             1 => Some(EgressPolicy::GuestOnly),
             2 => None,
             3 => Some(EgressPolicy::Offline),
+            4 => Some(EgressPolicy::Confidential),
             _ => return None,
         };
         let writable = match writable {

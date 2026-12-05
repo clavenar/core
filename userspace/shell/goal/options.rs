@@ -83,6 +83,17 @@ impl<'a> GoalOptions<'a> {
                     };
                     rest
                 }
+                GoalFlag::Classification
+                    if matches!(command, GoalCommand::Create)
+                        && options.egress == EgressPolicy::Scoped =>
+                {
+                    let (label, rest) = split_word(rest);
+                    if label != b"confidential" {
+                        return None;
+                    }
+                    options.egress = EgressPolicy::Confidential;
+                    rest
+                }
                 GoalFlag::Children if matches!(command, GoalCommand::Create) => {
                     parse_count(rest, &mut options.children)?
                 }
