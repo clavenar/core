@@ -3178,6 +3178,14 @@ binds the decision and measured token counts to the guest's result
 digest. Backup verification and the read-only inspection check those
 same bytes, the peer policy and the original frame charges.
 
+On a release that measures goal creation layout 12, add
+`"model_tokens":2080` to set the model token ceiling. The producer
+checks the ceiling before launch and records `model_token_ceiling` and
+the settled `model_tokens_spent` in the goal receipt. A smaller ceiling
+ends the goal with `model-token-budget-exhausted` before dispatch. If
+the scratch checkpoint is unchanged, its receipt reports
+`"state":"discarded","phase":"not-dispatched"`.
+
 For a known failure, use `expected_failure` in place of `reply`.
 `mcp-tool-failed` expects an authenticated tool failure on `mcp-call`.
 `mcp-rpc-error` expects a verified JSON-RPC error on `mcp-call` or `mcp-read`.

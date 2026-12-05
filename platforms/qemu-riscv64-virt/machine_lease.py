@@ -19,7 +19,7 @@ from machine_checkpoint import (
     confirm_terminal, retain_pause,
 )
 from machine_artifact import EMPTY_TREE, inspect_scratch, retain_tree, review_deadline
-from machine_goal import NATIVE_CHECKPOINT_GOAL, NATIVE_INSPECT_GOAL
+from machine_goal import MODEL_TOKEN_BUDGET_EXHAUSTED, NATIVE_CHECKPOINT_GOAL, NATIVE_INSPECT_GOAL
 from machine_record import cancellation_requested, control_endpoint, runtime_directory, retain_read_only
 from machine_resources import Limits, counters, cpu_exhausted, drain, worker_group
 from unleashed_sd import SD_BYTES, SD_PRIVATE_COPY, confirm_tree_write, derived_tree_firmware, replace_writable_tree
@@ -309,6 +309,13 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                         disposition = {"state": "retained-native" if retain_checkpoint else "discarded", **evidence}
                     except (OSError, ValueError):
                         code, result = 1, "failed"
+                elif result == "failed" and goal and goal.receipt.get("failure") == MODEL_TOKEN_BUDGET_EXHAUSTED:
+                    try:
+                        if checkpoint_image(checkpoint_disk) == checkpoint:
+                            disposition.update(phase="not-dispatched")
+                    except (OSError, ValueError):
+                        # Keep the unconfirmed disposition when the scratch journal cannot be checked.
+                        pass
                 elif (result == "expired" and retain_checkpoint and goal
                       and goal.receipt["definition"] == NATIVE_CHECKPOINT_GOAL
                       and "child_id" in goal.receipt):

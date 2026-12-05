@@ -272,6 +272,7 @@ CANCEL_SEARCH = (
 
 NATIVE_INSPECT_GOAL = "inspect-native-search"
 READ_ONLY_RECOVERY_GOALS = ("inspect-search", NATIVE_INSPECT_GOAL)
+MODEL_TOKEN_BUDGET_EXHAUSTED = "model-token-budget-exhausted"
 NATIVE_FAILURE_REPLIES = {
     "mcp-tool-failed": b"MCP call tool failed",
     "mcp-rpc-error": b"MCP call RPC error",
@@ -386,6 +387,13 @@ def native_steps(spec, release):
         raise ValueError("the measured release does not support Native MCP resource checkpoints")
     if model and (release or {}).get("native_model_checkpoint") is not True:
         raise ValueError("the measured release does not support Native model checkpoints")
+    model_limit = spec.get("model_tokens")
+    if "model_tokens" in fields:
+        if not model or type(model_limit) is not int or not 0 <= model_limit < 2**64:
+            raise ValueError("model_tokens requires a Native model plan and an unsigned 64-bit integer")
+        if not release.get("goal_create_support", {}).get("layout_bitmap", 0) & (1 << 11):
+            raise ValueError("the measured release does not support goal model token ceilings")
+        fields.remove("model_tokens")
     organizer = spec["definition"] == NATIVE_ORGANIZER_GOAL
     if organizer:
         fields -= {"destination", "source_name", "text", "input_sha256"}
@@ -464,6 +472,11 @@ def native_steps(spec, release):
           rb"https_peer_policy_sha256=(?P<peer_policy_sha256>[0-9a-f]{64})\r?$",
     )
     policy_status = (peer_status, ("goal status", rb"(?m)^deadline_ns=(?P<deadline_ns>[1-9][0-9]*)\r?$"))
+    if model_limit is not None:
+        network += f" --model-tokens {model_limit}"
+        balance = f"model_tokens=available available={model_limit} reserved=0 spent=0".encode("ascii")
+        policy_status += (("goal budget", rb"(?m)^" + balance + rb"\r?$"),)
+        expectation["model_token_ceiling"] = model_limit
     if organizer:
         destination = spec.get("destination", "final.txt")
         source_name = spec.get("source_name", "source.txt")
@@ -502,10 +515,18 @@ def native_steps(spec, release):
          else "goal audit --https --last-closed", audit),
     )
     if model:
-        usage = failure == "checkpoint-reply-limit" and release.get("native_model_checkpoint_usage") is True
+        usage = failure == "checkpoint-reply-limit" and (
+            model_limit is not None or release.get("native_model_checkpoint_usage") is True
+        )
         steps += (native_checkpoint_status_step(
             failure, operation, require_failure_status=True, writable=True, usage=usage,
         ),)
+        if model_limit is not None:
+            steps += ((
+                "goal budget --last-closed",
+                rb"(?ms)^goal=(?P<model_budget_goal>" + HANDLE + rb")\r?\n"
+                rb".*^model_tokens=measured available=0 reserved=0 spent=(?P<model_tokens_spent>[0-9]{1,4})\r?$",
+            ),)
     return steps, expectation
 
 
@@ -1183,6 +1204,9 @@ class MachineGoal:
             if (self.receipt["definition"] in NATIVE_GOALS and command == f"wait {worker}"
                     and f"{worker} cancelled reason=deadline".encode("ascii") in response.splitlines()):
                 self.receipt["failure"] = "goal-deadline"
+            if (pattern == LAUNCHED and "model_token_ceiling" in self.receipt
+                    and b"model token budget exhausted" in response.splitlines()):
+                self.receipt["failure"] = MODEL_TOKEN_BUDGET_EXHAUSTED
             if (self.receipt["definition"] == NATIVE_INSPECT_GOAL
                     and any(line in response.splitlines() for line in (
                         b"agent native MCP checkpoint peer policy mismatch",
@@ -1272,6 +1296,13 @@ class MachineGoal:
                 fields.update(native_model_plan_receipt(action, prompt, generated))
             else:
                 fields.update(native_model_usage(prompt, generated))
+        if "model_tokens_spent" in fields:
+            spent = int(fields["model_tokens_spent"])
+            if (fields.pop("model_budget_goal") != self.receipt["goal_id"]
+                    or spent != self.receipt["model_prompt_tokens"] + self.receipt["model_generated_tokens"]
+                    or spent > self.receipt["model_token_ceiling"]):
+                raise ValueError("the closed goal model token balance differs from the measured usage or ceiling")
+            fields["model_tokens_spent"] = spent
         if "checkpoint_policy" in fields and self.receipt["definition"] == NATIVE_CHECKPOINT_GOAL:
             if (fields["checkpoint_generation"] != "0x0000000000000002"
                     or fields["checkpoint_peer"] != self.receipt["peer"]
