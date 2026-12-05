@@ -2955,10 +2955,11 @@ resumes the local search and runs the same HTTPS probe again.
 #### Read an approved MCP resource over native HTTPS
 
 The `mcp-peers` check reads a resource from `peer5` with the 2025-11-25
-handshake and from `peer6` with the 2026-07-28 per-request metadata. It tests
-the configured byte limit, a mismatching URI, a binary item, multiple items
-and a response that echoes the bearer token. A missing grant and a
-guest-only goal send zero frames.
+handshake and from `peer6` with the 2026-07-28 per-request metadata. The
+handshake read verifies the exact 18-byte reply from the loopback MCP SDK
+server. Both profiles check the configured byte limit and reject a mismatching
+URI, a binary item, multiple items and a response that echoes the bearer token.
+A missing grant and a guest-only goal send zero frames.
 
 On a guest built with a resource on the selected peer, run these shell commands.
 

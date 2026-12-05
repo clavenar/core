@@ -1730,7 +1730,9 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
 
     notification = method == "notifications/initialized"
     custom_tool = (profile.mcp_tool, profile.mcp_argument) != ("text.search", "pattern")
-    if method == "resources/read":
+    # Forward the accepted handshake read to the SDK. Construct peer errors and per-request replies locally.
+    sdk_resource = method == "resources/read" and not modern and case == "at-result-limit"
+    if method == "resources/read" and not sdk_resource:
         reply = mcp_resource_reply(profile, message["id"], case)
         status_line, content_type = "HTTP/1.1 200 OK\r\n", "application/json"
     elif modern:

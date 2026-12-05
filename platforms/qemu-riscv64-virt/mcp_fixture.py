@@ -19,5 +19,11 @@ def search(pattern: str) -> str:
     return next(line for line in fixture if pattern in line)
 
 
+@server.resource("catalog://lab/approved-notes", mime_type="text/plain")
+def approved_notes() -> str:
+    print("resources/read catalog://lab/approved-notes", flush=True)
+    return "λ" * 9
+
+
 if __name__ == "__main__":
     server.run(transport="streamable-http")
