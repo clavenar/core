@@ -17,9 +17,20 @@ from machine_account import accounting
 from machine_resources import recover_group
 
 
+SECRET_MACHINE_FIELDS = {
+    "schema", "machine_id", "architecture", "accelerator", "lease_ms", "created_unix_ns",
+    "state", "classification", "exit_status", "finished_unix_ns", "lease_elapsed_ns",
+    "transport", "readiness", "board", "vmm", "kernel_sha256", "qemu_sha256", "qemu_cpu",
+    "firecracker_sha256", "opensbi_sha256", "derived_initrd_storage", "cgroup", "resource_usage",
+    "broker_session",
+}
+SECRET_GOAL_FIELDS = {"state", "definition", "classification", "egress_policy", "input_classification", "input_format", "failure"}
+
+
 class MachineRecord:
-    def __init__(self, directory, architecture, accelerator, lease_ms):
+    def __init__(self, directory, architecture, accelerator, lease_ms, *, secret=False):
         self.started_ns = monotonic_ns()
+        self.secret = secret
         self.directory = Path(directory).absolute()
         self.directory.mkdir(mode=0o700)
         self.lock = (self.directory / "lease.lock").open("xb")
@@ -28,6 +39,8 @@ class MachineRecord:
             "schema": 1, "machine_id": uuid4().hex, "architecture": architecture,
             "accelerator": accelerator, "lease_ms": lease_ms, "created_unix_ns": time_ns(),
         }
+        if secret:
+            self.data["classification"] = "secret"
         self.update("starting")
         sync_directory(self.directory.parent)
 
@@ -36,8 +49,17 @@ class MachineRecord:
 
     def update(self, state, **values):
         data = {**self.data, **values, "state": state}
+        persisted = data
+        if self.secret:
+            # The live supervisor checks the private digests. The saved
+            # lifecycle record supports cancellation and cgroup recovery.
+            persisted = {field: value for field, value in data.items() if field in SECRET_MACHINE_FIELDS}
+            if "goal" in data:
+                persisted["goal"] = {field: value for field, value in data["goal"].items() if field in SECRET_GOAL_FIELDS}
+            if "release" in data:
+                persisted["release"] = {field: data["release"][field] for field in ("manifest_sha256", "version", "revision")}
         # Runtime cleanup depends on the state that reached disk.
-        write_state(self.directory, data)
+        write_state(self.directory, persisted)
         self.data = data
 
     def finish(self, state, code):

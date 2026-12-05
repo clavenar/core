@@ -1489,7 +1489,10 @@ def run_command(parser, lease_options, args, boot_sources):
                 worker_args.extend(["--initrd", str(args.initrd), "--initrd-sha256", args.initrd_sha256])
         if goal and explicit_mode is None:
             worker_args.extend(["--mode", args.mode])
-        record = MachineRecord(args.machine_dir, args.arch, args.accel, args.lease_ms) if args.machine_dir else None
+        record = None
+        if args.machine_dir:
+            secret = goal is not None and goal.receipt.get("classification") == "secret"
+            record = MachineRecord(args.machine_dir, args.arch, args.accel, args.lease_ms, secret=secret)
         if record:
             transport = "native-network" if args.native_tap else "standalone" if args.standalone else "mediated"
             record.update("starting", transport=transport)

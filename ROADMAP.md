@@ -1070,6 +1070,10 @@ Core 0.11.250 retains the last 32 Hosted Secret denial events and their
 cumulative counts in memory. The owner can page and filter them through
 the existing goal events command after closing the goal.
 
+Core 0.11.251 keeps managed Native Secret input and result measurements
+in the supervising process. The saved machine record carries the label,
+lifecycle and cgroup recovery metadata.
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

@@ -6811,9 +6811,11 @@ For a managed standalone launch, use `"classification":"secret"` in the
 hashed `private-search` or `wasi-command` goal specification. A WASI
 launch can use `--wasi-stdin-file` or `--wasi-files` with an approved
 digest. The launcher labels those inputs and prepares the derived boot
-archive in a sealed Linux memory file. `--machine-status` reports the
-classification and the archive digest. A successful WASI receipt also
-includes the approved import digest and the measured result digest.
+archive in a sealed Linux memory file. From Core 0.11.251, the supervisor
+checks the approved digests during the launch.
+`--machine-status` reports classification, execution state and resource
+usage when measured. If the goal declares a WASI result digest, a
+mismatch fails the goal.
 
 ### Use a guest-only goal
 
