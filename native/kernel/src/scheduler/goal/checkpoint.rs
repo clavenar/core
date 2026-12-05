@@ -32,9 +32,7 @@ use crate::scheduler::{
     TaskState, task_index,
 };
 
-use self::host::{
-    HOST_COMPLETED, HOST_EXTERNAL_COMPLETED, HOST_EXTERNAL_PENDING, HOST_PENDING, HostCheckpoint,
-};
+use self::host::HostCheckpoint;
 pub(super) use self::native::NativeReceipt;
 use self::native::{NativeCheckpoint, NativeOutcome};
 
@@ -343,13 +341,9 @@ impl CheckpointRecord {
     fn decode(payload: &[u8], operation: Option<CheckpointId>) -> Option<Self> {
         if let Some(operation) = operation {
             return match payload {
-                [
-                    HOST_PENDING | HOST_COMPLETED | HOST_EXTERNAL_PENDING | HOST_EXTERNAL_COMPLETED,
-                    ..,
-                ] => HostCheckpoint::decode(payload, operation)
-                    .map(|(pending, receipt)| Self::Host(pending, receipt)),
                 [CANCELLED] => Some(Self::Cancelled),
-                _ => None,
+                _ => HostCheckpoint::decode(payload, operation)
+                    .map(|(pending, receipt)| Self::Host(pending, receipt)),
             };
         }
         let (&tag, bytes) = payload.split_first()?;
@@ -873,10 +867,7 @@ impl Scheduler {
             return Err(Unavailable);
         }
         if let Some(operation) = journal.operation {
-            if goal.cpu.remaining_ns().is_some()
-                || goal.helper_cpu.remaining_ns().is_some()
-                || goal.writable_page_limit.is_some()
-            {
+            if goal.cpu.remaining_ns().is_some() || goal.helper_cpu.remaining_ns().is_some() {
                 return Err(Unavailable);
             }
             if let Some(denial) = goal.egress_denial(EgressOperation::HostCheckpoint) {
@@ -1458,11 +1449,12 @@ impl Scheduler {
             .as_ref()
             .ok_or(CheckpointResumeError::Unavailable)?;
         if let Some(CheckpointRecord::Native(saved, NativeOutcome::Pending)) = journal.record {
-            self.checkpoint_identity(saved.executable)?;
+            self.checkpoint_program(saved.executable, None)?;
             return Err(CheckpointResumeError::NativeOutcomeUnknown);
         }
         let (recovered, completed) = if let Some(pending) = journal.host_pending() {
-            let (program, agent_digest) = self.checkpoint_identity(pending.executable)?;
+            let (program, agent_digest) =
+                self.checkpoint_program(pending.executable, pending.writable_page_limit)?;
             journal.require_resume_write()?;
             let receipt = self.reconcile_host_checkpoint(pending)?;
             (
@@ -1478,13 +1470,14 @@ impl Scheduler {
                     reply_limit: pending.reply_limit,
                     reply_reserved: pending.reply_reserved,
                     cpu: CheckpointCpu::default(),
-                    writable_page_limit: None,
+                    writable_page_limit: pending.writable_page_limit,
                 },
                 CheckpointRecord::Host(pending, Some(receipt)),
             )
         } else {
             let saved = journal.paused().ok_or(CheckpointResumeError::Unavailable)?;
-            let (program, agent_digest) = self.checkpoint_identity(saved.executable)?;
+            let (program, agent_digest) =
+                self.checkpoint_program(saved.executable, saved.writable_page_limit)?;
             journal.require_resume_write()?;
             (
                 RecoveredGoal {
@@ -1508,17 +1501,26 @@ impl Scheduler {
             .ok_or(CheckpointResumeError::Unavailable)
     }
 
-    fn checkpoint_identity(
+    fn checkpoint_program(
         &self,
         executable: Option<CheckpointExecutable>,
+        writable_page_limit: Option<usize>,
     ) -> Result<(Program, Option<[u8; SHA256_BYTES]>), CheckpointResumeError> {
-        let Some(executable) = executable else {
-            return Ok((Program::Hello, None));
+        let (program, digest) = match executable {
+            Some(saved) if saved.boot_image_matches(self) => (saved.program, Some(saved.digest)),
+            Some(_) => return Err(CheckpointResumeError::ProgramDigestMismatch),
+            None => (Program::Hello, None),
         };
-        if !executable.boot_image_matches(self) {
-            return Err(CheckpointResumeError::ProgramDigestMismatch);
+        // Check the receiving footprint before asking the broker or advancing the journal.
+        if writable_page_limit.is_some_and(|limit| {
+            self.tasks[task_index(program)]
+                .address_space
+                .writable_user_pages()
+                > limit
+        }) {
+            return Err(CheckpointResumeError::Unavailable);
         }
-        Ok((executable.program, Some(executable.digest)))
+        Ok((program, digest))
     }
 
     fn prepare_checkpoint_recovery(
@@ -1532,12 +1534,6 @@ impl Scheduler {
         let launch = self
             .prepare_launch(recovered.program, Some(agent), LaunchParent::Shell, None)
             .ok()?;
-        // Check the receiving image's footprint before advancing the journal.
-        if recovered.writable_page_limit.is_some_and(|limit| {
-            self.tasks[launch.slot].address_space.writable_user_pages() > limit
-        }) {
-            return None;
-        }
         let saved = completed.reply()?;
         let rename_policy = RenamePolicy::capture(
             &self.tasks[self.current].fs,

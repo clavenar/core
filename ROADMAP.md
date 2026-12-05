@@ -1147,6 +1147,11 @@ handoff. The launcher binds it to the retained pause and confirms the
 resumed guest's limit before settling the recovery receipt.
 [Managed checkpoint ceiling](docs/qemu-walkthroughs.md#keep-the-original-writable-page-ceiling)
 
+Core 0.11.275 retains the ceiling through brokered MCP recovery. The kernel
+checks the receiving task's footprint before requesting the saved receipt,
+and the original tool call keeps its existing charge.
+[Host checkpoint budgets](docs/native-syscall-abi.md#host-mcp-search-checkpoint)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

@@ -6591,7 +6591,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.expect_line("agent resume", b"no current agent")
         return budget
 
-    def local_checkpoint_payload(self, journal, sector):
+    def checkpoint_payload(self, journal, sector):
         slot = journal.read_bytes()[sector * 512:(sector + 1) * 512]
         version, length, generation = unpack_from("<IIQ", slot)
         self.assertEqual(version, 1)
@@ -6610,7 +6610,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                     b"helper_read_bytes=18 helper_read_limit_bytes=20 helper_read_remaining_bytes=2",
                     before.splitlines(),
                 )
-            paused = self.local_checkpoint_payload(journal, 1)
+            paused = self.checkpoint_payload(journal, 1)
             saved_budgets = paused[LOCAL_CHECKPOINT_LEGACY_BYTES:]
             saved_cpu = saved_budgets[:LOCAL_CHECKPOINT_CPU_BYTES]
             self.assertEqual(saved_budgets[LOCAL_CHECKPOINT_CPU_BYTES:], pack("<Q", 20))
@@ -6637,14 +6637,14 @@ class GuestOnlyShellTest(unittest.TestCase):
                 for line in expected:
                     self.assertIn(line, recovered.splitlines())
 
-            completed = self.local_checkpoint_payload(journal, 2)
+            completed = self.checkpoint_payload(journal, 2)
             self.assertEqual(completed[LOCAL_CHECKPOINT_LEGACY_BYTES:], saved_budgets)
 
     def test_local_checkpoint_cpu_legacy_and_record_validation(self):
         with self.local_checkpoint_journal() as journal:
             self.prepare_paused_checkpoint(journal)
             initial = journal.read_bytes()
-            legacy = self.local_checkpoint_payload(journal, 1)[:LOCAL_CHECKPOINT_LEGACY_BYTES]
+            legacy = self.checkpoint_payload(journal, 1)[:LOCAL_CHECKPOINT_LEGACY_BYTES]
             finite_cpu = pack("<4Q", 30_000_000, 3_500_123, 7_000_000, 1_200_456)
             finite_report = (
                 b"cpu_ms=3",
@@ -6701,7 +6701,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertEqual(helpers, 0)
 
             saved = journal.read_bytes()
-            payload = self.local_checkpoint_payload(journal, 1)
+            payload = self.checkpoint_payload(journal, 1)
             budgets = payload[LOCAL_CHECKPOINT_LEGACY_BYTES + LOCAL_CHECKPOINT_CPU_BYTES:]
             self.assertEqual(budgets, pack("<QQ", 18, limit))
             for bad_limit, startup in ((0, b"journal invalid slots"), (1, b"recovered (paused)")):
@@ -6724,7 +6724,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 closed = self.expect_line("goal budget --last-closed", ceiling)
                 self.assertIn(b"writable_pages=0 helper_writable_pages=0", closed.splitlines())
 
-            completed = self.local_checkpoint_payload(journal, 2)
+            completed = self.checkpoint_payload(journal, 2)
             self.assertEqual(completed[LOCAL_CHECKPOINT_LEGACY_BYTES:], payload[LOCAL_CHECKPOINT_LEGACY_BYTES:])
             terminal = journal.read_bytes()
             with self.boot_shell(journal, read_only=True) as boot:
@@ -6759,7 +6759,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         with self.local_checkpoint_journal() as journal:
             with self.boot_shell(journal):
                 self.save_local_checkpoint(egress="offline")
-            self.assertEqual(self.local_checkpoint_payload(journal, 1)[0], 0x41)
+            self.assertEqual(self.checkpoint_payload(journal, 1)[0], 0x41)
             with self.boot_shell(journal):
                 self.expect_checkpoint_status(b"checkpoint=paused egress=offline journal_writes=available")
                 self.expect_line("agent resume", b"agent checkpoint resumed")
@@ -6768,7 +6768,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("recv hello", HELLO_TEXT)
                 self.expect_line("goal close", b"goal closed")
             completed = journal.read_bytes()
-            self.assertEqual(self.local_checkpoint_payload(journal, 2)[0], 0x43)
+            self.assertEqual(self.checkpoint_payload(journal, 2)[0], 0x43)
             with self.boot_shell(journal, read_only=True):
                 self.expect_checkpoint_status(b"checkpoint=completed egress=offline journal_writes=unavailable")
             self.assertEqual(journal.read_bytes(), completed)
@@ -6801,12 +6801,12 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal status", b"no current goal")
                 self.save_local_checkpoint(egress="confidential")
                 self.expect_line("goal status", b"egress=confidential")
-            self.assertEqual(self.local_checkpoint_payload(journal, 1)[0], 0x21)
+            self.assertEqual(self.checkpoint_payload(journal, 1)[0], 0x21)
             with self.boot_shell(journal):
                 self.expect_checkpoint_status(b"checkpoint=paused egress=confidential journal_writes=available", generation=1)
                 self.resume_guest_only_checkpoint(egress=b"confidential")
             completed = journal.read_bytes()
-            self.assertEqual(self.local_checkpoint_payload(journal, 2)[0], 0x23)
+            self.assertEqual(self.checkpoint_payload(journal, 2)[0], 0x23)
             with self.boot_shell(journal, read_only=True):
                 self.expect_checkpoint_status(b"checkpoint=completed egress=confidential journal_writes=unavailable", generation=2)
                 self.expect_protected_checkpoint_reply()
@@ -6846,11 +6846,11 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal close", b"goal closed")
                 self.assertEqual(journal.read_bytes(), original)
                 self.save_local_checkpoint(egress="internal")
-            self.assertEqual(self.local_checkpoint_payload(journal, 1)[0], 0xA1)
+            self.assertEqual(self.checkpoint_payload(journal, 1)[0], 0xA1)
             with self.boot_shell(journal):
                 self.expect_checkpoint_status(b"checkpoint=paused egress=internal journal_writes=available")
                 self.resume_guest_only_checkpoint(egress=b"internal")
-            self.assertEqual(self.local_checkpoint_payload(journal, 2)[0], 0xA3)
+            self.assertEqual(self.checkpoint_payload(journal, 2)[0], 0xA3)
             with self.boot_shell(journal, read_only=True):
                 self.expect_checkpoint_status(b"checkpoint=completed egress=internal journal_writes=unavailable")
                 self.expect_protected_checkpoint_reply()
@@ -7275,8 +7275,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                                pass_fds=(), kernel=KERNEL):
         path = Path(directory) / "bridge.sock"
         args = ("-chardev", f"socket,id=bridge,path={path},server=off",
-                "-device", "virtio-serial-device,max_ports=1", "-device", "virtconsole,chardev=bridge,nr=0")
-        if checkpoint is None:
+                "-device", virtio(ARCH, "serial", "max_ports=1"), "-device", "virtconsole,chardev=bridge,nr=0")
+        if checkpoint is None and ARCH == "rv64":
             args += ("-global", "virtio-mmio.force-legacy=off")
         if trace is not None:
             args += ("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace))
@@ -7851,10 +7851,11 @@ class GuestOnlyShellTest(unittest.TestCase):
                 with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
                     self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [])
 
-    def create_host_search_goal(self, *, egress=None):
+    def create_host_search_goal(self, *, egress=None, writable_page_limit=None):
         policy = f" --egress {egress}" if egress else ""
+        pages = f" --writable-pages {writable_page_limit}" if writable_page_limit is not None else ""
         return self.create_goal(
-            f"--children 1 --allow-tool host.text.search@1 --read-bytes 0 --reply-bytes 20{policy}"
+            f"--children 1 --allow-tool host.text.search@1 --read-bytes 0 --reply-bytes 20{policy}{pages}"
         )
 
     @contextmanager
@@ -8371,7 +8372,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertEqual(len(calls), 1)
 
     @contextmanager
-    def stopped_host_checkpoint(self, *, receipt_committed):
+    def stopped_host_checkpoint(self, *, receipt_committed, writable_page_limit=None):
         tool_called = Event()
         release_reply = Event()
 
@@ -8395,7 +8396,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             with patch.dict(os.environ, TMPDIR=directory), self.boot_shell(broker_args=args) as boot:
                 try:
                     self.assertIn(b"host bridge ready", boot.splitlines())
-                    self.create_host_search_goal()
+                    self.create_host_search_goal(writable_page_limit=writable_page_limit)
                     self.expect_line(HOST_CHECKPOINT_COMMAND, b"agent host checkpoint saved (pending)")
                     if receipt_committed:
                         self.shell.read_until(b" receipt recorded\n", "committed MCP receipt", broker=True)
@@ -8473,6 +8474,55 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(charges, reply.splitlines())
                 self.expect_line("agent resume", b"no current agent")
             self.assertEqual(checkpoint.read_bytes(), completed)
+
+    def test_host_checkpoint_writable_page_limit_survives_reboot(self):
+        limit = 256
+        ceiling = f"writable_page_limit={limit}".encode()
+        with self.stopped_host_checkpoint(
+            receipt_committed=True, writable_page_limit=limit,
+        ) as (checkpoint, db, session):
+            saved = checkpoint.read_bytes()
+            payload = self.checkpoint_payload(checkpoint, 1)
+            self.assertEqual(payload[0], 0x85)
+            self.assertEqual(payload[-8:], pack("<Q", limit))
+
+            for bad_limit in (0, 1):
+                with self.subTest(saved_limit=bad_limit):
+                    changed = payload[:-8] + pack("<Q", bad_limit)
+                    slot = (pack("<IIQ", 1, len(changed), 1) + changed).ljust(508, b"\0")
+                    rejected = saved[:512] + slot + pack("<I", crc32(slot)) + saved[1024:]
+                    checkpoint.write_bytes(rejected)
+                    bridge_dir = checkpoint.parent / str(bad_limit)
+                    bridge_dir.mkdir()
+                    with self.boot_controlled_bridge(bridge_dir, checkpoint=checkpoint) as (peer, _):
+                        if bad_limit:
+                            self.expect_checkpoint_status(b"checkpoint=host-pending journal_writes=available")
+                        self.expect_checkpoint_unavailable()
+                        self.assertFalse(select([peer], [], [], 0)[0], "The refused recovery asked the broker for a receipt")
+                    self.assertEqual(checkpoint.read_bytes(), rejected)
+
+            checkpoint.write_bytes(saved)
+            with self.boot_controlled_bridge(checkpoint.parent, checkpoint=checkpoint) as (peer, wire):
+                self.request_checkpoint_after_crash(
+                    peer, wire, db, session, bridge.TOOL_OK, b"agent checkpoint resumed",
+                )
+                self.expect_wait_once(0)
+                self.expect_line("recv hello", HOST_SEARCH_TEXT)
+                self.expect_line("goal budget", ceiling)
+                self.assertEqual(self.read_goal_writable_pages(), (0, 0))
+                self.expect_line("goal close", b"goal closed")
+                self.expect_line("goal budget --last-closed", ceiling)
+                self.assertFalse(select([peer], [], [], 0)[0], "The recovered agent repeated the search")
+
+            terminal_payload = self.checkpoint_payload(checkpoint, 2)
+            self.assertEqual(terminal_payload[0], 0x86)
+            self.assertEqual(terminal_payload[1:len(payload)], payload[1:])
+            terminal = checkpoint.read_bytes()
+            with self.boot_shell(checkpoint, read_only=True) as boot:
+                self.assertIn(b"agent host checkpoint completed", boot.splitlines())
+                reply = self.expect_line("recv --checkpoint hello", HOST_SEARCH_TEXT)
+                self.assertIn(b"read_bytes=0 reply_bytes=14 host_calls=1", reply.splitlines())
+            self.assertEqual(checkpoint.read_bytes(), terminal)
 
     def test_host_checkpoint_invalid_receipt_stays_pending(self):
         with (

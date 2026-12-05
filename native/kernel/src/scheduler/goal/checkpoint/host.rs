@@ -1,4 +1,4 @@
-use super::{CheckpointExecutable, CheckpointRecord, EXECUTABLE_BYTES, Goal};
+use super::{CheckpointExecutable, CheckpointRecord, EXECUTABLE_BYTES, Goal, PAGE_LIMIT_BYTES};
 use crate::arch::monotonic_nanos;
 use crate::drivers::uart;
 use crate::scheduler::definition::{AgentBinding, FIND_GREETING_V7_PIN};
@@ -12,14 +12,16 @@ use clv_abi::bridge::{
 };
 use clv_abi::tool::HOST_TEXT_SEARCH_V1;
 
-pub(super) const HOST_PENDING: u8 = 5;
-pub(super) const HOST_COMPLETED: u8 = 6;
-pub(super) const HOST_EXTERNAL_PENDING: u8 = 7;
-pub(super) const HOST_EXTERNAL_COMPLETED: u8 = 8;
+const HOST_PENDING: u8 = 5;
+const HOST_COMPLETED: u8 = 6;
+const HOST_EXTERNAL_PENDING: u8 = 7;
+const HOST_EXTERNAL_COMPLETED: u8 = 8;
+const HOST_PAGE_LIMIT: u8 = 1 << 7;
 const OPERATION_BYTES: usize = size_of::<CheckpointId>();
 const PIN_BYTES: usize = size_of::<EncodedDefinitionPin>();
 const FIELDS_BYTES: usize = 1 + OPERATION_BYTES + PIN_BYTES + 3 * size_of::<u64>();
-const RECORD_BYTES: usize = FIELDS_BYTES + EXECUTABLE_BYTES + 2 + TOOL_TEXT_BYTES;
+const RECORD_BYTES: usize =
+    FIELDS_BYTES + PAGE_LIMIT_BYTES + EXECUTABLE_BYTES + 2 + TOOL_TEXT_BYTES;
 const LOOKUP_TIMEOUT_NS: u64 = 10_000_000_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,6 +31,7 @@ pub(in crate::scheduler) struct HostCheckpoint {
     pub(super) executable: Option<CheckpointExecutable>,
     pub(super) reply_limit: usize,
     pub(super) reply_reserved: usize,
+    pub(super) writable_page_limit: Option<usize>,
 }
 
 impl HostCheckpoint {
@@ -56,6 +59,7 @@ impl HostCheckpoint {
             executable,
             reply_limit,
             reply_reserved,
+            writable_page_limit: goal.writable_page_limit,
         })
     }
 
@@ -65,12 +69,15 @@ impl HostCheckpoint {
 
     pub(super) fn encode(&self, receipt: Option<&SearchReceipt>) -> ([u8; RECORD_BYTES], usize) {
         let mut bytes = [0; RECORD_BYTES];
-        let tag = match (self.executable.is_some(), receipt.is_some()) {
+        let mut tag = match (self.executable.is_some(), receipt.is_some()) {
             (false, false) => HOST_PENDING,
             (false, true) => HOST_COMPLETED,
             (true, false) => HOST_EXTERNAL_PENDING,
             (true, true) => HOST_EXTERNAL_COMPLETED,
         };
+        if self.writable_page_limit.is_some() {
+            tag |= HOST_PAGE_LIMIT;
+        }
         let mut output = bytes.as_mut_slice();
         for field in [
             &[tag][..],
@@ -85,6 +92,12 @@ impl HostCheckpoint {
             output = rest;
         }
         let mut length = FIELDS_BYTES;
+        if let Some(limit) = self.writable_page_limit {
+            let (field, rest) = output.split_at_mut(PAGE_LIMIT_BYTES);
+            field.copy_from_slice(&(limit as u64).to_le_bytes());
+            output = rest;
+            length += PAGE_LIMIT_BYTES;
+        }
         if let Some(executable) = self.executable {
             let (field, rest) = output.split_at_mut(EXECUTABLE_BYTES);
             field.copy_from_slice(&executable.encode());
@@ -100,7 +113,7 @@ impl HostCheckpoint {
         bytes: &[u8],
         expected: CheckpointId,
     ) -> Option<(Self, Option<SearchReceipt>)> {
-        let (tag, fields) = bytes.split_first()?;
+        let (&encoded_tag, fields) = bytes.split_first()?;
         let (operation, fields) = fields.split_first_chunk::<OPERATION_BYTES>()?;
         let (definition, fields) = fields.split_first_chunk::<PIN_BYTES>()?;
         let (tool, fields) = fields.split_first_chunk::<8>()?;
@@ -115,14 +128,25 @@ impl HostCheckpoint {
         {
             return None;
         }
-        let (executable, result) =
-            if matches!(*tag, HOST_EXTERNAL_PENDING | HOST_EXTERNAL_COMPLETED) {
-                let (executable, result) = result.split_first_chunk::<EXECUTABLE_BYTES>()?;
-                (Some(CheckpointExecutable::decode(executable)?), result)
-            } else {
-                (None, result)
-            };
-        let receipt = match *tag {
+        let (writable_page_limit, result) = if encoded_tag & HOST_PAGE_LIMIT != 0 {
+            let (page_limit, result) = result.split_first_chunk::<PAGE_LIMIT_BYTES>()?;
+            let page_limit = usize::try_from(u64::from_le_bytes(*page_limit)).ok()?;
+            if page_limit == 0 {
+                return None;
+            }
+            (Some(page_limit), result)
+        } else {
+            (None, result)
+        };
+        let tag = encoded_tag & !HOST_PAGE_LIMIT;
+        let (executable, result) = if matches!(tag, HOST_EXTERNAL_PENDING | HOST_EXTERNAL_COMPLETED)
+        {
+            let (executable, result) = result.split_first_chunk::<EXECUTABLE_BYTES>()?;
+            (Some(CheckpointExecutable::decode(executable)?), result)
+        } else {
+            (None, result)
+        };
+        let receipt = match tag {
             HOST_PENDING | HOST_EXTERNAL_PENDING if result.is_empty() => None,
             HOST_COMPLETED | HOST_EXTERNAL_COMPLETED => Some(SearchReceipt::decode(result)?),
             _ => return None,
@@ -134,6 +158,7 @@ impl HostCheckpoint {
                 executable,
                 reply_limit,
                 reply_reserved,
+                writable_page_limit,
             },
             receipt,
         ))
@@ -219,6 +244,7 @@ impl Scheduler {
         }
         if binding.definition != Some(FIND_GREETING_V7_PIN)
             || !goal.allowed_tools.contains(&Some(HOST_TEXT_SEARCH_V1))
+            || pending.writable_page_limit != goal.writable_page_limit
             || member.replies.remaining() != Some(pending.reply_reserved)
         {
             return Err(Unavailable);

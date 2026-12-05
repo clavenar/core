@@ -2246,9 +2246,15 @@ broker session for its lifetime.
 
 A digest-pinned external worker can use the same host checkpoint. Tags 7
 and 8 identify its pending and completed records. They append the one-byte
-program selector and 32-byte ELF digest after the reservation. In a
+program selector and 32-byte ELF digest after the budget fields. In a
 completed record, the saved receipt follows that identity. Recovery
 requires the matching ELF in the same slot before requesting a receipt.
+
+A finite writable-page ceiling sets bit 7 of the tag and adds one positive
+little-endian `u64` after the reply reservation. The recovered goal keeps
+that ceiling. If the receiving task needs more pages, the kernel leaves the
+record pending before it asks the broker for the saved result. Older records
+recover with an unlimited ceiling.
 
 Call 56 parks the shell while the pending record writes and flushes under
 the 500 ms storage deadline. The kernel submits the search after a
@@ -3079,8 +3085,8 @@ finished member leaves the total before its completion is collected.
 The count covers private writable user mappings. The physical allocator
 reserves frames at boot and retains them for task-slot reuse. Admission
 checks the live total plus the prospective member before installing the
-member or granting its startup file handles. Local search checkpoints retain
-the ceiling. Host-backed and native HTTPS checkpoints require an unlimited
+member or granting its startup file handles. Local and host-backed search
+checkpoints retain the ceiling. Native HTTPS checkpoints require an unlimited
 writable-page allowance.
 [Inspect goal memory](qemu-walkthroughs.md#inspect-live-goal-memory)
 

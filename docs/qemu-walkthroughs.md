@@ -4568,8 +4568,9 @@ A local search checkpoint keeps the ceiling. Add `--writable-pages 256` to
 the goal creation command in the [local checkpoint walkthrough](#resume-a-local-search-checkpoint).
 After reboot, `agent resume` applies the saved limit and `goal budget` reports
 it. If the restored program needs more pages, the journal remains paused.
-The host-backed and native HTTPS checkpoint paths require an unlimited
-allowance.
+The host-backed search also retains the ceiling across reboot.
+Native HTTPS checkpoints require an unlimited allowance.
+[Host-backed search recovery](#recover-a-host-mcp-search-checkpoint)
 
 ```sh
 python3 -B -m unittest discover -s tests -k local_checkpoint_writable_page_limit -v
@@ -7661,6 +7662,11 @@ When a receipt records a service selector, it must identify a checkpoint
 search. A mismatched selector leaves the checkpoint pending.
 Reboot again with the recovery command to read the completed checkpoint
 directly with `recv --checkpoint hello`.
+
+Add `--writable-pages 256` to the guest's `goal create` command to retain a
+page ceiling in the checkpoint. After `agent resume`, `goal budget` reports
+`writable_page_limit=256`. If the receiving task needs more pages, the kernel
+leaves the checkpoint pending and issues no receipt lookup.
 
 To keep durable renames alongside the host checkpoint, prepare the
 [pair journal](#persist-two-renames-in-one-commit) and append
