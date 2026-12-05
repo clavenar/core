@@ -40,6 +40,7 @@ or the stack.
   - [Rename staging audit](#rename-staging-audit)
   - [Publication audit](#publication-audit)
 - [Status and reply accounting](#status-and-reply-accounting)
+  - [Live writable pages](#live-writable-pages)
   - [RamFS read balances](#ramfs-read-balances)
   - [Goal CPU time](#goal-cpu-time)
 - [Traps and exit](#traps-and-exit)
@@ -928,7 +929,7 @@ agent's reply-byte allowance.
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
 | 41 `agent_resume` | `a0` agent handle, or 0 to resume a recovered checkpoint. `a1` selects how to collect a host receipt (0 to poll once, 1 to wait). [Host checkpoint](#host-mcp-search-checkpoint) | 0 when applied, 1 if the agent already finished, or fresh agent, child and goal handles in `a0`–`a2` and the program selector in `a3` for a recovered checkpoint. On -1, `a3` carries the resume status. |
 | 42 `agent_run_suspended` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its suspended child launch handle in `a1` |
-| 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time, 3 for RamFS reads, 4 for HTTPS receive, 5 for staged replacement bytes, 6 for model tokens), `a2` scope (0 for open, 1 for most recently closed), `a3` read allowance (0 for the whole goal, 1 for helpers) in view 3 | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. Each HTTPS view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent or received bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. The [read view](#ramfs-read-balances) returns 0 for unlimited or 1 for finite, with the limit in `a1` (zero for unlimited) and spent bytes in `a2`. The [replacement view](#staged-replacement-balance) uses the same limit flag and returns staged bytes in `a2`. The [model view](#native-model-token-balance) reports the reservation state and measured usage. |
+| 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time, 3 for RamFS reads, 4 for HTTPS receive, 5 for staged replacement bytes, 6 for model tokens, 7 for writable pages), `a2` scope (0 for open, 1 for most recently closed), `a3` read allowance (0 for the whole goal, 1 for helpers) in view 3 | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. Each HTTPS view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent or received bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. The [read view](#ramfs-read-balances) returns 0 for unlimited or 1 for finite, with the limit in `a1` (zero for unlimited) and spent bytes in `a2`. The [replacement view](#staged-replacement-balance) uses the same limit flag and returns staged bytes in `a2`. The [model view](#native-model-token-balance) reports the reservation state and measured usage. The [writable page view](#live-writable-pages) returns total and helper pages. |
 | 44 `goal_run_with_reply_budget` | `a0` goal handle, `a1` program selector, `a2` requested reply bytes | Fresh ordinary child launch handle |
 | 45 `agent_run_with_reply_budget` | Same as call 44, plus `a3` start mode (0 runnable, 1 suspended) | Fresh agent handle, with the child launch handle in `a1` |
 | 46 `goal_grant_file` | `a0` goal handle, `a1` open RamFS handle owned by the shell, `a2=0` for a file, `a2=1` for a read-only directory, or `a2=2` for two read-only files or directories with the second source in `a3` | 0 when attached, -1 on rejection |
@@ -3053,6 +3054,20 @@ agent. When the agent stops, all remaining bytes from that delegation become
 available to the goal. The shell can inspect the final counters after close
 through the saved budget view.
 Children launched outside the goal use their own mailbox independently.
+
+### Live writable pages
+
+View 7 of `goal_budget` takes zero in `a3`. It returns marker 8 in `a0`,
+the number of live writable stack and data pages in `a1`, and the
+delegated helper subset in `a2`. Each page is 4 KiB on the current
+RV64 and AMD64 profiles. Old kernels return ordinary reply flags for
+unknown views. The SDK recognizes the marker before decoding counts.
+
+A suspended or waiting goal member still counts while it is live. A
+finished member leaves the total before its completion is collected.
+The count covers private writable user mappings. The physical allocator
+reserves frames at boot and retains them for task-slot reuse.
+[Inspect goal memory](qemu-walkthroughs.md#inspect-live-goal-memory)
 
 ### RamFS read balances
 

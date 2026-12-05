@@ -16,11 +16,11 @@ use clv_abi::audit::{
 };
 use clv_abi::budget::{
     CPU_TIME_NANOSECONDS, CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, MODEL_TOKEN_BUDGET,
-    MODEL_TOKEN_LIMIT_CONFIGURED, READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
+    MODEL_TOKEN_LIMIT_CONFIGURED, READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET, WRITABLE_PAGE_USAGE,
 };
 pub use clv_abi::budget::{
     CpuTimeBudget, CpuTimeNanos, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ModelTokenBudget,
-    ReadBudget, ReplacementBudget, ReplyBudget,
+    ReadBudget, ReplacementBudget, ReplyBudget, WritablePages,
 };
 use clv_abi::goal::{
     APPROVE_GRANTED_BATCH, COMMIT_EXPECTED_DIGEST, DENIAL_WATCH_METRICS, DENIAL_WATCH_STATUS,
@@ -736,6 +736,19 @@ pub fn cpu_budget_ns(goal: usize, scope: GoalBudgetScope) -> Option<(CpuTimeNano
             limit_ns: (helper_limit_ns != 0).then_some(helper_limit_ns),
         },
     ))
+}
+
+/// Counts writable stack and data pages of live goal members and the helper subset.
+pub fn writable_pages(goal: usize, scope: GoalBudgetScope) -> Option<WritablePages> {
+    let (version, total, helpers, _) = ecall(
+        SYS_GOAL_BUDGET,
+        goal,
+        WRITABLE_PAGE_USAGE,
+        scope as usize,
+        0,
+        0,
+    );
+    WritablePages::from_registers(version, total, helpers)
 }
 
 /// Reads RamFS balances for the whole goal and its delegated helpers, respectively.

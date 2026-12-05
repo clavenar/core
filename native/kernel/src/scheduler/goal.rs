@@ -29,7 +29,7 @@ use clv_abi::audit::{
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action, tool_text};
 use clv_abi::budget::{
     CpuTimeNanos, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, MODEL_TOKEN_RESERVATION,
-    ModelTokenBudget, ReadBudget, ReplacementBudget, ReplyBudget,
+    ModelTokenBudget, ReadBudget, ReplacementBudget, ReplyBudget, WritablePages,
 };
 use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CreateOptions, CreatePolicy,
@@ -766,6 +766,32 @@ impl Scheduler {
                 .shell_closed_goal_audit(handle)
                 .map(|audit| audit.budgets),
         }
+    }
+
+    pub(crate) fn goal_writable_pages(
+        &self,
+        handle: usize,
+        scope: GoalBudgetScope,
+    ) -> Option<WritablePages> {
+        if scope == GoalBudgetScope::LastClosed {
+            self.shell_closed_goal_audit(handle)?;
+            return Some(WritablePages::default());
+        }
+        let goal = self.shell_goal(handle)?;
+        let mut pages = WritablePages::default();
+        for task in self.tasks.iter() {
+            let Some(member) = task
+                .launch
+                .as_ref()
+                .and_then(|launch| goal.live_member(launch.handle))
+            else {
+                continue;
+            };
+            let writable = task.address_space.writable_user_pages();
+            pages.total += writable;
+            pages.helpers += usize::from(member.role.is_helper()) * writable;
+        }
+        Some(pages)
     }
 
     /// The tightest CPU allowance that applies to the current launch.

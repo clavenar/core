@@ -10,6 +10,7 @@ use clv_abi::audit::{
 use clv_abi::budget::{
     CPU_TIME_NANOSECONDS, CPU_TIME_USAGE, GoalBudgetScope, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET,
     MODEL_TOKEN_BUDGET, MODEL_TOKEN_LIMIT_CONFIGURED, READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
+    WRITABLE_PAGE_USAGE,
 };
 use clv_abi::goal::{
     GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_DURABLE_FAILURE,
@@ -29,9 +30,21 @@ use crate::scheduler::Scheduler;
 
 pub(super) fn budget(scheduler: &Scheduler, frame: &mut TrapFrame) -> usize {
     let [goal, view, scope, selector, ..] = frame.arguments();
-    let Some(budgets) =
-        GoalBudgetScope::from_register(scope).and_then(|scope| scheduler.goal_budgets(goal, scope))
-    else {
+    let Some(scope) = GoalBudgetScope::from_register(scope) else {
+        return SYSCALL_ERROR;
+    };
+    if view == WRITABLE_PAGE_USAGE {
+        if selector != 0 {
+            return SYSCALL_ERROR;
+        }
+        let Some(pages) = scheduler.goal_writable_pages(goal, scope) else {
+            return SYSCALL_ERROR;
+        };
+        let (version, total, helpers) = pages.registers();
+        frame.results()[1..].copy_from_slice(&[total, helpers, 0]);
+        return version;
+    }
+    let Some(budgets) = scheduler.goal_budgets(goal, scope) else {
         return SYSCALL_ERROR;
     };
     let (flags, allowance, used) = match view {

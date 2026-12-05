@@ -82,6 +82,28 @@ pub const MODEL_TOKEN_BUDGET: usize = 6;
 /// The model view carries a configured token ceiling in a3.
 pub const MODEL_TOKEN_LIMIT_CONFIGURED: usize = 1 << 4;
 
+/// Selects live writable user pages for the goal and its delegated helpers.
+pub const WRITABLE_PAGE_USAGE: usize = 7;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct WritablePages {
+    pub total: usize,
+    pub helpers: usize,
+}
+
+impl WritablePages {
+    // Older kernels return reply-budget flags 0 through 3 for unknown views.
+    const PRESENT: usize = 8;
+
+    pub fn registers(self) -> (usize, usize, usize) {
+        (Self::PRESENT, self.total, self.helpers)
+    }
+
+    pub fn from_registers(flags: usize, total: usize, helpers: usize) -> Option<Self> {
+        (flags == Self::PRESENT && helpers <= total).then_some(Self { total, helpers })
+    }
+}
+
 pub const MODEL_TOKEN_RESERVATION: usize =
     PROMPT_TOKEN_LIMIT as usize + GENERATION_TOKEN_LIMIT as usize;
 

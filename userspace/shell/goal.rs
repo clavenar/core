@@ -944,6 +944,14 @@ fn show_budget(handle: Option<usize>, scope: GoalBudgetScope) {
             amount(helpers.remaining_ms(), &mut [0; DIGITS]),
         ]);
     }
+    if let Some(pages) = goal::writable_pages(handle, scope) {
+        print_line(&[
+            b"writable_pages=",
+            decimal(pages.total, &mut [0; DIGITS]),
+            b" helper_writable_pages=",
+            decimal(pages.helpers, &mut [0; DIGITS]),
+        ]);
+    }
     if let Some((read, helpers)) = goal::read_budget(handle, scope) {
         print_read_budget(b"", read);
         print_read_budget(b"helper_", helpers);

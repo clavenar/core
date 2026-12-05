@@ -4507,6 +4507,23 @@ helper. Both increase the same total. With the agent suspended, a standalone
 and checks zero, then runs a child that spends a quantum before blocking on
 stdin. The shell reads the same total twice while that child waits.
 
+### Inspect live goal memory
+
+Run `goal budget` in `clsh` to read `writable_pages` and
+`helper_writable_pages`. The first counts the stack and data pages of
+live goal members. The second counts the subset assigned to delegated
+helpers. Suspended and waiting members retain their pages until they
+finish. `goal budget --last-closed` reports zero live pages for the
+retained closed goal.
+
+The focused QEMU test compares a suspended agent with a live external
+helper, cancels the goal, and checks both balances before collecting the
+completions.
+
+```sh
+python3 -B -m unittest discover -s tests -k goal_writable_pages -v
+```
+
 ### Limit goal CPU time
 
 At the `clsh>` prompt, set the shared allowance with `goal create --cpu-ms 100`.

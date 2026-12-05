@@ -81,6 +81,10 @@ impl AddressSpace {
         self.root
     }
 
+    pub(crate) fn writable_user_pages(self) -> usize {
+        self.stack_frames.len() + self.data.map_or(0, |data| data.current.len())
+    }
+
     /// # Safety
     /// The task must be stopped and its stack frames must be writable through
     /// the supervisor identity map.

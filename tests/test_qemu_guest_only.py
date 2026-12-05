@@ -2345,6 +2345,38 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("wait grep", b"grep cancelled reason=requested")
             self.expect_line("goal close", b"goal closed")
 
+    def test_goal_writable_pages_track_live_agents_and_helpers(self):
+        def pages(command="goal budget"):
+            output = self.shell.command(command)
+            report = re.search(rb"(?m)^writable_pages=([0-9]+) helper_writable_pages=([0-9]+)\r?$", output)
+            self.assertIsNotNone(report, output)
+            return tuple(map(int, report.groups()))
+
+        with TemporaryDirectory(prefix="clv-goal-writable-pages-") as temporary:
+            worker = Path(temporary) / "external.elf"
+            archive = Path(temporary) / "boot.cpio"
+            build_external_probe(worker, source="tests/fixtures/external_review_timeout.rs")
+            archive.write_bytes(newc_archive([(b"external.elf", worker.read_bytes())]))
+            with self.boot_shell(qemu_args=("-initrd", str(archive))):
+                self.create_goal("--children 2 --allow-helper external --reply-bytes 8")
+                self.assertEqual(pages(), (0, 0))
+                self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+                agent_pages, helpers = pages()
+                self.assertGreater(agent_pages, 0)
+                self.assertEqual(helpers, 0)
+                delegated = self.shell.command("agent delegate --reply-bytes 0 external")
+                self.assertRegex(delegated, rb"(?m)^delegated child=0x[0-9a-f]{16}\r?$")
+                total, helpers = pages()
+                self.assertGreater(helpers, 0)
+                self.assertEqual(total, agent_pages + helpers)
+                self.assertEqual(pages(), (total, helpers))
+                self.expect_line("goal cancel", b"goal cancelled")
+                self.assertEqual(pages(), (0, 0))
+                self.expect_line("wait external", b"external cancelled reason=requested")
+                self.expect_line("wait hello", b"hello cancelled reason=requested")
+                self.expect_line("goal close", b"goal closed")
+                self.assertEqual(pages("goal budget --last-closed"), (0, 0))
+
     def test_goal_cpu_budget_stops_all_members(self):
         feature = "qemu-goal-cpu-time-test"
         kernel = build_kernel(TARGET_DIR / feature, feature=feature)
