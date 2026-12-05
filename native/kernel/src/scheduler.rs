@@ -163,7 +163,10 @@ pub(crate) enum LaunchScope<'a> {
     File(usize),
     FileWithPipe(usize),
     ReadPair([usize; 2]),
-    ReadHandles(&'a [usize]),
+    ReadHandles {
+        sources: &'a [usize],
+        stdio: bool,
+    },
     Stdio,
     GoalObserver(usize),
     RenameReviewer(usize),
@@ -811,17 +814,19 @@ impl Scheduler {
             LaunchScope::ReadPair(handles) => self.tasks[self.current]
                 .fs
                 .grant_read_handles(fs, &handles)?,
-            LaunchScope::ReadHandles(handles) => {
-                launch.read_handle_count = Some(handles.len());
+            LaunchScope::ReadHandles { sources, .. } => {
+                launch.read_handle_count = Some(sources.len());
                 self.tasks[self.current]
                     .fs
-                    .grant_read_handles(fs, handles)?
+                    .grant_read_handles(fs, sources)?
             }
         };
         let pipes = match scope {
             #[cfg(feature = "qemu-goal-cpu-time-test")]
             LaunchScope::Goal { .. } if launch.program == Program::Grep => LaunchPipes::stdio(),
-            LaunchScope::Stdio => LaunchPipes::stdio(),
+            LaunchScope::Stdio | LaunchScope::ReadHandles { stdio: true, .. } => {
+                LaunchPipes::stdio()
+            }
             LaunchScope::FileWithPipe(_) => LaunchPipes {
                 stdin: None,
                 stdout: Some(Pipe::new()),

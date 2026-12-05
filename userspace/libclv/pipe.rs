@@ -2,8 +2,11 @@ use clv_abi::{PipeStream, SYS_PIPE_CLOSE, SYS_PIPE_READ, SYS_PIPE_WRITE};
 
 use super::{read_into, syscall, write_from};
 
+pub use clv_abi::PIPE_SELF;
+
 /// Reads stdout as the parent or stdin as the child into a stack buffer.
 /// A nonempty buffer receives zero bytes at EOF.
+/// A child can pass `PIPE_SELF` for its startup pipes.
 pub fn read(handle: usize, buffer: &mut [u8]) -> Option<&[u8]> {
     read_into(SYS_PIPE_READ, handle, buffer)
 }

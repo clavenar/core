@@ -355,11 +355,13 @@ count in `a3`. Its handles have consecutive IDs in the supplied order.
 The `clv::startup_read_handles` helper decodes that range. The IDs remain
 local to the child and become invalid individually on close. A list of
 four fills the child's RamFS table. The child can close a handle to make
-room for an `open_at` result.
+room for an `open_at` result. Mode 4 uses the same handle list and also
+attaches stdin and stdout pipes. The child uses `PIPE_SELF` (0) for its
+endpoints. The parent uses the returned launch handle.
 
-Both grant modes validate every source before allocating read-only child
+The grant modes validate every source before allocating read-only child
 handles with independent cursors. They reject protected and goal-scoped
-sources. Modes 0 and 1 start with an empty RamFS handle table. All four
+sources. Modes 0 and 1 start with an empty RamFS handle table. All five
 modes start without a working directory. The call returns
 a fresh, nonzero child handle in `a0` when the task is ready to run and -1 if
 the selector or mode is unknown, the image is unavailable, or the slot is
@@ -372,6 +374,8 @@ to pass a file handle and a confined directory handle to an ELF that
 expects grant kind 5. The program can use the second handle with `open_at`.
 Use `run external --read-handles /input.txt /workspace /settings.txt` for
 an ELF that expects grant kind 6.
+`ask --stdio external --read-handles /input.txt /settings.txt` starts
+such an ELF with stdin at EOF and copies its stdout to the console.
 
 Call 16 (`wait`) takes the child handle in `a0` and flags in `a1` (0 for
 default or 1 to collect protected detail). On collection, `a0` contains the
@@ -572,6 +576,9 @@ handle to read stdout.
 | 29 `pipe_read` | `a0` launch handle, `a1` writable user destination, `a2` capacity | Bytes read in order, or 0 at EOF |
 | 30 `pipe_write` | `a0` launch handle, `a1` user source, `a2` length | Bytes accepted, possibly a prefix |
 | 31 `pipe_close` | `a0` launch handle, `a1` stream (0 stdout or 1 stdin) | 0 after closing the caller's endpoint |
+
+A child can use `PIPE_SELF` in `a0` to address its own endpoints. Pipe
+waits, peer wakeups and output accounting use the child's launch handle.
 
 Each pipe holds 32 bytes. A nonempty write can sleep while the pipe is full.
 A nonempty read can sleep while it is empty and the writer is open. Both

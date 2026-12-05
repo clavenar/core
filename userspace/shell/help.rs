@@ -53,6 +53,8 @@ entries! {
         "ask [--echo | --read] <program> <text>" =>
             "Send a request and print the reply (default --echo)",
         "ask --stdio echo [<text>]" => "Send input through stdin and print stdout",
+        "ask --stdio external --read-handles <path> [<path> ...]" =>
+            "Print stdout from an ELF with read-only handles and empty stdin",
     },
     AskAt {
         "askat [--read | --echo] hello|external|external2 <dir> <payload>" =>

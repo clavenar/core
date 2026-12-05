@@ -511,6 +511,27 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.expect_line("wait external", b"external exited 0x0000000000000000")
                 self.expect_line("cat /pair.txt", b"left")
 
+    def test_external_read_handles_with_stdio(self):
+        with TemporaryDirectory(prefix="clavenar-read-handle-stream-") as directory:
+            path = Path(directory) / "external.elf"
+            build_external_probe(path, source="tests/fixtures/read_handle_stream.rs")
+            with self.boot_shell(qemu_args=("-initrd", shell_program_archive(path))):
+                first = "0123456789abcdefghijklmnopqrstuvwxyz"
+                self.shell.command(f"write /first.txt {first}")
+                self.shell.command("write /second.txt right")
+                self.shell.command("write --secret /hidden.txt hidden")
+                self.shell.command("run external --read-handles /first.txt /second.txt")
+                self.expect_line("wait external", b"external exited 0x0000000000000001")
+                self.expect_line(
+                    "ask --stdio external --read-handles /first.txt /hidden.txt",
+                    b"cannot run scoped external",
+                )
+                output = self.expect_line(
+                    "ask --stdio external --read-handles /first.txt /second.txt", first.encode()
+                )
+                self.assertIn(b"right", output.splitlines())
+                self.expect_line("wait external", b"external exited 0x0000000000000000")
+
     def test_external_elf_evaluates_a_wasm_constant(self):
         with TemporaryDirectory(prefix="clavenar-wasm-") as directory:
             worker = build_cargo_example(Path(directory), "wasm_const")

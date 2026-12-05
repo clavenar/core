@@ -1,4 +1,4 @@
-use clv_abi::PipeStream;
+use clv_abi::{PIPE_SELF, PipeStream};
 
 use super::{ChildLaunch, Scheduler, TaskState};
 use crate::arch::TrapFrame;
@@ -51,6 +51,7 @@ impl ChildLaunch {
 
 struct PipeAccess {
     child: usize,
+    handle: usize,
     peer: Option<usize>,
     is_parent: bool,
 }
@@ -70,7 +71,7 @@ impl Scheduler {
         frame: &mut TrapFrame,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> PipeResult {
-        let Some(access) = self.pipe_access(handle) else {
+        let Some(access @ PipeAccess { handle, .. }) = self.pipe_access(handle) else {
             return PipeResult::Error;
         };
         let launch = self.tasks[access.child].launch.as_mut().unwrap();
@@ -105,7 +106,7 @@ impl Scheduler {
         frame: &mut TrapFrame,
         copy: impl FnOnce(&mut [u8]) -> bool,
     ) -> PipeResult {
-        let Some(access) = self.pipe_access(handle) else {
+        let Some(access @ PipeAccess { handle, .. }) = self.pipe_access(handle) else {
             return PipeResult::Error;
         };
         let stream = if access.is_parent {
@@ -152,7 +153,7 @@ impl Scheduler {
     }
 
     pub(crate) fn close_pipe(&mut self, handle: usize, stream: PipeStream) -> bool {
-        let Some(access) = self.pipe_access(handle) else {
+        let Some(access @ PipeAccess { handle, .. }) = self.pipe_access(handle) else {
             return false;
         };
         let reader = match stream {
@@ -172,23 +173,24 @@ impl Scheduler {
     }
 
     fn pipe_access(&self, handle: usize) -> Option<PipeAccess> {
-        let child = self.launch_index(handle)?;
-        let parent = self.live_parent(self.tasks[child].launch.as_ref()?.parent);
-        if self.current == child {
-            Some(PipeAccess {
-                child,
-                peer: parent,
-                is_parent: false,
-            })
-        } else if parent == Some(self.current) {
-            Some(PipeAccess {
-                child,
-                peer: Some(child),
-                is_parent: true,
-            })
+        let child = if handle == PIPE_SELF {
+            self.current
         } else {
-            None
+            self.launch_index(handle)?
+        };
+        let launch = self.tasks[child].launch.as_ref()?;
+        let parent = self.live_parent(launch.parent);
+        let is_parent = self.current != child;
+        if is_parent && parent != Some(self.current) {
+            return None;
         }
+        Some(PipeAccess {
+            child,
+            // Wait states and goal accounting use the actual launch ID.
+            handle: launch.handle,
+            peer: if is_parent { Some(child) } else { parent },
+            is_parent,
+        })
     }
 
     fn pipes(&mut self, child: usize) -> &mut LaunchPipes {

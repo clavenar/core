@@ -143,61 +143,11 @@ impl Children {
                 }
             }
             Some(program) if program.external_slot().is_some() => {
-                self.run_with_read_handles(program, directory)
+                if let Some(handle) = spawn_read_paths(program, directory, false) {
+                    self.handles[program as usize] = handle;
+                }
             }
             _ => Entry::Run.usage(),
-        }
-    }
-
-    // Keep the path and handle tables off the shell command loop's stack frame.
-    #[inline(never)]
-    fn run_with_read_handles(&mut self, program: Program, arguments: &[u8]) {
-        let (mode, mut arguments) = split_word(arguments);
-        let pair = match mode {
-            b"--read-pair" => true,
-            b"--read-handles" => false,
-            _ => return Entry::Run.usage(),
-        };
-        let mut paths: [&[u8]; SPAWN_READ_HANDLE_LIMIT] = [&[]; SPAWN_READ_HANDLE_LIMIT];
-        let mut count = 0;
-        for slot in &mut paths {
-            if arguments.is_empty() {
-                break;
-            }
-            let Some((path, rest)) = split_literal(arguments).filter(|(path, _)| !path.is_empty())
-            else {
-                return Entry::Run.usage();
-            };
-            *slot = path;
-            count += 1;
-            arguments = rest;
-        }
-        if !arguments.is_empty() || count == 0 || (pair && count != 2) {
-            return Entry::Run.usage();
-        }
-        // Keep all source handles open until the kernel has installed the child handles.
-        let mut sources = [const { None }; SPAWN_READ_HANDLE_LIMIT];
-        let mut handles = [0; SPAWN_READ_HANDLE_LIMIT];
-        for ((slot, id), path) in sources
-            .iter_mut()
-            .zip(&mut handles)
-            .zip(paths.iter().take(count))
-        {
-            let Some(source) = OpenHandle::open(path, OPEN_READ) else {
-                return print(b"cannot open path\r\n");
-            };
-            *id = source.id();
-            *slot = Some(source);
-        }
-        let result = if pair {
-            clv::spawn_read_pair(program as usize, handles[0], handles[1])
-        } else {
-            clv::spawn_read_handles(program as usize, &handles[..count])
-        };
-        if let Some(handle) = result {
-            self.handles[program as usize] = handle;
-        } else {
-            print_line(&[b"cannot run scoped ", program.name().as_bytes()]);
         }
     }
 
@@ -771,10 +721,19 @@ impl Children {
     }
 
     fn ask_stdio(&mut self, arguments: &[u8]) {
-        let (b"echo", text) = split_word(arguments) else {
-            return Entry::Ask.usage();
+        let (name, text) = split_word(arguments);
+        let program = match Program::named(name) {
+            Some(program) if program.external_slot().is_some() => {
+                if let Some(handle) = spawn_read_paths(program, text, true) {
+                    self.handles[program as usize] = handle;
+                    pipe::close_stdin(handle);
+                    print_stream(handle);
+                }
+                return;
+            }
+            Some(Program::Echo) => Program::Echo as usize,
+            _ => return Entry::Ask.usage(),
         };
-        let program = Program::Echo as usize;
         let Some(handle) = clv::spawn_stdio(program) else {
             return print(b"cannot start stdio echo\r\n");
         };
@@ -1280,6 +1239,65 @@ fn grep_pattern(arguments: &[u8]) -> Option<(&[u8], &[u8])> {
         return None;
     };
     split_literal(rest)
+}
+
+// Keep the path and handle tables off the shell command loop's stack frame.
+#[inline(never)]
+fn spawn_read_paths(program: Program, arguments: &[u8], stdio: bool) -> Option<usize> {
+    let usage = || {
+        if stdio { Entry::Ask } else { Entry::Run }.usage();
+        None
+    };
+    let (mode, mut arguments) = split_word(arguments);
+    let pair = match mode {
+        b"--read-pair" if !stdio => true,
+        b"--read-handles" => false,
+        _ => return usage(),
+    };
+    let mut paths: [&[u8]; SPAWN_READ_HANDLE_LIMIT] = [&[]; SPAWN_READ_HANDLE_LIMIT];
+    let mut count = 0;
+    for slot in &mut paths {
+        if arguments.is_empty() {
+            break;
+        }
+        let Some((path, rest)) = split_literal(arguments).filter(|(path, _)| !path.is_empty())
+        else {
+            return usage();
+        };
+        *slot = path;
+        count += 1;
+        arguments = rest;
+    }
+    if !arguments.is_empty() || count == 0 || (pair && count != 2) {
+        return usage();
+    }
+    // Keep all source handles open until the kernel installs the child handles.
+    let mut sources = [const { None }; SPAWN_READ_HANDLE_LIMIT];
+    let mut handles = [0; SPAWN_READ_HANDLE_LIMIT];
+    for ((slot, id), path) in sources
+        .iter_mut()
+        .zip(&mut handles)
+        .zip(paths.iter().take(count))
+    {
+        let Some(source) = OpenHandle::open(path, OPEN_READ) else {
+            print(b"cannot open path\r\n");
+            return None;
+        };
+        *id = source.id();
+        *slot = Some(source);
+    }
+    let selection = program as usize;
+    let result = if pair {
+        clv::spawn_read_pair(selection, handles[0], handles[1])
+    } else if stdio {
+        clv::spawn_read_handles_with_stdio(selection, &handles[..count])
+    } else {
+        clv::spawn_read_handles(selection, &handles[..count])
+    };
+    if result.is_none() {
+        print_line(&[b"cannot run scoped ", program.name().as_bytes()]);
+    }
+    result
 }
 
 fn spawn_scoped(

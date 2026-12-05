@@ -133,7 +133,12 @@ pub const SPAWN_READ_PAIR: usize = 2;
 /// Installs one to four read-only RamFS handles from `a2` through `a5`.
 /// Fill unused trailing registers with `NO_RAMFS_HANDLE`.
 pub const SPAWN_READ_HANDLES: usize = 3;
+/// Installs the same read handle list and attaches stdin and stdout pipes.
+pub const SPAWN_READ_HANDLES_STDIO: usize = 4;
 pub const SPAWN_READ_HANDLE_LIMIT: usize = 4;
+
+/// A child can address its own stdin or stdout without a startup pipe handle.
+pub const PIPE_SELF: usize = 0;
 
 /// Stream selected by `pipe_close` in `a1`.
 #[derive(Clone, Copy)]

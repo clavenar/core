@@ -18,12 +18,12 @@ use clv_abi::{
     AbiVersion, ChildEvent, CompletionKind, GrantKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE,
     NO_DIRECTORY_GRANT, NO_RAMFS_HANDLE, NativeCpuFeatures, PROBE_ABI_COMPATIBILITY,
     PROBE_ABI_VERSION, PROBE_CPU_FEATURES, READ_CONSOLE_WAIT, ReplyKind, RequestKind,
-    SPAWN_READ_HANDLE_LIMIT, SPAWN_READ_HANDLES, SPAWN_READ_PAIR, SPAWN_STDIO, SYS_EVENT_WAIT,
-    SYS_EXIT, SYS_MESSAGE_RECV, SYS_MESSAGE_SEND, SYS_PROBE, SYS_READ_CONSOLE, SYS_REPLY_RECV,
-    SYS_REPLY_SEND, SYS_REQUEST_RECV, SYS_SPAWN, SYS_SPAWN_AT, SYS_SPAWN_AT_WITH_MESSAGE,
-    SYS_SPAWN_REQUEST, SYS_SPAWN_WITH_FILE, SYS_SPAWN_WITH_FILE_ARG, SYS_SPAWN_WITH_FILE_PIPE,
-    SYS_SPAWN_WITH_MESSAGE, SYS_TIMER_FIRED, SYS_WAIT, SYS_WRITE_CONSOLE, SYSCALL_ERROR,
-    WAIT_SHOW_PROTECTED, WaitCompletion,
+    SPAWN_READ_HANDLE_LIMIT, SPAWN_READ_HANDLES, SPAWN_READ_HANDLES_STDIO, SPAWN_READ_PAIR,
+    SPAWN_STDIO, SYS_EVENT_WAIT, SYS_EXIT, SYS_MESSAGE_RECV, SYS_MESSAGE_SEND, SYS_PROBE,
+    SYS_READ_CONSOLE, SYS_REPLY_RECV, SYS_REPLY_SEND, SYS_REQUEST_RECV, SYS_SPAWN, SYS_SPAWN_AT,
+    SYS_SPAWN_AT_WITH_MESSAGE, SYS_SPAWN_REQUEST, SYS_SPAWN_WITH_FILE, SYS_SPAWN_WITH_FILE_ARG,
+    SYS_SPAWN_WITH_FILE_PIPE, SYS_SPAWN_WITH_MESSAGE, SYS_TIMER_FIRED, SYS_WAIT, SYS_WRITE_CONSOLE,
+    SYSCALL_ERROR, WAIT_SHOW_PROTECTED, WaitCompletion,
 };
 use core::arch::asm;
 
@@ -249,24 +249,22 @@ pub fn spawn_read_pair(program: usize, first: usize, second: usize) -> Option<us
 
 /// Starts a child with one to four read-only handles in the supplied order.
 pub fn spawn_read_handles(program: usize, handles: &[usize]) -> Option<usize> {
+    spawn_read_handle_list(program, handles, SPAWN_READ_HANDLES)
+}
+
+/// Starts a child with read-only handles and pipes for stdin and stdout.
+pub fn spawn_read_handles_with_stdio(program: usize, handles: &[usize]) -> Option<usize> {
+    spawn_read_handle_list(program, handles, SPAWN_READ_HANDLES_STDIO)
+}
+
+fn spawn_read_handle_list(program: usize, handles: &[usize], mode: usize) -> Option<usize> {
     if handles.is_empty() || handles.contains(&NO_RAMFS_HANDLE) {
         return None;
     }
     let mut arguments = [NO_RAMFS_HANDLE; SPAWN_READ_HANDLE_LIMIT];
     arguments.get_mut(..handles.len())?.copy_from_slice(handles);
     let [first, second, third, fourth] = arguments;
-    syscall_result(
-        ecall6(
-            SYS_SPAWN,
-            program,
-            SPAWN_READ_HANDLES,
-            first,
-            second,
-            third,
-            fourth,
-        )
-        .0,
-    )
+    syscall_result(ecall6(SYS_SPAWN, program, mode, first, second, third, fourth).0)
 }
 
 /// Decodes the read handle list in a child's entry arguments `a1` through `a3`.

@@ -1094,6 +1094,11 @@ read-only handles. A child receives the first local handle and the list
 length. The list can mix files and confined directories.
 [Native spawn ABI](docs/native-syscall-abi.md#process-lifecycle-and-launch-messages)
 
+Core 0.11.256 and ABI 0.0.263 let a Native child use these handles with
+bounded stdin and stdout pipes in the same launch. The shell can attach
+the files, close stdin and stream the child's stdout.
+[Native spawn ABI](docs/native-syscall-abi.md#process-lifecycle-and-launch-messages)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per
