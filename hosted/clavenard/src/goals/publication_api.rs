@@ -29,6 +29,12 @@ impl Goals {
         let Some(goal) = self.goals.get(&target).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
+        if goal.summary.hierarchy.is_some() {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "goal delegation uses direct sealed input",
+            );
+        }
         if goal.summary.state != GoalState::Ready || &target == source {
             return Reply::error(
                 ErrorCode::InvalidState,

@@ -1327,11 +1327,32 @@ allowance. A worker outcome with missing usage retains the full charge.
 
 Each child inherits the pinned Linux sandbox and can request up to the
 supervisor's wall-time limit for its worker. The initial offline authority
-covers pinned execution, private result collection and status. Cancelling
-the supervisor drains active children before committing its cancellation.
-Close and forget retained children before forgetting the supervisor.
-Ledger schema 32 preserves lineage, reservations and recorded charges in
-backups and audits.
+covers pinned execution, private result collection, status and explicit
+delegation of a sealed input. Cancelling the supervisor drains active
+children before committing its cancellation. Close and forget retained
+children before forgetting the supervisor.
+
+For a worker profile that reads `/input`, use a ready supervisor and
+select its current grant by ID when creating the child.
+
+```sh
+grant=$("$daemon_bin" goal "$runtime" grant-input "$supervisor" ./input.txt |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["input"]["grant_id"])')
+child=$("$daemon_bin" goal "$runtime" create "Read sealed input" --egress offline \
+  --parent "$supervisor" --cpu-ms 50 --parent-input "$grant" |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["goal"]["id"])')
+"$daemon_bin" goal "$runtime" start "$child"
+"$daemon_bin" goal "$runtime" revoke-input "$supervisor" --grant-id "$grant"
+```
+
+The child receives a distinct read-only grant for the same bytes. Schema
+33 records its source grant alongside the CPU allocation in the ledger
+and closed-goal audit. Revoking the supervisor's grant cancels ready
+and running children that selected it. Revocation for hierarchical goals
+uses the explicit command and their reflex watches can observe outcomes.
+After restart, the ledger retains the receipts and marks unstarted sealed
+input discarded. Revoke the old source grant to cancel its remaining
+children before issuing new input.
 
 #### Recover a Hosted worker outcome
 

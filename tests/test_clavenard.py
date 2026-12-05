@@ -2451,6 +2451,93 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(refused["code"], "limit")
 
     @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
+    def test_child_inherits_one_sealed_supervisor_input(self):
+        config, _ = self.delegated_profile("input")
+        state = self.runtime / "state"
+        data = b"Exact supervisor bytes\0\xff\n"
+        with serve(self.runtime, "--config", config, "--state", state):
+            parent = create(self.runtime, "Supervisor", egress="offline", child_cpu_ms=300)
+            input = require(self.runtime, "goal-grant-input", "goal-input", id=parent, data_hex=data.hex())["input"]
+            options = {"name": "Child work", "egress": "offline", "parent": parent, "cpu_ms": 100}
+            wrong = "0" * 32 if input["grant_id"] != "0" * 32 else "1" * 32
+            refused = require(self.runtime, "goal-create", "error", **options, parent_input=wrong)
+            self.assertEqual(refused["code"], "conflict")
+            self.assertEqual(require(self.runtime, "goal-status", "goal", id=parent)["goal"]["hierarchy"]["reserved_cpu_ms"], 0)
+            launched = run([DAEMON, "goal", self.runtime, "create", "Child work", "--egress", "offline",
+                            "--parent", parent, "--cpu-ms", "100", "--parent-input", input["grant_id"]],
+                           capture_output=True, check=True, timeout=4)
+            child = json.loads(launched.stdout)["result"]["goal"]
+            self.assertEqual(child["hierarchy"]["source_grant_id"], input["grant_id"])
+            child = child["id"]
+            inherited = require(self.runtime, "goal-input-status", "goal-input", id=child)["input"]
+            self.assertNotEqual(inherited["grant_id"], input["grant_id"])
+            self.assertEqual(inherited, input | {"grant_id": inherited["grant_id"]})
+            require(self.runtime, "goal-start", "goal", id=child)
+            self.assertEqual(await_outcome(self.runtime, child)["state"], "succeeded")
+            self.assertEqual(require(self.runtime, "goal-result", "goal-result", id=child)["stdout_hex"], data.hex())
+            self.assertEqual(require(self.runtime, "goal-input-status", "goal-input", id=parent)["input"], input)
+            require(self.runtime, "goal-close", "goal", id=child)
+            audited = require(self.runtime, "goal-audit", "goal-audit", id=child)["packet"]["record"]
+            self.assertEqual(audited["goal"]["hierarchy"]["source_grant_id"], input["grant_id"])
+            self.assertEqual(audited["input"], inherited | {"state": "dispatched"})
+
+    @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
+    def test_supervisor_revocation_drains_only_children_using_that_input(self):
+        config, cgroups = self.delegated_profile("hold-input")
+        state, restored = self.runtime / "state", self.runtime / "restored"
+        data = b"private".hex()
+        with serve(self.runtime, "--config", config, "--state", state):
+            parent = create(self.runtime, egress="offline", child_cpu_ms=1600)
+            input = require(self.runtime, "goal-grant-input", "goal-input", id=parent, data_hex=data)["input"]
+            expected = input["grant_id"]
+            options = {"egress": "offline", "parent": parent}
+            user = create(self.runtime, **options, cpu_ms=1000, parent_input=expected)
+            queued = create(self.runtime, **options, cpu_ms=200, parent_input=expected)
+            independent = create(self.runtime, **options, cpu_ms=200)
+            require(self.runtime, "goal-start", "goal", id=user)
+            running_domain = cgroups / f"clv-goal-{user}"
+            self.assertIn("populated 1", (running_domain / "cgroup.events").read_text())
+            wrong = "0" * 32 if expected != "0" * 32 else "1" * 32
+            stale = require(self.runtime, "goal-revoke-input", "error", id=parent, grant_id=wrong)
+            self.assertEqual(stale["code"], "conflict")
+            self.assertTrue(running_domain.exists())
+            own = require(self.runtime, "goal-revoke-input", "error", id=user)
+            self.assertEqual(own["code"], "forbidden")
+            with ledger_connection(state / "goals.sqlite3") as database:
+                database.execute("""
+                    CREATE TRIGGER hold_inherited_revocation BEFORE UPDATE ON goals
+                    WHEN json_extract(OLD.summary, '$.state') = 'running'
+                     AND json_extract(NEW.summary, '$.state') = 'cancelled'
+                     AND json_extract(NEW.summary, '$.hierarchy.source_grant_id') IS NOT NULL
+                    BEGIN SELECT RAISE(ABORT, 'fixture holds inherited revocation'); END
+                """)
+            failed = require(self.runtime, "goal-revoke-input", "error", id=parent, grant_id=expected)
+            self.assertEqual(failed["code"], "unavailable")
+            self.assertFalse(running_domain.exists())
+            self.assertEqual(require(self.runtime, "goal-input-status", "goal-input", id=parent)["input"], input)
+            with ledger_connection(state / "goals.sqlite3") as database:
+                database.execute("DROP TRIGGER hold_inherited_revocation")
+            self.assertEqual(await_outcome(self.runtime, user)["state"], "cancelled")
+            revoked = require(self.runtime, "goal-revoke-input", "goal-input", id=parent, grant_id=expected)["input"]
+            self.assertEqual(revoked, input | {"state": "revoked"})
+            self.assertFalse(running_domain.exists())
+            for child in (user, queued):
+                self.assertEqual(require(self.runtime, "goal-status", "goal", id=child)["goal"]["state"], "cancelled")
+            self.assertEqual(require(self.runtime, "goal-status", "goal", id=independent)["goal"]["state"], "ready")
+            replacement = require(self.runtime, "goal-grant-input", "goal-input", id=parent, data_hex=data)["input"]
+            self.assertNotEqual(replacement["grant_id"], expected)
+            recovered = create(self.runtime, **options, cpu_ms=200, parent_input=replacement["grant_id"])
+        backup_and_restore(self.runtime, state, restored)
+        with serve(self.runtime, "--config", config, "--state", restored):
+            self.assertEqual(require(self.runtime, "goal-input-status", "goal-input", id=parent)["input"]["state"], "discarded")
+            self.assertEqual(require(self.runtime, "goal-input-status", "goal-input", id=recovered)["input"]["state"], "discarded")
+            self.assertEqual(require(self.runtime, "goal-start", "error", id=recovered)["code"], "invalid-state")
+            self.assertEqual(require(self.runtime, "goal-grant-input", "error", id=parent, data_hex=data)["code"], "conflict")
+            require(self.runtime, "goal-revoke-input", "goal-input", id=parent, grant_id=replacement["grant_id"])
+            self.assertEqual(require(self.runtime, "goal-status", "goal", id=recovered)["goal"]["state"], "cancelled")
+            self.assertEqual(require(self.runtime, "goal-status", "goal", id=independent)["goal"]["state"], "ready")
+
+    @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
     def test_select_approved_linux_profiles_and_preserve_their_checkpoint_binding(self):
         config, parent = self.delegated_profile("hold-input")
         settings = json.loads(config.read_text())

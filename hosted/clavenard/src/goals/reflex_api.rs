@@ -27,6 +27,12 @@ impl Goals {
             );
         }
         let grant_id = if rule.mode != Mode::Observe {
+            if goal.summary.hierarchy.is_some() {
+                return Reply::error(
+                    ErrorCode::Forbidden,
+                    "hierarchical goals use observe watches and explicit input revocation",
+                );
+            }
             let Some(grant) = goal.grant_observation() else {
                 return Reply::error(
                     ErrorCode::InvalidState,

@@ -1,8 +1,12 @@
-//! Reserve CPU for one level of offline Linux child goals.
+//! Reserve CPU and delegate sealed input for offline Linux child goals.
 
-use super::{EgressPolicy, Goal, GoalId, GoalState, GoalSummary, Goals, valid_sha256};
+use super::{
+    EgressPolicy, Goal, GoalId, GoalState, GoalSummary, Goals, persistence_error, valid_id,
+    valid_sha256,
+};
 use crate::cgroup::ResourceUsage;
 use crate::protocol::{CreateGoal, ErrorCode, Reply};
+use crate::sandbox::{InputGrant, InputState};
 use crate::store::StoredGoal;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -18,12 +22,28 @@ pub enum GoalHierarchy {
         parent: GoalId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         charged_cpu_ms: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_grant_id: Option<String>,
     },
+}
+
+pub(super) struct ChildAdmission {
+    pub supervisor: GoalSummary,
+    pub input: Option<InputGrant>,
 }
 
 impl Goal {
     pub(super) fn has_live_child_work(&self) -> bool {
         matches!(self.summary.state, GoalState::Ready | GoalState::Running)
+    }
+
+    pub(super) fn delegated_input_source(&self) -> Option<&str> {
+        match &self.summary.hierarchy {
+            Some(GoalHierarchy::Child {
+                source_grant_id, ..
+            }) => source_grant_id.as_deref(),
+            _ => None,
+        }
     }
 }
 
@@ -32,7 +52,17 @@ impl Goals {
         &self,
         owner: libc::uid_t,
         request: &mut CreateGoal,
-    ) -> Result<Option<GoalSummary>, Reply> {
+    ) -> Result<Option<ChildAdmission>, Reply> {
+        if request
+            .parent_input
+            .as_deref()
+            .is_some_and(|id| request.parent.is_none() || !valid_id(id))
+        {
+            return Err(Reply::error(
+                ErrorCode::InvalidRequest,
+                "supply a supervisor and a valid input grant ID",
+            ));
+        }
         if request.child_cpu_ms.is_none() && request.parent.is_none() {
             return Ok(None);
         }
@@ -113,7 +143,15 @@ impl Goals {
         }
         request.sandbox_sha256.clone_from(&updated.sandbox_sha256);
         request.timeout_ms = Some(timeout);
-        Ok(Some(updated))
+        let input = request
+            .parent_input
+            .as_deref()
+            .map(|expected| inherit_input(parent, expected))
+            .transpose()?;
+        Ok(Some(ChildAdmission {
+            supervisor: updated,
+            input,
+        }))
     }
 
     pub(super) fn children<'a>(
@@ -136,16 +174,33 @@ impl Goals {
     }
 }
 
+fn inherit_input(parent: &Goal, expected: &str) -> Result<InputGrant, Reply> {
+    let input = parent
+        .input
+        .as_ref()
+        .filter(|input| input.receipt.state == InputState::Issued)
+        .ok_or_else(|| {
+            Reply::error(
+                ErrorCode::InvalidState,
+                "the supervisor has no live input grant",
+            )
+        })?;
+    if input.receipt.grant_id.as_deref() != Some(expected) {
+        return Err(Reply::error(
+            ErrorCode::Conflict,
+            "the supervisor's input grant differs",
+        ));
+    }
+    input.delegated().map_err(persistence_error)
+}
+
 pub(crate) fn measured_charge(usage: ResourceUsage, allowance: u32) -> u32 {
     usage.cpu_usec.div_ceil(1000).min(u64::from(allowance)) as u32
 }
 
 pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid Hosted goal hierarchy");
-    let summaries: BTreeMap<_, _> = goals
-        .iter()
-        .map(|goal| (&goal.summary.id, &goal.summary))
-        .collect();
+    let retained: BTreeMap<_, _> = goals.iter().map(|goal| (&goal.summary.id, goal)).collect();
     let mut child_reservations = BTreeMap::<_, u32>::new();
     for goal in goals {
         let summary = &goal.summary;
@@ -163,7 +218,10 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
             || summary.inference_request_ceiling.is_some()
             || summary.tool_call_ceiling.is_some()
             || summary.checkpoint_generation.is_some()
-            || goal.input.is_some()
+            || goal
+                .input
+                .as_ref()
+                .is_some_and(|input| !input.is_direct() || input.grant_id.is_none())
         {
             return Err(invalid());
         }
@@ -177,6 +235,11 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
                     || summary.worker_sha256.is_some()
                     || goal.output.is_some()
                     || goal.usage.is_some()
+                    || goal.input.as_ref().is_some_and(|input| {
+                        input.state == InputState::Dispatched
+                            || input.state == InputState::Issued
+                                && summary.state != GoalState::Ready
+                    })
                 {
                     return Err(invalid());
                 }
@@ -184,18 +247,39 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
             GoalHierarchy::Child {
                 parent,
                 charged_cpu_ms,
+                source_grant_id,
             } => {
-                let supervisor = summaries.get(parent).ok_or_else(invalid)?;
+                let supervisor = retained.get(parent).ok_or_else(invalid)?;
                 let Some(GoalHierarchy::Supervisor { reserved_cpu_ms }) =
-                    supervisor.hierarchy.as_ref()
+                    supervisor.summary.hierarchy.as_ref()
                 else {
                     return Err(invalid());
                 };
-                if summary.sandbox_sha256 != supervisor.sandbox_sha256
-                    || summary.timeout_ms > supervisor.timeout_ms
+                let live = matches!(summary.state, GoalState::Ready | GoalState::Running);
+                let input_valid = match (source_grant_id, &goal.input) {
+                    (None, None) => true,
+                    (Some(source), Some(input)) => {
+                        valid_id(source)
+                            && input.grant_id.as_ref() != Some(source)
+                            && (!live
+                                || supervisor.input.as_ref().is_some_and(|prior| {
+                                    prior.grant_id.as_ref() == Some(source)
+                                        && matches!(
+                                            prior.state,
+                                            InputState::Issued | InputState::Discarded
+                                        )
+                                        && prior.permits_reissued_snapshot(input)
+                                }))
+                    }
+                    _ => false,
+                };
+                if summary.sandbox_sha256 != supervisor.summary.sandbox_sha256
+                    || summary.timeout_ms > supervisor.summary.timeout_ms
                     || summary.state == GoalState::Paused
-                    || matches!(summary.state, GoalState::Ready | GoalState::Running)
-                        && (supervisor.state != GoalState::Ready || charged_cpu_ms.is_some())
+                    || !input_valid
+                    || live
+                        && (supervisor.summary.state != GoalState::Ready
+                            || charged_cpu_ms.is_some())
                     || charged_cpu_ms.is_some_and(|charge| {
                         charge > cpu
                             || goal

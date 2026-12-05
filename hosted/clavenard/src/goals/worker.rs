@@ -366,7 +366,7 @@ impl Goals {
         self.cancel_one(owner, id)
     }
 
-    fn cancel_one(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
+    pub(super) fn cancel_one(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
         let Some(goal) = self.goals.get_mut(id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
@@ -394,7 +394,13 @@ impl Goals {
             } else {
                 let store = store.expect("goal delegation requires durable state");
                 store
-                    .finish(owner, &mut outcome.summary, None, outcome.usage, None)
+                    .finish(
+                        owner,
+                        &mut outcome.summary,
+                        None,
+                        outcome.usage,
+                        goal.input_receipt(),
+                    )
                     .map(|supervisor| {
                         goal.apply_worker_outcome(outcome);
                         supervisor

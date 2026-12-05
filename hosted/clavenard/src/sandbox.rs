@@ -280,6 +280,10 @@ pub enum InputOrigin {
 }
 
 impl InputReceipt {
+    pub fn is_direct(&self) -> bool {
+        self.tool.is_none() && self.publication.is_none() && self.native_tree.is_none()
+    }
+
     pub fn matches_publication(&self, receipt: &Publication) -> bool {
         receipt.state == PublicationState::Published
             && self
@@ -324,9 +328,7 @@ impl InputReceipt {
 
     pub fn matches_payload(&self, bytes: &[u8], origin: &InputOrigin, reissue: bool) -> bool {
         let same_origin = match origin {
-            InputOrigin::Direct => {
-                self.tool.is_none() && self.publication.is_none() && self.native_tree.is_none()
-            }
+            InputOrigin::Direct => self.is_direct(),
             InputOrigin::Tool(tool) => {
                 self.tool.as_ref() == Some(tool)
                     && self.publication.is_none()
@@ -382,6 +384,16 @@ impl InputGrant {
             sealed: None,
             receipt,
         }
+    }
+
+    pub fn delegated(&self) -> io::Result<Self> {
+        let sealed = self.reopen()?;
+        let mut receipt = self.receipt.clone();
+        receipt.grant_id = Some(crate::protocol::random_id()?);
+        Ok(Self {
+            sealed: Some(sealed),
+            receipt,
+        })
     }
 
     pub fn from_bytes(bytes: &[u8], origin: InputOrigin) -> io::Result<Self> {

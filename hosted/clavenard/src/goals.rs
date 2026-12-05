@@ -620,8 +620,9 @@ impl Goals {
     }
 
     fn create(&mut self, owner: libc::uid_t, mut request: CreateGoal) -> Reply {
-        let parent_update = match self.prepare_hierarchy(owner, &mut request) {
-            Ok(reservation) => reservation,
+        let (parent_update, input) = match self.prepare_hierarchy(owner, &mut request) {
+            Ok(Some(admission)) => (Some(admission.supervisor), admission.input),
+            Ok(None) => (None, None),
             Err(reply) => return reply,
         };
         let CreateGoal {
@@ -630,6 +631,7 @@ impl Goals {
             cpu_ms,
             child_cpu_ms,
             parent,
+            parent_input,
             definition,
             model_tokens,
             inference_requests,
@@ -681,6 +683,7 @@ impl Goals {
                 parent.map(|parent| GoalHierarchy::Child {
                     parent,
                     charged_cpu_ms: None,
+                    source_grant_id: parent_input,
                 })
             },
             |_| Some(GoalHierarchy::Supervisor { reserved_cpu_ms: 0 }),
@@ -765,7 +768,12 @@ impl Goals {
             exit_code: None,
         };
         if let Some(store) = &self.store
-            && let Err(error) = store.insert(owner, &summary, parent_update.as_ref())
+            && let Err(error) = store.insert(
+                owner,
+                &summary,
+                input.as_ref().map(|grant| &grant.receipt),
+                parent_update.as_ref(),
+            )
         {
             return persistence_error(error);
         }
@@ -774,7 +782,7 @@ impl Goals {
             summary: summary.clone(),
             run: None,
             output: None,
-            input: None,
+            input,
             usage: None,
             pending_worker_outcome: None,
             volatile_events: egress
@@ -788,15 +796,21 @@ impl Goals {
     }
 
     fn revoke_input(&mut self, owner: libc::uid_t, id: GoalId, expected: Option<&str>) -> Reply {
-        let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
         if goal.pending_worker_outcome.is_some() {
             return worker::outcome_pending();
         }
-        let Some(input) = goal.input.as_mut() else {
+        let Some(input) = goal.input.as_ref() else {
             return Reply::error(ErrorCode::NotFound, "the goal has no input grant");
         };
+        if goal.delegated_input_source().is_some() {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "cancel the child or revoke the supervisor's input grant",
+            );
+        }
         if let Some(expected) = expected {
             if !valid_id(expected) {
                 return Reply::error(ErrorCode::InvalidRequest, "invalid input grant ID");
@@ -815,21 +829,44 @@ impl Goals {
         if !was_running && goal.summary.state != GoalState::Ready {
             return Reply::error(ErrorCode::InvalidState, "the goal already has an outcome");
         }
+        let mut receipt = input.receipt.clone();
+        receipt.state = InputState::Revoked;
+        if matches!(
+            goal.summary.hierarchy,
+            Some(GoalHierarchy::Supervisor { .. })
+        ) && let Some(source) = receipt.grant_id.as_deref()
+        {
+            let children: Vec<_> = self
+                .children(owner, &id)
+                .filter(|child| {
+                    child.has_live_child_work() && child.delegated_input_source() == Some(source)
+                })
+                .map(|child| child.summary.id.clone())
+                .collect();
+            for child in children {
+                let reply = self.cancel_one(owner, &child);
+                if matches!(reply, Reply::Error { .. }) {
+                    return reply;
+                }
+            }
+        }
+        let goal = self
+            .goals
+            .get_mut(&id)
+            .expect("the input grant retains its owning goal");
         if let Some(run) = goal.run.as_mut()
             && let Err(error) = run.terminate()
         {
             eprintln!("clavenard input revocation: {error}");
             return Reply::error(ErrorCode::Unavailable, "the worker could not be reaped");
         }
-        let mut receipt = input.receipt.clone();
-        receipt.state = InputState::Revoked;
         if !was_running
             && let Err(error) =
                 persist_summary(self.store.as_ref(), owner, &goal.summary, Some(&receipt))
         {
             return persistence_error(error);
         }
-        input.revoke();
+        goal.input.as_mut().expect("validated input grant").revoke();
         if was_running {
             goal.finish(GoalState::Revoked, None, None);
             if let Err(error) = persist_outcome(self.store.as_ref(), goal) {
@@ -898,14 +935,37 @@ impl Goals {
         data: &[u8],
         origin: InputOrigin,
     ) -> Reply {
-        let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
-        if goal.summary.hierarchy.is_some() {
-            return Reply::error(
-                ErrorCode::Forbidden,
-                "goal delegation cannot add input grants",
-            );
+        match &goal.summary.hierarchy {
+            Some(GoalHierarchy::Child { .. }) => {
+                return Reply::error(
+                    ErrorCode::Forbidden,
+                    "child input must come from its supervisor",
+                );
+            }
+            Some(GoalHierarchy::Supervisor { .. }) => {
+                if !matches!(origin, InputOrigin::Direct) {
+                    return Reply::error(
+                        ErrorCode::Forbidden,
+                        "a supervisor accepts direct sealed input",
+                    );
+                }
+                if goal
+                    .input_receipt()
+                    .is_some_and(|input| input.state != InputState::Issued)
+                    && self.children(owner, &id).any(|child| {
+                        child.has_live_child_work() && child.delegated_input_source().is_some()
+                    })
+                {
+                    return Reply::error(
+                        ErrorCode::Conflict,
+                        "cancel children using the earlier grant before replacing it",
+                    );
+                }
+            }
+            None => {}
         }
         let checkpoint = match goal.current_checkpoint(self.store.as_ref()) {
             Ok(checkpoint) => checkpoint,
@@ -993,7 +1053,10 @@ impl Goals {
                 {
                     return persistence_error(error);
                 }
-                goal.input = Some(grant);
+                self.goals
+                    .get_mut(&id)
+                    .expect("the input goal still exists")
+                    .input = Some(grant);
                 Reply::GoalInput { id, input }
             }
             Err(error) => {
@@ -1032,7 +1095,7 @@ impl Goals {
                     self.store
                         .as_ref()
                         .expect("goal delegation requires durable state")
-                        .finish(owner, &mut summary, None, None, None)
+                        .finish(owner, &mut summary, None, None, input.as_ref())
                 } else {
                     persist_summary(self.store.as_ref(), owner, &summary, input.as_ref())
                         .map(|()| None)

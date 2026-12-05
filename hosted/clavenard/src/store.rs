@@ -26,8 +26,8 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-// Version 32 records settled CPU charges in child-goal summaries.
-pub const SCHEMA_VERSION: u32 = 32;
+// Version 33 records the source grant for delegated child input.
+pub const SCHEMA_VERSION: u32 = 33;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -316,20 +316,22 @@ impl Store {
         &self,
         owner: libc::uid_t,
         summary: &GoalSummary,
+        input: Option<&InputReceipt>,
         supervisor: Option<&GoalSummary>,
     ) -> io::Result<()> {
         let text = serde_json::to_string(summary)?;
+        let input = input.map(serde_json::to_string).transpose()?;
         let tx = self
             .connection
             .unchecked_transaction()
             .map_err(io::Error::other)?;
         if let Some(supervisor) = supervisor {
-            update_summary(&tx, owner, supervisor, None)?;
+            update_supervisor(&tx, owner, supervisor)?;
         }
         let changed = tx
             .execute(
-                "INSERT INTO goals(id,owner,summary) VALUES (?1,?2,?3)",
-                params![summary.id.as_str(), owner, text],
+                "INSERT INTO goals(id,owner,summary,input) VALUES (?1,?2,?3,?4)",
+                params![summary.id.as_str(), owner, text, input],
             )
             .map_err(io::Error::other)?;
         verify_change(changed)?;
@@ -1081,6 +1083,7 @@ fn settle_child_cpu(
     let Some(GoalHierarchy::Child {
         parent,
         charged_cpu_ms: None,
+        ..
     }) = &summary.hierarchy
     else {
         return Ok(None);
@@ -1112,16 +1115,30 @@ fn settle_child_cpu(
             return Err(invalid());
         }
         *reserved_cpu_ms = reserved_cpu_ms.checked_sub(credit).ok_or_else(invalid)?;
-        update_summary(database, owner, &supervisor, None)?;
+        update_supervisor(database, owner, &supervisor)?;
         Some(supervisor)
     } else {
         None
     };
-    summary.hierarchy = Some(GoalHierarchy::Child {
-        parent: parent.clone(),
-        charged_cpu_ms: Some(charge),
-    });
+    let Some(GoalHierarchy::Child { charged_cpu_ms, .. }) = &mut summary.hierarchy else {
+        unreachable!()
+    };
+    *charged_cpu_ms = Some(charge);
     Ok(supervisor)
+}
+
+fn update_supervisor(
+    database: &Connection,
+    owner: libc::uid_t,
+    summary: &GoalSummary,
+) -> io::Result<()> {
+    let changed = database
+        .execute(
+            "UPDATE goals SET summary=?3 WHERE id=?1 AND owner=?2",
+            params![summary.id.as_str(), owner, serde_json::to_string(summary)?],
+        )
+        .map_err(io::Error::other)?;
+    verify_change(changed)
 }
 
 fn update_summary(

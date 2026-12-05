@@ -48,7 +48,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard verify-audit FILE --sha256 HASH --source-audit FILE --source-sha256 HASH [--backup DIRECTORY [--backup-sha256 HASH]]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--model-tokens N] [--inference-requests N] [--tool-calls N] [--egress offline | --classification LABEL] [--sandbox-sha256 HASH] [--definition NAME --definition-sha256 HASH]
-       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME --egress offline (--child-cpu-ms N | --parent GOAL_ID --cpu-ms N) [--timeout-ms N] [--sandbox-sha256 HASH]
+       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME --egress offline (--child-cpu-ms N | --parent GOAL_ID --cpu-ms N [--parent-input GRANT_ID]) [--timeout-ms N] [--sandbox-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|start|pause|cancel|usage|input-status|audit> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR result ID [--show-protected]
        clavenard goal ABSOLUTE_RUNTIME_DIR events ID [--after SEQ] [--limit N] [--category NAME] [--reason CODE]
@@ -282,6 +282,7 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
     let mut cpu_ms = None;
     let mut child_cpu_ms = None;
     let mut parent = None;
+    let mut parent_input = None;
     let mut model_tokens = None;
     let mut inference_requests = None;
     let mut tool_calls = None;
@@ -307,6 +308,7 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
             "--parent" if parent.is_none() => {
                 parent = Some(GoalId::try_from(value.clone()).map_err(|_| bad_options())?)
             }
+            "--parent-input" if parent_input.is_none() => parent_input = Some(value.clone()),
             "--model-tokens" if model_tokens.is_none() => {
                 model_tokens = Some(value.parse().map_err(|_| bad_options())?)
             }
@@ -344,6 +346,7 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
         cpu_ms,
         child_cpu_ms,
         parent,
+        parent_input,
         definition,
         model_tokens,
         inference_requests,
