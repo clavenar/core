@@ -130,6 +130,10 @@ pub const READ_CONSOLE_WAIT: usize = 1;
 pub const SPAWN_STDIO: usize = 1;
 /// Installs two read-only RamFS handles supplied in `a2` and `a3`.
 pub const SPAWN_READ_PAIR: usize = 2;
+/// Installs one to four read-only RamFS handles from `a2` through `a5`.
+/// Fill unused trailing registers with `NO_RAMFS_HANDLE`.
+pub const SPAWN_READ_HANDLES: usize = 3;
+pub const SPAWN_READ_HANDLE_LIMIT: usize = 4;
 
 /// Stream selected by `pipe_close` in `a1`.
 #[derive(Clone, Copy)]
@@ -336,6 +340,7 @@ impl ReplyKind {
 /// A launch without a grant sets `a2` to 0.
 /// A file grant with a pipe also supplies the write endpoint in `a3`.
 /// A pair supplies its second handle in `a3`.
+/// A read handle list supplies the first ID in `a1` and the count in `a3`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 pub enum GrantKind {
@@ -344,6 +349,7 @@ pub enum GrantKind {
     RenamePair = 3,
     FileChangePair = 4,
     ReadPair = 5,
+    ReadHandles = 6,
 }
 
 /// Maximum length of a single `SYS_WRITE_CONSOLE` call.

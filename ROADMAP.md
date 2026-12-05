@@ -1089,6 +1089,11 @@ read-only RamFS handles into one Native child at launch. Each child
 handle has its own cursor. The kernel validates both sources before
 allocating either handle. [Native spawn ABI](docs/native-syscall-abi.md#process-lifecycle-and-launch-messages)
 
+Core 0.11.255 and ABI 0.0.262 extend this to one to four ordered
+read-only handles. A child receives the first local handle and the list
+length. The list can mix files and confined directories.
+[Native spawn ABI](docs/native-syscall-abi.md#process-lifecycle-and-launch-messages)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

@@ -420,24 +420,27 @@ impl TaskFs {
         Self::from_grant(fs, node, Access::ReadOnly)
     }
 
-    pub(crate) fn grant_read_pair(
-        &self,
-        fs: &mut RamFs,
-        [first, second]: [usize; 2],
-    ) -> Option<Self> {
-        let pair = [self.handle(first)?, self.handle(second)?];
-        if pair.iter().any(|handle| {
-            !matches!(handle.access, Access::ReadOnly | Access::ReadWrite)
-                || fs.file_protection(handle.node).is_protected()
-        }) {
+    pub(crate) fn grant_read_handles(&self, fs: &mut RamFs, sources: &[usize]) -> Option<Self> {
+        if sources.is_empty() {
             return None;
         }
-        fs.next_handle_id.checked_add(pair.len())?;
+        let mut nodes = [None; HANDLE_COUNT];
+        for (node, &id) in nodes.get_mut(..sources.len())?.iter_mut().zip(sources) {
+            let handle = self.handle(id)?;
+            if !matches!(handle.access, Access::ReadOnly | Access::ReadWrite)
+                || fs.file_protection(handle.node).is_protected()
+            {
+                return None;
+            }
+            *node = Some(handle.node);
+        }
+        // Validate every source and reserve consecutive IDs before taking references.
+        fs.next_handle_id.checked_add(sources.len())?;
         let mut child = Self::empty();
-        for (slot, source) in child.slots.iter_mut().zip(pair) {
+        for (slot, node) in child.slots.iter_mut().zip(nodes.into_iter().flatten()) {
             *slot = Some(
-                Handle::allocate(fs, Access::ReadOnly, |_| Some(source.node))
-                    .expect("read pair handle IDs were checked"),
+                Handle::allocate(fs, Access::ReadOnly, |_| Some(node))
+                    .expect("read handle IDs were checked"),
             );
         }
         Some(child)

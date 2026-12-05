@@ -15,9 +15,10 @@ pub use clv_abi::model;
 
 use clv_abi::agent::{RECV_PROTECTED, RECV_SHOW_PROTECTED};
 use clv_abi::{
-    AbiVersion, ChildEvent, CompletionKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT,
-    NativeCpuFeatures, PROBE_ABI_COMPATIBILITY, PROBE_ABI_VERSION, PROBE_CPU_FEATURES,
-    READ_CONSOLE_WAIT, ReplyKind, RequestKind, SPAWN_READ_PAIR, SPAWN_STDIO, SYS_EVENT_WAIT,
+    AbiVersion, ChildEvent, CompletionKind, GrantKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE,
+    NO_DIRECTORY_GRANT, NO_RAMFS_HANDLE, NativeCpuFeatures, PROBE_ABI_COMPATIBILITY,
+    PROBE_ABI_VERSION, PROBE_CPU_FEATURES, READ_CONSOLE_WAIT, ReplyKind, RequestKind,
+    SPAWN_READ_HANDLE_LIMIT, SPAWN_READ_HANDLES, SPAWN_READ_PAIR, SPAWN_STDIO, SYS_EVENT_WAIT,
     SYS_EXIT, SYS_MESSAGE_RECV, SYS_MESSAGE_SEND, SYS_PROBE, SYS_READ_CONSOLE, SYS_REPLY_RECV,
     SYS_REPLY_SEND, SYS_REQUEST_RECV, SYS_SPAWN, SYS_SPAWN_AT, SYS_SPAWN_AT_WITH_MESSAGE,
     SYS_SPAWN_REQUEST, SYS_SPAWN_WITH_FILE, SYS_SPAWN_WITH_FILE_ARG, SYS_SPAWN_WITH_FILE_PIPE,
@@ -244,6 +245,40 @@ pub fn spawn_stdio(program: usize) -> Option<usize> {
 /// Starts a child with two read-only files or directories and fresh cursors.
 pub fn spawn_read_pair(program: usize, first: usize, second: usize) -> Option<usize> {
     syscall_result(ecall(SYS_SPAWN, program, SPAWN_READ_PAIR, first, second, 0).0)
+}
+
+/// Starts a child with one to four read-only handles in the supplied order.
+pub fn spawn_read_handles(program: usize, handles: &[usize]) -> Option<usize> {
+    if handles.is_empty() || handles.contains(&NO_RAMFS_HANDLE) {
+        return None;
+    }
+    let mut arguments = [NO_RAMFS_HANDLE; SPAWN_READ_HANDLE_LIMIT];
+    arguments.get_mut(..handles.len())?.copy_from_slice(handles);
+    let [first, second, third, fourth] = arguments;
+    syscall_result(
+        ecall6(
+            SYS_SPAWN,
+            program,
+            SPAWN_READ_HANDLES,
+            first,
+            second,
+            third,
+            fourth,
+        )
+        .0,
+    )
+}
+
+/// Decodes the read handle list in a child's entry arguments `a1` through `a3`.
+pub fn startup_read_handles(
+    first: usize,
+    kind: usize,
+    count: usize,
+) -> Option<core::ops::Range<usize>> {
+    if kind != GrantKind::ReadHandles as usize || !(1..=SPAWN_READ_HANDLE_LIMIT).contains(&count) {
+        return None;
+    }
+    Some(first..first.checked_add(count)?)
 }
 
 pub fn spawn_request(

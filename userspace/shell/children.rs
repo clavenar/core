@@ -8,7 +8,8 @@ use clv_abi::goal::{
 use clv_abi::net::HttpsRequest;
 use clv_abi::{
     ChildEvent, CompletionKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, OPEN_READ, PIPE_CAPACITY,
-    PROGRAM_HELLO, PROGRAMS, Program, ReplyKind, RequestKind, WaitCompletion,
+    PROGRAM_HELLO, PROGRAMS, Program, ReplyKind, RequestKind, SPAWN_READ_HANDLE_LIMIT,
+    WaitCompletion,
 };
 
 use super::{
@@ -142,23 +143,58 @@ impl Children {
                 }
             }
             Some(program) if program.external_slot().is_some() => {
-                self.run_read_pair(program, directory)
+                self.run_with_read_handles(program, directory)
             }
             _ => Entry::Run.usage(),
         }
     }
 
-    fn run_read_pair(&mut self, program: Program, arguments: &[u8]) {
-        let Some((first, second)) = read_pair_paths(arguments) else {
+    // Keep the path and handle tables off the shell command loop's stack frame.
+    #[inline(never)]
+    fn run_with_read_handles(&mut self, program: Program, arguments: &[u8]) {
+        let (mode, mut arguments) = split_word(arguments);
+        let pair = match mode {
+            b"--read-pair" => true,
+            b"--read-handles" => false,
+            _ => return Entry::Run.usage(),
+        };
+        let mut paths: [&[u8]; SPAWN_READ_HANDLE_LIMIT] = [&[]; SPAWN_READ_HANDLE_LIMIT];
+        let mut count = 0;
+        for slot in &mut paths {
+            if arguments.is_empty() {
+                break;
+            }
+            let Some((path, rest)) = split_literal(arguments).filter(|(path, _)| !path.is_empty())
+            else {
+                return Entry::Run.usage();
+            };
+            *slot = path;
+            count += 1;
+            arguments = rest;
+        }
+        if !arguments.is_empty() || count == 0 || (pair && count != 2) {
             return Entry::Run.usage();
+        }
+        // Keep all source handles open until the kernel has installed the child handles.
+        let mut sources = [const { None }; SPAWN_READ_HANDLE_LIMIT];
+        let mut handles = [0; SPAWN_READ_HANDLE_LIMIT];
+        for ((slot, id), path) in sources
+            .iter_mut()
+            .zip(&mut handles)
+            .zip(paths.iter().take(count))
+        {
+            let Some(source) = OpenHandle::open(path, OPEN_READ) else {
+                return print(b"cannot open path\r\n");
+            };
+            *id = source.id();
+            *slot = Some(source);
+        }
+        let result = if pair {
+            clv::spawn_read_pair(program as usize, handles[0], handles[1])
+        } else {
+            clv::spawn_read_handles(program as usize, &handles[..count])
         };
-        let Some(first) = OpenHandle::open(first, OPEN_READ) else {
-            return print(b"cannot open path\r\n");
-        };
-        let Some(second) = OpenHandle::open(second, OPEN_READ) else {
-            return print(b"cannot open path\r\n");
-        };
-        if let Some(handle) = clv::spawn_read_pair(program as usize, first.id(), second.id()) {
+        if let Some(handle) = result {
             self.handles[program as usize] = handle;
         } else {
             print_line(&[b"cannot run scoped ", program.name().as_bytes()]);
@@ -1244,15 +1280,6 @@ fn grep_pattern(arguments: &[u8]) -> Option<(&[u8], &[u8])> {
         return None;
     };
     split_literal(rest)
-}
-
-fn read_pair_paths(arguments: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (b"--read-pair", paths) = split_word(arguments) else {
-        return None;
-    };
-    let (first, rest) = split_literal(paths)?;
-    let (second, tail) = split_literal(rest)?;
-    (!first.is_empty() && !second.is_empty() && tail.is_empty()).then_some((first, second))
 }
 
 fn spawn_scoped(

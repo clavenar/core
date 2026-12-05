@@ -348,10 +348,19 @@ payload. Mode 0 is a plain launch. Mode 1 attaches
 open RamFS handles from the boot shell in `a2` and `a3`. Either handle can
 refer to a file or directory. The child receives read-only handles in
 `a1` and `a3`, grant kind 5 in `a2`, and independent cursors initially at
-zero. The kernel checks both sources before allocating the pair and
-rejects protected or goal-scoped handles. Modes 0 and 1 start with an
-empty RamFS handle table. All three modes start without a working directory.
-The call returns
+zero. Mode 3 takes one to four open RamFS handles in order in `a2` through
+`a5`. Fill unused trailing registers with `NO_RAMFS_HANDLE` (all bits set).
+The child receives its first handle in `a1`, grant kind 6 in `a2`, and the
+count in `a3`. Its handles have consecutive IDs in the supplied order.
+The `clv::startup_read_handles` helper decodes that range. The IDs remain
+local to the child and become invalid individually on close. A list of
+four fills the child's RamFS table. The child can close a handle to make
+room for an `open_at` result.
+
+Both grant modes validate every source before allocating read-only child
+handles with independent cursors. They reject protected and goal-scoped
+sources. Modes 0 and 1 start with an empty RamFS handle table. All four
+modes start without a working directory. The call returns
 a fresh, nonzero child handle in `a0` when the task is ready to run and -1 if
 the selector or mode is unknown, the image is unavailable, or the slot is
 occupied. Child
@@ -361,6 +370,8 @@ RamFS allocates its handles independently.
 Run `run external --read-pair /input.txt /workspace` in the boot shell
 to pass a file handle and a confined directory handle to an ELF that
 expects grant kind 5. The program can use the second handle with `open_at`.
+Use `run external --read-handles /input.txt /workspace /settings.txt` for
+an ELF that expects grant kind 6.
 
 Call 16 (`wait`) takes the child handle in `a0` and flags in `a1` (0 for
 default or 1 to collect protected detail). On collection, `a0` contains the

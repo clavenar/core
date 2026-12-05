@@ -144,6 +144,7 @@ struct PreparedLaunch {
     next_handle: usize,
     parent: LaunchParent,
     grant: Option<LaunchGrant>,
+    read_handle_count: Option<usize>,
 }
 
 #[derive(Default)]
@@ -156,12 +157,13 @@ pub(crate) struct AgentRunOptions {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum LaunchScope {
+pub(crate) enum LaunchScope<'a> {
     Plain,
     Directory(usize),
     File(usize),
     FileWithPipe(usize),
     ReadPair([usize; 2]),
+    ReadHandles(&'a [usize]),
     Stdio,
     GoalObserver(usize),
     RenameReviewer(usize),
@@ -620,7 +622,7 @@ impl Scheduler {
         &mut self,
         fs: &mut RamFs,
         program: usize,
-        scope: LaunchScope,
+        scope: LaunchScope<'_>,
         request: Option<Message>,
     ) -> Option<usize> {
         self.start_child(fs, program, scope, request, None, TaskState::Runnable)
@@ -734,6 +736,7 @@ impl Scheduler {
             next_handle,
             parent,
             grant,
+            read_handle_count: None,
         })
     }
 
@@ -741,7 +744,7 @@ impl Scheduler {
         &mut self,
         fs: &mut RamFs,
         program: usize,
-        scope: LaunchScope,
+        scope: LaunchScope<'_>,
         request: Option<Message>,
         agent: Option<AgentBinding>,
         initial_state: TaskState,
@@ -767,7 +770,7 @@ impl Scheduler {
             }
             _ => None,
         };
-        let launch = self
+        let mut launch = self
             .prepare_launch(
                 program,
                 agent.map(|binding| binding.handle),
@@ -805,8 +808,14 @@ impl Scheduler {
             LaunchScope::File(fd) | LaunchScope::FileWithPipe(fd) => {
                 self.tasks[self.current].fs.grant(fs, fd, GrantKind::File)?
             }
-            LaunchScope::ReadPair(handles) => {
-                self.tasks[self.current].fs.grant_read_pair(fs, handles)?
+            LaunchScope::ReadPair(handles) => self.tasks[self.current]
+                .fs
+                .grant_read_handles(fs, &handles)?,
+            LaunchScope::ReadHandles(handles) => {
+                launch.read_handle_count = Some(handles.len());
+                self.tasks[self.current]
+                    .fs
+                    .grant_read_handles(fs, handles)?
             }
         };
         let pipes = match scope {
@@ -841,6 +850,7 @@ impl Scheduler {
             next_handle,
             parent,
             grant,
+            read_handle_count,
             ..
         } = launch;
         let guest_only = self.protected_member(handle);
@@ -851,9 +861,15 @@ impl Scheduler {
             slot + 1,
             self.initial_status,
         );
-        let startup_grant = task_fs.startup_grant();
-        if let Some((fd, kind, second)) = startup_grant {
-            let extra = second.unwrap_or(if pipes.stdout.is_some() { handle } else { 0 });
+        let startup_grant =
+            task_fs
+                .startup_grant()
+                .map(|(fd, kind, second)| match read_handle_count {
+                    Some(count) => (fd, GrantKind::ReadHandles, Some(count)),
+                    None => (fd, kind, second),
+                });
+        if let Some((fd, kind, extra)) = startup_grant {
+            let extra = extra.unwrap_or(if pipes.stdout.is_some() { handle } else { 0 });
             frame.set_startup_args(fd, kind as usize, extra);
         } else if pipes.stdin.is_some() {
             frame.set_startup_args(0, 0, handle);
