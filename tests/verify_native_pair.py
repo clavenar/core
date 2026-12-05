@@ -8,6 +8,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from shutil import which
 from signal import SIGKILL
 from subprocess import run
 from tempfile import TemporaryDirectory
@@ -30,7 +31,7 @@ from machine_goal import (
     read_goal, unconfirmed_publication, wasi_command_steps, wasi_console_reply,
 )
 from qemu_artifacts import build_cargo_example, newc_archive
-from qemu_native import TARGETS
+from qemu_native import TARGETS, machine
 from release_qualification import qualification_bytes
 
 
@@ -311,7 +312,7 @@ def verify_executable_pin(source, target, directory):
     assert frozen == disk.read_bytes()
 
 
-def managed(release, directory, definition, *options, succeeds=True, lease_ms=15000):
+def managed(release, directory, definition, *options, succeeds=True, lease_ms=15000, failure=None):
     launcher = Path(__file__).resolve().parents[1] / "platforms/qemu-riscv64-virt/host_bridge.py"
     manifest = release.manifest_sha256
     args = [sys.executable, "-B", launcher, "--bundle", release.directory, "--bundle-sha256", manifest,
@@ -331,6 +332,10 @@ def managed(release, directory, definition, *options, succeeds=True, lease_ms=15
         assert result.returncode == 2 and not directory.exists(), result.stderr
         return None
     record = json.loads((directory / "machine.json").read_bytes())
+    if failure is not None:
+        assert result.returncode == 1 and record["state"] == "failed", (result.stderr, record)
+        assert record["goal"]["failure"] == failure and not (directory / "runtime").exists(), record
+        return record
     if lease_ms == 1:
         assert result.returncode == 124 and record["state"] == "expired", (directory, result.stderr, record)
         assert not (directory / "runtime").exists()
@@ -621,6 +626,51 @@ def interrupt_tree_rollback(writer, reader, root, spec, base_image, result_image
             "recovered": recovery, "absent_files": paths}
 
 
+def recover_unconfirmed_tree_rollback(writer, reader, root, spec, base, base_pin, image):
+    accelerator = os.getenv("CLV_AMD64_ACCEL", "tcg") if writer.arch == "amd64" else "tcg"
+    emulator = which(machine(writer.arch, accelerator)[0], path=os.defpath)
+    if emulator is None:
+        raise ValueError(f"missing QEMU for {writer.arch} rollback recovery")
+    config = root / "batch-flush.blkdebug"
+    config.write_text('[inject-error]\nevent = "flush_to_disk"\nerrno = "5"\n')
+    fixture = root / "qemu-flush-error"
+    fixture.write_text(f"""#!{sys.executable}
+import os
+import sys
+
+args = sys.argv[1:]
+for index in range(len(args) - 1):
+    if args[index] == "-drive" and ",id=rename," in args[index + 1]:
+        args[index + 1] = args[index + 1].replace("file=", {f'file=blkdebug:{config}:'!r}, 1)
+os.execv({emulator!r}, [{emulator!r}, *args])
+""")
+    fixture.chmod(0o700)
+    fixture_pin = sha256(fixture.read_bytes()).hexdigest()
+    failed = root / "batch-flush-failed"
+    failure = managed(writer, failed, spec, "--tree-from-machine", base, "--tree-sha256", base_pin, "--retain-tree",
+                      "--qemu-executable", fixture, "--qemu-sha256", fixture_pin,
+                      failure="publication-storage-unconfirmed")
+    assert failure["qemu_sha256"] == fixture_pin and not (failed / "tree.img").exists()
+    recovery = failure["storage"]["recovery_backup"]
+    pin = recovery["sha256"]
+    archive = failed / "recovery-tree.json"
+    evidence = owner_action("--verify-tree-backup", archive, "--backup-sha256", pin)
+    assert evidence["tree"]["sha256"] == recovery["tree_sha256"] == sha256(image).hexdigest()
+    restored = root / "batch-flush-restored"
+    receipt = owner_action("--restore-tree-backup", archive, "--backup-sha256", pin, "--machine-dir", restored)
+    assert receipt["tree"]["state"] == "pending" and (restored / "tree.img").read_bytes() == image
+    options = ("--tree-from-machine", restored, "--tree-sha256", recovery["tree_sha256"])
+    managed(reader, root / "batch-flush-unapproved", "inspect-tree", *options, succeeds=False)
+    approval = review_tree(restored, recovery["tree_sha256"])
+    assert approval["state"] == "approved"
+    cold = managed(reader, root / "batch-flush-cold", "inspect-tree", *options)
+    assert cold["storage"]["state"] == "unchanged" and (restored / "tree.img").read_bytes() == image
+    return {"backup_sha256": pin, "backup": json.loads(archive.read_bytes()), "approval": approval,
+            "failure": {field: failure[field] for field in ("goal", "machine_id", "input_tree", "storage", "release")},
+            "restore": {field: receipt[field] for field in ("machine_id", "tree", "restored_from")},
+            "inspection": {field: cold[field] for field in ("machine_id", "input_tree", "storage", "release")}}
+
+
 def verify_tree_rollback(source, target, root, before, original):
     original_image = (before / "tree.img").read_bytes()
     original_slot = latest_tree(original_image)
@@ -661,6 +711,7 @@ def verify_tree_rollback(source, target, root, before, original):
     assert inspected["storage"]["state"] == "unchanged"
     interrupted = interrupt_tree_rollback(target, source, root, rollback.with_suffix(".json"), deleted_image,
                                           output, predecessor, successor)
+    unconfirmed = recover_unconfirmed_tree_rollback(target, source, root, spec, recovered, pin, output)
     for index, (path, data) in enumerate(sorted(files.items())):
         destination = root / f"batch-file-{index}"
         owner_action("--export-tree", rollback, "--tree-sha256", tree["sha256"], "--tree-file", path.decode("ascii"),
@@ -669,6 +720,7 @@ def verify_tree_rollback(source, target, root, before, original):
     assert (before / "tree.img").read_bytes() == original_image and (deleted / "tree.img").read_bytes() == deleted_image
     assert (recovered / "tree.img").read_bytes() == deleted_image and (rollback / "tree.img").read_bytes() == output
     return {"backup": json.loads(archive.read_bytes()), "backup_sha256": backup_pin, "interruption": interrupted,
+            "unconfirmed_recovery": unconfirmed,
             "result_image_hex": output.hex(), "restored_machine_id": restored["machine_id"],
             "publication": {field: result[field] for field in ("goal", "machine_id", "input_tree", "storage", "release")},
             "inspection": {field: inspected[field] for field in ("machine_id", "input_tree", "storage", "release")}}

@@ -142,6 +142,10 @@ successor whose bytes match the reviewed pair. The owner pins the
 recovery archive and restores it into a fresh tree review.
 [Managed publication recovery](docs/qemu-walkthroughs.md#run-a-disposable-goal-from-a-release)
 
+Core 0.11.220 adds the unconfirmed flush case to paired qualification.
+The report binds the continued failure status, exact recovered archive,
+fresh owner approval and cold recovery under the other architecture.
+
 Hosted ledger schema 22 accepts the approved Native file receipt for a
 retained subdirectory of `/work`. The Hosted grant records the file,
 journal and backup digests with the selected path and approving machine.

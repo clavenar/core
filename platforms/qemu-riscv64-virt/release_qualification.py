@@ -58,6 +58,7 @@ STORAGE_FILESYSTEM = re.compile(r"[A-Za-z0-9._+-]{1,48}")
 NATIVE_ABI_ALL_PROFILES_SINCE = (0, 10, 139)
 NATIVE_JOURNAL_RETIREMENT_SINCE = (0, 10, 331)
 NATIVE_INTERRUPTED_TREE_ROLLBACK_SINCE = (0, 11, 217)
+NATIVE_UNCONFIRMED_TREE_RECOVERY_SINCE = (0, 11, 220)
 RETAINED_WASI_RESULT_SHA256 = sha256(pack("<Ii", 0, 159)).hexdigest()
 
 
@@ -133,7 +134,8 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
 def confirm_native_tree_rollbacks(report):
     paired = report_value(report, "acceptance", "native_recovery")
     directions = report_value(paired, "directions")
-    requires_interruption = tuple(map(int, report["core_version"].split("."))) >= NATIVE_INTERRUPTED_TREE_ROLLBACK_SINCE
+    version = tuple(map(int, report["core_version"].split(".")))
+    requires_interruption = version >= NATIVE_INTERRUPTED_TREE_ROLLBACK_SINCE
     if not isinstance(directions, list) or not any(
         report_value(row, "nested_file_restore", "tree_rollback") is not None for row in directions
     ):
@@ -148,11 +150,14 @@ def confirm_native_tree_rollbacks(report):
     interrupted = requires_interruption or any(
         report_value(row, "nested_file_restore", "tree_rollback", "interruption") is not None for row in directions
     )
+    unconfirmed = version >= NATIVE_UNCONFIRMED_TREE_RECOVERY_SINCE or any(
+        report_value(row, "nested_file_restore", "tree_rollback", "unconfirmed_recovery") is not None for row in directions
+    )
     for row in directions:
-        confirm_tree_rollback(report, row, require_interruption=interrupted)
+        confirm_tree_rollback(report, row, require_interruption=interrupted, require_unconfirmed=unconfirmed)
 
 
-def confirm_tree_rollback(report, row, *, require_interruption=False):
+def confirm_tree_rollback(report, row, *, require_interruption=False, require_unconfirmed=False):
     proof = report_value(row, "nested_file_restore", "tree_rollback")
     pin = measured_digest(proof, "rollback backup digest", "backup_sha256")
     base_image, archive = decode_tree_backup(qualification_bytes(report_value(proof, "backup")) + b"\n", pin)
@@ -209,12 +214,7 @@ def confirm_tree_rollback(report, row, *, require_interruption=False):
     audit = {"definition": "update-tree", "egress_policy": "offline", "base_revision": deleted.contents.revision,
              "batch_sha256": latest.contents.batch_digest, "spec_sha256": sha256(qualification_bytes(spec)).hexdigest(),
              "tree_restore": history, "file_updates": updates}
-    goal = report_value(producer, "goal")
-    roles = tuple(report_value(goal, key) for key in ("goal_id", "child_id", "reviewer_id"))
-    if (any(not isinstance(role, str) or re.fullmatch(r"0x[0-9a-f]{16}", role) is None for role in roles)
-            or len(set(roles)) != len(roles)
-            or qualification_bytes({key: report_value(goal, key) for key in audit}) != qualification_bytes(audit)):
-        raise ValueError("the signed rollback lacks the exact independently reviewed batch")
+    confirm_tree_rollback_goal(report_value(producer, "goal"), audit)
     if require_interruption:
         slot = EXTENDED_TREE.slot_start_sector(latest.generation)
         footer = slot + EXTENDED_TREE.slot_sectors - 1
@@ -232,6 +232,60 @@ def confirm_tree_rollback(report, row, *, require_interruption=False):
         if (torn in (image, base_image)
                 or qualification_bytes(report_value(proof, "interruption")) != qualification_bytes(expected)):
             raise ValueError("the signed interrupted rollback lacks the intact preceding generation")
+    if require_unconfirmed:
+        confirm_unconfirmed_tree_recovery(proof, base_image, image, audit, machines)
+
+
+def confirm_tree_rollback_goal(goal, audit):
+    roles = tuple(report_value(goal, key) for key in ("goal_id", "child_id", "reviewer_id"))
+    if (any(not isinstance(role, str) or re.fullmatch(r"0x[0-9a-f]{16}", role) is None for role in roles)
+            or len(set(roles)) != len(roles)
+            or qualification_bytes({key: report_value(goal, key) for key in audit}) != qualification_bytes(audit)):
+        raise ValueError("the signed rollback lacks the exact independently reviewed batch")
+
+
+def confirm_unconfirmed_tree_recovery(proof, base_image, image, audit, prior_machines):
+    evidence = report_value(proof, "unconfirmed_recovery")
+    pin = measured_digest(evidence, "unconfirmed rollback backup digest", "backup_sha256")
+    recovered, backup = decode_tree_backup(qualification_bytes(report_value(evidence, "backup")) + b"\n", pin)
+    if (backup["schema"] != 5 or recovered != image
+            or backup["recovery"]["base_image_base64"] != b64encode(base_image).decode("ascii")):
+        raise ValueError("the signed recovery archive differs from the reviewed tree rollback")
+
+    failed = report_value(evidence, "failure")
+    restore = report_value(evidence, "restore")
+    inspection = report_value(evidence, "inspection")
+    writer, owner, reader = (report_value(record, "machine_id") for record in (failed, restore, inspection))
+    machines = (*prior_machines, writer, owner, reader)
+    if (any(not isinstance(item, str) or re.fullmatch(r"[a-f0-9]{32}", item) is None for item in machines)
+            or len(set(machines)) != len(machines) or backup["source_machine_id"] != writer):
+        raise ValueError("the recovery lacks distinct machine and approval identities")
+
+    confirm_tree_rollback_goal(report_value(failed, "goal"), audit | {"state": "failed", "failure": "publication-storage-unconfirmed"})
+    storage = backup["storage"] | {"state": "committed"}
+    tree = backup["tree"]
+    tree_pin = tree["sha256"]
+    recovery = {key: backup["recovery"][key] for key in ("attempt", "base_sha256")}
+    observation = {key: storage[key] for key in ("generation", "checksum", "revision", "batch_sha256")}
+    expected_storage = {"state": "unconfirmed", "attempt": recovery["attempt"] | {"cause": "flush-error"},
+                        "observed_tree": observation | {"journal_sha256": tree_pin},
+                        "recovery_backup": {"sha256": pin, "tree_sha256": tree_pin}}
+    restored_from = {"source_machine_id": writer, "backup_sha256": pin, "recovery": recovery}
+    input_tree = {"sha256": tree_pin, "machine_id": owner, "source_machine_id": writer, "backup_sha256": pin,
+                  "generation": tree["generation"], "batch_sha256": tree["batch_sha256"]}
+    expected = (
+        (report_value(failed, "input_tree"), proof["publication"]["input_tree"]),
+        (report_value(failed, "release", "manifest_sha256"), proof["publication"]["release"]["manifest_sha256"]),
+        (report_value(failed, "storage"), expected_storage),
+        (report_value(restore, "restored_from"), restored_from),
+        (report_value(restore, "tree"), tree | {"state": "pending"}),
+        ({key: report_value(evidence, "approval", key) for key in (*tree, "state")}, tree | {"state": "approved"}),
+        ({key: report_value(inspection, "input_tree", key) for key in input_tree}, input_tree),
+        (report_value(inspection, "release", "manifest_sha256"), proof["inspection"]["release"]["manifest_sha256"]),
+        (report_value(inspection, "storage"), storage | {"state": "unchanged"}),
+    )
+    if any(qualification_bytes(observed) != qualification_bytes(approved) for observed, approved in expected):
+        raise ValueError("the signed recovery differs from the unconfirmed lease and fresh owner approval")
 
 
 def confirm_hosted_outcome_retry(report):
