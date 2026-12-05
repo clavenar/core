@@ -19,7 +19,9 @@ from machine_checkpoint import (
     confirm_native_checkpoint_inspection, confirm_pending_native_checkpoint,
     confirm_terminal, retain_pause,
 )
-from machine_artifact import EMPTY_TREE, capture_model_publication, inspect_scratch, retain_tree, review_deadline, tree_image
+from machine_artifact import (
+    EMPTY_TREE, capture_model_publication, inspect_scratch, observe_tree_attempt, retain_tree, review_deadline, tree_image,
+)
 from machine_goal import NATIVE_CHECKPOINT_GOAL
 from machine_record import cancellation_requested, control_endpoint, runtime_directory, retain_read_only
 from machine_resources import Limits, counters, cpu_exhausted, drain, worker_group
@@ -354,6 +356,13 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 storage = {"state": "discarded"}
                 if result != "finished" and goal and goal.publication_attempt is not None:
                     storage = {"state": "unconfirmed", "attempt": goal.publication_attempt}
+                    if base and base.generation and goal.expected_tree_files is not None and not sd_tree:
+                        try:
+                            storage["observed_tree"] = observe_tree_attempt(disk, base, goal.publication_attempt,
+                                                                           goal.expected_tree_files)
+                        except (OSError, ValueError):
+                            # The attempted receipt remains available when the bytes cannot be verified.
+                            pass
                 if result == "finished":
                     try:
                         if sd_tree:

@@ -1241,6 +1241,13 @@ The supervisor saves the attempted receipt before asking the guest for this
 detail, so the record remains available after an interrupted lease.
 The failed lease leaves the artifact unavailable.
 
+When a managed `update-tree` reports an unconfirmed commit,
+`storage.observed_tree` identifies the generation the supervisor could
+verify in the private journal after the VM stopped. The receipt includes
+the journal digest, revision and batch digest. It can identify the prior
+generation and an invalid slot, or the complete successor whose bytes match
+the reviewed pair. Reuse requires an owner-approved snapshot.
+
 For a signed release, add `--bundle-publisher-key "$publisher_public_key"`
 to the launch. The launcher checks the signature and the listed artifacts
 before creating the machine. The lifecycle record includes the verified

@@ -302,6 +302,34 @@ def committed_tree_storage(record):
             "revision": record.contents.revision, "batch_sha256": record.contents.batch_digest}
 
 
+def observe_tree_attempt(path, base, attempt, expected_files):
+    image = tree_image(path)
+    generation = attempt["generation"]
+    verify_successor(image, generation, base)
+    sector = base.format.slot_start_sector(generation)
+    start = sector * SECTOR_BYTES
+    end = start + base.format.slot_size
+    slot = image[start:end]
+    populated = any(slot)
+    footer, checksum = unpack_from("<8sI", slot, len(slot) - 12)
+    invalid = populated and (slot[8:16] != footer or crc32(slot[:-4]) != checksum)
+    if slot == base.image[start:end] or not populated or invalid:
+        record = latest_tree(base.image)
+    else:
+        record = latest_tree(image)
+        if (record.generation != generation or record.contents.revision != base.revision + 1
+                or record.contents.batch_digest != attempt["batch_sha256"]
+                or f"{record.checksum:08x}" != attempt["checksum"] or record.contents.files != expected_files
+                or record.contents.directories != base.directories):
+            raise ValueError("the observed tree differs from the reviewed attempt")
+    receipt = {"journal_sha256": sha256(image).hexdigest(), "generation": record.generation,
+               "checksum": f"{record.checksum:08x}", "revision": record.contents.revision,
+               "batch_sha256": record.contents.batch_digest}
+    if invalid:
+        receipt["invalid_slot_sector"] = sector
+    return receipt
+
+
 def inspect_scratch(path, directory, requested, expected_sha256=None, initial=None, expected_batch=None,
                     expected_files=None, expected_revision=None):
     image = tree_image(path)
