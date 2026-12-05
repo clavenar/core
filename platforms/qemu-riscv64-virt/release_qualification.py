@@ -13,7 +13,10 @@ from boot_bundle import (
 from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
-from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE, SECTOR_BYTES, latest_tree, parse_tree_format, tree_receipt, tree_slots
+from machine_artifact import (
+    EMPTY_EXTENDED_TREE, EMPTY_TREE, EXTENDED_TREE, SECTOR_BYTES, committed_tree_storage,
+    latest_tree, parse_tree_format, tree_receipt, tree_slots,
+)
 from machine_checkpoint import (
     MIN_BYTES as LOCAL_CHECKPOINT_BYTES, MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_FIELDS,
     MODEL_PLAN_RECORD, MODEL_TOKEN_BUDGET_EXHAUSTED, MODEL_TOKEN_RESERVATION, native_checkpoint_receipt,
@@ -112,6 +115,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     confirm_native_mcp_checkpoint(report)
     confirm_native_mcp_resource(report)
     confirm_native_model_checkpoint(report)
+    confirm_native_tree_rollbacks(report)
     confirm_native_wasi_reuse(report)
     confirm_signed_native_device_io(report)
     confirm_rv64_vector_receipts(report)
@@ -122,6 +126,87 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
                                    qualification.get("qboot_sha256"))
     confirm_firecracker_snapshot(report)
     return report
+
+
+def confirm_native_tree_rollbacks(report):
+    paired = report_value(report, "acceptance", "native_recovery")
+    directions = report_value(paired, "directions")
+    if not isinstance(directions, list) or not any(
+        report_value(row, "nested_file_restore", "tree_rollback") is not None for row in directions
+    ):
+        return
+    architectures = [(report_value(row, "source"), report_value(row, "target")) for row in directions]
+    expected = [("rv64", "amd64"), ("amd64", "rv64")]
+    if (architectures not in (expected, expected[::-1])
+            or paired.get("revision") != report.get("revision") or paired.get("core_version") != report.get("core_version")):
+        raise ValueError("the signed tree rollback differs from the paired Native release")
+    for row in directions:
+        confirm_tree_rollback(report, row)
+
+
+def confirm_tree_rollback(report, row):
+    proof = report_value(row, "nested_file_restore", "tree_rollback")
+    pin = measured_digest(proof, "rollback backup digest", "backup_sha256")
+    base_image, archive = decode_tree_backup(qualification_bytes(report_value(proof, "backup")) + b"\n", pin)
+    encoded = report_value(proof, "result_image_hex")
+    if (not isinstance(encoded, str) or len(encoded) != len(EMPTY_EXTENDED_TREE) * 2
+            or re.fullmatch(r"[a-f0-9]+", encoded) is None):
+        raise ValueError("the signed rollback lacks its exact committed tree")
+    image = bytes.fromhex(encoded)
+    if parse_tree_format(base_image) != EXTENDED_TREE or parse_tree_format(image) != EXTENDED_TREE:
+        raise ValueError("the signed rollback lacks the extended tree journals")
+    original = tree_slots(base_image, EXTENDED_TREE)
+    restored = tree_slots(image, EXTENDED_TREE)
+    if len(original) != 2 or len(restored) != 2:
+        raise ValueError("the signed rollback lacks the retained tree generations")
+    earlier, deleted = original
+    predecessor, latest = restored
+    files = {b"/work/note.txt": b"approved", b"/work/saved/note.txt": bytes(range(256))}
+    if (earlier.contents.files != files or deleted.contents.files or predecessor != deleted
+            or latest.generation != deleted.generation + 1 or latest.contents.revision != deleted.contents.revision + 1
+            or latest.contents.files != files or latest.contents.directories != earlier.contents.directories
+            or deleted.contents.directories != earlier.contents.directories):
+        raise ValueError("the signed rollback differs from the preceding committed tree")
+
+    producer = report_value(proof, "publication")
+    inspector = report_value(proof, "inspection")
+    approval = report_value(proof, "restored_machine_id")
+    published = report_value(producer, "machine_id")
+    machines = (archive["source_machine_id"], approval, published, report_value(inspector, "machine_id"))
+    if (any(not isinstance(item, str) or re.fullmatch(r"[a-f0-9]{32}", item) is None for item in machines)
+            or len(set(machines)) != len(machines)):
+        raise ValueError("the tree rollback lacks distinct machine and approval identities")
+    base_pin, output_pin = archive["tree"]["sha256"], sha256(image).hexdigest()
+    for record, arch in ((producer, row["target"]), (inspector, row["source"])):
+        expected = measured_digest(report, "Native rollback release digest", "native", arch, "manifest_sha256")
+        if report_value(record, "release", "manifest_sha256") != expected:
+            raise ValueError("the signed tree rollback differs from the approved Native release")
+    source = {"sha256": base_pin, "machine_id": approval, "source_machine_id": archive["source_machine_id"],
+              "backup_sha256": pin, "generation": deleted.generation, "batch_sha256": deleted.contents.batch_digest}
+    inspected = {"sha256": output_pin, "machine_id": published, "generation": latest.generation,
+                 "batch_sha256": latest.contents.batch_digest}
+    for record, expected in ((producer, source), (inspector, inspected)):
+        if qualification_bytes({key: report_value(record, "input_tree", key) for key in expected}) != qualification_bytes(expected):
+            raise ValueError("the signed rollback does not identify the approved journal it consumed")
+    storage = committed_tree_storage(latest)
+    if (qualification_bytes(report_value(producer, "storage")) != qualification_bytes(storage)
+            or qualification_bytes(report_value(inspector, "storage")) != qualification_bytes(storage | {"state": "unchanged"})):
+        raise ValueError("the signed rollback lacks the committed and cold recovery receipts")
+
+    spec = {"schema": 1, "definition": "update-tree", "restore_generation": earlier.generation}
+    updates = [{"operation": "create", "destination": path.decode("ascii"), "output_sha256": sha256(data).hexdigest()}
+               for path, data in sorted(files.items())]
+    history = {"tree_sha256": base_pin, "generation": earlier.generation,
+               "checksum": f"{earlier.checksum:08x}", "batch_sha256": earlier.contents.batch_digest}
+    audit = {"definition": "update-tree", "egress_policy": "offline", "base_revision": deleted.contents.revision,
+             "batch_sha256": latest.contents.batch_digest, "spec_sha256": sha256(qualification_bytes(spec)).hexdigest(),
+             "tree_restore": history, "file_updates": updates}
+    goal = report_value(producer, "goal")
+    roles = tuple(report_value(goal, key) for key in ("goal_id", "child_id", "reviewer_id"))
+    if (any(not isinstance(role, str) or re.fullmatch(r"0x[0-9a-f]{16}", role) is None for role in roles)
+            or len(set(roles)) != len(roles)
+            or qualification_bytes({key: report_value(goal, key) for key in audit}) != qualification_bytes(audit)):
+        raise ValueError("the signed rollback lacks the exact independently reviewed batch")
 
 
 def confirm_hosted_outcome_retry(report):

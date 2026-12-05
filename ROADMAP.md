@@ -125,6 +125,11 @@ Hosted packaging checks the same launcher limits as the daemon before
 publishing an archive. The combined allowance is 1 MiB. Individual
 modules retain their 128 KiB limit.
 
+Paired Native qualification verifies a two-file rollback from a pinned
+deletion backup. The signed report includes both journals so an offline
+reviewer can check the original deletion, exact restored bytes, new
+batch digest and cold recovery under the other architecture.
+
 Hosted ledger schema 22 accepts the approved Native file receipt for a
 retained subdirectory of `/work`. The Hosted grant records the file,
 journal and backup digests with the selected path and approving machine.

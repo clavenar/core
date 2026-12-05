@@ -27,6 +27,7 @@ from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_goal import WASI_REPLY_LINE, inspect_wasi_imports, wasi_command_steps, wasi_console_reply
 from qemu_artifacts import build_cargo_example, newc_archive
 from qemu_native import TARGETS
+from release_qualification import qualification_bytes
 
 
 class Release(NamedTuple):
@@ -313,7 +314,7 @@ def managed(release, directory, definition, *options, succeeds=True, lease_ms=15
             "--standalone", "--lease-ms", str(lease_ms), "--machine-dir", directory]
     if isinstance(definition, dict):
         spec = directory.with_suffix(".json")
-        encoded = json.dumps(definition, sort_keys=True).encode("ascii")
+        encoded = qualification_bytes(definition)
         spec.write_bytes(encoded)
         args.extend(("--goal-spec", spec, "--goal-sha256", sha256(encoded).hexdigest()))
     else:
@@ -561,6 +562,57 @@ def verify_reviewed_tree_updates(source, target, root):
             "earlier_generation": recovery}
 
 
+def verify_tree_rollback(source, target, root, before, original):
+    original_image = (before / "tree.img").read_bytes()
+    original_slot = latest_tree(original_image)
+    files = original_slot.contents.files
+    spec = {"schema": 1, "definition": "update-tree", "changes": [
+        {"operation": "delete", "source": path.decode("ascii"), "input_sha256": sha256(data).hexdigest()}
+        for path, data in sorted(files.items())
+    ]}
+    deleted = root / "batch-deleted"
+    deletion = managed(target, deleted, spec, "--tree-from-machine", before, "--tree-sha256", original["sha256"],
+                       "--retain-tree")
+    pin = deletion["tree"]["sha256"]
+    assert review_tree(deleted, pin)["state"] == "approved"
+    deleted_image = (deleted / "tree.img").read_bytes()
+    earlier, current = tree_slots(deleted_image, EXTENDED_TREE)
+    assert earlier == original_slot and current.contents.files == {}
+    archive = root / "deleted-backup.json"
+    backup = owner_action("--backup-tree", deleted, "--tree-sha256", pin, "--output", archive)
+    backup_pin = backup["backup_sha256"]
+    recovered = root / "batch-recovered"
+    restored = owner_action("--restore-tree-backup", archive, "--backup-sha256", backup_pin, "--machine-dir", recovered)
+    assert restored["tree"]["state"] == "pending" and (recovered / "tree.img").read_bytes() == deleted_image
+    spec = {"schema": 1, "definition": "update-tree", "restore_generation": earlier.generation}
+    args = ("--tree-from-machine", recovered, "--tree-sha256", pin, "--retain-tree")
+    managed(target, root / "batch-unapproved-input", spec, *args, succeeds=False)
+    assert review_tree(recovered, pin)["state"] == "approved"
+
+    rollback = root / "batch-rolled-back"
+    result = managed(target, rollback, spec, *args)
+    tree = result["tree"]
+    output = (rollback / "tree.img").read_bytes()
+    predecessor, successor = tree_slots(output, EXTENDED_TREE)
+    assert predecessor == current and successor.contents.files == files
+    assert tree["state"] == "pending" and successor.contents.directories == original_slot.contents.directories
+    assert review_tree(rollback, tree["sha256"])["state"] == "approved"
+    inspected = managed(source, root / "batch-cold", "inspect-tree", "--tree-from-machine", rollback,
+                        "--tree-sha256", tree["sha256"])
+    assert inspected["storage"]["state"] == "unchanged"
+    for index, (path, data) in enumerate(sorted(files.items())):
+        destination = root / f"batch-file-{index}"
+        owner_action("--export-tree", rollback, "--tree-sha256", tree["sha256"], "--tree-file", path.decode("ascii"),
+                     "--artifact-sha256", sha256(data).hexdigest(), "--output", destination)
+        assert destination.read_bytes() == data
+    assert (before / "tree.img").read_bytes() == original_image and (deleted / "tree.img").read_bytes() == deleted_image
+    assert (recovered / "tree.img").read_bytes() == deleted_image and (rollback / "tree.img").read_bytes() == output
+    return {"backup": json.loads(archive.read_bytes()), "backup_sha256": backup_pin,
+            "result_image_hex": output.hex(), "restored_machine_id": restored["machine_id"],
+            "publication": {field: result[field] for field in ("goal", "machine_id", "input_tree", "storage", "release")},
+            "inspection": {field: inspected[field] for field in ("machine_id", "input_tree", "storage", "release")}}
+
+
 def verify_nested_file_restore(source, target, root):
     directory = "/work/saved"
     path = f"{directory}/note.txt"
@@ -649,10 +701,13 @@ def verify_nested_file_restore(source, target, root):
     assert recovered["storage"]["state"] == "unchanged" and recovered["storage"]["generation"] == undone.generation
     assert (before / "tree.img").read_bytes() == original_image
     assert seed.read_bytes() == seed_bytes
-    return {"history": history, "generation": tree["generation"], "tree_sha256": tree["sha256"],
-            "undo_creation": undo_history | {"result_tree_sha256": rollback_pin},
-            "published_by": result["release"]["manifest_sha256"], "inspected_by": inspected["release"]["manifest_sha256"],
-            "child_id": goal["child_id"], "reviewer_id": goal["reviewer_id"], "batch_sha256": tree["batch_sha256"]}
+    proof = {"history": history, "generation": tree["generation"], "tree_sha256": tree["sha256"],
+             "undo_creation": undo_history | {"result_tree_sha256": rollback_pin},
+             "published_by": result["release"]["manifest_sha256"], "inspected_by": inspected["release"]["manifest_sha256"],
+             "child_id": goal["child_id"], "reviewer_id": goal["reviewer_id"], "batch_sha256": tree["batch_sha256"]}
+    if target.metadata.get("relative_file_creation") is True:
+        proof["tree_rollback"] = verify_tree_rollback(source, target, root, before, original)
+    return proof
 
 
 def verify_pruned_tree(source, target, root):
@@ -1077,6 +1132,8 @@ def verify_pair(first, second, revision=None):
     restore_files = first.metadata.get("hex_file_grants") is True
     if restore_files != (second.metadata.get("hex_file_grants") is True):
         raise ValueError("the hexadecimal file grants differ across architectures")
+    if first.metadata.get("relative_file_creation") != second.metadata.get("relative_file_creation"):
+        raise ValueError("the relative file creation grants differ across architectures")
     if first.metadata["portable_worker_sha256"] == second.metadata["portable_worker_sha256"]:
         raise ValueError("the native worker measurements unexpectedly match across architectures")
     if revision is not None and first.metadata["git_revision"] != revision:
