@@ -2975,10 +2975,11 @@ def run_acceptance(report, options, snapshot_directory=None):
                 )
         if options.native_model_checkpoint:
             peer, action = options.native_model_checkpoint
+            measured_hosted = (hosted, options.manifest_sha256, options.bubblewrap.resolve()) if options.native_model_publication else None
             acceptance["native_model_checkpoint"] = verify_pair(
                 rv64, amd64, tap=options.native_tap, reply=action, peer=peer,
                 accel="kvm" if options.kvm else "tcg", revision=report["revision"],
-                recover_backup=True, progress=False, model_checkpoint=True,
+                recover_backup=True, progress=False, model_checkpoint=True, hosted=measured_hosted,
             )
     if options.native_recovery:
         acceptance["native_recovery"] = verify_native_recovery(report, options)
@@ -3154,6 +3155,8 @@ def main():
                         help="also retain and recover the approved MCP resource reply in both directions")
     parser.add_argument("--native-model-checkpoint", nargs=2, metavar=("PEER", "ACTION"),
                         help="qualify or require recovery of an approved Native model decision")
+    parser.add_argument("--native-model-publication", action="store_true",
+                        help="require reviewed publication, offline replay and Hosted input from the recovered search")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
     parser.add_argument("--wasi-command", type=Path, help="compare one approved WASI command across the three runtimes")
@@ -3469,6 +3472,8 @@ def main():
             parser.error("--native-model-checkpoint requires a configured peer and a search or skip decision")
         if options.verify_qualification is None and (not options.qualify_standalone or options.native_tap is None):
             parser.error("live model checkpoint qualification requires standalone qualification over TAP")
+    if options.native_model_publication and (not options.native_model_checkpoint or options.native_model_checkpoint[1] != "search"):
+        parser.error("--native-model-publication requires a Native model search checkpoint")
     if options.hosted_kvm and options.bubblewrap is None:
         parser.error("--hosted-kvm requires deployment execution with --bubblewrap")
     if options.kvm and options.bubblewrap is None and not options.measure_native_devices:
@@ -3576,9 +3581,10 @@ def main():
             if options.native_model_checkpoint:
                 peer, action = options.native_model_checkpoint
                 applied = report_value(qualified, "native_model_checkpoint", "offline_snapshot_search") is True
-                if qualified.get("native_model_checkpoint") != native_model_checkpoint_request(
-                    report["native"], peer, action, offline_snapshot_search=applied,
-                ):
+                published = report_value(qualified, "native_model_checkpoint", "reviewed_publication") is True
+                expected = native_model_checkpoint_request(report["native"], peer, action, offline_snapshot_search=applied,
+                                                           reviewed_publication=published)
+                if (options.native_model_publication and not published) or qualified.get("native_model_checkpoint") != expected:
                     raise ValueError("the signed qualification lacks the requested Native model checkpoint recovery")
             verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256,
                                  previous_qualification=previous_approval, hosted_bundle=options.hosted_bundle)
@@ -3709,6 +3715,7 @@ def main():
                 observations = report["acceptance"]["native_model_checkpoint"]
                 report["native_model_checkpoint"] = native_model_checkpoint_request(
                     report["native"], peer, action, offline_snapshot_search=any("offline_snapshot_search" in row for row in observations),
+                    reviewed_publication=options.native_model_publication,
                 )
                 confirm_native_model_checkpoint(report)
             if options.qualify_paired:

@@ -1,5 +1,6 @@
 """Read an approved signed QEMU and Linux deployment qualification."""
 
+from base64 import b64encode
 from hashlib import sha256
 import json
 import re
@@ -12,12 +13,13 @@ from boot_bundle import (
 from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
-from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE, SECTOR_BYTES, latest_tree, tree_receipt
+from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE, SECTOR_BYTES, latest_tree, parse_tree_format, tree_receipt, tree_slots
 from machine_checkpoint import (
     MIN_BYTES as LOCAL_CHECKPOINT_BYTES, MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_FIELDS,
     MODEL_PLAN_RECORD, MODEL_TOKEN_BUDGET_EXHAUSTED, MODEL_TOKEN_RESERVATION, native_checkpoint_receipt,
 )
 from machine_checkpoint_backup import native_backup_bytes
+from machine_tree_backup import decode_tree_backup
 from qemu_artifacts import newc_archive
 from qemu_monitor import approved_qemu_cpu
 from qemu_native import NETWORK_PEERS, RV64_VECTOR_WIDTHS
@@ -288,20 +290,29 @@ def confirm_native_mcp_checkpoint(report):
 
 MODEL_SNAPSHOT_PATH = "/work/note.txt"
 MODEL_SNAPSHOT_TEXT = "Hello_paired_model_search"
+MODEL_PUBLICATION_PATH = "/work/reviewed-note.txt"
 
 
-def native_model_checkpoint_request(native, peer, action, *, offline_snapshot_search=False):
+def native_model_checkpoint_request(native, peer, action, *, offline_snapshot_search=False, reviewed_publication=False):
     request = {"peer": peer, "action": action}
     if all(supports_model_token_ceiling(report_value(native, arch) or {}) for arch in ("rv64", "amd64")):
         request["model_token_ceiling"] = MODEL_TOKEN_RESERVATION
     if offline_snapshot_search and action == "search":
         request["offline_snapshot_search"] = True
+    if reviewed_publication:
+        if "offline_snapshot_search" not in request:
+            raise ValueError("a reviewed model publication requires an offline snapshot search")
+        request["reviewed_publication"] = True
     return request
 
 
-def model_snapshot_search_spec():
+def model_snapshot_search_spec(path=MODEL_SNAPSHOT_PATH):
     return {"schema": 1, "definition": "inspect-native-search", "apply_model_action": "search",
-            "source": MODEL_SNAPSHOT_PATH, "input_sha256": sha256(MODEL_SNAPSHOT_TEXT.encode("ascii")).hexdigest()}
+            "source": path, "input_sha256": sha256(MODEL_SNAPSHOT_TEXT.encode("ascii")).hexdigest()}
+
+
+def model_publication_spec():
+    return model_snapshot_search_spec() | {"definition": "rename-input", "destination": MODEL_PUBLICATION_PATH.rsplit("/", 1)[1]}
 
 
 def confirm_native_model_checkpoint(report):
@@ -318,12 +329,15 @@ def confirm_native_model_checkpoint(report):
     # Keep signed reports created before the token ceiling check readable.
     legacy = {"peer": peer, "action": action}
     offline_search = requested.get("offline_snapshot_search") is True
+    publication = requested.get("reviewed_publication") is True
     if requested != legacy and qualification_bytes(requested) != qualification_bytes(
-        native_model_checkpoint_request(report["native"], peer, action, offline_snapshot_search=offline_search)
+        native_model_checkpoint_request(report["native"], peer, action, offline_snapshot_search=offline_search,
+                                        reviewed_publication=publication)
     ):
         raise ValueError("the signed report differs from the approved Native model recovery requirements")
     confirm_native_checkpoint_recovery(report, acceptance.get(field), peer, None, model_action=action,
-                                       model_ceiling=requested.get("model_token_ceiling"), offline_search=offline_search)
+                                       model_ceiling=requested.get("model_token_ceiling"), offline_search=offline_search,
+                                       reviewed_publication=publication)
 
 
 def confirm_model_snapshot_search(row):
@@ -351,12 +365,17 @@ def confirm_model_snapshot_search(row):
             or qualification_bytes(report_value(observed, "input_artifact")) != qualification_bytes(expected_file)
             or qualification_bytes(report_value(observed, "storage")) != qualification_bytes(tree_state | {"state": "unchanged"})):
         raise ValueError("the read-only snapshot search differs from the approved Native tree")
-    goal = report_value(row, "inspection", "goal")
+    confirm_model_search_goal(report_value(row, "inspection", "goal"), path, tree_sha256, data)
+    return publisher
+
+
+def confirm_model_search_goal(goal, path, tree_sha256, data):
+    file_sha256 = sha256(data).hexdigest()
     expected_goal = {"apply_model_action": "search", "egress_policy": "offline", "search_source_path": path,
                      "search_input_sha256": file_sha256, "search_read_bytes": len(data),
                      "search_reply_bytes": len(data), "search_reply_sha256": file_sha256,
                      "search_tree_sha256": tree_sha256,
-                     "spec_sha256": sha256(qualification_bytes(model_snapshot_search_spec())).hexdigest()}
+                     "spec_sha256": sha256(qualification_bytes(model_snapshot_search_spec(path))).hexdigest()}
     handles = tuple(report_value(goal, key) for key in ("goal_id", "child_id", "search_helper"))
     limit, available, spent = (report_value(goal, "search_reply_" + key) for key in ("limit", "available", "spent"))
     if (qualification_bytes({key: report_value(goal, key) for key in expected_goal}) != qualification_bytes(expected_goal)
@@ -366,11 +385,70 @@ def confirm_model_snapshot_search(row):
             or limit != 1024 + len(data) or available + spent != limit or not len(data) <= spent <= limit):
         raise ValueError("the recovered Native model search differs from the approved file and budgets")
     measured_digest(goal, "local search tool digest", "search_elf_sha256")
-    return publisher
+
+
+def confirm_model_publication(report, row, journal, checkpoint, anchor, checkpoint_goal):
+    observed = report_value(row, "reviewed_publication")
+    encoded = qualification_bytes(report_value(observed, "backup")) + b"\n"
+    pin = measured_digest(observed, "reviewed tree backup digest", "backup_sha256")
+    image, archive = decode_tree_backup(encoded, pin)
+    if archive["schema"] != 4:
+        raise ValueError("the reviewed Native publication requires a model tree backup")
+    proof = archive["model_publication"]
+    path, data = MODEL_PUBLICATION_PATH, MODEL_SNAPSHOT_TEXT.encode("ascii")
+    tree_hash, file_hash = archive["tree"]["sha256"], sha256(data).hexdigest()
+    previous = bytes.fromhex(row["offline_snapshot_search"]["tree_hex"])
+    slots = tree_slots(image, parse_tree_format(image))
+    expected_checkpoint = {"source_machine_id": row["producer_machine_id"], "trust_anchor_sha256": anchor,
+                           "sha256": checkpoint["sha256"], "image_base64": b64encode(journal).decode("ascii")}
+    if (len(slots) != 2 or slots[0] != latest_tree(previous) or slots[1].generation != 2
+            or slots[1].contents.files != {path.encode("ascii"): data}
+            or proof["machine_id"] != archive["source_machine_id"] or proof["source_path"] != MODEL_SNAPSHOT_PATH
+            or proof["path"] != path or proof["sha256"] != file_hash
+            or proof["source_tree_sha256"] != sha256(previous).hexdigest() or proof["checkpoint"] != expected_checkpoint
+            or observed.get("publisher_manifest_sha256") != row["consumer_manifest_sha256"]):
+        raise ValueError("the reviewed publication differs from the approved snapshot or model decision")
+    audit = report_value(observed, "publication_goal")
+    update = {"operation": "rename", "source": MODEL_SNAPSHOT_PATH, "destination": path,
+              "input_sha256": file_hash, "output_sha256": file_hash}
+    expected_audit = checkpoint_goal | proof["launch"] | {
+        "definition": "rename-input", "egress_policy": "offline", "apply_model_action": "search",
+        "file_update": update, "search_read_bytes": len(data), "search_tree_sha256": proof["source_tree_sha256"],
+        "base_revision": slots[0].contents.revision, "batch_sha256": proof["batch_sha256"],
+        "publication_revision": proof["revision"],
+        "spec_sha256": sha256(qualification_bytes(model_publication_spec())).hexdigest(),
+    }
+    if qualification_bytes({key: report_value(audit, key) for key in expected_audit}) != qualification_bytes(expected_audit):
+        raise ValueError("the signed publication lacks the exact offline rename audit")
+    measured_digest(audit, "local search tool digest", "search_elf_sha256")
+
+    replay = report_value(observed, "replay")
+    goal = report_value(replay, "goal")
+    source = checkpoint | {"machine_id": row["producer_machine_id"], "trust_anchor_sha256": anchor,
+                           "publication_machine_id": proof["machine_id"], "tree_sha256": tree_hash}
+    if (report_value(replay, "manifest_sha256") != row["producer_manifest_sha256"]
+            or report_value(replay, "transport") != "standalone" or report_value(replay, "broker_session") is not None
+            or report_value(replay, "checkpoint") != {"state": "discarded", "phase": "read-only-inspection"}
+            or qualification_bytes(report_value(replay, "checkpoint_source")) != qualification_bytes(source)
+            or qualification_bytes(report_value(replay, "storage")) != qualification_bytes(archive["storage"] | {"state": "unchanged"})
+            or qualification_bytes({key: report_value(goal, key) for key in checkpoint_goal}) != qualification_bytes(checkpoint_goal)):
+        raise ValueError("the model replay lacks the approved read-only publication and checkpoint")
+    confirm_model_search_goal(goal, path, tree_hash, data)
+
+    native_tree = {"source_machine_id": proof["machine_id"], "approved_machine_id": observed.get("approved_machine_id"),
+                   "tree_sha256": tree_hash, "guest_path": path, "file_sha256": file_hash, "backup_sha256": pin}
+    file_counter = measured_digest(report, "Hosted file counter digest", "file_counter_sha256")
+    expected_measurement = {"input_sha256": file_hash, "input_bytes": len(data), "module_sha256": file_counter,
+                            "result_sha256": sha256(pack("<I", len(data))).hexdigest()}
+    if (report.get("native_tree_input") != 1 or report_value(observed, "hosted_input_source") != native_tree
+            or qualification_bytes(report_value(observed, "hosted_file_measurement")) != qualification_bytes(expected_measurement)):
+        raise ValueError("the Hosted measurement differs from the exact published file and approval")
 
 
 def confirm_native_checkpoint_recovery(report, rows, peer, reply, *, resource_policy=None, model_action=None,
-                                       model_ceiling=None, offline_search=False):
+                                       model_ceiling=None, offline_search=False, reviewed_publication=False):
+    if reviewed_publication and (model_action != "search" or not offline_search):
+        raise ValueError("a reviewed model publication requires a recovered search")
     if not isinstance(rows, list) or len(rows) != 2:
         raise ValueError("the signed report lacks both Native HTTPS recovery directions")
     operation = MODEL_PLAN if model_action is not None else "mcp-read" if resource_policy is not None else None
@@ -430,6 +508,12 @@ def confirm_native_checkpoint_recovery(report, rows, peer, reply, *, resource_po
             ids += (confirm_model_snapshot_search(row),)
         elif "offline_snapshot_search" in row:
             raise ValueError("unexpected search of an approved snapshot in Native checkpoint evidence")
+        if reviewed_publication:
+            publication = row.get("reviewed_publication")
+            ids += (report_value(publication, "backup", "source_machine_id"), report_value(publication, "approved_machine_id"),
+                    report_value(publication, "replay", "machine_id"))
+        elif "reviewed_publication" in row:
+            raise ValueError("unexpected reviewed publication in Native checkpoint evidence")
         if (any(not isinstance(value, str) or re.fullmatch(r"[a-f0-9]{32}", value) is None for value in ids)
                 or len(set(ids)) != len(ids) or machines.intersection(ids)):
             raise ValueError("Native HTTPS recovery requires distinct machine identities")
@@ -481,6 +565,8 @@ def confirm_native_checkpoint_recovery(report, rows, peer, reply, *, resource_po
                 or refused.get("state") != "failed" or type(refused.get("tx_limit")) is not int
                 or refused["tx_limit"] != 1 or refused.get("checkpoint_operation") != operation):
             raise ValueError("Native HTTPS recovery lacks the verified read-only result and transmit refusal")
+        if reviewed_publication:
+            confirm_model_publication(report, row, journal, receipt, anchor, expected_goal | measured_plan)
     if model_action is not None and len(model_policies) != 1:
         raise ValueError("the Native model checkpoints do not share the approved peer policy")
 

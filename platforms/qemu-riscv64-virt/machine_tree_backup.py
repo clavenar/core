@@ -23,7 +23,12 @@ TREE_RECEIPT = ("generation", "checksum", "revision", "batch_sha256", "bytes", "
 
 
 def load_tree_backup(path, pin):
-    encoded = read_limited(path, MAX_BACKUP_BYTES)
+    return decode_tree_backup(read_limited(path, MAX_BACKUP_BYTES), pin)
+
+
+def decode_tree_backup(encoded, pin):
+    if len(encoded) > MAX_BACKUP_BYTES:
+        raise ValueError("native tree backup exceeds its size limit")
     if sha256(encoded).hexdigest() != pin:
         raise ValueError("tree backup SHA-256 mismatch")
     document = decode_json(encoded)

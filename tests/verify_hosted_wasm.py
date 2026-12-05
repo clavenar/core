@@ -82,7 +82,7 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
         return confirm_portable_archive(runtime, daemon, goal, publication, output, handoff=handoff)
 
 
-def verify_file_counter(bundle, pin, launcher, data, *, native_tree=None, metric="bytes"):
+def verify_file_counter(bundle, pin, launcher, data, *, native_tree=None, native_export=None, metric="bytes"):
     from hosted_release import wasm_profile
 
     if metric not in ("bytes", "words"):
@@ -94,6 +94,20 @@ def verify_file_counter(bundle, pin, launcher, data, *, native_tree=None, metric
     value = len(data) if metric == "bytes" else len(re.findall(rb"[\x21-\xff]+", data))
     module_pin = profile["module"]["sha256"]
     input_pin = sha256(data).hexdigest()
+
+    def grant_input(runtime, goal):
+        if native_export is not None:
+            path, receipt = native_export
+            applied = run([daemon, "goal", runtime, "grant-input", goal, path, "--native-tree-receipt", receipt],
+                          check=True, capture_output=True, timeout=8)
+            response = json.loads(applied.stdout)
+            assert response["version"] == 1 and response["result"]["kind"] == "goal-input", response
+            return response["result"]["input"]
+        request = {"id": goal, "data_hex": data.hex()}
+        if native_tree is not None:
+            request["native_tree"] = native_tree
+        return require(runtime, "goal-grant-input", "goal-input", **request)["input"]
+
     def measure(runtime, goal):
         sandbox = require(runtime, "features", "features")["sandbox"]
         assert sandbox.get("input_max_bytes") == profile.get("input_max_bytes"), sandbox
@@ -119,10 +133,7 @@ def verify_file_counter(bundle, pin, launcher, data, *, native_tree=None, metric
         state = runtime / "state"
         with serve(runtime, "--sandbox", config, "--state", state, daemon=daemon):
             goal = create(runtime, "Measure the approved input")
-            input_request = {"id": goal, "data_hex": data.hex()}
-            if native_tree is not None:
-                input_request["native_tree"] = native_tree
-            grant = require(runtime, "goal-grant-input", "goal-input", **input_request)["input"]
+            grant = grant_input(runtime, goal)
             assert grant["sha256"] == input_pin and grant.get("native_tree") == native_tree, grant
             if native_tree is None:
                 return measure(runtime, goal)
@@ -137,7 +148,7 @@ def verify_file_counter(bundle, pin, launcher, data, *, native_tree=None, metric
             capture_output=True, timeout=8)
         with serve(runtime, "--sandbox", config, "--state", restored, daemon=daemon):
             require(runtime, "goal-resume", "goal", **recovery, claim_id=claim)
-            reissued = require(runtime, "goal-grant-input", "goal-input", **input_request)["input"]
+            reissued = grant_input(runtime, goal)
             assert reissued["grant_id"] != grant["grant_id"] and reissued["native_tree"] == native_tree
             return measure(runtime, goal)
 

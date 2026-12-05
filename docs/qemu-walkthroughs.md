@@ -3298,6 +3298,13 @@ Native tree identity. Pass the exported file and saved receipt to Hosted
 records the exact file, tree, backup and approval used by the worker.
 [Hosted input handoff](#run-and-recover-a-native-organizer-publication)
 
+The paired deployment check accepts `--native-model-checkpoint secondary
+search` and `--native-model-publication`. It verifies both Native
+directions through the reviewed rename, tree restore, offline replay and
+Hosted file measurement. The Ubuntu workflow uses these options with its
+local fixture. The same requirements can be applied when verifying a
+signed qualification offline.
+
 Use the paired acceptance script with the same TAP to exercise both
 architectures. The service should observe one tool invocation per
 producer, for a total of two.

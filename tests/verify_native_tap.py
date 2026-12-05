@@ -19,8 +19,9 @@ from native_tap import tap_descriptor, tap_name
 from qemu_native import NETWORK_PEERS, virtio
 from qemu_shell import QemuShell
 from release_qualification import (
-    MODEL_SNAPSHOT_PATH, MODEL_SNAPSHOT_TEXT, NATIVE_RESOURCE_FRAME_LIMIT,
-    model_snapshot_search_spec, native_mcp_resource_profiles, native_model_checkpoint_request, qualification_bytes,
+    MODEL_PUBLICATION_PATH, MODEL_SNAPSHOT_PATH, MODEL_SNAPSHOT_TEXT, NATIVE_RESOURCE_FRAME_LIMIT,
+    model_publication_spec, model_snapshot_search_spec, native_mcp_resource_profiles,
+    native_model_checkpoint_request, qualification_bytes,
 )
 
 
@@ -134,16 +135,19 @@ def approve_model_search_snapshot(source_args, consumer, release):
     assert saved["state"] == "pending" and sha256(image).hexdigest() == saved["sha256"]
     approved = status("--approve-tree", seed, "--tree-sha256", saved["sha256"])
     assert approved["tree"]["state"] == "approved"
-    recipe = consumer.with_suffix(".json")
-    recipe.write_bytes(qualification_bytes(model_snapshot_search_spec()))
-    options = ("--goal-spec", recipe, "--goal-sha256", sha256(recipe.read_bytes()).hexdigest(),
-               "--tree-from-machine", seed, "--tree-sha256", saved["sha256"], "--tree-file", MODEL_SNAPSHOT_PATH)
+    options = ("--tree-from-machine", seed, "--tree-sha256", saved["sha256"], "--tree-file", MODEL_SNAPSHOT_PATH)
     evidence = {"publisher_machine_id": produced["machine_id"], "publisher_manifest_sha256": release["manifest_sha256"],
                 "approval": approved["tree"]["state"], "tree_hex": image.hex()}
     return options, evidence
 
 
-def restore_organizer_tree(producer, machine, tree, guest_path, expected, publication):
+def model_tree_recipe(recipe, spec):
+    encoded = qualification_bytes(spec)
+    recipe.write_bytes(encoded)
+    return "--goal-spec", recipe, "--goal-sha256", sha256(encoded).hexdigest()
+
+
+def restore_reviewed_tree(producer, machine, tree, guest_path, expected, publication, *, field="publication"):
     pin = tree["sha256"]
     archive = producer.with_suffix(".backup.json")
     receipt = status("--backup-tree", producer, "--tree-sha256", pin, "--output", archive)
@@ -151,7 +155,7 @@ def restore_organizer_tree(producer, machine, tree, guest_path, expected, public
     assert sha256(archive.read_bytes()).hexdigest() == backup_pin
     verified = status("--verify-tree-backup", archive, "--backup-sha256", backup_pin)
     assert verified["tree"]["batch_sha256"] == tree["batch_sha256"]
-    assert verified["publication"] == publication
+    assert verified[field] == publication
     assert verified["files"] == [{"path_hex": guest_path.encode("ascii").hex(),
                                   "sha256": sha256(expected).hexdigest(), "bytes": len(expected)}]
     assert status("--cancel-machine", producer)["tree"]["state"] == "revoked"
@@ -160,9 +164,58 @@ def restore_organizer_tree(producer, machine, tree, guest_path, expected, public
     recovery = status("--restore-tree-backup", archive, "--backup-sha256", backup_pin, "--machine-dir", restored)
     assert recovery["tree"]["state"] == "pending" and recovery["tree"]["sha256"] == pin
     assert recovery["restored_from"]["source_machine_id"] == machine["machine_id"]
-    assert recovery["publication"] == publication
+    assert recovery[field] == publication
     assert status("--approve-tree", restored, "--tree-sha256", pin)["tree"]["state"] == "approved"
-    return restored, recovery
+    return restored, recovery, archive
+
+
+def replay_model_publication(consumer, publish_args, replay_args, tree_options, checkpoint_options, hosted):
+    from verify_hosted_wasm import verify_file_counter
+
+    path = MODEL_PUBLICATION_PATH
+    data = MODEL_SNAPSHOT_TEXT.encode("ascii")
+    digest = sha256(data).hexdigest()
+    publisher = consumer.with_name(consumer.name + "-rename")
+    recipe = model_tree_recipe(publisher.with_suffix(".json"), model_publication_spec())
+    command = (sys.executable, "-B", PLATFORM / "host_bridge.py")
+    run([*command, *publish_args[:-1], publisher, *recipe, *tree_options,
+         *checkpoint_options, "--retain-tree"], cwd=ROOT, timeout=25, check=True)
+    machine = status("--machine-status", publisher)
+    assert machine["state"] == "finished" and machine["transport"] == "standalone", machine
+    assert machine["broker_session"] is None and machine["checkpoint"] == {"state": "discarded", "phase": "read-only-inspection"}
+    tree = machine["tree"]
+    proof = machine["model_publication"]
+    pin = tree["sha256"]
+    assert tree["state"] == "pending" and machine["storage"]["state"] == "committed"
+    assert status("--approve-tree", publisher, "--tree-sha256", pin)["tree"]["state"] == "approved"
+    restored, recovery, archive = restore_reviewed_tree(publisher, machine, tree, path, data, proof, field="model_publication")
+    restored_image = (restored / "tree.img").read_bytes()
+
+    replay = consumer.with_name(consumer.name + "-replay")
+    recipe = model_tree_recipe(replay.with_suffix(".json"), model_snapshot_search_spec(path))
+    run([*command, *replay_args[:-1], replay, *recipe, "--tree-from-machine", restored,
+         "--tree-sha256", pin, "--tree-file", path], cwd=ROOT, timeout=25, check=True)
+    measured = status("--machine-status", replay)
+    assert measured["state"] == "finished" and measured["input_tree"]["model_publication"] == proof, measured
+    assert (restored / "tree.img").read_bytes() == restored_image
+
+    exported = replay.with_suffix(".txt")
+    receipt = replay.with_suffix(".export.json")
+    with receipt.open("xb") as output:
+        run([*command, "--export-tree", restored, "--tree-sha256", pin, "--tree-file", path,
+             "--artifact-sha256", digest, "--output", exported], cwd=ROOT, timeout=15, check=True, stdout=output)
+    selected = json.loads(receipt.read_bytes())
+    assert selected["model_publication"] == proof and exported.read_bytes() == data
+    native_tree = selected["native_tree"]
+    worker = verify_file_counter(*hosted, data, native_tree=native_tree, native_export=(exported, receipt))
+    return {
+        "backup": json.loads(archive.read_bytes()), "backup_sha256": recovery["restored_from"]["backup_sha256"],
+        "publisher_manifest_sha256": machine["release"]["manifest_sha256"], "publication_goal": machine["goal"],
+        "approved_machine_id": recovery["machine_id"], "hosted_input_source": native_tree, "hosted_file_measurement": worker,
+        "replay": {"manifest_sha256": measured["release"]["manifest_sha256"], **{key: measured[key] for key in (
+            "machine_id", "transport", "broker_session", "checkpoint", "checkpoint_source", "storage", "goal",
+        )}},
+    }
 
 
 def measure_recovered_file(source, consumer, target_args, tree, artifact, module, metric, value, *, private=False):
@@ -228,7 +281,7 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
     assert approved["tree"]["state"] == "approved"
     source, source_record = producer, machine
     if recover_backup:
-        source, source_record = restore_organizer_tree(producer, machine, tree, guest_path, expected, publication)
+        source, source_record, _ = restore_reviewed_tree(producer, machine, tree, guest_path, expected, publication)
     source_id = source_record["machine_id"]
     run([sys.executable, "-B", PLATFORM / "host_bridge.py", *target_args,
          "--run-goal", "inspect-tree", "--tree-from-machine", source, "--tree-sha256", pin],
@@ -391,8 +444,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
                 model_checkpoint=False):
     if organizer and failure:
         raise ValueError("the organizer check expects a successful publication")
-    if hosted is not None and not organizer:
-        raise ValueError("Hosted measurement requires the native organizer check")
+    if hosted is not None and not (organizer or model_checkpoint):
+        raise ValueError("Hosted measurement requires a reviewed Native publication")
     if sum((organizer, resource_checkpoint, model_checkpoint)) > 1:
         raise ValueError("select one organizer, resource checkpoint or model checkpoint workload")
     first, second = measured_pair(first, second, revision)
@@ -410,6 +463,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
         model_ceiling = native_model_checkpoint_request(native, peer, reply).get("model_token_ceiling")
     apply_saved_search = (model_checkpoint and failure is None and reply == "search" and recover_backup
                           and all(entry.get("offline_goal_policy") == 1 for entry in (left, right)))
+    if hosted is not None and model_checkpoint and not apply_saved_search:
+        raise ValueError("model publication requires a recovered search and offline goal support")
     if organizer:
         plans = [release.get("native_organizer", {}).get("plan_sha256") for release in (left, right)]
         if plans[0] != plans[1]:
@@ -426,8 +481,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
         hosted_identity = check_identity(bundle, pin, rv64.directory, amd64.directory, revision,
                                          rv64_pin=rv64.identity["manifest_sha256"],
                                          amd64_pin=amd64.identity["manifest_sha256"])
-        if hosted_identity["file_counter_sha256"] is None:
-            raise ValueError("the paired deployment lacks a measured file counter")
+        if hosted_identity["file_counter_sha256"] is None or model_checkpoint and hosted_identity["native_tree_input"] != 1:
+            raise ValueError("the paired deployment lacks the required Hosted file counter profile")
     reports = []
     with TemporaryDirectory(prefix="clavenar-native-tap-") as temp:
         root = Path(temp)
@@ -491,12 +546,14 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             if recover_backup:
                 source_directory, source_record = archive_and_restore(root, producer, machine, checkpoint)
             search = None
+            publication = None
             goal_options = ("--run-goal", "inspect-native-search")
+            checkpoint_options = ("--checkpoint-from-machine", source_directory, "--checkpoint-sha256", checkpoint["sha256"])
             if apply_saved_search:
-                goal_options, search = approve_model_search_snapshot(source_args, consumer, release)
+                tree_options, search = approve_model_search_snapshot(source_args, consumer, release)
+                goal_options = model_tree_recipe(consumer.with_suffix(".json"), model_snapshot_search_spec()) + tree_options
             run([sys.executable, "-B", PLATFORM / "host_bridge.py", *target_args,
-                 *goal_options, "--checkpoint-from-machine", source_directory,
-                 "--checkpoint-sha256", checkpoint["sha256"]], cwd=ROOT, check=True, timeout=25)
+                 *goal_options, *checkpoint_options], cwd=ROOT, check=True, timeout=25)
             inspected = status("--machine-status", consumer)
             assert inspected["state"] == "finished" and inspected["transport"] == "standalone", inspected
             assert inspected["broker_session"] is None and not (consumer / "checkpoint.img").exists()
@@ -510,6 +567,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             if failure and target_release.get("native_checkpoint_status") == 1:
                 assert inspected["goal"]["checkpoint_failure"] == failure
             assert inspected["goal"]["checkpoint_policy"] == checkpoint["peer_policy_sha256"]
+            if apply_saved_search and hosted is not None:
+                publication = replay_model_publication(consumer, target_args, source_args, tree_options, checkpoint_options, hosted)
             assert (source_directory / "checkpoint.img").read_bytes() == saved
             assert status("--cancel-machine", source_directory)["checkpoint"]["state"] == "revoked"
             assert not (source_directory / "checkpoint.img").exists()
@@ -535,6 +594,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
                 row["offline_snapshot_search"] = search | {key: inspected[key] for key in (
                     "input_tree", "input_artifact", "storage",
                 )}
+            if publication is not None:
+                row["reviewed_publication"] = publication
             if model_ceiling is not None:
                 row["model_token_refusal"] = verify_model_token_refusal(
                     source_args, root / f"denied-model-tokens-{index}", tap, workload, persistence,
