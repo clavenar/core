@@ -1389,12 +1389,12 @@ class BrokerTest(unittest.TestCase):
         self.assertEqual(self.fixture.chat_calls, [])
 
 
-def mcp_arguments(runtime, port, broker=ROOT / "hosted/broker_effect.py"):
+def mcp_arguments(runtime, port, broker=ROOT / "hosted/broker_effect.py", *, calls=1):
     agents = runtime / "agents.json"
     agents.write_text(json.dumps({"version": 1, "agents": [{
         "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64,
         "provider": {"kind": "mock", "action": "search", "prompt_tokens": 8, "generation_tokens": 4},
-        "mcp": {"tool": "text.search@1", "protocol": "2025-11-25", "port": port, "calls": 1},
+        "mcp": {"tool": "text.search@1", "protocol": "2025-11-25", "port": port, "calls": calls},
     }]}))
     return "--state", runtime / "state", "--agents", agents, "--broker", broker
 
@@ -1479,6 +1479,57 @@ class McpTest(unittest.TestCase):
 
     def settle(self, goal):
         return wait_for_tool_outcome(self.runtime, goal, self.request_id)
+
+    def test_owner_tool_ceiling_survives_backup_and_checkpoint_claim(self):
+        state, restored = self.runtime / "state", self.runtime / "restored"
+        extra_plan, extra_request = "3" * 32, "4" * 32
+        with mcp_search_fixture() as (port, calls):
+            args = mcp_arguments(self.runtime, port, calls=2)
+            with serve(self.runtime, *args):
+                definition, = require(self.runtime, "definitions", "definitions")["agents"]
+                pin = definition["pin"]
+                zero = create(self.runtime, definition=pin, tool_calls=0)
+                require(self.runtime, "model-reserve", "model-operation", id=zero, request_id=self.plan, tokens=12)
+                require(self.runtime, "model-dispatch", "model-operation", id=zero, request_id=self.plan)
+                denied = require(self.runtime, "tool-reserve", "error", id=zero, request_id=self.request_id, plan_id=self.plan)
+                self.assertEqual(denied["code"], "limit")
+                wider = create(self.runtime, definition=pin, tool_calls=3)
+                budget = require(self.runtime, "tool-budget", "tool-budget", id=wider)["budget"]
+                self.assertEqual(budget["limit_calls"], 2)
+
+                created = run([DAEMON, "goal", self.runtime, "create", "Capped tool", "--definition", pin["name"],
+                               "--definition-sha256", pin["sha256"], "--tool-calls", "1", "--model-tokens", "24"],
+                              capture_output=True, check=True, timeout=3)
+                goal = json.loads(created.stdout)["result"]["goal"]
+                self.assertEqual((goal["tool_call_ceiling"], goal["model_token_ceiling"]), (1, 24))
+                goal_id = goal["id"]
+                for plan in (self.plan, extra_plan):
+                    require(self.runtime, "model-reserve", "model-operation", id=goal_id, request_id=plan, tokens=12)
+                    require(self.runtime, "model-dispatch", "model-operation", id=goal_id, request_id=plan)
+                require(self.runtime, "tool-reserve", "tool-operation", id=goal_id, request_id=self.request_id, plan_id=self.plan)
+                require(self.runtime, "goal-pause", "goal", id=goal_id)
+                checkpoint = require(self.runtime, "checkpoint-inspect", "checkpoint", id=goal_id)["checkpoint"]
+                self.assertEqual(checkpoint["manifest"]["goal"]["tool_call_ceiling"], 1)
+                recovery = {"id": goal_id, "generation": 1, "checkpoint_sha256": checkpoint["sha256"]}
+                claim = require(self.runtime, "checkpoint-claim", "checkpoint", **recovery)["checkpoint"]["claim"]["id"]
+            self.assertEqual(calls, [])
+            backup_and_restore(self.runtime, state, restored)
+            restored_args = tuple(restored if value == state else value for value in args)
+            with serve(self.runtime, *restored_args):
+                resumed = require(self.runtime, "goal-resume", "goal", **recovery, claim_id=claim)["goal"]
+                self.assertEqual((resumed["tool_call_ceiling"], resumed["model_token_ceiling"]), (1, 24))
+                second = {"id": goal_id, "request_id": extra_request, "plan_id": extra_plan}
+                self.assertEqual(require(self.runtime, "tool-reserve", "error", **second)["code"], "limit")
+                require(self.runtime, "tool-dispatch", "tool-operation", id=goal_id, request_id=self.request_id)
+                completed = self.settle(goal_id)["operation"]
+                self.assertEqual((completed["state"], completed["charged_calls"]), ("completed", 1))
+                self.assertEqual(require(self.runtime, "tool-reserve", "error", **second)["code"], "limit")
+                budget = require(self.runtime, "tool-budget", "tool-budget", id=goal_id)["budget"]
+                self.assertEqual((budget["charged_calls"], budget["held_calls"], budget["available_calls"]), (1, 0, 0))
+                require(self.runtime, "goal-close", "goal", id=goal_id)
+                audit = require(self.runtime, "goal-audit", "goal-audit", id=goal_id)["packet"]["record"]
+                self.assertEqual(audit["goal"]["tool_call_ceiling"], 1)
+            self.assertEqual(calls, [(f"{goal_id}/{self.request_id}", {"name": "text.search", "arguments": {"pattern": "Hello"}})])
 
     def test_hosted_reopen_refuses_offline_goals_with_stored_provider_effects(self):
         with mcp_search_fixture() as (port, calls):

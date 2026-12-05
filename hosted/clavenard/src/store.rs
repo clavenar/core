@@ -24,8 +24,8 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-// Version 19 can persist an owner model token ceiling in a goal summary.
-pub const SCHEMA_VERSION: u32 = 19;
+// Version 20 adds the optional tool call ceiling to the persisted goal summary.
+pub const SCHEMA_VERSION: u32 = 20;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -177,6 +177,19 @@ impl Store {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "stored model operations exceed their owner token ceiling",
+                    ));
+                }
+            }
+            if let Some(limit) = summary.tool_call_ceiling {
+                let budget = self.tool_budget(&summary.id, Some(limit))?;
+                if budget
+                    .charged_calls
+                    .checked_add(budget.held_calls)
+                    .is_none_or(|used| used > u32::from(limit))
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "stored tool operations exceed their owner call ceiling",
                     ));
                 }
             }

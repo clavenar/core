@@ -1196,12 +1196,13 @@ The profile sets the upper limit on CPU time. A goal can narrow it with
 `--timeout-ms` can set a shorter deadline.
 
 For a goal with a pinned model definition, `goal create --model-tokens N`
-sets an owner ceiling. Model reservations share the lower of this limit
-and the definition's allowance. A ceiling of zero denies reservations.
-Inspect charged, held and available tokens with
-`clavenard model RUNTIME budget GOAL`. Hosted ledger schema 19 preserves
-the ceiling in goal status, checkpoint and audit records through restart
-and backup restore.
+sets an owner token ceiling. `--tool-calls N` sets an independent ceiling
+for MCP calls. Each reservation uses the lower of the owner ceiling and
+the corresponding definition allowance. A ceiling of zero denies that
+kind of reservation. Inspect charged, held and available units with
+`clavenard model RUNTIME budget GOAL` or `clavenard tool RUNTIME budget GOAL`.
+Hosted ledger schema 20 preserves both ceilings in goal status, checkpoint
+and audit records through restart and backup restore.
 
 The version 1 service configuration defaults to one active worker.
 Set `"worker_slots": 2` alongside the approved sandbox profile to run

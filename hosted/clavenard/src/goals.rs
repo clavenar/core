@@ -85,6 +85,8 @@ pub struct GoalSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_token_ceiling: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_ceiling: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_sha256: Option<String>,
@@ -132,6 +134,13 @@ impl Goal {
     fn model_token_limit(&self, definition_limit: u32) -> u32 {
         self.summary
             .model_token_ceiling
+            .unwrap_or(definition_limit)
+            .min(definition_limit)
+    }
+
+    fn tool_call_limit(&self, definition_limit: u8) -> u8 {
+        self.summary
+            .tool_call_ceiling
             .unwrap_or(definition_limit)
             .min(definition_limit)
     }
@@ -535,6 +544,7 @@ impl Goals {
             cpu_ms,
             definition,
             model_tokens,
+            tool_calls,
             egress,
             sandbox_sha256,
         } = request;
@@ -600,6 +610,7 @@ impl Goals {
             timeout_ms,
             definition,
             model_token_ceiling: model_tokens,
+            tool_call_ceiling: tool_calls,
             worker_sha256: None,
             sandbox_sha256: sandbox_sha256.or_else(|| {
                 sandbox

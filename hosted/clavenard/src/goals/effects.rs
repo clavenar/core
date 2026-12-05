@@ -116,7 +116,13 @@ impl Goals {
                 "tool reservations need durable state",
             );
         };
-        match store.reserve_tool(&id, request, plan, &definition.pin.sha256, tool.calls) {
+        match store.reserve_tool(
+            &id,
+            request,
+            plan,
+            &definition.pin.sha256,
+            goal.tool_call_limit(tool.calls),
+        ) {
             Ok(operation) => Reply::ToolOperation { id, operation },
             Err(ReserveError::Forbidden) => Reply::error(
                 ErrorCode::Forbidden,
@@ -489,7 +495,7 @@ impl Goals {
             EffectKind::Tool => {
                 let limit = definition
                     .and_then(|definition| definition.mcp.as_ref())
-                    .map(|tool| tool.calls);
+                    .map(|tool| goal.tool_call_limit(tool.calls));
                 store
                     .tool_budget(&id, limit)
                     .map(|budget| Reply::ToolBudget { id, budget })
