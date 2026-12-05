@@ -8,7 +8,8 @@ from signal import SIGKILL
 from struct import pack
 
 from boot_bundle import (
-    PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES, WASI_IMPORT_DIGEST_PROBE_SHA256, read_limited, validate_compatible_abi_versions,
+    PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES, WASI_IMPORT_DIGEST_PROBE_SHA256,
+    read_limited, validate_compatible_abi_versions,
     supports_confidential_goals, supports_model_token_ceiling, verify_wasi_command_imports, verify_wasm_module_limits,
 )
 from boot_images import snapshot
@@ -60,6 +61,7 @@ NATIVE_JOURNAL_RETIREMENT_SINCE = (0, 10, 331)
 NATIVE_INTERRUPTED_TREE_ROLLBACK_SINCE = (0, 11, 217)
 NATIVE_UNCONFIRMED_TREE_RECOVERY_SINCE = (0, 11, 220)
 NATIVE_CONFIDENTIAL_CHECKPOINT_SINCE = (0, 11, 223)
+CONFIDENTIAL_WASI_QUALIFICATION_SINCE = (0, 11, 226)
 RETAINED_WASI_RESULT_SHA256 = sha256(pack("<Ii", 0, 159)).hexdigest()
 
 
@@ -121,6 +123,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     confirm_native_model_checkpoint(report)
     confirm_native_tree_rollbacks(report)
     confirm_native_checkpoint_classification(report)
+    confirm_confidential_wasi(report)
     confirm_native_wasi_reuse(report)
     confirm_signed_native_device_io(report)
     confirm_rv64_vector_receipts(report)
@@ -351,6 +354,64 @@ def confirm_native_checkpoint_classification(report):
                         (completed["checkpoint_completion"], terminal), (proof["claim"], claim))
             if any(qualification_bytes(actual) != qualification_bytes(approved) for actual, approved in receipts):
                 raise ValueError("the Confidential checkpoint outcome differs from the classified source and claim")
+
+
+def confirm_confidential_wasi(report):
+    workload = report_value(report, "acceptance", "linear_score")
+    proof = report_value(workload, "confidential")
+    if proof is None and tuple(map(int, report["core_version"].split("."))) < CONFIDENTIAL_WASI_QUALIFICATION_SINCE:
+        return
+    if (report.get("hosted_confidential_goal_policy") != 1 or not isinstance(proof, dict)
+            or proof.keys() != {"module_bytes", "input_bytes", "hosted", "native"}):
+        raise ValueError("the signed report lacks the Confidential WASI qualification")
+    digest = measured_digest(workload, "Confidential WASI expected result", "result_sha256")
+    imports = measured_digest(workload, "Confidential WASI expected imports", "runtime_imports_sha256")
+    module = measured_digest(report, "Confidential WASI module digest", "linear_score", "module_sha256")
+    input_pin = measured_digest(report, "Confidential WASI input digest", "linear_score", "input_sha256")
+    output_bytes = workload.get("stdout_bytes")
+    if (workload.get("module_sha256") != module or workload.get("input_sha256") != input_pin
+            or type(output_bytes) is not int or not 0 <= output_bytes <= 60
+            or any(type(proof[field]) is not int or not 1 <= proof[field] <= limit
+                   for field, limit in (("module_bytes", PORTABLE_MODULE_BYTES), ("input_bytes", PORTABLE_STDIN_BYTES)))):
+        raise ValueError("the Confidential WASI qualification differs from the approved workload")
+    reply_bytes = output_bytes + 4
+    hosted = report_value(proof, "hosted")
+    goal_id = report_value(hosted, "goal_id")
+    hosted_goal = {"goal_id": goal_id, "manifest_sha256": report["hosted_manifest_sha256"],
+                   "worker_sha256": measured_digest(workload, "Confidential Hosted worker", "hosted", "worker_sha256"),
+                   "policy_sha256": measured_digest(workload, "Confidential Hosted sandbox", "hosted", "policy_sha256"),
+                   "classification": "confidential", "result_sha256": digest, "reply_bytes": reply_bytes}
+    if (not isinstance(goal_id, str) or re.fullmatch(r"[a-f0-9]{32}", goal_id) is None
+            or qualification_bytes(hosted) != qualification_bytes(hosted_goal)):
+        raise ValueError("the Confidential WASI result differs from the approved Hosted worker")
+
+    spec = {"schema": 1, "definition": "wasi-command", "classification": "confidential", "packaged_sample": "linear_score",
+            "arguments": workload["arguments"], "expected_imports_sha256": imports, "expected_result_sha256": digest}
+    if "fuel_limit" in workload:
+        spec["fuel"] = workload["fuel_limit"]
+    expected_goal = {"classification": "confidential", "egress_policy": "confidential", "result_sha256": digest,
+                     "module_sha256": module, "input_sha256": input_pin, "spec_sha256": qualification_digest(spec),
+                     "imports_sha256": imports, "inspected_imports_sha256": imports, "reply_bytes": reply_bytes,
+                     "read_bytes": proof["module_bytes"] + proof["input_bytes"]}
+    records = proof["native"]
+    if not isinstance(records, list) or len(records) != len(NATIVE_DEVICE_PROFILES):
+        raise ValueError("the signed Confidential WASI qualification lacks the Native profiles")
+    profiles, identities = set(), {goal_id}
+    for record in records:
+        arch, accelerator = (report_value(record, key) for key in ("architecture", "accelerator"))
+        identity = report_value(record, "machine_id")
+        if (not isinstance(arch, str) or not isinstance(accelerator, str)
+                or (arch, accelerator) not in NATIVE_DEVICE_PROFILES or (arch, accelerator) in profiles
+                or not isinstance(identity, str) or re.fullmatch(r"[a-f0-9]{32}", identity) is None
+                or identity in identities):
+            raise ValueError("the Confidential WASI qualification lacks distinct Native measurements")
+        boot = report["native"][arch]
+        expected = expected_goal | {"machine_id": identity, "architecture": arch, "accelerator": accelerator,
+                                    **{field: boot[field] for field in ("manifest_sha256", "kernel_sha256", "initrd_sha256")}}
+        if not supports_confidential_goals(boot) or qualification_bytes(record) != qualification_bytes(expected):
+            raise ValueError("the Confidential WASI result differs from the approved Native deployment")
+        profiles.add((arch, accelerator))
+        identities.add(identity)
 
 
 def confirm_hosted_outcome_retry(report):

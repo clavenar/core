@@ -936,6 +936,11 @@ Core 0.11.225 applies Confidential classification to managed Native WASI
 import inspection and execution. The machine retains the verified result
 digest and byte counts in its receipt.
 
+Core 0.11.226 qualifies the same pinned linear classifier under
+Confidential policy on Hosted Linux, RV64 TCG, AMD64 TCG and AMD64 KVM.
+The paired verifier matches the approved result and import digests and
+checks the measured release identities without exporting the result bytes.
+
 Managed local goals confirm their egress policy from guest status when
 the pinned release advertises offline policy support. Publication and
 classifier goals use `offline`. Protected search confirms `guest-only`
