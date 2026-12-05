@@ -116,6 +116,10 @@ Paired deployment qualification requires peer, response-limit, resource
 authorization and checkpoint checks on each Native profile. Offline
 verification uses the roster measured by the signed release.
 
+The checkpoint gate holds the initial journal flush past its deadline.
+It verifies zero network dispatch and an unknown outcome after a cold
+read-only boot observes the late pending record.
+
 The paired TAP check reads the SDK fixture's approved resource on RV64
 TCG, AMD64 TCG and AMD64 KVM. Its signed receipt binds the reply and
 traffic to each release, and records missing-grant and offline denials.

@@ -27,6 +27,7 @@ from time import monotonic, sleep
 from typing import NamedTuple
 
 from machine_checkpoint import EMPTY_CHECKPOINT, native_checkpoint_receipt
+from qemu_monitor import block_stats, qmp_session
 from qemu_native import NETWORK_PEERS, TARGETS, dump_virt_dtb, machine, virtio
 from qemu_artifacts import build_cargo_example, newc_archive
 
@@ -3322,6 +3323,65 @@ def check_native_checkpoint_write_failure(image, directory, args, *, credentials
     )
 
 
+def check_native_checkpoint_launch_flush_timeout(image, directory, args, *, profile):
+    journal = directory / "native-mcp-pending-flush.img"
+    journal.write_bytes(EMPTY_CHECKPOINT)
+    monitor = journal.with_suffix(".sock")
+    peer = profile.selection or "primary"
+    attempt = b"attempt_failure=flush-timeout"
+
+    def launch(host, guest, log):
+        created = guest_command(guest, f"goal create --reply-bytes 18 --allow-mcp-call --https-peer {peer}")
+        if b"goal created" not in created:
+            raise RuntimeError("Could not create the pending flush test goal")
+        with qmp_session(monitor) as qmp:
+            hold = 'qemu-io checkpoint "break flush_to_disk pending-flush"'
+            if qmp("human-monitor-command", **{"command-line": hold}).strip():
+                raise RuntimeError("Could not hold the initial checkpoint flush")
+            launched = guest_command(guest, "agent run --checkpoint hello --mcp-call")
+            if (b"virtio block flush timed out" not in launched.splitlines()
+                    or b"checkpoint storage outcome unknown generation=0x0000000000000001" not in launched):
+                raise RuntimeError("The initial checkpoint flush did not report an unconfirmed outcome")
+            if b"entries=0 overwritten=0" not in guest_command(guest, "goal audit --https"):
+                raise RuntimeError("The unconfirmed checkpoint admitted an HTTPS exchange")
+            budget = finish_https_goal(guest, b"no message", spent=0, allowance=18, exit_status=2, log=log)
+            require_transmit_balance(budget, 0, None)
+            require_receive_balance(budget, 0)
+            if attempt not in guest_command(guest, "agent status").splitlines() or select([host], [], [], 0.1)[0]:
+                raise RuntimeError("The failed launch lost its journal attempt or transmitted a frame")
+            stats = block_stats(qmp, "checkpoint")
+            if (stats["wr_operations"], stats["flush_operations"]) != (1, 0):
+                raise RuntimeError("The initial checkpoint did not leave exactly one held flush")
+            release = 'qemu-io checkpoint "resume pending-flush"'
+            if qmp("human-monitor-command", **{"command-line": release}).strip():
+                raise RuntimeError("Could not release the held checkpoint flush")
+            deadline = monotonic() + 2
+            while block_stats(qmp, "checkpoint")["flush_operations"] != 1:
+                if monotonic() >= deadline:
+                    raise RuntimeError("The released checkpoint flush did not complete")
+                sleep(0.01)
+            if attempt not in guest_command(guest, "agent status").splitlines() or select([host], [], [], 0.1)[0]:
+                raise RuntimeError("The late flush changed live checkpoint state or dispatched a request")
+
+    def recover(host, guest, _):
+        status = guest_command(guest, "agent status").splitlines()
+        if (b"checkpoint=native-pending journal_writes=unavailable" not in status
+                or b"checkpoint_generation=0x0000000000000001" not in status
+                or b"native MCP checkpoint outcome unknown" not in guest_command(guest, "agent resume").splitlines()
+                or b"no completed checkpoint reply" not in guest_command(guest, "recv --checkpoint hello").splitlines()
+                or select([host], [], [], 0.1)[0]):
+            raise RuntimeError("The late pending record was not recovered offline with an unknown outcome")
+
+    staged = checkpoint_journal_args(f"blkdebug::{journal}")
+    boot(image, extra_args=args + staged + ("-qmp", f"unix:{monitor},server=on,wait=off"), verify=launch)
+    saved = journal.read_bytes()
+    boot(image, extra_args=args + checkpoint_journal_args(journal, read_only=True), verify=recover)
+    if saved != journal.read_bytes():
+        raise RuntimeError("Inspecting the pending record changed the checkpoint journal")
+    verified("checkpoint_launch_flush_timeout_never_dispatches",
+             "Host verified zero dispatch after a timed-out first flush and cold recovery of its late record")
+
+
 def check_native_checkpoints(image, directory, args, *, journals, credentials, profile, different_peer_image=None):
     check_native_checkpoint(image, journals, args, credentials=credentials, profile=profile,
                             different_peer_image=different_peer_image)
@@ -3331,6 +3391,7 @@ def check_native_checkpoints(image, directory, args, *, journals, credentials, p
     check_native_checkpoint_interruption(image, journals, args, credentials=credentials, profile=profile)
     check_native_checkpoint_deadline(image, journals, args, profile=profile)
     check_native_checkpoint_write_failure(image, journals, args, credentials=credentials, profile=profile)
+    check_native_checkpoint_launch_flush_timeout(image, journals, args, profile=profile)
 
 
 def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extra_peers=(),
