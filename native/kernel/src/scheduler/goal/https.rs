@@ -86,7 +86,10 @@ struct HttpsExchange {
 impl HttpsExchange {
     fn has_mcp_receipt(&self, status: HttpsStatus) -> bool {
         self.kind == HttpsRequest::McpCall
-            && matches!(status, HttpsStatus::Complete | HttpsStatus::McpToolFailed)
+            && matches!(
+                status,
+                HttpsStatus::Complete | HttpsStatus::McpToolFailed | HttpsStatus::McpRpcError
+            )
     }
 
     fn finish(

@@ -15,6 +15,8 @@ const NATIVE_TOOL_FAILED: u8 = 15;
 const NATIVE_EXTERNAL_TOOL_FAILED: u8 = 16;
 const NATIVE_REPLY_LIMIT: u8 = 17;
 const NATIVE_EXTERNAL_REPLY_LIMIT: u8 = 18;
+const NATIVE_RPC_ERROR: u8 = 19;
+const NATIVE_EXTERNAL_RPC_ERROR: u8 = 20;
 const HEADER_BYTES: usize = 2 + SHA256_BYTES;
 const TRAFFIC_BYTES: usize = 2 * size_of::<u64>();
 const RECORD_BYTES: usize = HEADER_BYTES + EXECUTABLE_BYTES + TRAFFIC_BYTES + MESSAGE_MAX_BYTES;
@@ -50,7 +52,10 @@ impl NativeReceipt {
     ) -> Option<Self> {
         match status {
             HttpsStatus::Complete if valid_mcp_result_text(text) => {}
-            HttpsStatus::McpToolFailed | HttpsStatus::CheckpointReplyLimit if text.is_empty() => {}
+            HttpsStatus::McpToolFailed
+            | HttpsStatus::McpRpcError
+            | HttpsStatus::CheckpointReplyLimit
+                if text.is_empty() => {}
             _ => return None,
         }
         let mut bytes = [0; MESSAGE_MAX_BYTES];
@@ -81,7 +86,11 @@ impl NativeReceipt {
                 ReplyKind::McpCallFailed,
                 &[HttpsStatus::CheckpointReplyLimit as u8],
             ),
-            _ => (ReplyKind::Matches, self.text()),
+            HttpsStatus::McpRpcError => {
+                (ReplyKind::McpCallFailed, &[HttpsStatus::McpRpcError as u8])
+            }
+            HttpsStatus::Complete => (ReplyKind::Matches, self.text()),
+            _ => unreachable!("a saved native receipt has a validated status"),
         }
     }
 
@@ -132,6 +141,7 @@ impl NativeCheckpoint {
         let failure = match outcome {
             NativeOutcome::Completed(receipt) => match receipt.status() {
                 HttpsStatus::McpToolFailed => Some(NativeCheckpointFailure::ToolFailed),
+                HttpsStatus::McpRpcError => Some(NativeCheckpointFailure::RpcError),
                 HttpsStatus::CheckpointReplyLimit => Some(NativeCheckpointFailure::ReplyLimit),
                 _ => None,
             },
@@ -156,6 +166,9 @@ impl NativeCheckpoint {
             NativeOutcome::Pending => [NATIVE_PENDING, NATIVE_EXTERNAL_PENDING],
             NativeOutcome::Completed(receipt) if receipt.status == HttpsStatus::McpToolFailed => {
                 [NATIVE_TOOL_FAILED, NATIVE_EXTERNAL_TOOL_FAILED]
+            }
+            NativeOutcome::Completed(receipt) if receipt.status == HttpsStatus::McpRpcError => {
+                [NATIVE_RPC_ERROR, NATIVE_EXTERNAL_RPC_ERROR]
             }
             NativeOutcome::Completed(receipt)
                 if receipt.status == HttpsStatus::CheckpointReplyLimit =>
@@ -194,6 +207,7 @@ impl NativeCheckpoint {
                 | NATIVE_EXTERNAL_CANCELLED
                 | NATIVE_EXTERNAL_TOOL_FAILED
                 | NATIVE_EXTERNAL_REPLY_LIMIT
+                | NATIVE_EXTERNAL_RPC_ERROR
         ) {
             let (encoded, rest) = rest.split_first_chunk::<EXECUTABLE_BYTES>()?;
             (Some(CheckpointExecutable::decode(encoded)?), rest)
@@ -207,6 +221,9 @@ impl NativeCheckpoint {
             }
             NATIVE_TOOL_FAILED | NATIVE_EXTERNAL_TOOL_FAILED => {
                 NativeOutcome::Completed(NativeReceipt::decode(rest, HttpsStatus::McpToolFailed)?)
+            }
+            NATIVE_RPC_ERROR | NATIVE_EXTERNAL_RPC_ERROR => {
+                NativeOutcome::Completed(NativeReceipt::decode(rest, HttpsStatus::McpRpcError)?)
             }
             NATIVE_REPLY_LIMIT | NATIVE_EXTERNAL_REPLY_LIMIT => NativeOutcome::Completed(
                 NativeReceipt::decode(rest, HttpsStatus::CheckpointReplyLimit)?,

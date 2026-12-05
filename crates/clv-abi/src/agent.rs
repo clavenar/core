@@ -437,6 +437,7 @@ impl<'a> CheckpointReply<'a> {
                     && read_spent == 0
                     && reply_spent == 1
                     && (bytes == [HttpsStatus::McpToolFailed as u8]
+                        || bytes == [HttpsStatus::McpRpcError as u8]
                         || bytes == [HttpsStatus::CheckpointReplyLimit as u8]) => {}
             _ => return None,
         }
@@ -515,6 +516,7 @@ pub struct CheckpointExecutableStatus {
 pub enum NativeCheckpointFailure {
     ToolFailed = 1,
     ReplyLimit = 2,
+    RpcError = 3,
 }
 
 impl NativeCheckpointFailure {
@@ -522,6 +524,7 @@ impl NativeCheckpointFailure {
         match self {
             Self::ToolFailed => b"mcp-tool-failed",
             Self::ReplyLimit => b"checkpoint-reply-limit",
+            Self::RpcError => b"mcp-rpc-error",
         }
     }
 }
@@ -568,6 +571,7 @@ impl NativeCheckpointStatus {
             0 => None,
             1 if flags & 2 != 0 => Some(NativeCheckpointFailure::ToolFailed),
             2 if flags & 2 != 0 => Some(NativeCheckpointFailure::ReplyLimit),
+            3 if flags & 2 != 0 => Some(NativeCheckpointFailure::RpcError),
             _ => return None,
         };
         if generation == 0 || (flags & 2 == 0 && traffic != [0; 2]) {

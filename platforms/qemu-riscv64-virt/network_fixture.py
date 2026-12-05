@@ -1938,7 +1938,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     elif operation == "mcp-list" and case == "complete":
         reply_limit = len(profile.mcp_tool.encode()) + 1
     if checkpoint and reply_limit is None:
-        reply_limit = 1 if case == "tool-error" else len((profile.result_text or "Hello from MCP").encode())
+        reply_limit = 1 if case in ("tool-error", "rpc-error-call") else len((profile.result_text or "Hello from MCP").encode())
     allowance = start_https_goal(
         guest, log, operation=operation, grant=case != "missing-grant",
         allowance=reply_limit,
@@ -2092,6 +2092,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             f"https_timeout_ms={profile.https_timeout_ms or 5000}".encode(),
         )
     result = {"complete": "complete", "at-result-limit": "complete", "tool-error": "tool failed",
+              "rpc-error-call": "RPC error",
               "over-result-limit": "invalid response",
               "unsupported-encoding": "invalid response",
               "forbidden-call": "forbidden by peer",
@@ -3075,7 +3076,10 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
         if b"agent native MCP checkpoint completed" not in log.splitlines():
             raise RuntimeError("QEMU did not recover the completed native record")
         status = guest_command(guest, "agent status").splitlines()
-        terminal = {"tool-error": b"mcp-tool-failed", "short-budget": b"checkpoint-reply-limit"}.get(case)
+        terminal = {
+            "tool-error": b"mcp-tool-failed", "rpc-error-call": b"mcp-rpc-error",
+            "short-budget": b"checkpoint-reply-limit",
+        }.get(case)
         state = b"failed" if terminal else b"completed"
         terminal_rows = [line for line in status if line.startswith(b"checkpoint_https_terminal=")]
         expected_terminal = [b"checkpoint_https_terminal=" + terminal] if terminal else []
@@ -3092,6 +3096,8 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
                 raise RuntimeError("External checkpoint identity differs from the pinned worker")
         if case == "tool-error":
             expected, reply_bytes = b"MCP call tool failed", 1
+        elif case == "rpc-error-call":
+            expected, reply_bytes = b"MCP call RPC error", 1
         elif case == "short-budget":
             expected, reply_bytes = b"MCP call checkpoint reply allowance exceeded", 1
         else:
@@ -3131,6 +3137,8 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
         raise RuntimeError("The completed test call left no record")
     if MCP_TOOL_ERROR_DETAIL.encode() in completed:
         raise RuntimeError("The native checkpoint stored the tool's error text")
+    if MCP_RPC_ERROR_DETAIL.encode() in completed:
+        raise RuntimeError("The native checkpoint stored the RPC error text")
     if case == "short-budget" and (profile.result_text or "Hello from MCP").encode() in completed:
         raise RuntimeError("The checkpoint stored result bytes outside the agent's reply allowance")
     if case == "bearer" and MCP_FIXTURE_BEARERS[case].encode() in completed:
@@ -3386,7 +3394,10 @@ def check_native_checkpoints(image, directory, args, *, journals, credentials, p
     check_native_checkpoint(image, journals, args, credentials=credentials, profile=profile,
                             different_peer_image=different_peer_image)
     worker = build_cargo_example(directory / "external", "read_grant", target=target_triple)
-    for options in ({"worker": worker}, {"case": "tool-error"}, {"case": "short-budget"}):
+    for options in (
+        {"worker": worker}, {"case": "tool-error"}, {"case": "short-budget"},
+        {"case": "rpc-error-call"}, {"case": "rpc-error-call", "worker": worker},
+    ):
         check_native_checkpoint(image, journals, args, credentials=credentials, profile=profile, **options)
     check_native_checkpoint_interruption(image, journals, args, credentials=credentials, profile=profile)
     check_native_checkpoint_deadline(image, journals, args, profile=profile)

@@ -2223,9 +2223,10 @@ The native checkpoint view distinguishes pending, completed, failed and
 cancelled records. State 10 (`NativeFailed`) retains the original peer
 fingerprint and traffic totals. Bits 0 and 1 of the native metadata
 flags report a peer-policy match and the presence of traffic totals.
-Bits 2–3 encode 0 for no failure, 1 for an MCP tool failure, or 2 for an
-exceeded checkpoint reply allowance. A nonzero reason requires recorded
-traffic. `agent status` prints `checkpoint=native-failed` and reports the
+Bits 2–3 encode 0 for no failure, 1 for an MCP tool failure, 2 for an
+exceeded checkpoint reply allowance or 3 for a verified MCP RPC error.
+A nonzero reason requires recorded traffic. `agent status` prints
+`checkpoint=native-failed` and reports the
 reason in `checkpoint_https_terminal=`.
 
 A successful native exchange appends tag 10 with the same peer binding,
@@ -2239,6 +2240,11 @@ A verified MCP tool failure also settles the checkpoint. Tag 15 for
 `hello` or 16 for an external worker retains the same peer binding and
 frame totals. The saved reply is `McpCallFailed` with one status byte.
 The provider's error body stays outside the journal.
+
+A matching MCP JSON-RPC error settles the exchange with status 17.
+Tag 19 for `hello` or 20 for an external worker retains the same peer
+binding and frame totals. Recovery returns the one-byte status through
+`McpCallFailed`. The journal contains the typed status and traffic.
 
 If the verified result exceeds the agent's remaining reply reservation,
 tag 17 for `hello` or 18 for an external worker keeps the peer binding and

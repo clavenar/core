@@ -270,6 +270,7 @@ NATIVE_INSPECT_GOAL = "inspect-native-search"
 READ_ONLY_RECOVERY_GOALS = ("inspect-search", NATIVE_INSPECT_GOAL)
 NATIVE_FAILURE_REPLIES = {
     "mcp-tool-failed": b"MCP call tool failed",
+    "mcp-rpc-error": b"MCP call RPC error",
     "checkpoint-reply-limit": b"MCP call checkpoint reply allowance exceeded",
 }
 
@@ -357,7 +358,9 @@ def native_steps(spec, release):
     else:
         reply_pattern = rb"(?m)^" + re.escape(NATIVE_FAILURE_REPLIES[failure]) + rb"\r?$"
         reply_bytes, exit_code = 1, b"1"
-        network_status = b"tool failed" if failure == "mcp-tool-failed" else b"complete"
+        network_status = {
+            "mcp-tool-failed": b"tool failed", "mcp-rpc-error": b"RPC error", "checkpoint-reply-limit": b"complete",
+        }[failure]
         expectation = {"expected_failure": failure}
     audit = (
         rb"(?m)^goal=(?P<network_goal>" + HANDLE + rb") entries=1 overwritten=0\r?\n"
@@ -371,7 +374,7 @@ def native_steps(spec, release):
         audit += (rb" collected=yes result_bytes=(?P<network_reply_bytes>[0-9]+)"
                   rb" result_sha256=(?P<network_reply_sha256>[0-9a-f]{64})")
         expectation["reply_bytes"] = reply_bytes
-    elif failure == "mcp-tool-failed":
+    elif failure != "checkpoint-reply-limit":
         audit += b" collected=yes"
     audit += rb"\r?$"
     network = (f"--allow-{operation} --https-peer {peer} --https-tx-bytes {tx_limit} "
