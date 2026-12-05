@@ -50,6 +50,7 @@ from hosted_release import (
     verify_interpreter_limits, wasm_profile,
 )
 from native_release import release_signer
+from machine_checkpoint import MODEL_PLAN_ACTIONS
 from release_qualification import (
     FIRECRACKER_CHECKPOINT_HANDOFFS, FIRECRACKER_SNAPSHOT_PROFILE, NATIVE_ABI_PROFILES, NATIVE_WASI_REUSE_ROUNDS,
     QUALIFICATION_NAMESPACE,
@@ -59,7 +60,7 @@ from release_qualification import (
     confirm_firecracker_wasi_receipts,
     confirm_hosted_outcome_retry, confirm_hosted_workspace_review,
     confirm_native_abi_receipt, confirm_native_device_profile, confirm_native_mcp_checkpoint,
-    confirm_native_mcp_resource,
+    confirm_native_mcp_resource, confirm_native_model_checkpoint,
     confirm_retained_sdk_result, confirm_retained_wasi_results,
     confirm_rv64_vector_receipts,
     confirm_wasi_command_import_receipts, confirm_wasi_file_receipts,
@@ -2971,6 +2972,13 @@ def run_acceptance(report, options, snapshot_directory=None):
                     accel="kvm" if options.kvm else "tcg", revision=report["revision"],
                     recover_backup=True, progress=False, resource_checkpoint=True,
                 )
+        if options.native_model_checkpoint:
+            peer, action = options.native_model_checkpoint
+            acceptance["native_model_checkpoint"] = verify_pair(
+                rv64, amd64, tap=options.native_tap, reply=action, peer=peer,
+                accel="kvm" if options.kvm else "tcg", revision=report["revision"],
+                recover_backup=True, progress=False, model_checkpoint=True,
+            )
     if options.native_recovery:
         acceptance["native_recovery"] = verify_native_recovery(report, options)
     if options.native_snapshots:
@@ -3143,6 +3151,8 @@ def main():
                         help="qualify an approved resource read and denied traffic on the Native profiles")
     parser.add_argument("--native-mcp-resource-recovery", action="store_true",
                         help="also retain and recover the approved MCP resource reply in both directions")
+    parser.add_argument("--native-model-checkpoint", nargs=2, metavar=("PEER", "ACTION"),
+                        help="qualify or require recovery of an approved Native model decision")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
     parser.add_argument("--wasi-command", type=Path, help="compare one approved WASI command across the three runtimes")
@@ -3452,6 +3462,12 @@ def main():
             parser.error("--native-mcp-resource requires standalone qualification, a configured peer and a printable UTF-8 reply of 1–64 bytes")
     if options.native_mcp_resource_recovery and not options.native_mcp_resource:
         parser.error("--native-mcp-resource-recovery requires --native-mcp-resource")
+    if options.native_model_checkpoint:
+        peer, action = options.native_model_checkpoint
+        if peer not in NETWORK_PEERS or action not in MODEL_PLAN_ACTIONS:
+            parser.error("--native-model-checkpoint requires a configured peer and a search or skip decision")
+        if options.verify_qualification is None and (not options.qualify_standalone or options.native_tap is None):
+            parser.error("live model checkpoint qualification requires standalone qualification over TAP")
     if options.hosted_kvm and options.bubblewrap is None:
         parser.error("--hosted-kvm requires deployment execution with --bubblewrap")
     if options.kvm and options.bubblewrap is None and not options.measure_native_devices:
@@ -3556,6 +3572,10 @@ def main():
         if qualified is not None:
             if options.rv64_vector_bits is not None and qualified.get("rv64_vector_bits") != options.rv64_vector_bits:
                 raise ValueError("the signed qualification differs from the requested RV64 vector width")
+            if options.native_model_checkpoint:
+                peer, action = options.native_model_checkpoint
+                if qualified.get("native_model_checkpoint") != {"peer": peer, "action": action}:
+                    raise ValueError("the signed qualification lacks the requested Native model checkpoint recovery")
             verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256,
                                  previous_qualification=previous_approval, hosted_bundle=options.hosted_bundle)
             verify_saved_packaged_wasi(qualified, options)
@@ -3680,6 +3700,10 @@ def main():
                 if options.native_mcp_resource_recovery:
                     report["native_mcp_resource"]["checkpoint_recovery"] = True
                 confirm_native_mcp_resource(report)
+            if options.native_model_checkpoint:
+                peer, action = options.native_model_checkpoint
+                report["native_model_checkpoint"] = {"peer": peer, "action": action}
+                confirm_native_model_checkpoint(report)
             if options.qualify_paired:
                 report["qualification"]["profile"] = "paired-qemu-linux"
                 confirm_wasi_file_receipts(report)

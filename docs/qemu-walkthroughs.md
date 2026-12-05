@@ -3198,6 +3198,14 @@ signed report. The verifier parses each retained journal, reconstructs
 its backup digest and checks the cold read-only recovery and transmit
 refusal against the signed bundles.
 
+For a paired deployment with a configured model peer, use
+`--native-model-checkpoint PEER ACTION` with `tests/verify_deployment_release.py`.
+The verifier runs the approved model plan and restores its backup in both
+Native directions. It also checks that a one-byte transmit allowance
+prevents provider traffic. The signed report binds the original decision
+and token counts to the journal and the cold inspection. Use the same
+option with `--verify-qualification` to require this evidence offline.
+
 ### Run and recover a native organizer publication
 
 Use the paired TLS bundles and the MCP peer from the managed native call

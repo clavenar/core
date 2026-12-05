@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = ROOT / "platforms" / "qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
 from boot_bundle import boot_bundle
+from machine_checkpoint import MODEL_PLAN, MODEL_PLAN_ACTIONS
 from machine_goal import NATIVE_FAILURE_REPLIES, NATIVE_ORGANIZER_GOAL
 from native_tap import tap_descriptor, tap_name
 from qemu_native import NETWORK_PEERS, virtio
@@ -33,11 +34,11 @@ def boot_options(bundle, accel, receipt):
 
 
 def verify_tiny_allowance(options, directory, request, tap, peer, reply, definition, persistence, *,
-                          resource_checkpoint=False):
+                          checkpoint_operation=None):
     denied = directory / "budget-denied.json"
     workload = {"schema": 1, "definition": definition, "peer": peer, "reply": reply, "tx_bytes": 1}
-    if resource_checkpoint:
-        workload["operation"] = "mcp-read"
+    if checkpoint_operation is not None:
+        workload["operation"] = checkpoint_operation
     denied.write_text(json.dumps(workload))
     arguments = [*options[:-1], request]
     completed = run([sys.executable, "-B", PLATFORM / "host_bridge.py", *arguments,
@@ -54,9 +55,9 @@ def verify_tiny_allowance(options, directory, request, tap, peer, reply, definit
                 "storage": record["storage"]["state"], "artifact": record["artifact"]["state"], "tx_limit": 1}
     refusal = {"machine_id": record["machine_id"], "state": record["state"],
                "tx_limit": record["goal"]["tx_limit"]}
-    if resource_checkpoint:
-        assert record["goal"].get("checkpoint_operation") == "mcp-read"
-        refusal["checkpoint_operation"] = "mcp-read"
+    if checkpoint_operation is not None:
+        assert record["goal"].get("checkpoint_operation") == checkpoint_operation
+        refusal["checkpoint_operation"] = checkpoint_operation
     return refusal
 
 
@@ -338,17 +339,23 @@ def verify_resource_pair(first, second, *, tap, reply, peer, accel, revision):
 
 
 def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=None,
-                recover_backup=False, organizer=False, hosted=None, progress=True, resource_checkpoint=False):
+                recover_backup=False, organizer=False, hosted=None, progress=True, resource_checkpoint=False,
+                model_checkpoint=False):
     if organizer and failure:
         raise ValueError("the organizer check expects a successful publication")
     if hosted is not None and not organizer:
         raise ValueError("Hosted measurement requires the native organizer check")
-    if organizer and resource_checkpoint:
-        raise ValueError("resource recovery requires a standalone checkpoint goal")
+    if sum((organizer, resource_checkpoint, model_checkpoint)) > 1:
+        raise ValueError("select one organizer, resource checkpoint or model checkpoint workload")
     first, second = measured_pair(first, second, revision)
     left, right = first.identity, second.identity
     if resource_checkpoint and any(entry.get("native_resource_checkpoint") is not True for entry in (left, right)):
         raise ValueError("both measured releases must support Native MCP resource checkpoints")
+    if model_checkpoint and any(entry.get("native_model_checkpoint") is not True for entry in (left, right)):
+        raise ValueError("both measured releases must support Native model checkpoints")
+    if model_checkpoint and reply not in MODEL_PLAN_ACTIONS:
+        raise ValueError("the Native model checkpoint expects a search or skip decision")
+    operation = MODEL_PLAN if model_checkpoint else "mcp-read" if resource_checkpoint else None
     if organizer:
         plans = [release.get("native_organizer", {}).get("plan_sha256") for release in (left, right)]
         if plans[0] != plans[1]:
@@ -382,8 +389,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             definition = NATIVE_ORGANIZER_GOAL if organizer else "native-record-search"
             persistence = ("--retain-tree",) if organizer else ("--scratch-checkpoint", "--retain-checkpoint")
             workload = {"schema": 1, "definition": definition, "peer": peer, **expected}
-            if resource_checkpoint:
-                workload["operation"] = "mcp-read"
+            if operation is not None:
+                workload["operation"] = operation
             if organizer:
                 text = "Hello from the paired organizer"
                 workload.update(source_name="draft.txt", destination="reviewed-note.txt", text=text,
@@ -413,7 +420,11 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             assert checkpoint.get("checkpoint_operation") == workload.get("operation")
             if failure is None:
                 assert checkpoint["phase"] == "native-completed"
-                assert checkpoint["reply_sha256"] == sha256(reply.encode("utf-8")).hexdigest()
+                if model_checkpoint:
+                    assert checkpoint["model_action"] == reply
+                    assert checkpoint["reply_sha256"] == machine["goal"]["network_reply_sha256"]
+                else:
+                    assert checkpoint["reply_sha256"] == sha256(reply.encode("utf-8")).hexdigest()
             else:
                 assert checkpoint["phase"] == "native-failed" and checkpoint["terminal_status"] == failure
                 assert "reply_sha256" not in checkpoint
@@ -444,8 +455,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             assert not (source_directory / "checkpoint.img").exists()
             allowance = verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}",
                                               tap, peer, reply, definition, persistence,
-                                              resource_checkpoint=resource_checkpoint)
-            reports.append({
+                                              checkpoint_operation=operation)
+            row = {
                 "producer": arch, "consumer": target_arch,
                 "producer_machine_id": machine["machine_id"],
                 "producer_manifest_sha256": release["manifest_sha256"],
@@ -456,10 +467,13 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
                     "machine_id", "transport", "broker_session", "checkpoint", "checkpoint_source", "goal",
                 )},
                 "transmit_refusal": allowance,
-            })
+            }
+            if model_checkpoint:
+                row["producer_goal"] = machine["goal"]
+            reports.append(row)
             if progress:
-                action = "read" if resource_checkpoint else "call"
-                print(f"Verified one native MCP {action} on {arch} and offline recovery on {target_arch}", flush=True)
+                action = "model plan" if model_checkpoint else "MCP read" if resource_checkpoint else "MCP call"
+                print(f"Verified one native {action} on {arch} and offline recovery on {target_arch}", flush=True)
     return reports
 
 
