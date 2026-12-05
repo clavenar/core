@@ -1014,6 +1014,11 @@ grant and refuses other external requests and checkpoints. Results stay
 protected through replies, local search recovery and audit.
 [Restrict a Native goal to approved inference](docs/qemu-walkthroughs.md#restrict-a-native-goal-to-approved-inference)
 
+Core 0.11.239 carries Internal classification through the approved
+Native model checkpoint. The saved reply requires explicit protected
+collection. Local search checkpoints use distinct tags and the reader
+recognizes the earlier Internal local records and native MCP failures.
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

@@ -52,9 +52,12 @@ const OFFLINE_COMPLETED: u8 = COMPLETED | OFFLINE;
 const CONFIDENTIAL: u8 = 1 << 5;
 const CONFIDENTIAL_PAUSED: u8 = PAUSED | CONFIDENTIAL;
 const CONFIDENTIAL_COMPLETED: u8 = COMPLETED | CONFIDENTIAL;
-const INTERNAL: u8 = 1 << 4;
+const INTERNAL: u8 = 0xa0;
 const INTERNAL_PAUSED: u8 = PAUSED | INTERNAL;
 const INTERNAL_COMPLETED: u8 = COMPLETED | INTERNAL;
+const LEGACY_INTERNAL: u8 = 1 << 4;
+const LEGACY_INTERNAL_PAUSED: u8 = PAUSED | LEGACY_INTERNAL;
+const LEGACY_INTERNAL_COMPLETED: u8 = COMPLETED | LEGACY_INTERNAL;
 const PIN_BYTES: usize = size_of::<EncodedDefinitionPin>();
 const BUDGET_BYTES: usize = 5 * size_of::<u64>();
 const REPLY_BYTES: usize = HELLO_FILE_CONTENTS.len();
@@ -245,7 +248,7 @@ impl GreetingCheckpoint {
     }
 
     fn decode(bytes: &[u8], tag: u8) -> Option<Self> {
-        let egress = match tag & (GUEST_ONLY | OFFLINE | CONFIDENTIAL | INTERNAL) {
+        let egress = match tag & (GUEST_ONLY | OFFLINE | CONFIDENTIAL) {
             0 => EgressPolicy::Scoped,
             GUEST_ONLY => EgressPolicy::GuestOnly,
             OFFLINE => EgressPolicy::Offline,
@@ -329,31 +332,34 @@ impl CheckpointRecord {
                 _ => None,
             };
         }
-        match payload {
-            [
-                tag @ (PAUSED | GUEST_ONLY_PAUSED | OFFLINE_PAUSED | CONFIDENTIAL_PAUSED
-                | INTERNAL_PAUSED),
-                bytes @ ..,
-            ] => {
-                let checkpoint = GreetingCheckpoint::decode(bytes, *tag)?;
+        let (&tag, bytes) = payload.split_first()?;
+        // Core 0.11.238 used tags that also identify two shorter native MCP failures.
+        let tag = if matches!(tag, LEGACY_INTERNAL_PAUSED | LEGACY_INTERNAL_COMPLETED)
+            && (payload.len() == RESULT_RECORD_BYTES
+                || payload.len() == RESULT_RECORD_BYTES + EXECUTABLE_BYTES)
+        {
+            (tag & !LEGACY_INTERNAL) | INTERNAL
+        } else {
+            tag
+        };
+        match tag {
+            PAUSED | GUEST_ONLY_PAUSED | OFFLINE_PAUSED | CONFIDENTIAL_PAUSED | INTERNAL_PAUSED => {
+                let checkpoint = GreetingCheckpoint::decode(bytes, tag)?;
                 checkpoint
                     .valid_paused()
                     .then_some(Self::Paused(checkpoint))
             }
-            [
-                tag @ (COMPLETED
-                | GUEST_ONLY_COMPLETED
-                | OFFLINE_COMPLETED
-                | CONFIDENTIAL_COMPLETED
-                | INTERNAL_COMPLETED),
-                bytes @ ..,
-            ] => {
-                let checkpoint = GreetingCheckpoint::decode(bytes, *tag)?;
+            COMPLETED
+            | GUEST_ONLY_COMPLETED
+            | OFFLINE_COMPLETED
+            | CONFIDENTIAL_COMPLETED
+            | INTERNAL_COMPLETED => {
+                let checkpoint = GreetingCheckpoint::decode(bytes, tag)?;
                 (checkpoint.reply_spent == PLAN_REPLY_BUDGET && checkpoint.reply_reserved == 0)
                     .then_some(Self::Completed(checkpoint))
             }
-            [CANCELLED] => Some(Self::Cancelled),
-            [CONSUMED] => Some(Self::Consumed),
+            CANCELLED if bytes.is_empty() => Some(Self::Cancelled),
+            CONSUMED if bytes.is_empty() => Some(Self::Consumed),
             _ => NativeCheckpoint::decode(payload)
                 .map(|(saved, outcome)| Self::Native(saved, outcome)),
         }
@@ -433,6 +439,14 @@ impl CheckpointRecord {
                     host_calls: None,
                 })
             }
+            _ => None,
+        }
+    }
+
+    fn egress(&self) -> Option<EgressPolicy> {
+        match self {
+            Self::Paused(saved) | Self::Completed(saved) => Some(saved.egress),
+            Self::Native(saved, _) => saved.egress(),
             _ => None,
         }
     }
@@ -793,14 +807,6 @@ impl Scheduler {
                 _ => None,
             });
         if let Some(operation) = native_operation {
-            if goal.egress == EgressPolicy::Internal {
-                self.record_egress_denial(
-                    None,
-                    EgressOperation::CheckpointSave,
-                    clv_abi::audit::EgressDenial::Internal,
-                );
-                return Err(AgentLaunchError::InternalCheckpoint);
-            }
             match options.replace_checkpoint_generation {
                 Some(generation) if !journal.can_replace_native(generation) => {
                     return Err(AgentLaunchError::CheckpointGenerationMismatch);
@@ -1208,28 +1214,28 @@ impl Scheduler {
         };
 
         let journal = self.checkpoint_for_status()?;
-        let (state, egress) = match journal.record.as_ref()? {
-            CheckpointRecord::Paused(saved) => (Paused, Some(saved.egress)),
-            CheckpointRecord::Completed(saved) => (Completed, Some(saved.egress)),
-            CheckpointRecord::Cancelled if journal.operation.is_some() => (HostCancelled, None),
-            CheckpointRecord::Cancelled => (Cancelled, None),
-            CheckpointRecord::Consumed => (Consumed, None),
-            CheckpointRecord::Host(_, None) => (HostPending, None),
-            CheckpointRecord::Host(_, Some(_)) => (HostCompleted, None),
-            CheckpointRecord::Native(_, NativeOutcome::Pending) => (NativePending, None),
+        let record = journal.record.as_ref()?;
+        let state = match record {
+            CheckpointRecord::Paused(_) => Paused,
+            CheckpointRecord::Completed(_) => Completed,
+            CheckpointRecord::Cancelled if journal.operation.is_some() => HostCancelled,
+            CheckpointRecord::Cancelled => Cancelled,
+            CheckpointRecord::Consumed => Consumed,
+            CheckpointRecord::Host(_, None) => HostPending,
+            CheckpointRecord::Host(_, Some(_)) => HostCompleted,
+            CheckpointRecord::Native(_, NativeOutcome::Pending) => NativePending,
             CheckpointRecord::Native(_, NativeOutcome::Completed(receipt)) => {
-                let state = if receipt.status() == HttpsStatus::Complete {
+                if receipt.status() == HttpsStatus::Complete {
                     NativeCompleted
                 } else {
                     NativeFailed
-                };
-                (state, None)
+                }
             }
-            CheckpointRecord::Native(_, NativeOutcome::Cancelled) => (NativeCancelled, None),
+            CheckpointRecord::Native(_, NativeOutcome::Cancelled) => NativeCancelled,
         };
         Some(CheckpointStatus {
             state,
-            egress,
+            egress: record.egress(),
             writable: journal.disk.is_writable(),
             generation: journal.disk.latest_record()?.generation,
         })
@@ -1300,9 +1306,8 @@ impl Scheduler {
         if program.is_some_and(|program| program != saved) {
             return None;
         }
-        let guest_only =
-            matches!(record, CheckpointRecord::Completed(saved) if saved.egress.protects_output());
-        Some((record.reply()?, guest_only))
+        let protected = record.egress().is_some_and(EgressPolicy::protects_output);
+        Some((record.reply()?, protected))
     }
 
     pub(super) fn has_pending_checkpoint_resume(&self) -> bool {

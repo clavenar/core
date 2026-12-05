@@ -2,6 +2,7 @@ use core::num::NonZeroU64;
 
 use clv_abi::agent::{NativeCheckpointFailure, NativeCheckpointStatus, SHA256_BYTES};
 use clv_abi::budget::MODEL_TOKEN_RESERVATION;
+use clv_abi::goal::EgressPolicy;
 use clv_abi::model::{ModelPlan, ModelUsage, PLAN_BYTES};
 use clv_abi::net::{HttpsPeer, HttpsRequest, HttpsStatus, valid_mcp_result_text};
 use clv_abi::{MESSAGE_MAX_BYTES, ReplyKind};
@@ -26,6 +27,7 @@ const RESOURCE_READ_TAG: u8 = 0x20;
 const MODEL_PLAN_TAG: u8 = 0x40;
 const MODEL_CEILING_TAG: u8 = 0x80;
 const OPERATION_TAG_MASK: u8 = RESOURCE_READ_TAG | MODEL_PLAN_TAG;
+const INTERNAL_PEER_FLAG: u8 = 0x80;
 const HEADER_BYTES: usize = 2 + SHA256_BYTES;
 const TRAFFIC_BYTES: usize = 2 * size_of::<u64>();
 const RECORD_BYTES: usize = HEADER_BYTES + EXECUTABLE_BYTES + TRAFFIC_BYTES + MESSAGE_MAX_BYTES;
@@ -35,6 +37,7 @@ const _: () = assert!(size_of::<u64>() + PLAN_BYTES <= MESSAGE_MAX_BYTES);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::scheduler) struct NativeCheckpoint {
     peer: HttpsPeer,
+    internal: bool,
     fingerprint: [u8; SHA256_BYTES],
     pub(super) operation: HttpsRequest,
     pub(super) executable: Option<CheckpointExecutable>,
@@ -149,6 +152,7 @@ impl NativeCheckpoint {
     ) -> Option<Self> {
         let reply_limit = goal.options.reply_limit?;
         if goal.options.child_limit != 1
+            || goal.egress == EgressPolicy::Internal && operation != HttpsRequest::ModelPlan
             || goal.https_grants != operation.grant_bit()
             || goal.file_grants.iter().any(Option::is_some)
             || !(1..=reply_limit).contains(&reply_bytes.unwrap_or(reply_limit))
@@ -157,6 +161,7 @@ impl NativeCheckpoint {
         }
         Some(Self {
             peer: goal.https_peer,
+            internal: goal.egress == EgressPolicy::Internal,
             fingerprint: *checkpoint_fingerprint(goal.https_peer, operation)?,
             operation,
             executable,
@@ -171,6 +176,10 @@ impl NativeCheckpoint {
 
     pub(super) fn peer_matches(&self) -> bool {
         checkpoint_fingerprint(self.peer, self.operation) == Some(&self.fingerprint)
+    }
+
+    pub(super) fn egress(&self) -> Option<EgressPolicy> {
+        self.internal.then_some(EgressPolicy::Internal)
     }
 
     pub(super) fn report(&self, detail: &[u8]) {
@@ -237,7 +246,8 @@ impl NativeCheckpoint {
         if self.model_token_ceiling.is_some() {
             tag |= MODEL_CEILING_TAG;
         }
-        bytes[..2].copy_from_slice(&[tag, self.peer as u8]);
+        let peer = self.peer as u8 | if self.internal { INTERNAL_PEER_FLAG } else { 0 };
+        bytes[..2].copy_from_slice(&[tag, peer]);
         bytes[2..HEADER_BYTES].copy_from_slice(&self.fingerprint);
         let mut length = HEADER_BYTES;
         if let Some(executable) = self.executable {
@@ -268,6 +278,10 @@ impl NativeCheckpoint {
             MODEL_PLAN_TAG => HttpsRequest::ModelPlan,
             _ => return None,
         };
+        let internal = peer & INTERNAL_PEER_FLAG != 0;
+        if internal && operation != HttpsRequest::ModelPlan {
+            return None;
+        }
         let has_ceiling = tag & MODEL_CEILING_TAG != 0;
         let tag = tag & !(OPERATION_TAG_MASK | MODEL_CEILING_TAG);
         let (executable, rest) = if matches!(
@@ -315,7 +329,8 @@ impl NativeCheckpoint {
         };
         Some((
             Self {
-                peer: HttpsPeer::from_selector((*peer).into())?,
+                peer: HttpsPeer::from_selector((peer & !INTERNAL_PEER_FLAG).into())?,
+                internal,
                 fingerprint: *fingerprint,
                 operation,
                 executable,

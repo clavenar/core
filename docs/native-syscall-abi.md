@@ -1186,8 +1186,8 @@ select Secret classification. The shell displays `egress=secret`.
 Secret goals deny checkpoint launches before child admission and journal
 writes. ABI 0.0.260 uses bit 27 for Internal. It protects local output
 and admits the one-use native model plan under an explicit grant, pinned
-peer and token budget. Host broker, MCP, probe requests and external
-checkpoints are denied. Local search checkpoints retain the Internal
+peer and token budget. Host broker, MCP and probe requests are denied.
+Local search and approved native model checkpoints retain the Internal
 label. Bits 14, 20 and 25–27 are mutually exclusive. Clearing them selects
 grant-controlled egress.
 [Confidential walkthrough](qemu-walkthroughs.md#classify-a-native-goal-as-confidential) · [Offline walkthrough](qemu-walkthroughs.md#keep-a-reviewed-goal-offline) · [Guest-only walkthrough](qemu-walkthroughs.md#use-a-guest-only-goal)
@@ -2100,8 +2100,10 @@ result. Forwarding uses zero user-mode CPU time. The continuation has
 reply authority and fresh audit histories.
 Tags 1 and 3 represent ordinary paused and completed records. Tags 0x81
 and 0x83 select guest-only, 0x41 and 0x43 select offline, and 0x21 and 0x23
-select Confidential. Tags 0x11 and 0x13 select Internal. Both retained
-records must use the same policy. The checkpoint status query reports
+select Confidential. Tags 0xA1 and 0xA3 select Internal. The reader also
+accepts the 0x11 and 0x13 tags used for 133- and 166-byte Internal local
+records in Core 0.11.238. Both retained records must use the same policy.
+The checkpoint status query reports
 policy value 4 for Confidential and 6 for Internal in `a1`. A failed or
 unconfirmed write leaves the reply private in the running guest.
 
@@ -2255,7 +2257,8 @@ the requested HTTPS operation, no file grant and a positive, finite reply
 reservation. It also needs a configured TLS peer and a writable
 `CLVCHK01` journal. A read uses the URI pinned in the peer policy.
 Guest-only and offline policies block launch and record a shell-attributed
-denial for the requested operation.
+denial for the requested operation. Internal goals can checkpoint the
+approved model plan. They deny MCP checkpoints.
 
 Before the agent can run, the kernel flushes tag 9, the one-byte peer
 selector and the 32-byte peer policy fingerprint. A write failure stops the
@@ -2283,6 +2286,12 @@ Model checkpoints set bit 6 of the journal tag for pending, completed,
 cancelled and reply limit records. Their peer policy digest also pins
 the Ollama paths and the fixed request template, including its response
 schema and token limits.
+
+For an Internal model checkpoint, bit 7 of the peer byte carries the
+classification. Both records retain that bit and the same peer selector
+and policy digest. `agent status` reports `egress=internal`.
+`recv --show-protected --checkpoint hello` explicitly reads the saved
+decision.
 
 Model records with an owner-supplied ceiling also set bit 7 and store the
 little-endian 64-bit ceiling after the peer policy and any external ELF
@@ -2444,8 +2453,8 @@ A denied console write identifies the live goal member and is recorded
 before the kernel reads the caller's buffer. The host-backed checkpoint
 record identifies the shell and is recorded before child creation or
 writing a pending checkpoint. A Secret checkpoint denial records the shell
-as the caller before any local or external checkpoint launch. The same
-operation records an Internal native checkpoint denial.
+as the caller before any local or external checkpoint launch. An
+Internal MCP checkpoint denial records the requested MCP operation.
 
 For view 1, `a4` selects all operations (0) or one operation from the table
 below. The kernel returns the corresponding denial total for the open goal

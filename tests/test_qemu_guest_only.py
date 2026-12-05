@@ -6565,9 +6565,9 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal close", b"goal closed")
                 self.create_goal("--classification internal --children 2 --allow-tool text.search@1 "
                                  "--read-bytes 32 --reply-bytes 1056")
-                self.expect_line("agent run --checkpoint hello --native-model-plan",
+                self.expect_line("agent run --checkpoint hello --mcp-call",
                                  b"external checkpoint denied by Internal policy")
-                self.expect_line("goal audit --egress", b"operation=checkpoint-save denied=internal caller=shell")
+                self.expect_line("goal audit --egress", b"operation=mcp-call denied=internal caller=shell")
                 self.expect_line("goal grant-file --delegate-to grep --argument Hello /internal.txt", b"file granted")
                 self.launch_agent("--mock find-greeting@4")
                 self.expect_protected_wait()
@@ -6576,11 +6576,11 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal close", b"goal closed")
                 self.assertEqual(journal.read_bytes(), original)
                 self.save_local_checkpoint(egress="internal")
-            self.assertEqual(self.local_checkpoint_payload(journal, 1)[0], 0x11)
+            self.assertEqual(self.local_checkpoint_payload(journal, 1)[0], 0xA1)
             with self.boot_shell(journal):
                 self.expect_checkpoint_status(b"checkpoint=paused egress=internal journal_writes=available")
                 self.resume_guest_only_checkpoint(egress=b"internal")
-            self.assertEqual(self.local_checkpoint_payload(journal, 2)[0], 0x13)
+            self.assertEqual(self.local_checkpoint_payload(journal, 2)[0], 0xA3)
             with self.boot_shell(journal, read_only=True):
                 self.expect_checkpoint_status(b"checkpoint=completed egress=internal journal_writes=unavailable")
                 self.expect_protected_checkpoint_reply()

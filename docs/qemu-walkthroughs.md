@@ -6704,7 +6704,14 @@ dispatch. `goal audit --egress` attributes the denial to its caller.
 Use `write --internal /notes.txt Hello from Clavenar` to label a RamFS
 file. Internal goals can receive a grant to it. `cat --show-protected`
 lets the boot owner display it explicitly. Local search checkpoints
-preserve the Internal label. External checkpoint launches are denied.
+preserve the Internal label.
+
+On Core 0.11.239 or later, boot with a writable `CLVCHK01` journal and
+use `agent run --checkpoint hello --native-model-plan` with the same
+model-only grant. After reboot, `agent status` shows the Internal label
+and pinned peer. `recv --show-protected --checkpoint hello` collects the
+saved decision from a read-only journal. Recovery uses the saved receipt
+without contacting the peer again.
 
 ### Classify a Native goal as Confidential
 
