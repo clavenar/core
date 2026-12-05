@@ -128,7 +128,7 @@ def publication(spec, existing_tree=False):
     return steps, f"/work/{name}", sha256(text.encode("ascii")).hexdigest()
 
 
-def rename_input(spec, provenance):
+def rename_input(spec, provenance, *, search_bytes=None):
     if set(spec) != {"schema", "definition", "source", "destination", "input_sha256"} or not provenance:
         raise ValueError("rename-input requires a pinned approved file and a destination name")
     source, dest = spec["source"], spec["destination"]
@@ -140,14 +140,30 @@ def rename_input(spec, provenance):
         raise ValueError("rename requires distinct shell-safe path components")
     directory = source.rsplit("/", 1)[0] or "/"
     create = f"goal create --durable --publish-under {directory} --preserve-file {source} --require-rename-review echo"
+    grant = f"goal grant-file --stage-rename --destination {dest}"
+    launch = "agent run hello --stage-rename"
+    policy, searched = (), ()
+    if search_bytes is not None:
+        create += (f" --egress offline --children 2 --allow-tool text.search@1 --read-under {directory} "
+                   f"--read-bytes {search_bytes} --reply-bytes 1042")
+        grant += " --delegate-to grep --argument Hello"
+        launch = "agent run hello --mock organize-file@3"
+        policy = (("goal status", rb"(?m)^egress=(?P<egress_policy>offline)\r?$"),)
+        reads = f"read_bytes={search_bytes} read_limit_bytes={search_bytes} read_remaining_bytes=0".encode("ascii")
+        searched = (
+            ("goal audit", rb"(?m)^goal=" + HANDLE + rb" entries=1 overwritten=0\r?\n" + LOCAL_SEARCH_AUDIT),
+            ("goal budget", rb"(?m)^" + reads + rb"\r?$"),
+        )
     if len(create) > 511:
         raise ValueError("rename scope exceeds the shell command limit")
     steps = (
         (None, b"durable rename journal ready"),
         (create, CREATED),
-        (f"goal grant-file --stage-rename --destination {dest} {source}", b"file granted"),
-        ("agent run hello --stage-rename", LAUNCHED),
+        *policy,
+        (f"{grant} {source}", b"file granted"),
+        (launch, LAUNCHED),
         ("wait hello", b"hello exited 0x0000000000000000"),
+        *searched,
         ("goal diff --digest", BATCH),
         ("goal diff --via echo", REVIEW),
         (COMMIT_REVIEWED_BATCH, b"rename committed"),
@@ -697,12 +713,13 @@ def native_organizer_steps(network, policy_status, audit, source_name, destinati
     )
 
 
-def inspect_tree(spec, tree, *, from_sd=False):
+def inspect_tree(spec, tree, *, from_sd=False, writable=False):
     if set(spec) != {"schema", "definition"} or tree is None:
         raise ValueError("inspect-tree requires an approved tree snapshot")
     checkpoint = f"generation={tree['generation']:#018x} checksum={int(tree['checksum'], 16):#018x}"
+    writes = "available" if writable else "unavailable"
     status = (
-        f"durable_format={tree['format']} journal_writes=unavailable {checkpoint} "
+        f"durable_format={tree['format']} journal_writes={writes} {checkpoint} "
         f"batch_sha256={tree['batch_sha256']} revision={tree['revision']}"
     )
     prefix = b"spi sd tree recovered " if from_sd else b"durable rename recovered "
@@ -1156,7 +1173,9 @@ class MachineGoal:
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
         self.offline_policy_supported = (release or {}).get("offline_goal_policy") == 1
-        apply_model_action = spec["definition"] == NATIVE_INSPECT_GOAL and "apply_model_action" in spec
+        apply_model_action = spec["definition"] in (NATIVE_INSPECT_GOAL, "rename-input") and "apply_model_action" in spec
+        if apply_model_action and (spec["apply_model_action"] != "search" or not self.offline_policy_supported):
+            raise ValueError("applying a saved search decision requires an explicit search action and offline goal support")
         self.checkpoint_search_source = None
         self.output_path = self.output_sha256 = None
         self.expected_base_revision = None
@@ -1173,7 +1192,20 @@ class MachineGoal:
             self.steps, self.output_path, self.output_sha256 = publication(spec, existing_tree=tree is not None)
             self.output_data = spec["text"].encode("ascii")
         elif spec["definition"] == "rename-input":
-            self.steps, self.output_path, self.output_sha256 = rename_input(spec, provenance)
+            rename_spec = spec
+            search_bytes = None
+            if apply_model_action:
+                if (not tree or not provenance or input_data is None or provenance.get("tree_sha256") != tree["sha256"]
+                        or sha256(input_data).hexdigest() != provenance["sha256"]):
+                    raise ValueError("a reviewed model rename requires a selected file from an approved snapshot")
+                search_bytes = len(input_data)
+                rename_spec = {key: value for key, value in spec.items() if key != "apply_model_action"}
+                search = {"apply_model_action": "search", "search_read_bytes": search_bytes,
+                          "search_tree_sha256": tree["sha256"]}
+            self.steps, self.output_path, self.output_sha256 = rename_input(rename_spec, provenance, search_bytes=search_bytes)
+            if apply_model_action:
+                checked_tree = inspect_tree({"schema": 1, "definition": "inspect-tree"}, tree, writable=True)[1:]
+                self.checkpoint_search_steps = (*checked_tree, *self.steps[1:])
         elif spec["definition"] == "replace-input":
             self.steps, self.output_path, self.output_data = replace_input(spec, provenance)
             self.output_sha256 = sha256(self.output_data).hexdigest()
@@ -1200,8 +1232,6 @@ class MachineGoal:
         elif spec["definition"] == "reflex-revoke":
             self.steps = reflex_steps(spec)
         elif apply_model_action:
-            if spec["apply_model_action"] != "search" or not self.offline_policy_supported:
-                raise ValueError("applying a saved search decision requires an explicit search action and offline goal support")
             self.checkpoint_search_steps, self.checkpoint_search_reply, search = recovered_model_search(
                 spec, provenance, tree, input_data,
             )
@@ -1248,6 +1278,10 @@ class MachineGoal:
                 self.receipt["counts"] = [spec["greetings"], spec["farewells"]]
                 self.receipt["module_sha256"] = release["local_rank"]["sha256"]
             self.receipt["fuel_limit"] = spec.get("fuel", 32)
+
+    @property
+    def inspects_native_checkpoint(self):
+        return self.receipt["definition"] == NATIVE_INSPECT_GOAL or self.receipt.get("apply_model_action") == "search"
 
     def expect_native_inspection(self, receipt, *, require_failure_status=False):
         status = receipt.get("terminal_status")
@@ -1349,12 +1383,15 @@ class MachineGoal:
             if (pattern == LAUNCHED and "model_token_ceiling" in self.receipt
                     and b"model token budget exhausted" in response.splitlines()):
                 self.receipt["failure"] = MODEL_TOKEN_BUDGET_EXHAUSTED
-            if (self.receipt["definition"] == NATIVE_INSPECT_GOAL
+            if (self.inspects_native_checkpoint
                     and any(line in response.splitlines() for line in (
                         b"agent native MCP checkpoint peer policy mismatch",
                         b"agent native model checkpoint peer policy mismatch",
                     ))):
                 self.receipt["failure"] = "peer-policy-mismatch"
+            if (command == "goal diff --digest" and self.checkpoint_search_source is not None
+                    and b"no staged changes" in response.splitlines()):
+                self.receipt["failure"] = "local-search-no-match"
             raise ValueError("guest did not confirm the requested goal step")
         # Devices may finish the accepted save on either side of the prompt.
         if (self.receipt["definition"] == "pause-search" and pattern == LAUNCHED

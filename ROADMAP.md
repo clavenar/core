@@ -152,6 +152,8 @@ file grant. [Native model-guided search](docs/qemu-walkthroughs.md#search-a-gran
 An owner can use a recovered model search decision to run the existing
 local search in a fresh offline goal. The guest verifies the decision
 against the approved retained journal before granting that search access.
+It can also search the selected file from an approved snapshot and stage
+a match for the existing independent rename review and durable commit.
 [Managed model recovery](docs/qemu-walkthroughs.md#run-and-recover-a-managed-native-mcp-call)
 
 The managed standalone organizer uses a scoped local search and a native

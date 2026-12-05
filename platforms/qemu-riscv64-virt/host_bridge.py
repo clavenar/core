@@ -37,7 +37,7 @@ from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
 from machine_goal import (
     COUNTER_GUEST_FILE, DEFINITIONS, INPUT_METRICS, MEASURE_INPUT_GOAL, NATIVE_CHECKPOINT_GOAL,
-    NATIVE_GOALS, NATIVE_INSPECT_GOAL, NATIVE_ORGANIZER_GOAL, READ_ONLY_RECOVERY_GOALS,
+    NATIVE_GOALS, NATIVE_ORGANIZER_GOAL, READ_ONLY_RECOVERY_GOALS,
     RECOVERY_GOALS, SERVICE_MODES, WASI_COMMAND_GOAL, default_goal, public_rank_result, public_wasi_result, read_goal,
 )
 from machine_lease import notify_ready, owned_command, supervise
@@ -1343,7 +1343,9 @@ def run_command(parser, lease_options, args, boot_sources):
         parser.error("--retain-tree requires a managed guest publication")
     if args.retain_checkpoint and definition not in ("pause-search", NATIVE_CHECKPOINT_GOAL):
         parser.error("--retain-checkpoint requires pause-search or native-record-search")
-    if (definition in RECOVERY_GOALS) != bool(args.checkpoint_from_machine):
+    native_inspection = goal is not None and goal.inspects_native_checkpoint
+    read_only_checkpoint = definition in READ_ONLY_RECOVERY_GOALS or native_inspection
+    if (definition in RECOVERY_GOALS or native_inspection) != bool(args.checkpoint_from_machine):
         parser.error("checkpoint recovery goals require a pinned source checkpoint")
     managed_checkpoint = args.scratch_checkpoint or args.checkpoint_from_machine is not None
     if managed_checkpoint and (not args.standalone or args.machine_dir is None or args.checkpoint_disk is not None):
@@ -1389,11 +1391,11 @@ def run_command(parser, lease_options, args, boot_sources):
         checkpoint_source = None
         if args.checkpoint_from_machine:
             try:
-                seed = native_checkpoint_seed if definition == NATIVE_INSPECT_GOAL else checkpoint_seed
+                seed = native_checkpoint_seed if native_inspection else checkpoint_seed
                 checkpoint, checkpoint_source = seed(args.checkpoint_from_machine, args.checkpoint_sha256)
             except (OSError, ValueError) as error:
                 parser.error(str(error))
-        if definition == NATIVE_INSPECT_GOAL:
+        if native_inspection:
             section = NETWORK_PEERS[checkpoint_source["peer"]]
             anchors = (release or {}).get("native_network", {}).get("trust_anchor_sha256", {})
             if not args.bundle_sha256 or anchors.get(section) != checkpoint_source["trust_anchor_sha256"]:
@@ -1481,9 +1483,9 @@ def run_command(parser, lease_options, args, boot_sources):
             record.update("starting", firmware_request=sd_firmware)
         if checkpoint_source:
             record.update("starting", checkpoint_source=checkpoint_source)
-            if definition in READ_ONLY_RECOVERY_GOALS:
+            if read_only_checkpoint:
                 worker_args.append("--checkpoint-read-only")
-        if checkpoint_source and definition not in READ_ONLY_RECOVERY_GOALS:
+        if checkpoint_source and not read_only_checkpoint:
             record.update("starting", checkpoint_completion={
                 "state": "unconfirmed", "source_sha256": checkpoint_source["sha256"],
                 "phase": "completed" if definition == "resume-search" else "cancelled",
@@ -1508,7 +1510,7 @@ def run_command(parser, lease_options, args, boot_sources):
         if sd_media is not None and (args.scratch_tree or goal is not None and sd_media.get("scratch", False)):
             sd_boot = args.bundle / sd_media["file"], sd_media
         try:
-            if checkpoint_source and definition not in READ_ONLY_RECOVERY_GOALS:
+            if checkpoint_source and not read_only_checkpoint:
                 try:
                     claim_checkpoint(args.checkpoint_from_machine, checkpoint_source, record.data["machine_id"], definition)
                 except (OSError, ValueError) as error:

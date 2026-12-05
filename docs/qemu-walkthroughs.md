@@ -3266,6 +3266,14 @@ search. It records the selected file digest, bytes read and matching
 text digest, including an empty reply when the file contains no match.
 Matching text can occupy up to 64 UTF-8 bytes.
 
+To stage a reviewed rename after a match, use a `rename-input` spec with
+`"apply_model_action":"search"` and the selected source, input SHA-256
+and destination basename. Supply the same checkpoint and snapshot pins
+and add `--retain-tree`. The goal checks both journals and searches the
+granted file. A match stages the rename for independent review and
+commit in the private tree. The retained successor is available for
+the owner's tree approval.
+
 Use the paired acceptance script with the same TAP to exercise both
 architectures. The service should observe one tool invocation per
 producer, for a total of two.

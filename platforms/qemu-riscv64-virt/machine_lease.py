@@ -20,7 +20,7 @@ from machine_checkpoint import (
     confirm_terminal, retain_pause,
 )
 from machine_artifact import EMPTY_TREE, inspect_scratch, retain_tree, review_deadline
-from machine_goal import NATIVE_CHECKPOINT_GOAL, NATIVE_INSPECT_GOAL
+from machine_goal import NATIVE_CHECKPOINT_GOAL
 from machine_record import cancellation_requested, control_endpoint, runtime_directory, retain_read_only
 from machine_resources import Limits, counters, cpu_exhausted, drain, worker_group
 from unleashed_sd import SD_BYTES, SD_PRIVATE_COPY, confirm_tree_write, derived_tree_firmware, replace_writable_tree
@@ -327,7 +327,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                     except (OSError, ValueError):
                         # The lease already expired. Preserve the unconfirmed disposition.
                         pass
-                elif result == "finished" and goal and goal.receipt["definition"] == NATIVE_INSPECT_GOAL:
+                elif result == "finished" and goal and goal.inspects_native_checkpoint:
                     try:
                         if checkpoint_image(checkpoint_disk) != checkpoint:
                             raise ValueError("read-only native checkpoint changed")
