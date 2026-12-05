@@ -324,12 +324,13 @@ impl Record {
 
 pub fn collect(
     database: &Connection,
-    goal: GoalSummary,
+    mut goal: GoalSummary,
     input: Option<InputReceipt>,
     output: Option<&[u8]>,
     usage: Option<ResourceUsage>,
     checkpoint: Option<Checkpoint>,
 ) -> io::Result<Packet> {
+    goal.hide_protected_completion();
     let id = &goal.id;
     let record = Record {
         version: 1,

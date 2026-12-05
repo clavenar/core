@@ -973,6 +973,10 @@ Wasm sandbox. It requires explicit owner collection of the result, denies
 publication and provider requests, and carries the label through ledger
 schema 23. [Hosted Confidential goal](README.md#classify-a-hosted-wasm-goal-as-confidential)
 
+Core 0.11.230 protects the worker's numeric completion code in Hosted
+Confidential status, listings and audit exports. The audit retains the
+outcome, output size and digest.
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

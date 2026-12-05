@@ -64,13 +64,16 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
             assert grant["input"]["sha256"] == sha256(payload).hexdigest()
         require(runtime, "goal-start", "goal", id=goal)
         summary = await_outcome(runtime, goal)
-        assert summary["state"] == state and summary["exit_code"] == exit_code, summary
+        assert summary["state"] == state and summary.get("exit_code") == exit_code, summary
         if egress is not None:
             assert summary["egress"] == egress, summary
         assert summary["worker_sha256"] == worker_sha256, summary
         assert summary.get("module_sha256") == (module_sha256 if pinned else None), summary
         result_flags = {}
         if egress == "confidential":
+            listed = require(runtime, "goal-list", "goal-list")["goals"]
+            matching = [item for item in listed if item["id"] == goal]
+            assert matching == [summary], matching
             denied = require(runtime, "goal-result", "error", id=goal)
             assert denied["code"] == "forbidden" and "stdout_hex" not in denied, denied
             denied = require(runtime, "publication-stage", "error", id=goal, target="private.bin")
@@ -272,9 +275,11 @@ def confirm_wasm_handoff(runtime, launcher, worker, daemon, restored, producer, 
 
 
 def confirm_portable_audit(runtime, goal, summary):
-    require(runtime, "goal-close", "goal", id=goal)
+    closed = require(runtime, "goal-close", "goal", id=goal)["goal"]
     packet = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
     assert packet["record"]["goal"]["module_sha256"] == summary["module_sha256"], packet
+    expected_exit = summary.get("exit_code")
+    assert closed.get("exit_code") == packet["record"]["goal"].get("exit_code") == expected_exit, packet
     return packet
 
 
@@ -417,7 +422,12 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
             mode = ["--module", "command-stdin"]
             launch(command_input, mode, "succeeded", b"AB\n", 0, pinned=True, stdin=b"AB\n", egress="offline")
             if hosted_bundle is None or metadata.get("confidential_goal_policy") == 1:
-                launch(command_input, mode, "succeeded", b"AB\n", 0, pinned=True, stdin=b"AB\n", egress="confidential")
+                protected_completion = (hosted_bundle is None
+                                        or tuple(map(int, metadata["core_kernel_version"].split("."))) >= (0, 11, 230))
+                launch(command_input, mode, "succeeded", b"AB\n", None if protected_completion else 0,
+                       pinned=True, stdin=b"AB\n", egress="confidential")
+                launch(command, ["--module", "command", "hey"], "failed", b"exit!\n",
+                       None if protected_completion else 116, pinned=True, egress="confidential")
             launch(command_input, mode, "failed", b"", 1, pinned=True)
             launch(command_input, mode, "failed", b"", 1, pinned=True,
                    stdin=b"A" * (stdin_limit + 1), oversized_stdin=True)

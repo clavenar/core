@@ -1151,8 +1151,12 @@ The returned goal record includes `egress=confidential` and the measured
 sandbox digest. After the worker finishes, collect the result through the
 owner's control socket with `clavenard goal "$runtime" result "$goal_id"
 --show-protected`. The policy denies provider requests and publication.
-The closed audit records the output size and digest. Ledger schema 23
-preserves the label through checkpoint recovery and backup restore.
+The goal status, listing and closed audit report the outcome while keeping
+the worker's numeric exit code protected. The closed audit records the
+output size and digest. Ledger schema 23 preserves the label through
+checkpoint recovery and backup restore.
+Previously exported audits keep their original verification digest. A new
+audit of the same Confidential goal uses the digest of the protected record.
 
 ### Run a supervised Hosted goal
 

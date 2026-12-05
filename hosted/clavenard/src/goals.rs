@@ -105,6 +105,14 @@ pub struct GoalSummary {
     pub exit_code: Option<i32>,
 }
 
+impl GoalSummary {
+    pub(crate) fn hide_protected_completion(&mut self) {
+        if self.egress == EgressPolicy::Confidential {
+            self.exit_code = None;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GoalState {
@@ -329,7 +337,7 @@ impl Goals {
         let observed = events::observed_operation(&operation)
             .filter(|(id, _)| self.goals.get(id).is_some_and(|goal| goal.owner == owner))
             .map(|(id, category)| (id.clone(), category));
-        let reply = self.handle_operation(owner, operation);
+        let mut reply = self.handle_operation(owner, operation);
         if let (Some(store), Some((id, category)), Some(reason)) =
             (&self.store, observed, events::reason(&reply))
         {
@@ -343,6 +351,15 @@ impl Goals {
                 Ok(None) => {}
                 Err(error) => return persistence_error(error),
             }
+        }
+        match &mut reply {
+            Reply::Goal { goal } => goal.hide_protected_completion(),
+            Reply::GoalList { goals } => {
+                for goal in goals {
+                    goal.hide_protected_completion();
+                }
+            }
+            _ => {}
         }
         reply
     }
