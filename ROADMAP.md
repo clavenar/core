@@ -1024,6 +1024,11 @@ model inference and read-only recovery. It verifies the zero-frame MCP
 denial, omission of the protected result from the HTTPS audit, and
 explicit collection of the saved model decision.
 
+Core 0.11.241 preserves Internal classification in managed local search,
+checkpoint inspection, resume and cancellation. The launcher checks
+the destination decoder before spending a claim and measures the label
+through recovery and reconciliation.
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

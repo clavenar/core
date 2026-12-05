@@ -6713,6 +6713,13 @@ and pinned peer. `recv --show-protected --checkpoint hello` collects the
 saved decision from a read-only journal. Recovery uses the saved receipt
 without contacting the peer again.
 
+For managed local search, use a pinned standalone bundle and set
+`"classification":"internal"` in the `private-search` or `pause-search`
+goal specification. The launcher checks the label before passing the
+file grant to the guest. The retained local checkpoint binds the label
+and its measured journal tag. Inspection, resume and cancellation
+carry the source label through the existing machine receipt and claim.
+
 ### Classify a Native goal as Confidential
 
 Select `--classification confidential` when opening a goal that will read

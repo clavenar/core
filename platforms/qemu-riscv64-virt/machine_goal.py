@@ -10,13 +10,13 @@ import stat
 
 from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
-    portable_fuel_limit, read_limited, resolve_wasi_import_approval, supports_confidential_goals, supports_model_token_ceiling,
-    supports_secret_goals, supports_wasi_import_inspection,
+    portable_fuel_limit, read_limited, resolve_wasi_import_approval, supports_confidential_goals,
+    supports_internal_goals, supports_model_token_ceiling, supports_secret_goals, supports_wasi_import_inspection,
 )
 from host_json import decode_json
 from machine_artifact import SHELL_PATH_COMPONENT, TREE_FILE_MAX_BYTES, WORK_FILE_PATH, tree_slots
 from machine_checkpoint import (
-    MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_RECORD, MODEL_TOKEN_BUDGET_EXHAUSTED, MODEL_TOKEN_RESERVATION,
+    INTERNAL_PAUSED, MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_RECORD, MODEL_TOKEN_BUDGET_EXHAUSTED, MODEL_TOKEN_RESERVATION,
     confirm_native_checkpoint_inspection, model_search_reply, native_model_plan_receipt, native_model_usage,
     valid_native_checkpoint_text,
 )
@@ -1550,6 +1550,11 @@ class MachineGoal:
                     raise ValueError("Secret classification requires a volatile local search or WASI command")
                 if not supports_secret_goals(release or {}):
                     raise ValueError("the pinned release does not support Secret goals")
+            elif classification == "internal":
+                if spec["definition"] not in ("private-search", "pause-search"):
+                    raise ValueError("Internal classification requires a protected local search")
+                if not supports_internal_goals(release or {}):
+                    raise ValueError("the pinned release does not support Internal goals")
             elif (classification != "confidential"
                   or spec["definition"] not in ("private-search", "pause-search", WASI_COMMAND_GOAL)):
                 raise ValueError("Confidential classification requires a protected local search or WASI command")
@@ -1742,17 +1747,20 @@ class MachineGoal:
         if (self.offline_policy_supported or "classification" in self.receipt) and self.receipt["definition"] not in NATIVE_GOALS:
             self.enforce_local_egress()
 
-    def expect_confidential_checkpoint(self, release):
-        if not supports_confidential_goals(release or {}):
-            raise ValueError("the pinned release cannot recover a Confidential checkpoint")
-        self.receipt["classification"] = "confidential"
+    def expect_classified_checkpoint(self, release, classification, journal_tag):
+        support = {"confidential": supports_confidential_goals, "internal": supports_internal_goals}
+        if not support[classification](release or {}):
+            raise ValueError(f"the pinned release cannot recover a {classification.capitalize()} checkpoint")
+        if journal_tag == INTERNAL_PAUSED and tuple(map(int, release["version"].split("."))) < (0, 11, 239):
+            raise ValueError("the pinned release cannot read the Internal local checkpoint tag")
+        self.receipt["classification"] = classification
         definition = self.receipt["definition"]
         boot, *steps = RECOVERY_GOALS[definition]
         if definition == "inspect-search":
-            status = b"checkpoint=paused egress=confidential journal_writes=unavailable"
+            status = f"checkpoint=paused egress={classification} journal_writes=unavailable".encode("ascii")
             self.steps = (boot, ("agent status", status), steps[-1])
         else:
-            status = b"checkpoint=paused egress=confidential journal_writes=available"
+            status = f"checkpoint=paused egress={classification} journal_writes=available".encode("ascii")
             self.steps = (boot, ("agent status", status), *steps)
             self.enforce_local_egress()
 

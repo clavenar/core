@@ -250,6 +250,10 @@ def supports_secret_goals(release):
     return supports_goal_egress(release, 4)
 
 
+def supports_internal_goals(release):
+    return supports_goal_egress(release, 5)
+
+
 WASM_MODULE_LIMIT_FIELDS = ("imports", "functions", "types", "locals", "operands", "control_blocks", "call_frames")
 
 

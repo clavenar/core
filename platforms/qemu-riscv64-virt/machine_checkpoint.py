@@ -24,6 +24,17 @@ GUEST_ONLY_PAUSED = 0x81
 GUEST_ONLY_COMPLETED = 0x83
 CONFIDENTIAL_PAUSED = 0x21
 CONFIDENTIAL_COMPLETED = 0x23
+# Core 0.11.238 used the legacy tags on full-size Internal local records.
+LEGACY_INTERNAL_PAUSED = 0x11
+LEGACY_INTERNAL_COMPLETED = 0x13
+INTERNAL_PAUSED = 0xA1
+INTERNAL_COMPLETED = 0xA3
+LOCAL_CHECKPOINT_TAGS = {
+    GUEST_ONLY_PAUSED: (None, (GUEST_ONLY_COMPLETED,)),
+    CONFIDENTIAL_PAUSED: ("confidential", (CONFIDENTIAL_COMPLETED,)),
+    LEGACY_INTERNAL_PAUSED: ("internal", (LEGACY_INTERNAL_COMPLETED, INTERNAL_COMPLETED)),
+    INTERNAL_PAUSED: ("internal", (INTERNAL_COMPLETED,)),
+}
 NATIVE_PENDING = 9
 NATIVE_COMPLETED = 10
 NATIVE_TOOL_FAILED = 15
@@ -84,17 +95,21 @@ def _paused_payload(data):
         raise ValueError("expected an initial local checkpoint")
     paused = _slot_payload(data[SECTOR:2 * SECTOR], 1)
     # Older records omit the helper read limit or both budget extensions.
-    if not paused or len(paused) not in (93, 125, 133) or paused[0] not in (GUEST_ONLY_PAUSED, CONFIDENTIAL_PAUSED):
+    if (not paused or len(paused) not in (93, 125, 133) or paused[0] not in LOCAL_CHECKPOINT_TAGS
+            or paused[0] == LEGACY_INTERNAL_PAUSED and len(paused) != 133):
         raise ValueError("expected a verified protected pause in generation one")
     return paused
 
 
 def pause_receipt(data):
     paused = _paused_payload(data)
+    classification, _ = LOCAL_CHECKPOINT_TAGS[paused[0]]
     receipt = {"state": "retained", "phase": "paused", "generation": 1,
                "bytes": len(data), "sha256": sha256(data).hexdigest()}
-    if paused[0] == CONFIDENTIAL_PAUSED:
-        receipt["classification"] = "confidential"
+    if classification is not None:
+        receipt["classification"] = classification
+    if classification == "internal":
+        receipt["journal_tag"] = paused[0]
     return receipt
 
 
@@ -123,6 +138,8 @@ def checkpoint_seed(directory, expected):
                   "sha256": expected, "generation": receipt["generation"]}
         if "classification" in receipt:
             source["classification"] = receipt["classification"]
+        if "journal_tag" in receipt:
+            source["journal_tag"] = receipt["journal_tag"]
         return data, source
 
 
@@ -145,21 +162,22 @@ def confirm_terminal(image, original, phase):
     if len(image) != MIN_BYTES or image[:2 * SECTOR] != original[:2 * SECTOR]:
         raise ValueError("the checkpoint lost its original pause")
     paused = _paused_payload(original)
-    confidential = paused[0] == CONFIDENTIAL_PAUSED
+    classification, completion_tags = LOCAL_CHECKPOINT_TAGS[paused[0]]
+    terminal = _slot_payload(image[2 * SECTOR:], 2)
     if phase == "cancelled":
-        expected = CANCELLED
+        valid = terminal == CANCELLED
     else:
         expected = bytearray(paused)
-        expected[0] = CONFIDENTIAL_COMPLETED if confidential else GUEST_ONLY_COMPLETED
         pack_into("<QQ", expected, REPLY_BALANCE_OFFSET, 36, 0)
-    if _slot_payload(image[2 * SECTOR:], 2) != expected:
+        valid = bool(terminal) and terminal[0] in completion_tags and terminal[1:] == expected[1:]
+    if not valid:
         raise ValueError("unconfirmed local checkpoint transition")
     disposition = {"state": "discarded", "phase": phase, "generation": 2}
     checksum = unpack_from("<I", image, len(image) - 4)[0]
     receipt = {"state": "confirmed", "phase": phase, "generation": 2,
                "source_sha256": sha256(original).hexdigest(), "checksum": f"{checksum:08x}"}
-    if confidential:
-        disposition["classification"] = receipt["classification"] = "confidential"
+    if classification is not None:
+        disposition["classification"] = receipt["classification"] = classification
     return disposition, receipt
 
 
