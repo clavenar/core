@@ -1606,6 +1606,9 @@ fn print_checkpoint_status() {
                 b"no"
             },
         ]);
+        if native.resource_read {
+            print_line(&[b"checkpoint_https_operation=mcp-read"]);
+        }
         if let Some(failure) = native.failure {
             print_line(&[b"checkpoint_https_terminal=", failure.name()]);
         }

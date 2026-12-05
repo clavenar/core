@@ -291,7 +291,7 @@ def confirm_native_mcp_checkpoint(report):
             raise ValueError("invalid measured native MCP journal")
         journal = bytes.fromhex(journal_hex)
         receipt = native_checkpoint_receipt(journal)
-        if receipt["peer"] != peer or receipt.get("reply_sha256") != reply:
+        if receipt["peer"] != peer or receipt.get("reply_sha256") != reply or "checkpoint_operation" in receipt:
             raise ValueError("the native MCP journal differs from the approved reply")
 
         inspection = report_value(row, "inspection")

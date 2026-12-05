@@ -14,7 +14,7 @@ pub const RUN_PLAN_DEFINITION: usize = 8;
 pub const RUN_STAGE_RENAME: usize = 16;
 /// Selects two destination basenames in rename grant order.
 pub const RUN_STAGE_RENAME_PAIR: usize = 32;
-/// Checkpoint a pinned search or native MCP call.
+/// Checkpoint a pinned search or native MCP operation.
 /// For native MCP, an optional little-endian u64 is the completed generation to replace.
 pub const RUN_CHECKPOINT: usize = 64;
 /// Selects an empty request to fetch the approved HTTPS fixture.
@@ -432,11 +432,12 @@ impl<'a> CheckpointReply<'a> {
         let kind = ReplyKind::from_raw(metadata & 0xff)?;
         match kind {
             ReplyKind::Matches | ReplyKind::HostToolFailed if metadata >> 8 <= 2 => {}
-            ReplyKind::McpCallFailed
+            ReplyKind::McpCallFailed | ReplyKind::McpReadFailed
                 if metadata >> 8 == 0
                     && read_spent == 0
                     && reply_spent == 1
-                    && (bytes == [HttpsStatus::McpToolFailed as u8]
+                    && (kind == ReplyKind::McpCallFailed
+                        && bytes == [HttpsStatus::McpToolFailed as u8]
                         || bytes == [HttpsStatus::McpRpcError as u8]
                         || bytes == [HttpsStatus::CheckpointReplyLimit as u8]) => {}
             _ => return None,
@@ -534,6 +535,7 @@ pub struct NativeCheckpointStatus {
     pub peer: HttpsPeer,
     pub fingerprint: [u8; SHA256_BYTES],
     pub peer_policy_matches: bool,
+    pub resource_read: bool,
     /// Transmitted and received Ethernet bytes in a terminal exchange.
     pub traffic: Option<[u64; 2]>,
     pub failure: Option<NativeCheckpointFailure>,
@@ -554,6 +556,7 @@ impl NativeCheckpointStatus {
         usize::from(self.peer_policy_matches)
             | (usize::from(self.traffic.is_some()) << 1)
             | (self.failure.map_or(0, |failure| failure as usize) << 2)
+            | (usize::from(self.resource_read) << 4)
     }
 
     pub fn decode(
@@ -567,9 +570,13 @@ impl NativeCheckpointStatus {
             return None;
         };
         let traffic = [*tx, *rx].map(u64::from_le_bytes);
-        let failure = match flags >> 2 {
+        let resource_read = flags & 0x10 != 0;
+        if flags & !0x1f != 0 {
+            return None;
+        }
+        let failure = match flags >> 2 & 3 {
             0 => None,
-            1 if flags & 2 != 0 => Some(NativeCheckpointFailure::ToolFailed),
+            1 if flags & 2 != 0 && !resource_read => Some(NativeCheckpointFailure::ToolFailed),
             2 if flags & 2 != 0 => Some(NativeCheckpointFailure::ReplyLimit),
             3 if flags & 2 != 0 => Some(NativeCheckpointFailure::RpcError),
             _ => return None,
@@ -581,6 +588,7 @@ impl NativeCheckpointStatus {
             peer: HttpsPeer::from_selector(peer as u64)?,
             fingerprint: fingerprint.try_into().ok()?,
             peer_policy_matches: flags & 1 != 0,
+            resource_read,
             failure,
             traffic: (flags & 2 != 0).then_some(traffic),
             generation: generation as u64,

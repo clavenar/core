@@ -1123,6 +1123,8 @@ fn run_requested_agent(
     let hello_or_external = program == PROGRAM_HELLO
         || Program::from_raw(program).is_some_and(|program| program.external_slot().is_some());
     let empty_agent_request = hello_or_external && length == 0;
+    let native_request =
+        empty_agent_request || hello_or_external && checkpoint && length == size_of::<u64>();
     let kind = match flags & !(RUN_SUSPENDED | RUN_REPLY_LIMIT | RUN_CHECKPOINT) {
         0 => RequestKind::DelegateWithFile,
         RUN_PLAN_INTENT => RequestKind::PlanIntent,
@@ -1146,17 +1148,13 @@ fn run_requested_agent(
         RUN_HTTPS_PROBE if empty_agent_request => RequestKind::HttpsProbe,
         RUN_MCP_INIT if empty_agent_request => RequestKind::McpInit,
         RUN_MCP_LIST if empty_agent_request => RequestKind::McpList,
-        RUN_MCP_READ if empty_agent_request && !checkpoint => RequestKind::McpRead,
-        RUN_MCP_CALL
-            if hello_or_external && (length == 0 || checkpoint && length == size_of::<u64>()) =>
-        {
-            RequestKind::McpCall
-        }
+        RUN_MCP_CALL if native_request => RequestKind::McpCall,
+        RUN_MCP_READ if native_request => RequestKind::McpRead,
         _ => return Err(AgentLaunchError::Unavailable),
     };
     let address = frame.arguments()[4];
     let (replace_checkpoint_generation, request_length) =
-        if kind == RequestKind::McpCall && length != 0 {
+        if matches!(kind, RequestKind::McpCall | RequestKind::McpRead) && length != 0 {
             let mut bytes = [0; size_of::<u64>()];
             if !scheduler
                 .address_space()

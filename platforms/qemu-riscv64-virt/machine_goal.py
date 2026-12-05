@@ -13,6 +13,7 @@ from boot_bundle import (
     portable_fuel_limit, read_limited, resolve_wasi_import_approval, supports_wasi_import_inspection,
 )
 from host_json import decode_json
+from machine_checkpoint import valid_native_checkpoint_text
 from qemu_native import NETWORK_PEERS
 from uboot_media import SD_GUEST_INPUT_NAME
 from unleashed_sd import confirm_scratch_write, valid_gem_loopback
@@ -275,11 +276,17 @@ NATIVE_FAILURE_REPLIES = {
 }
 
 
-def native_inspection_steps(failure=None, *, require_failure_status=False):
+def native_inspection_steps(failure=None, *, require_failure_status=False, resource=False):
     state = b"native-completed"
     terminal = b""
+    operation = b""
     reply = rb"(?P<checkpoint_reply>[ -~]{1,63})"
+    ending = rb"\r?\n"
     reply_bytes = rb"(?P<checkpoint_reply_bytes>[0-9]+)"
+    if resource:
+        operation = rb".*^checkpoint_https_operation=(?P<checkpoint_operation>mcp-read)\r?$"
+        reply = rb"(?P<checkpoint_reply>[^\x00-\x1f\x7f]{0,64})"
+        ending = rb"(?P<checkpoint_line_end>\r?\n)"
     if failure is not None:
         state = b"native-failed"
         terminal = rb".*^checkpoint_https_terminal=(?P<checkpoint_failure>[a-z-]+)\r?$"
@@ -287,7 +294,8 @@ def native_inspection_steps(failure=None, *, require_failure_status=False):
         if not require_failure_status:
             state = rb"native-(?:failed|completed)"
             terminal = b"(?:" + terminal + b")?"
-        reply = re.escape(NATIVE_FAILURE_REPLIES[failure])
+        text = NATIVE_FAILURE_REPLIES[failure]
+        reply = re.escape(text.replace(b"MCP call ", b"MCP read ", 1) if resource else text)
         reply_bytes = b"1"
     return (
         (None, b"agent native MCP checkpoint completed"),
@@ -296,10 +304,11 @@ def native_inspection_steps(failure=None, *, require_failure_status=False):
          rb".*^checkpoint_generation=(?P<checkpoint_generation>" + HANDLE + rb")\r?$"
          rb".*^checkpoint_https_peer=(?P<checkpoint_peer>[a-z0-9]+) "
          rb"policy_sha256=(?P<checkpoint_policy>[0-9a-f]{64}) peer_policy_matches=yes\r?$"
+         + operation
          + terminal
          + rb".*^checkpoint_https_tx_bytes=(?P<checkpoint_tx>[0-9]+) https_rx_bytes=(?P<checkpoint_rx>[0-9]+)\r?$"),
         ("recv --checkpoint hello",
-         rb"(?m)^" + reply + rb"\r?\nread_bytes=0 reply_bytes=" + reply_bytes + rb"\r?$"),
+         rb"(?m)^" + reply + ending + rb"read_bytes=0 reply_bytes=" + reply_bytes + rb"\r?$"),
     )
 
 
@@ -325,13 +334,24 @@ NATIVE_MAX_TRAFFIC = 32768
 
 def native_steps(spec, release):
     fields = set(spec) - {"timeout_ms", "tx_bytes", "rx_bytes"}
+    checkpoint = spec["definition"] == NATIVE_CHECKPOINT_GOAL
+    operation = NATIVE_GOALS[spec["definition"]]
+    if checkpoint and "operation" in spec:
+        fields.remove("operation")
+        operation = spec["operation"]
+        if operation not in ("mcp-call", "mcp-read"):
+            raise ValueError("the Native checkpoint operation must be mcp-call or mcp-read")
+    resource = operation == "mcp-read"
+    if resource and (release or {}).get("native_resource_checkpoint") is not True:
+        raise ValueError("the measured release does not support Native MCP resource checkpoints")
     organizer = spec["definition"] == NATIVE_ORGANIZER_GOAL
     if organizer:
         fields -= {"destination", "source_name", "text", "input_sha256"}
     required = {"schema", "definition", "peer"}
     failure = spec.get("expected_failure")
-    if fields == required | {"expected_failure"} and spec["definition"] == NATIVE_CHECKPOINT_GOAL:
-        if not isinstance(failure, str) or failure not in NATIVE_FAILURE_REPLIES:
+    if fields == required | {"expected_failure"} and checkpoint:
+        if (not isinstance(failure, str) or failure not in NATIVE_FAILURE_REPLIES
+                or resource and failure == "mcp-tool-failed"):
             raise ValueError("unrecognized expected native checkpoint failure")
     elif fields != required | {"reply"}:
         raise ValueError("a native network goal requires a peer and the expected text or checkpoint failure")
@@ -346,22 +366,31 @@ def native_steps(spec, release):
     rx_limit = spec.get("rx_bytes", NATIVE_MAX_TRAFFIC)
     if any(type(n) is not int or not 1 <= n <= NATIVE_MAX_TRAFFIC for n in (tx_limit, rx_limit)):
         raise ValueError("native traffic allowances must be between 1 and 32768 bytes per direction")
-    operation = NATIVE_GOALS[spec["definition"]]
     if failure is None:
         reply = spec["reply"]
-        if not isinstance(reply, str) or not re.fullmatch(r"[ -~]{1,63}", reply):
-            raise ValueError("expected 1 to 63 printable ASCII characters for the native response")
-        wire_reply = reply.encode("ascii") + (b"\n" if operation == "https-probe" else b"")
-        reply_pattern = rb"(?m)^" + re.escape(reply.encode("ascii")) + rb"\r?$"
+        if resource:
+            if not isinstance(reply, str) or not reply:
+                raise ValueError("expected a nonempty resource reply")
+            wire_reply = reply.encode("utf-8")
+            if not valid_native_checkpoint_text(wire_reply, True):
+                raise ValueError("expected a resource reply of at most 64 UTF-8 bytes on one line")
+        else:
+            if not isinstance(reply, str) or not re.fullmatch(r"[ -~]{1,63}", reply):
+                raise ValueError("expected 1 to 63 printable ASCII characters for the native response")
+            wire_reply = reply.encode("ascii") + (b"\n" if operation == "https-probe" else b"")
+        reply_pattern = rb"(?m)^" + re.escape(wire_reply.removesuffix(b"\n")) + rb"\r?$"
         reply_bytes, exit_code, network_status = len(wire_reply), b"0", b"complete"
         expectation = {"expected_reply_sha256": sha256(wire_reply).hexdigest()}
     else:
-        reply_pattern = rb"(?m)^" + re.escape(NATIVE_FAILURE_REPLIES[failure]) + rb"\r?$"
+        text = NATIVE_FAILURE_REPLIES[failure]
+        reply_pattern = rb"(?m)^" + re.escape(text.replace(b"MCP call ", b"MCP read ", 1) if resource else text) + rb"\r?$"
         reply_bytes, exit_code = 1, b"1"
         network_status = {
             "mcp-tool-failed": b"tool failed", "mcp-rpc-error": b"RPC error", "checkpoint-reply-limit": b"complete",
         }[failure]
         expectation = {"expected_failure": failure}
+    if resource:
+        expectation["checkpoint_operation"] = operation
     audit = (
         rb"(?m)^goal=(?P<network_goal>" + HANDLE + rb") entries=1 overwritten=0\r?\n"
         rb"request=(?P<network_request>" + HANDLE + rb") child=(?P<network_child>" + HANDLE + rb")"
@@ -410,12 +439,12 @@ def native_steps(spec, release):
             expectation["expected_worker_sha256"] = worker_pin
         return native_organizer_steps(network, policy_status, audit, source_name, destination,
                                       source_text, worker, worker_pin), expectation
-    checkpoint = "--checkpoint " if spec["definition"] == NATIVE_CHECKPOINT_GOAL else ""
+    checkpoint_flag = "--checkpoint " if checkpoint else ""
     steps = (
         (None, b"Clavenar kernel booted"),
         (f"goal create --reply-bytes {reply_bytes} {network}", CREATED),
         *policy_status,
-        (f"agent run {checkpoint}hello --{operation}", LAUNCHED),
+        (f"agent run {checkpoint_flag}hello --{operation}", LAUNCHED),
         ("wait hello", b"hello exited 0x000000000000000" + exit_code),
         ("recv hello", reply_pattern),
         ("goal budget", rb"(?m)^available=0 reserved=0 spent=" + str(reply_bytes).encode("ascii") + rb"\r?$"),
@@ -1011,12 +1040,14 @@ class MachineGoal:
 
     def expect_native_inspection(self, receipt, *, require_failure_status=False):
         status = receipt.get("terminal_status")
-        if status is None:
+        resource = receipt.get("checkpoint_operation") == "mcp-read"
+        if status is None and not resource:
             return
-        if status not in NATIVE_FAILURE_REPLIES:
+        if status is not None and status not in NATIVE_FAILURE_REPLIES:
             raise ValueError("unknown retained native checkpoint outcome")
-        self.steps = native_inspection_steps(status, require_failure_status=require_failure_status)
-        self.receipt["expected_failure"] = status
+        self.steps = native_inspection_steps(status, require_failure_status=require_failure_status, resource=resource)
+        if status is not None:
+            self.receipt["expected_failure"] = status
 
     def use_standalone(self):
         if self.receipt["definition"] in SERVICE_MODES:
@@ -1131,7 +1162,10 @@ class MachineGoal:
         if (self.receipt["definition"] == NATIVE_CHECKPOINT_GOAL and pattern == LAUNCHED
                 and b"agent native MCP checkpoint saved (pending)" not in response.splitlines()):
             raise ValueError("the managed native search was dispatched without a confirmed checkpoint")
-        fields = {key: value.decode("ascii") for key, value in match.groupdict().items() if value is not None}
+        groups = match.groupdict()
+        checkpoint_reply = groups.pop("checkpoint_reply", None)
+        checkpoint_line_end = groups.pop("checkpoint_line_end", None)
+        fields = {key: value.decode("ascii") for key, value in groups.items() if value is not None}
         if "inspection_digest" in fields:
             self.wasi_import_digest = fields.pop("inspection_digest")
         if "inspection_reply_sha256" in fields:
@@ -1238,9 +1272,10 @@ class MachineGoal:
             if not -(2**31) <= score < 2**31 or sha256(score.to_bytes(4, "little", signed=True)).hexdigest() != self.receipt["result_sha256"]:
                 raise ValueError("local inference reply differs from its guest audit")
             fields["score"] = score
-        if "checkpoint_reply" in fields:
-            reply = fields.pop("checkpoint_reply").encode("ascii")
-            if len(reply) != int(fields.pop("checkpoint_reply_bytes")):
+        if checkpoint_reply is not None:
+            reply = checkpoint_reply + (b"\n" if checkpoint_line_end == b"\n" else b"")
+            resource = self.receipt.get("checkpoint_operation") == "mcp-read"
+            if len(reply) != int(fields.pop("checkpoint_reply_bytes")) or not valid_native_checkpoint_text(reply, resource):
                 raise ValueError("recovered native reply length differs from its guest report")
             fields["reply_sha256"] = sha256(reply).hexdigest()
         self.receipt.update(fields)

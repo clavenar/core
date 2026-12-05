@@ -124,7 +124,9 @@ pub enum RunRequest<'a> {
     McpCall,
     McpRead,
     CheckpointMcpCall,
+    CheckpointMcpRead,
     ReplaceNativeCheckpoint(u64),
+    ReplaceNativeResourceCheckpoint(u64),
     Wasm(&'a [u8]),
     WasmFile(&'a [u8]),
     WasmWithArgs(&'a [u8], WasmArguments),
@@ -231,8 +233,11 @@ pub fn try_launch(
             flags |= RUN_MCP_LIST;
             &[]
         }
-        RunRequest::McpRead => {
+        RunRequest::McpRead | RunRequest::CheckpointMcpRead => {
             flags |= RUN_MCP_READ;
+            if matches!(request, RunRequest::CheckpointMcpRead) {
+                flags |= RUN_CHECKPOINT;
+            }
             &[]
         }
         RunRequest::McpCall | RunRequest::CheckpointMcpCall => {
@@ -242,8 +247,14 @@ pub fn try_launch(
             }
             &[]
         }
-        RunRequest::ReplaceNativeCheckpoint(generation) => {
-            flags |= RUN_MCP_CALL | RUN_CHECKPOINT;
+        RunRequest::ReplaceNativeCheckpoint(generation)
+        | RunRequest::ReplaceNativeResourceCheckpoint(generation) => {
+            flags |= RUN_CHECKPOINT;
+            flags |= if matches!(request, RunRequest::ReplaceNativeResourceCheckpoint(_)) {
+                RUN_MCP_READ
+            } else {
+                RUN_MCP_CALL
+            };
             let bytes = generation.to_le_bytes();
             buffer[..bytes.len()].copy_from_slice(&bytes);
             &buffer[..bytes.len()]

@@ -582,6 +582,10 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if type(status) is not int or status != 1:
             raise ValueError("unrecognized native checkpoint status version")
         release["native_checkpoint_status"] = status
+    if "native_resource_checkpoint" in metadata:
+        if metadata["native_resource_checkpoint"] is not True:
+            raise ValueError("invalid native resource checkpoint support")
+        release["native_resource_checkpoint"] = True
     if "protected_wasm_reply" in metadata:
         support = metadata["protected_wasm_reply"]
         if type(support) is not int or support != 1:

@@ -1396,6 +1396,9 @@ def run_command(parser, lease_options, args, boot_sources):
             anchors = (release or {}).get("native_network", {}).get("trust_anchor_sha256", {})
             if not args.bundle_sha256 or anchors.get(section) != checkpoint_source["trust_anchor_sha256"]:
                 parser.error("native checkpoint inspection requires a pinned bundle with the same peer trust anchor")
+            if (checkpoint_source.get("checkpoint_operation") == "mcp-read"
+                    and release.get("native_resource_checkpoint") is not True):
+                parser.error("the pinned bundle does not support Native MCP resource checkpoints")
             goal.expect_native_inspection(checkpoint_source,
                                           require_failure_status=release.get("native_checkpoint_status") == 1)
         _, worker_args = lease_options.parse_known_args()

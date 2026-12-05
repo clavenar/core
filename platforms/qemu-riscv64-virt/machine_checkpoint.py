@@ -27,6 +27,7 @@ NATIVE_COMPLETED = 10
 NATIVE_TOOL_FAILED = 15
 NATIVE_REPLY_LIMIT = 17
 NATIVE_RPC_ERROR = 19
+NATIVE_RESOURCE_READ = 0x20
 NATIVE_FAILURES = {
     NATIVE_TOOL_FAILED: "mcp-tool-failed",
     NATIVE_REPLY_LIMIT: "checkpoint-reply-limit",
@@ -174,22 +175,28 @@ def native_checkpoint_receipt(data):
         raise ValueError("expected a bounded local native MCP journal")
     pending = _slot_payload(data[SECTOR:2 * SECTOR], 1)
     terminal = _slot_payload(data[2 * SECTOR:], 2)
-    if (pending is None or len(pending) != NATIVE_HEADER_BYTES or pending[0] != NATIVE_PENDING
+    if (pending is None or len(pending) != NATIVE_HEADER_BYTES
+            or pending[0] not in (NATIVE_PENDING, NATIVE_PENDING | NATIVE_RESOURCE_READ)
             or pending[1] >= len(NATIVE_PEERS) or terminal is None
             or len(terminal) < NATIVE_HEADER_BYTES + 16
-            or pending[1:] != terminal[1:NATIVE_HEADER_BYTES]):
+            or pending[1:] != terminal[1:NATIVE_HEADER_BYTES]
+            or (pending[0] ^ terminal[0]) & NATIVE_RESOURCE_READ):
         raise ValueError("native MCP journal does not contain a matching pending and terminal pair")
+    resource = bool(pending[0] & NATIVE_RESOURCE_READ)
+    tag = terminal[0] & ~NATIVE_RESOURCE_READ
     tx, rx = unpack_from("<QQ", terminal, NATIVE_HEADER_BYTES)
     reply = terminal[NATIVE_HEADER_BYTES + 16:]
-    outcome = NATIVE_FAILURES.get(terminal[0])
+    outcome = NATIVE_FAILURES.get(tag)
     if not tx or not rx:
         raise ValueError("native MCP terminal checkpoint has no exchanged traffic")
-    if outcome is not None and not reply:
+    if outcome is not None and not reply and not (resource and tag == NATIVE_TOOL_FAILED):
         details = {"phase": "native-failed", "terminal_status": outcome}
-    elif terminal[0] == NATIVE_COMPLETED and 1 <= len(reply) <= 63 and all(0x20 <= byte <= 0x7e for byte in reply):
+    elif tag == NATIVE_COMPLETED and valid_native_checkpoint_text(reply, resource):
         details = {"phase": "native-completed", "reply_sha256": sha256(reply).hexdigest()}
     else:
         raise ValueError("invalid native MCP terminal checkpoint payload")
+    if resource:
+        details["checkpoint_operation"] = "mcp-read"
     checksum = unpack_from("<I", data, len(data) - 4)[0]
     return {**details, "generation": 2, "bytes": len(data),
             "sha256": sha256(data).hexdigest(), "checksum": f"{checksum:08x}",
@@ -199,10 +206,23 @@ def native_checkpoint_receipt(data):
 
 def confirm_native_checkpoint(path, goal):
     receipt = native_checkpoint_receipt(checkpoint_image(path))
-    for key in ("peer", "peer_policy_sha256", "network_tx", "network_rx", "reply_sha256", "terminal_status"):
+    for key in ("peer", "peer_policy_sha256", "network_tx", "network_rx", "reply_sha256", "terminal_status",
+                "checkpoint_operation"):
         if receipt.get(key) != goal.get(key):
             raise ValueError("native MCP journal differs from the completed guest audit")
     return receipt
+
+
+def valid_native_checkpoint_text(reply, resource):
+    if not resource:
+        return 1 <= len(reply) <= 63 and all(0x20 <= byte <= 0x7e for byte in reply)
+    if len(reply) > 64:
+        return False
+    try:
+        text = reply.decode("utf-8").removesuffix("\n")
+    except UnicodeDecodeError:
+        return False
+    return all(ord(char) >= 0x20 and not 0x7f <= ord(char) <= 0x9f and char not in "\u2028\u2029" for char in text)
 
 
 def native_checkpoint_seed(directory, expected):

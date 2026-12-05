@@ -2979,6 +2979,15 @@ records the length and SHA-256 of verified text. The peer must serve
 the exact URI from `mcp_resource` at its configured MCP endpoint.
 [Network profile](../README.md#configure-a-native-network-profile)
 
+With a writable `CLVCHK01` journal, use
+`agent run --checkpoint hello --mcp-read` in the same sequence. Attach the
+journal read-only after reboot and run `agent status` and
+`recv --checkpoint hello`. The status identifies the saved resource
+operation and the reply preserves the verified UTF-8 bytes within the
+reservation. Recovery issues no MCP request. A pending record reports an
+unknown outcome and remains available for explicit cancellation.
+[Native MCP checkpoint ABI](native-syscall-abi.md#native-mcp-checkpoint)
+
 For paired deployment qualification over Linux TAP, pass
 `--native-mcp-resource PEER REPLY` to `tests/verify_deployment_release.py`.
 Set `REPLY` to the approved UTF-8 line. The verifier checks the selected
@@ -3084,13 +3093,19 @@ limits for a native goal, use `--goal-spec` with these fields.
 {"schema":1,"definition":"native-record-search","peer":"primary","reply":"Hello from MCP","timeout_ms":5000,"tx_bytes":32768,"rx_bytes":32768}
 ```
 
-For a known failure instead of a successful tool result, replace `reply`
-in the JSON file with `"expected_failure":"mcp-tool-failed"`. Use a peer
-that returns an authenticated MCP tool error. A second accepted failure
-is `checkpoint-reply-limit`, which uses a one-byte reply allowance and
-requires a longer tool result. The terminal checkpoint records the
-reason and traffic totals. A lost or unconfirmed exchange remains
-unavailable for inspection.
+Set `"operation":"mcp-read"` on the same definition to checkpoint a read
+from the selected peer's configured resource. Set `reply` to the exact
+expected text of at most 64 UTF-8 bytes including any final newline.
+Use signed releases that measure support for resource checkpoints at
+both ends. The read-only inspection receipt includes
+`"checkpoint_operation":"mcp-read"`.
+
+For a known failure, use `expected_failure` in place of `reply`.
+`mcp-tool-failed` expects an authenticated tool failure on `mcp-call`.
+`mcp-rpc-error` expects a verified JSON-RPC error for either operation.
+`checkpoint-reply-limit` reserves one byte and expects a longer verified
+result. The terminal checkpoint records the reason and traffic totals.
+A lost or unconfirmed exchange remains unavailable for inspection.
 
 Use the paired acceptance script with the same TAP to exercise both
 architectures. The service should observe one tool invocation per

@@ -406,7 +406,7 @@ impl CheckpointRecord {
                 })
             }
             Self::Native(saved, NativeOutcome::Completed(result)) if saved.peer_matches() => {
-                let (kind, bytes) = result.reply();
+                let (kind, bytes) = result.reply(saved.operation);
                 Some(CheckpointReply {
                     kind,
                     bytes,
@@ -758,11 +758,15 @@ impl Scheduler {
         let executable = goal
             .agent_digest
             .map(|digest| CheckpointExecutable { program, digest });
-        if options
+        let native_operation = options
             .request
             .as_ref()
-            .is_some_and(|request| request.kind == MessageKind::Request(RequestKind::McpCall))
-        {
+            .and_then(|request| match request.kind {
+                MessageKind::Request(RequestKind::McpCall) => Some(HttpsRequest::McpCall),
+                MessageKind::Request(RequestKind::McpRead) => Some(HttpsRequest::McpRead),
+                _ => None,
+            });
+        if let Some(operation) = native_operation {
             match options.replace_checkpoint_generation {
                 Some(generation) if !journal.can_replace_native(generation) => {
                     return Err(AgentLaunchError::CheckpointGenerationMismatch);
@@ -771,7 +775,7 @@ impl Scheduler {
                 _ => {}
             }
             if let Some(denial) = goal.external_egress_denial() {
-                self.record_egress_denial(None, HttpsRequest::McpCall.into(), denial);
+                self.record_egress_denial(None, operation.into(), denial);
                 return Err(match denial {
                     clv_abi::audit::EgressDenial::GuestOnly => AgentLaunchError::NativeEgressDenied,
                     clv_abi::audit::EgressDenial::Offline => {
@@ -791,7 +795,7 @@ impl Scheduler {
             {
                 return Err(AgentLaunchError::CheckpointAuthenticationRequired);
             }
-            return NativeCheckpoint::prepare(goal, options.reply_bytes, executable)
+            return NativeCheckpoint::prepare(goal, operation, options.reply_bytes, executable)
                 .map(CheckpointLaunch::Native)
                 .ok_or(Unavailable);
         }

@@ -988,6 +988,15 @@ fn agent_run_args<'a>(
                     agent::RunRequest::ReplaceNativeCheckpoint,
                 )
             }
+            Some(agent::RunRequest::McpRead)
+                if !options.suspended
+                    && (program == Program::Hello || program.external_slot().is_some()) =>
+            {
+                options.replace_checkpoint_generation.map_or(
+                    agent::RunRequest::CheckpointMcpRead,
+                    agent::RunRequest::ReplaceNativeResourceCheckpoint,
+                )
+            }
             _ => return None,
         });
     }
