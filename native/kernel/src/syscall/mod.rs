@@ -1150,24 +1150,27 @@ fn run_requested_agent(
         RUN_MCP_LIST if empty_agent_request => RequestKind::McpList,
         RUN_MCP_CALL if native_request => RequestKind::McpCall,
         RUN_MCP_READ if native_request => RequestKind::McpRead,
-        RUN_NATIVE_MODEL_PLAN if empty_agent_request && !checkpoint => RequestKind::NativeModelPlan,
+        RUN_NATIVE_MODEL_PLAN if native_request => RequestKind::NativeModelPlan,
         _ => return Err(AgentLaunchError::Unavailable),
     };
     let address = frame.arguments()[4];
-    let (replace_checkpoint_generation, request_length) =
-        if matches!(kind, RequestKind::McpCall | RequestKind::McpRead) && length != 0 {
-            let mut bytes = [0; size_of::<u64>()];
-            if !scheduler
-                .address_space()
-                .memory
-                .copy_from_user(address, &mut bytes)
-            {
-                return Err(AgentLaunchError::Unavailable);
-            }
-            (Some(u64::from_le_bytes(bytes)), 0)
-        } else {
-            (None, length)
-        };
+    let (replace_checkpoint_generation, request_length) = if matches!(
+        kind,
+        RequestKind::McpCall | RequestKind::McpRead | RequestKind::NativeModelPlan
+    ) && length != 0
+    {
+        let mut bytes = [0; size_of::<u64>()];
+        if !scheduler
+            .address_space()
+            .memory
+            .copy_from_user(address, &mut bytes)
+        {
+            return Err(AgentLaunchError::Unavailable);
+        }
+        (Some(u64::from_le_bytes(bytes)), 0)
+    } else {
+        (None, length)
+    };
     let request = copy_request(scheduler, kind, address, request_length)
         .filter(|request| match kind {
             RequestKind::StageRenamePair => decode_rename_pair(request.bytes(false)).is_some(),

@@ -587,6 +587,13 @@ impl Children {
             Entry::AgentRun.usage();
             return None;
         };
+        let model_checkpoint = matches!(
+            request,
+            Some(
+                agent::RunRequest::CheckpointNativeModelPlan
+                    | agent::RunRequest::ReplaceNativeModelCheckpoint(_)
+            )
+        );
         let result = agent::try_launch(
             goal,
             program as usize,
@@ -601,11 +608,17 @@ impl Children {
                     agent::AgentLaunchError::EgressDenied => {
                         b"host checkpoint denied by guest-only egress policy\r\n"
                     }
+                    agent::AgentLaunchError::NativeEgressDenied if model_checkpoint => {
+                        b"native model checkpoint denied by guest-only egress policy\r\n"
+                    }
                     agent::AgentLaunchError::NativeEgressDenied => {
                         b"native MCP checkpoint denied by guest-only egress policy\r\n"
                     }
                     agent::AgentLaunchError::OfflineHostCheckpoint => {
                         b"host checkpoint denied by offline egress policy\r\n"
+                    }
+                    agent::AgentLaunchError::OfflineNativeCheckpoint if model_checkpoint => {
+                        b"native model checkpoint denied by offline egress policy\r\n"
                     }
                     agent::AgentLaunchError::OfflineNativeCheckpoint => {
                         b"native MCP checkpoint denied by offline egress policy\r\n"
@@ -997,6 +1010,15 @@ fn agent_run_args<'a>(
                 options.replace_checkpoint_generation.map_or(
                     agent::RunRequest::CheckpointMcpRead,
                     agent::RunRequest::ReplaceNativeResourceCheckpoint,
+                )
+            }
+            Some(agent::RunRequest::NativeModelPlan)
+                if !options.suspended
+                    && (program == Program::Hello || program.external_slot().is_some()) =>
+            {
+                options.replace_checkpoint_generation.map_or(
+                    agent::RunRequest::CheckpointNativeModelPlan,
+                    agent::RunRequest::ReplaceNativeModelCheckpoint,
                 )
             }
             _ => return None,

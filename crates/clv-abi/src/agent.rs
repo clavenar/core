@@ -1,5 +1,6 @@
 use crate::goal::{EgressPolicy, GoalStatus};
-use crate::net::{HttpsPeer, HttpsStatus};
+use crate::model::{ModelPlan, PLAN_BYTES};
+use crate::net::{HttpsPeer, HttpsRequest, HttpsStatus};
 use crate::tool::ToolId;
 use crate::{MESSAGE_MAX_BYTES, PATH_MAX_BYTES, Program, ReplyKind, RequestKind};
 
@@ -14,8 +15,8 @@ pub const RUN_PLAN_DEFINITION: usize = 8;
 pub const RUN_STAGE_RENAME: usize = 16;
 /// Selects two destination basenames in rename grant order.
 pub const RUN_STAGE_RENAME_PAIR: usize = 32;
-/// Checkpoint a pinned search or native MCP operation.
-/// For native MCP, an optional little-endian u64 is the completed generation to replace.
+/// Checkpoint a pinned search or an approved native HTTPS operation.
+/// For HTTPS, an optional little-endian u64 is the terminal generation to replace.
 pub const RUN_CHECKPOINT: usize = 64;
 /// Selects an empty request to fetch the approved HTTPS fixture.
 pub const RUN_HTTPS_PROBE: usize = 128;
@@ -442,6 +443,16 @@ impl<'a> CheckpointReply<'a> {
                         && bytes == [HttpsStatus::McpToolFailed as u8]
                         || bytes == [HttpsStatus::McpRpcError as u8]
                         || bytes == [HttpsStatus::CheckpointReplyLimit as u8]) => {}
+            ReplyKind::NativeModelPlan
+                if metadata >> 8 == 0
+                    && read_spent == 0
+                    && reply_spent == PLAN_BYTES
+                    && ModelPlan::decode(bytes).is_some() => {}
+            ReplyKind::NativeModelPlanFailed
+                if metadata >> 8 == 0
+                    && read_spent == 0
+                    && reply_spent == 1
+                    && bytes == [HttpsStatus::CheckpointReplyLimit as u8] => {}
             _ => return None,
         }
         Some(Self {
@@ -537,7 +548,7 @@ pub struct NativeCheckpointStatus {
     pub peer: HttpsPeer,
     pub fingerprint: [u8; SHA256_BYTES],
     pub peer_policy_matches: bool,
-    pub resource_read: bool,
+    pub operation: HttpsRequest,
     /// Transmitted and received Ethernet bytes in a terminal exchange.
     pub traffic: Option<[u64; 2]>,
     pub failure: Option<NativeCheckpointFailure>,
@@ -555,10 +566,15 @@ impl NativeCheckpointStatus {
     }
 
     pub fn flags(self) -> usize {
+        let operation = match self.operation {
+            HttpsRequest::McpRead => 0x10,
+            HttpsRequest::ModelPlan => 0x20,
+            _ => 0,
+        };
         usize::from(self.peer_policy_matches)
             | (usize::from(self.traffic.is_some()) << 1)
             | (self.failure.map_or(0, |failure| failure as usize) << 2)
-            | (usize::from(self.resource_read) << 4)
+            | operation
     }
 
     pub fn decode(
@@ -572,27 +588,32 @@ impl NativeCheckpointStatus {
             return None;
         };
         let traffic = [*tx, *rx].map(u64::from_le_bytes);
-        let resource_read = flags & 0x10 != 0;
-        if flags & !0x1f != 0 {
-            return None;
-        }
-        let failure = match flags >> 2 & 3 {
-            0 => None,
-            1 if flags & 2 != 0 && !resource_read => Some(NativeCheckpointFailure::ToolFailed),
-            2 if flags & 2 != 0 => Some(NativeCheckpointFailure::ReplyLimit),
-            3 if flags & 2 != 0 => Some(NativeCheckpointFailure::RpcError),
+        let operation = match flags >> 4 {
+            0 => HttpsRequest::McpCall,
+            1 => HttpsRequest::McpRead,
+            2 => HttpsRequest::ModelPlan,
             _ => return None,
         };
-        if generation == 0 || (flags & 2 == 0 && traffic != [0; 2]) {
+        let has_traffic = flags & 2 != 0;
+        let failure = match (flags >> 2 & 3, has_traffic, operation) {
+            (0, _, _) => None,
+            (1, true, HttpsRequest::McpCall) => Some(NativeCheckpointFailure::ToolFailed),
+            (2, true, _) => Some(NativeCheckpointFailure::ReplyLimit),
+            (3, true, HttpsRequest::McpCall | HttpsRequest::McpRead) => {
+                Some(NativeCheckpointFailure::RpcError)
+            }
+            _ => return None,
+        };
+        if generation == 0 || (!has_traffic && traffic != [0; 2]) {
             return None;
         }
         Some(Self {
             peer: HttpsPeer::from_selector(peer as u64)?,
             fingerprint: fingerprint.try_into().ok()?,
             peer_policy_matches: flags & 1 != 0,
-            resource_read,
+            operation,
             failure,
-            traffic: (flags & 2 != 0).then_some(traffic),
+            traffic: has_traffic.then_some(traffic),
             generation: generation as u64,
         })
     }

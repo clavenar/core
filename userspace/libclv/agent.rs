@@ -126,8 +126,10 @@ pub enum RunRequest<'a> {
     NativeModelPlan,
     CheckpointMcpCall,
     CheckpointMcpRead,
+    CheckpointNativeModelPlan,
     ReplaceNativeCheckpoint(u64),
     ReplaceNativeResourceCheckpoint(u64),
+    ReplaceNativeModelCheckpoint(u64),
     Wasm(&'a [u8]),
     WasmFile(&'a [u8]),
     WasmWithArgs(&'a [u8], WasmArguments),
@@ -241,8 +243,11 @@ pub fn try_launch(
             }
             &[]
         }
-        RunRequest::NativeModelPlan => {
+        RunRequest::NativeModelPlan | RunRequest::CheckpointNativeModelPlan => {
             flags |= RUN_NATIVE_MODEL_PLAN;
+            if matches!(request, RunRequest::CheckpointNativeModelPlan) {
+                flags |= RUN_CHECKPOINT;
+            }
             &[]
         }
         RunRequest::McpCall | RunRequest::CheckpointMcpCall => {
@@ -253,12 +258,13 @@ pub fn try_launch(
             &[]
         }
         RunRequest::ReplaceNativeCheckpoint(generation)
-        | RunRequest::ReplaceNativeResourceCheckpoint(generation) => {
+        | RunRequest::ReplaceNativeResourceCheckpoint(generation)
+        | RunRequest::ReplaceNativeModelCheckpoint(generation) => {
             flags |= RUN_CHECKPOINT;
-            flags |= if matches!(request, RunRequest::ReplaceNativeResourceCheckpoint(_)) {
-                RUN_MCP_READ
-            } else {
-                RUN_MCP_CALL
+            flags |= match request {
+                RunRequest::ReplaceNativeResourceCheckpoint(_) => RUN_MCP_READ,
+                RunRequest::ReplaceNativeModelCheckpoint(_) => RUN_NATIVE_MODEL_PLAN,
+                _ => RUN_MCP_CALL,
             };
             let bytes = generation.to_le_bytes();
             buffer[..bytes.len()].copy_from_slice(&bytes);

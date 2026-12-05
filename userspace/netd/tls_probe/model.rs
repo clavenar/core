@@ -1,17 +1,13 @@
 //! A bounded planning exchange with the approved Ollama server.
 
 use clv::mcp::{FRAME_BYTES, Frame, Value};
-use clv::model::{GENERATION_TOKEN_LIMIT, ModelAction, ModelPlan, PLAN_BYTES, PROMPT_TOKEN_LIMIT};
+use clv::model::{
+    GENERATION_TOKEN_LIMIT, ModelAction, ModelPlan, OLLAMA_CHAT_PATH, OLLAMA_STATUS_PATH,
+    PLAN_BYTES, PROMPT_TOKEN_LIMIT, write_ollama_chat,
+};
 use core::fmt::Write as _;
 
 use super::{ExpectedResponse, Failure, HttpsConnection, MESSAGE_MAX_BYTES, RESPONSE_BYTES};
-
-const SYSTEM: &str = "Choose an action and return only a JSON object.";
-const PROMPT: &str = concat!(
-    "Goal: check whether a granted file contains Hello. ",
-    "The search action checks the file. The skip action leaves it alone. ",
-    "Choose the action that checks the file."
-);
 
 pub(super) fn plan(
     https: &mut HttpsConnection<'_, '_>,
@@ -23,7 +19,7 @@ pub(super) fn plan(
         .ollama_model
         .ok_or(Failure::PeerUnavailable)?;
     let mut headers = [0; FRAME_BYTES];
-    let mut header = https.header(&mut headers, "GET", "/api/status")?;
+    let mut header = https.header(&mut headers, "GET", OLLAMA_STATUS_PATH)?;
     header.write_str("Accept: application/json\r\n\r\n")?;
     let head = https.request(header.into_bytes(), b"", ExpectedResponse::Json, response)?;
     let local = Value::parse(&response[head.body])
@@ -35,22 +31,9 @@ pub(super) fn plan(
 
     let mut body = [0; FRAME_BYTES];
     let mut request = Frame::new(&mut body);
-    request.write_str(r#"{"model":"#)?;
-    request.string(model)?;
-    request.write_str(r#","messages":[{"role":"system","content":"#)?;
-    request.string(SYSTEM)?;
-    request.write_str(r#"},{"role":"user","content":"#)?;
-    request.string(PROMPT)?;
-    request.write_str(concat!(
-        r#"}],"format":{"type":"object","properties":{"action":{"type":"string","enum":["search","skip"]}},"#,
-        r#""required":["action"],"additionalProperties":false},"stream":false,"think":false,"options":{"num_ctx":"#
-    ))?;
-    write!(
-        request,
-        r#"{PROMPT_TOKEN_LIMIT},"num_predict":{GENERATION_TOKEN_LIMIT},"temperature":0}}}}"#
-    )?;
+    write_ollama_chat(&mut request, model)?;
     let request = request.into_bytes();
-    let mut header = https.header(&mut headers, "POST", "/api/chat")?;
+    let mut header = https.header(&mut headers, "POST", OLLAMA_CHAT_PATH)?;
     write!(
         header,
         "Accept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",

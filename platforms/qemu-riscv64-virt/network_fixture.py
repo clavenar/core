@@ -840,7 +840,8 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
     launched = guest_command(guest, f"agent run {flags}{program} --{operation}")
     if b"child=0x" not in launched:
         raise RuntimeError("Could not launch the HTTPS goal")
-    if flags and b"agent native MCP checkpoint saved (pending)" not in launched.splitlines():
+    checkpoint_service = b"model" if operation == "native-model-plan" else b"MCP"
+    if flags and b"agent native %s checkpoint saved (pending)" % checkpoint_service not in launched.splitlines():
         raise RuntimeError("The agent launched without a confirmed checkpoint")
     log.extend(launched)
     return allowance
@@ -848,7 +849,7 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
 
 def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, cancel_reason=None,
                       expected_denial=None, protected=False, https_status=(), https_outcome=None, https_elapsed=None,
-                      log=None, program="hello", wire_reply=None):
+                      log=None, program="hello", wire_reply=None, https_collected=True):
     def command(text):
         output = guest_command(guest, text)
         if log is not None:
@@ -927,7 +928,7 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
         raise RuntimeError("Closing the goal changed its HTTPS exchange audit")
     if https_outcome is not None and https_outcome[0] in ("mcp-call", "mcp-read", "native-model-plan"):
         results = command("goal audit --https-results --last-closed")
-        collection = b"collected=yes" if cancel_reason is None else b"collected=no"
+        collection = b"collected=yes" if https_collected and cancel_reason is None else b"collected=no"
         if collection not in results:
             raise RuntimeError(f"Unexpected caller collection status: {results!r}")
         if https_outcome[2] == "complete":
@@ -2197,7 +2198,7 @@ def check_mcp_result_limit(host, guest, *, credentials, profile, operation="mcp-
     )
 
 
-def relay_model_plan(server, request, *, status_check, profile, case):
+def relay_model_plan(server, request, *, status_check, profile, case, hold_reply=None):
     head, separator, body = request.partition(b"\r\n\r\n")
     if not separator:
         return False
@@ -2242,10 +2243,53 @@ def relay_model_plan(server, request, *, status_check, profile, case):
         }
         if case == "tool-call":
             result["message"]["tool_calls"] = [{"function": {"name": "unapproved"}}]
+        if hold_reply is not None:
+            hold_reply()
     reply = json.dumps(result).encode()
     server.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
                  + f"Content-Length: {len(reply)}\r\n\r\n".encode() + reply)
     return True
+
+
+def check_model_exchange(host, guest, *, credentials, profile, case, cached=False, allowance=None,
+                         checkpoint=False, replace_checkpoint=None, hold_reply=None):
+    operation = "native-model-plan"
+    trace = bytearray()
+    limit = 32768
+    allowance = start_https_goal(
+        guest, trace, operation=operation, peer=profile.selection, allowance=allowance,
+        tx_limit=limit, rx_limit=limit, checkpoint=checkpoint, replace_checkpoint=replace_checkpoint,
+    )
+    link = CountingLink(host)
+    resolve_tls_peer(link, profile=profile, cached=cached)
+    context = tls_context(credentials, profile)
+    for status_check in (True,) if case == "cloud-enabled" else (True, False):
+        peer = TlsPeer(link, context, profile)
+        peer.exchange(guest, trace, partial(relay_model_plan, status_check=status_check,
+                                            profile=profile, case=case, hold_reply=hold_reply))
+        peer.require_shutdown()
+    complete = case in ("complete", "skip")
+    action, code = ("skip", 3) if case == "skip" else ("search", 1)
+    result = "complete" if complete else "unavailable" if case == "cloud-enabled" else "invalid response"
+    if complete and allowance < 5:
+        expected = b"native model plan checkpoint reply allowance exceeded"
+        spent, exit_status = 1, 1
+    elif complete:
+        expected = f"native model action={action} prompt_tokens=55 generated_tokens=10".encode()
+        spent, exit_status = 5, 0
+    else:
+        expected = f"native model plan {result}".encode()
+        spent, exit_status = 1, 1
+    budget = finish_https_goal(
+        guest, expected, allowance=allowance, spent=spent, exit_status=exit_status,
+        https_status=(f"https_peer={profile.selection} grants=none".encode(),),
+        https_outcome=(operation, profile.selection, result), log=trace,
+        wire_reply=pack("<BHH", code, 55, 10) if complete else None,
+        https_collected=not complete or allowance >= 5,
+    )
+    require_transmit_balance(budget, link.guest_bytes, limit)
+    if select([host], [], [], 0.1)[0]:
+        raise RuntimeError("The native model exchange sent an additional request")
 
 
 def check_native_model(host, guest, log, *, credentials, profile):
@@ -2265,33 +2309,8 @@ def check_native_model(host, guest, log, *, credentials, profile):
     verified("model_plan_requires_egress_and_grant", "Host verified zero frames for denied native model plans")
 
     for case in ("complete", "skip", "cloud-enabled", "wrong-model", "over-token-limit", "tool-call"):
-        trace = bytearray()
-        limit = 32768
-        allowance = start_https_goal(guest, trace, operation=operation, peer=profile.selection,
-                                     tx_limit=limit, rx_limit=limit)
-        link = CountingLink(host)
-        resolve_tls_peer(link, profile=profile, cached=case != "complete")
-        context = tls_context(credentials, profile)
-        for status_check in (True,) if case == "cloud-enabled" else (True, False):
-            peer = TlsPeer(link, context, profile)
-            peer.exchange(guest, trace, partial(relay_model_plan, status_check=status_check,
-                                                profile=profile, case=case))
-            peer.require_shutdown()
-        complete = case in ("complete", "skip")
-        action, code = ("skip", 3) if case == "skip" else ("search", 1)
-        result = "complete" if complete else "unavailable" if case == "cloud-enabled" else "invalid response"
-        expected = f"native model action={action} prompt_tokens=55 generated_tokens=10".encode() if complete else (
-            f"native model plan {result}".encode()
-        )
-        budget = finish_https_goal(
-            guest, expected, allowance=allowance, spent=5 if complete else 1, exit_status=0 if complete else 1,
-            https_status=(f"https_peer={profile.selection} grants=none".encode(),),
-            https_outcome=(operation, profile.selection, result), log=trace,
-            wire_reply=pack("<BHH", code, 55, 10) if complete else None,
-        )
-        require_transmit_balance(budget, link.guest_bytes, limit)
-        if select([host], [], [], 0.1)[0]:
-            raise RuntimeError("The native model exchange sent an additional request")
+        check_model_exchange(host, guest, credentials=credentials, profile=profile,
+                             case=case, cached=case != "complete")
     verified("model_plan_checks_local_provider_and_reply",
              "Host verified the bounded native model plan and refused unapproved provider replies")
 
@@ -3159,6 +3178,110 @@ def checkpoint_journal_args(journal, *, read_only=False):
         "-drive", f"file={journal},format=raw,if=none,id=checkpoint,cache=writeback,readonly={mode}",
         "-device", block_device("checkpoint"),
     )
+
+
+def check_native_model_checkpoint(image, directory, args, *, credentials, profile):
+    journal = directory / "native-model-checkpoint.img"
+    journal.write_bytes(b"CLVCHK01".ljust(1024 * 1024, b"\0"))
+    writable = args + checkpoint_journal_args(journal)
+    readonly = args + checkpoint_journal_args(journal, read_only=True)
+    exchange = partial(check_model_exchange, credentials=credentials, profile=profile, case="complete")
+    create = f"goal create --https-peer {profile.selection} --reply-bytes 5 --allow-native-model-plan"
+    launch = "agent run --checkpoint hello --native-model-plan"
+
+    def save(host, guest, log):
+        original = journal.read_bytes()
+        goal = guest_command(guest, create + " --egress offline").splitlines()
+        denied = guest_command(guest, launch).splitlines()
+        if (not any(line.startswith(b"goal created ") for line in goal)
+                or b"native model checkpoint denied by offline egress policy" not in denied
+                or select([host], [], [], 0.1)[0] or journal.read_bytes() != original):
+            raise RuntimeError("The offline model checkpoint changed the journal or sent frames")
+        guest_command(guest, "goal close")
+        exchange(host, guest, checkpoint=True)
+
+    def read_only(host, guest, log, *, state, generation, size, expected):
+        status = guest_command(guest, "agent status").splitlines()
+        markers = (
+            f"checkpoint=native-{state} journal_writes=unavailable".encode(),
+            f"checkpoint_generation={generation:#018x}".encode(),
+            b"checkpoint_https_operation=native-model-plan",
+        )
+        if (not all(marker in status for marker in markers)
+                or not any(re.fullmatch(
+                    rb"checkpoint_https_peer=" + profile.selection.encode()
+                    + rb" policy_sha256=[0-9a-f]{64} peer_policy_matches=yes", line,
+                ) for line in status)):
+            raise RuntimeError(f"The model checkpoint lost its operation or policy: {status!r}")
+        if state == "failed" and b"checkpoint_https_terminal=checkpoint-reply-limit" not in status:
+            raise RuntimeError("The model checkpoint lost its typed failure")
+        for _ in range(2):
+            reply = guest_command(guest, "recv --checkpoint hello").splitlines()
+            if expected not in reply or (size and b"read_bytes=0 reply_bytes=%d" % size not in reply):
+                raise RuntimeError(f"The model checkpoint did not recover its result: {reply!r}")
+        if select([host], [], [], 0.1)[0]:
+            raise RuntimeError("Reading the model checkpoint contacted the peer")
+
+    def replace(host, guest, log):
+        original = journal.read_bytes()
+        guest_command(guest, create)
+        implicit = guest_command(guest, launch).splitlines()
+        stale = guest_command(guest, "agent run --replace-checkpoint 1 hello --native-model-plan").splitlines()
+        if (b"cannot start agent" not in implicit
+                or b"checkpoint replacement requires the matching completed generation" not in stale
+                or select([host], [], [], 0.1)[0] or journal.read_bytes() != original):
+            raise RuntimeError("An implicit or stale model checkpoint replacement changed state")
+        guest_command(guest, "goal close")
+        exchange(host, guest, allowance=4, replace_checkpoint=2)
+
+    boot(image, extra_args=writable, verify=save)
+    original = journal.read_bytes()
+    boot(image, extra_args=readonly, verify=partial(
+        read_only, state="completed", generation=2, size=5,
+        expected=b"native model action=search prompt_tokens=55 generated_tokens=10",
+    ))
+    if journal.read_bytes() != original:
+        raise RuntimeError("Cold recovery changed the completed model checkpoint")
+    boot(image, extra_args=writable, verify=replace)
+    failed = journal.read_bytes()
+    boot(image, extra_args=readonly, verify=partial(
+        read_only, state="failed", generation=4, size=1,
+        expected=b"native model plan checkpoint reply allowance exceeded",
+    ))
+    if journal.read_bytes() != failed:
+        raise RuntimeError("Cold recovery changed the failed model checkpoint")
+    verified("model_plan_checkpoint_recovers_verified_reply",
+             "Host verified cold recovery of a model decision and its generation-checked replacement")
+
+    class InterruptedPlan(Exception):
+        pass
+
+    def interrupt(host, guest, log):
+        def stop_before_reply():
+            guest.kill()
+            raise InterruptedPlan
+
+        exchange(host, guest, replace_checkpoint=4, hold_reply=stop_before_reply)
+
+    def recover_pending(host, guest, log):
+        read_only(host, guest, log, state="pending", generation=5, size=0,
+                  expected=b"no completed checkpoint reply")
+        resumed = guest_command(guest, "agent resume").splitlines()
+        if b"native model checkpoint outcome unknown" not in resumed or select([host], [], [], 0.1)[0]:
+            raise RuntimeError("Interrupted model recovery did not retain uncertainty without replay")
+
+    try:
+        boot(image, extra_args=writable, verify=interrupt)
+    except InterruptedPlan:
+        pass
+    else:
+        raise RuntimeError("The model checkpoint test did not interrupt the decision request")
+    pending = journal.read_bytes()
+    boot(image, extra_args=readonly, verify=recover_pending)
+    if journal.read_bytes() != pending:
+        raise RuntimeError("Cold recovery changed the pending model checkpoint")
+    verified("model_plan_checkpoint_does_not_repeat_unknown_request",
+             "Host verified a pending model checkpoint survived interruption without replay")
 
 
 def worker_archive(directory, worker):
@@ -4100,6 +4223,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 check_https_with_journals(image, journals, args, credentials=secondary_leaf, profile=secondary)
             if secondary.ollama_model is not None:
                 boot(image, extra_args=args, verify=partial(check_native_model, credentials=secondary_leaf, profile=secondary))
+                check_native_model_checkpoint(image, journals, args, credentials=secondary_leaf, profile=secondary)
             if secondary.mcp_version == "2026-07-28":
                 for operation, case in (
                     ("mcp-init", "complete"), ("mcp-init", "unsupported-version"),

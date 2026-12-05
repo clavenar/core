@@ -3031,6 +3031,25 @@ the request, calling launch and selected peer. The boot owner can exercise
 local denials and invalid provider replies with the `mcp-peers` fixture.
 [Native HTTPS model ABI](native-syscall-abi.md#native-https-model-plan)
 
+With a writable `CLVCHK01` journal attached, replace the launch in that
+sequence with `agent run --checkpoint hello --native-model-plan`. After
+the goal closes, cold boot the same TLS build with the journal attached
+read-only and run these commands at `clsh>`.
+
+```text
+agent status
+recv --checkpoint hello
+```
+
+The status shows `checkpoint_https_operation=native-model-plan`. The
+reply reproduces the saved decision and token counts with
+`read_bytes=0 reply_bytes=5`. A pending record reports an unknown
+outcome on `agent resume` and makes no provider request. To issue a new
+plan on a writable journal with a terminal record, create a fresh goal
+as above and use `agent run --replace-checkpoint GEN hello --native-model-plan`
+with the current `checkpoint_generation`.
+[Read-only journal attach](#inspect-a-native-checkpoint-without-a-broker) · [Native checkpoint ABI](native-syscall-abi.md#native-mcp-checkpoint)
+
 #### Exercise MCP 2026-07-28
 
 With the same loopback fixture running, run the mixed-version QEMU case

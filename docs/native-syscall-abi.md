@@ -891,7 +891,7 @@ agent's reply-byte allowance.
 | 53 `spawn_with_file_arg` | `a0` program selector, `a1` shell file handle, `a2` argument address, `a3` argument length | Fresh child handle with a read-only file and an `Argument` request |
 | 54 `agent_delegate_with_file_arg` | `a0` agent handle, `a1` program selector, `a2` reply bytes, `a3` argument address, `a4` argument length | Fresh helper handle with the delegated read-only file and an `Argument` request |
 | 55 `goal_read_audit` | `a0`–`a2` as in call 50, with `a3` selecting the [history view](#read-audit) (0 or 1) and `a4` selecting the read-denial total (0 or 2–5) | Retained read entry count (0–4), overwritten count in `a1`, lifetime bytes delivered in `a2` and selected denial total in `a3`, or -1 on failure |
-| 56 `agent_run_with_request` | `a0` goal, `a1` program, `a2` flags, `a3` optional agent reply allowance, `a4` request address, `a5` request length | Fresh agent handle, with its child launch handle in `a1`. On -1, `a1` is 0 for a generic failure, 1 for a guest-only host checkpoint denial, 2 for an agent ELF digest mismatch, 3 for a guest-only native MCP checkpoint denial, 4 for an unusable native checkpoint replacement generation, 5 when the selected native peer requires a bearer token, 6 for an offline host checkpoint denial or 7 for an offline native MCP checkpoint denial. |
+| 56 `agent_run_with_request` | `a0` goal, `a1` program, `a2` flags, `a3` optional agent reply allowance, `a4` request address, `a5` request length | Fresh agent handle, with its child launch handle in `a1`. On -1, `a1` is 0 for a generic failure, 1 for a guest-only host checkpoint denial, 2 for an agent ELF digest mismatch, 3 for a guest-only native HTTPS checkpoint denial, 4 for an unusable native checkpoint replacement generation, 5 when the selected MCP peer requires a bearer token, 6 for an offline host checkpoint denial or 7 for an offline native HTTPS checkpoint denial. |
 | 57 `goal_revoke_file` | `a0` goal handle | `a0` is 0 for an owned goal, including a repeat call, or -1 for an invalid handle or caller. On success, `a1` is 1 if this call discarded a batch that used the grant, and `a2` holds its discarded content flags. |
 | 58 `goal_grant_file_to_with_arg` | `a0` goal handle, `a1` shell file handle, `a2` helper selector, `a3` literal address, `a4` literal length (0–64 bytes) | 0 when the file and its argument restriction are attached, -1 on rejection |
 | 59 `agent_status_with_definition` | `a0` agent handle, `a1` shell stack destination, `a2` capacity in bytes | Same status registers as call 39, plus a 34-byte definition record in the buffer |
@@ -2209,27 +2209,27 @@ including its reservation when the outcome is unknown.
 
 ### Native MCP checkpoint
 
-Call 56 accepts `RUN_CHECKPOINT` with either `RUN_MCP_CALL` or
-`RUN_MCP_READ` for the built-in `hello` agent or a digest-pinned
+Call 56 accepts `RUN_CHECKPOINT` with `RUN_MCP_CALL`, `RUN_MCP_READ` or
+`RUN_NATIVE_MODEL_PLAN` for the built-in `hello` agent or a digest-pinned
 external agent. The ready goal needs one child slot, only the grant for
-the requested MCP operation, no file grant and a positive, finite reply
+the requested HTTPS operation, no file grant and a positive, finite reply
 reservation. It also needs a configured TLS peer and a writable
 `CLVCHK01` journal. A read uses the URI pinned in the peer policy.
-Guest-only policy blocks launch and records a shell-attributed denial
-for the requested operation.
+Guest-only and offline policies block launch and record a shell-attributed
+denial for the requested operation.
 
 Before the agent can run, the kernel flushes tag 9, the one-byte peer
 selector and the 32-byte peer policy fingerprint. A write failure stops the
-agent before dispatch. A peer requiring a bearer token must have it set
-before launch. A missing token leaves the grant and journal available.
+agent before dispatch. A peer requiring an MCP bearer token must have it set
+before an MCP launch. A missing token leaves the grant and journal available.
 The one-use MCP token stays in guest memory.
 The goal deadline also applies during storage admission and bounds the
 network exchange. A deadline reached before a terminal result preserves
 the pending record.
 
 After reboot, `agent status` reports `checkpoint=native-pending`. Call 41
-returns -1 with reason 4 in `a3`, and the shell prints
-`native MCP checkpoint outcome unknown`. Recovery leaves the journal
+returns -1 with reason 4 in `a3`, and the shell prints an unknown outcome
+for the saved operation. Recovery leaves the journal
 and network untouched. `goal cancel --checkpoint` can retire a pending
 record after the live goal is closed. Cancellation flushes tag 13 for
 `hello` or 14 for an external worker, with the original peer and executable
@@ -2240,23 +2240,31 @@ Resource checkpoints set bit 5 of the journal tag for pending,
 completed, cancelled, RPC error and reply limit records. The remaining
 fields have the same encoding as tool checkpoints.
 
+Model checkpoints set bit 6 of the journal tag for pending, completed,
+cancelled and reply limit records. Their peer policy digest also pins
+the Ollama paths and the fixed request template, including its response
+schema and token limits.
+
 The native checkpoint view distinguishes pending, completed, failed and
 cancelled records. State 10 (`NativeFailed`) retains the original peer
 fingerprint and traffic totals. Bits 0 and 1 of the native metadata
 flags report a peer-policy match and the presence of traffic totals.
 Bits 2–3 encode 0 for no failure, 1 for an MCP tool failure, 2 for an
 exceeded checkpoint reply allowance or 3 for a verified MCP RPC error.
-Bit 4 identifies a resource read. A nonzero reason requires recorded
-traffic. `agent status` prints `checkpoint_https_operation=mcp-read`
-for a resource checkpoint and reports failures as `checkpoint=native-failed`
-with the reason in `checkpoint_https_terminal=`.
+Bit 4 identifies a resource read. Bit 5 identifies a model plan. A nonzero
+reason requires recorded traffic. `agent status` reports the saved resource
+or model operation in `checkpoint_https_operation=` and failures as
+`checkpoint=native-failed` with the reason in `checkpoint_https_terminal=`.
 
 A successful native exchange appends tag 10 with the same peer binding,
 two little-endian 64-bit frame byte totals (transmit and receive), and the
-verified reply as one UTF-8 line of up to 64 bytes. The kernel waits for the
+verified reply. MCP replies use a UTF-8 line of up to 64 bytes. Model
+replies use the [five-byte plan](#native-https-model-plan) with the saved
+decision and reported token counts. The kernel waits for the
 flush before allowing the agent to collect the result. A failed flush
-returns HTTPS status 23 to the live agent. A transport failure leaves the
-pending record to preserve the unknown outcome.
+returns HTTPS status 23 to the live agent. An exchange that ends without
+a verified receipt leaves the pending record. Recovery preserves the
+unknown outcome without dispatching another exchange.
 
 A verified MCP tool failure also settles the checkpoint. Tag 15 for
 `hello` or 16 for an external worker retains the same peer binding and
@@ -2272,8 +2280,8 @@ The journal contains the typed status and traffic.
 If the verified result exceeds the agent's remaining reply reservation,
 tag 17 for `hello` or 18 for an external worker keeps the peer binding and
 frame totals. The kernel withholds the result bytes and delivers status 24
-to the live agent and on recovery, using the same operation-specific
-failure envelopes.
+to the live agent and on recovery, using operation-specific failure
+envelopes. A model reply limit uses `NativeModelPlanFailed`.
 
 External native records use tags 11 and 12 for pending and completed.
 They place the program selector and its 32-byte ELF digest directly
@@ -2289,9 +2297,9 @@ The saved reply counts its own bytes even if the original agent stopped
 before it could send them to the live shell.
 
 `agent run --replace-checkpoint GEN <program> --mcp-call` or
-`--mcp-read` starts a new authorized exchange on the same journal once
-`GEN` identifies its completed native record. Call 56 uses the native
-checkpoint flags and an eight-byte little-endian generation in the
+`--mcp-read` or `--native-model-plan` starts a new authorized exchange on
+the same journal once `GEN` identifies its terminal native record.
+Call 56 uses the native checkpoint flags and an eight-byte little-endian generation in the
 request buffer. The agent receives an empty request of the selected
 kind. The kernel checks the generation and flushes the next pending
 record before dispatch. Ordinary checkpoint launches leave completed

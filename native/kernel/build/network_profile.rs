@@ -1,5 +1,8 @@
 use clv_abi::MESSAGE_MAX_BYTES;
 use clv_abi::agent::SHA256_BYTES;
+use clv_abi::model::{
+    OLLAMA_CHAT_PATH, OLLAMA_STATUS_PATH, valid_ollama_model_name, write_ollama_chat,
+};
 use clv_abi::net::{
     HTTPS_PROBE_BODY, HTTPS_PROBE_IPV4, HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, MAX_MCP_CATALOG_PAGES,
     MAX_MCP_TOOL_NAME_BYTES, MCP_ARGUMENT_VALUE_MAX_BYTES, MCP_RESOURCE_URI_MAX_BYTES,
@@ -362,10 +365,7 @@ impl Peer {
         }
         if let Some(model) = &self.ollama_model {
             assert!(
-                (1..=64).contains(&model.len())
-                    && model
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-:/".contains(&byte)),
+                valid_ollama_model_name(model),
                 "network profile {field}.ollama_model must be a model name of 1–64 ASCII bytes"
             );
         }
@@ -569,6 +569,7 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
     )
     .expect("write approved HTTPS peer settings");
     let mut fingerprints: [Option<[u8; SHA256_BYTES]>; HttpsPeer::COUNT] = [None; HttpsPeer::COUNT];
+    let mut model_fingerprints = fingerprints;
     let trust_anchors = if cfg!(feature = "tls-probe") {
         assert!(
             ca_paths[HttpsPeer::Primary as usize].is_some(),
@@ -576,6 +577,18 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
         );
         let compiled_profile = fs::read(&source).expect("read compiled network profile");
         let profile_digest = Sha256::digest(&compiled_profile);
+        // The peer digest includes the configured model name. Pin the rest of the
+        // exchange separately so existing MCP checkpoint identities stay valid.
+        let mut model_request = String::new();
+        write_ollama_chat(&mut model_request, "model").expect("fixed model request");
+        let model_contract = Sha256::new()
+            .chain_update(b"clavenar-ollama-model-checkpoint-v1\0GET\0")
+            .chain_update(OLLAMA_STATUS_PATH)
+            .chain_update(b"\0POST\0")
+            .chain_update(OLLAMA_CHAT_PATH)
+            .chain_update(b"\0")
+            .chain_update(&model_request)
+            .finalize();
         PEER_SECTIONS
             .iter()
             .zip(ca_paths)
@@ -584,7 +597,7 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
                 let path = path?;
                 let staged = output.join(format!("{}-ca.der", section.name));
                 let anchor_digest = stage_ca(&path, &staged, expected.as_mut());
-                let (ipv4, bearer_required, timeout_ns, _, _) =
+                let (ipv4, bearer_required, timeout_ns, _, model_configured) =
                     settings[index].expect("peer settings");
                 let mut digest = Sha256::new();
                 digest.update(b"clavenar-https-peer-policy-v1\0");
@@ -595,7 +608,17 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
                 digest.update(timeout_ns.to_le_bytes());
                 digest.update(Sha256::digest(HTTPS_PROBE_BODY));
                 digest.update(anchor_digest);
-                fingerprints[index] = Some(digest.finalize().into());
+                let fingerprint = digest.finalize();
+                fingerprints[index] = Some(fingerprint.into());
+                if model_configured {
+                    model_fingerprints[index] = Some(
+                        Sha256::new()
+                            .chain_update(model_contract)
+                            .chain_update(fingerprint)
+                            .finalize()
+                            .into(),
+                    );
+                }
                 Some((section.ca_env, staged))
             })
             .collect()
@@ -611,6 +634,11 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
         format!("{fingerprints:?}\n"),
     )
     .expect("write HTTPS peer policy fingerprints");
+    fs::write(
+        output.join("https-model-fingerprints.rs"),
+        format!("{model_fingerprints:?}\n"),
+    )
+    .expect("write HTTPS model checkpoint fingerprints");
     BuildProfile {
         source,
         trust_anchors,

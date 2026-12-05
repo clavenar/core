@@ -1,9 +1,11 @@
 use clv_abi::agent::{NativeCheckpointFailure, NativeCheckpointStatus, SHA256_BYTES};
+use clv_abi::model::ModelPlan;
 use clv_abi::net::{HttpsPeer, HttpsRequest, HttpsStatus, valid_mcp_result_text};
 use clv_abi::{MESSAGE_MAX_BYTES, ReplyKind};
 
-use super::super::https::peer_fingerprint;
+use super::super::https::checkpoint_fingerprint;
 use super::{CheckpointExecutable, EXECUTABLE_BYTES, Goal};
+use crate::drivers::uart;
 
 const NATIVE_PENDING: u8 = 9;
 const NATIVE_COMPLETED: u8 = 10;
@@ -18,6 +20,8 @@ const NATIVE_EXTERNAL_REPLY_LIMIT: u8 = 18;
 const NATIVE_RPC_ERROR: u8 = 19;
 const NATIVE_EXTERNAL_RPC_ERROR: u8 = 20;
 const RESOURCE_READ_TAG: u8 = 0x20;
+const MODEL_PLAN_TAG: u8 = 0x40;
+const OPERATION_TAG_MASK: u8 = RESOURCE_READ_TAG | MODEL_PLAN_TAG;
 const HEADER_BYTES: usize = 2 + SHA256_BYTES;
 const TRAFFIC_BYTES: usize = 2 * size_of::<u64>();
 const RECORD_BYTES: usize = HEADER_BYTES + EXECUTABLE_BYTES + TRAFFIC_BYTES + MESSAGE_MAX_BYTES;
@@ -47,30 +51,36 @@ pub(in crate::scheduler::goal) struct NativeReceipt {
 
 impl NativeReceipt {
     pub(in crate::scheduler::goal) fn capture(
+        operation: HttpsRequest,
         status: HttpsStatus,
-        text: &[u8],
+        body: &[u8],
         tx: usize,
         rx: usize,
     ) -> Option<Self> {
-        match status {
-            HttpsStatus::Complete if valid_mcp_result_text(text) => {}
-            HttpsStatus::McpToolFailed
-            | HttpsStatus::McpRpcError
-            | HttpsStatus::CheckpointReplyLimit
-                if text.is_empty() => {}
-            _ => return None,
+        let valid = match (operation, status) {
+            (HttpsRequest::ModelPlan, HttpsStatus::Complete) => ModelPlan::decode(body).is_some(),
+            (HttpsRequest::McpCall | HttpsRequest::McpRead, HttpsStatus::Complete) => {
+                valid_mcp_result_text(body)
+            }
+            (HttpsRequest::McpCall, HttpsStatus::McpToolFailed)
+            | (HttpsRequest::McpCall | HttpsRequest::McpRead, HttpsStatus::McpRpcError)
+            | (_, HttpsStatus::CheckpointReplyLimit) => body.is_empty(),
+            _ => false,
+        };
+        if !valid {
+            return None;
         }
         let mut bytes = [0; MESSAGE_MAX_BYTES];
-        bytes.get_mut(..text.len())?.copy_from_slice(text);
+        bytes.get_mut(..body.len())?.copy_from_slice(body);
         Some(Self {
             status,
             bytes,
-            length: text.len() as u8,
+            length: body.len() as u8,
             traffic: [tx as u64, rx as u64],
         })
     }
 
-    fn text(&self) -> &[u8] {
+    fn body(&self) -> &[u8] {
         &self.bytes[..usize::from(self.length)]
     }
 
@@ -79,10 +89,12 @@ impl NativeReceipt {
     }
 
     pub(super) fn reply(&self, operation: HttpsRequest) -> (ReplyKind, &[u8]) {
-        let failed = if operation == HttpsRequest::McpRead {
-            ReplyKind::McpReadFailed
-        } else {
-            ReplyKind::McpCallFailed
+        let (complete, failed) = match operation {
+            HttpsRequest::ModelPlan => {
+                (ReplyKind::NativeModelPlan, ReplyKind::NativeModelPlanFailed)
+            }
+            HttpsRequest::McpRead => (ReplyKind::Matches, ReplyKind::McpReadFailed),
+            _ => (ReplyKind::Matches, ReplyKind::McpCallFailed),
         };
         match self.status {
             HttpsStatus::McpToolFailed => (failed, &[HttpsStatus::McpToolFailed as u8]),
@@ -90,19 +102,20 @@ impl NativeReceipt {
                 (failed, &[HttpsStatus::CheckpointReplyLimit as u8])
             }
             HttpsStatus::McpRpcError => (failed, &[HttpsStatus::McpRpcError as u8]),
-            HttpsStatus::Complete => (ReplyKind::Matches, self.text()),
+            HttpsStatus::Complete => (complete, self.body()),
             _ => unreachable!("a saved native receipt has a validated status"),
         }
     }
 
-    fn decode(bytes: &[u8], status: HttpsStatus) -> Option<Self> {
-        let (traffic, text) = bytes.split_first_chunk::<TRAFFIC_BYTES>()?;
+    fn decode(bytes: &[u8], operation: HttpsRequest, status: HttpsStatus) -> Option<Self> {
+        let (traffic, body) = bytes.split_first_chunk::<TRAFFIC_BYTES>()?;
         let [tx, rx] = traffic.as_chunks::<8>().0 else {
             return None;
         };
         Self::capture(
+            operation,
             status,
-            text,
+            body,
             u64::from_le_bytes(*tx) as usize,
             u64::from_le_bytes(*rx) as usize,
         )
@@ -126,14 +139,23 @@ impl NativeCheckpoint {
         }
         Some(Self {
             peer: goal.https_peer,
-            fingerprint: *peer_fingerprint(goal.https_peer)?,
+            fingerprint: *checkpoint_fingerprint(goal.https_peer, operation)?,
             operation,
             executable,
         })
     }
 
     pub(super) fn peer_matches(&self) -> bool {
-        peer_fingerprint(self.peer) == Some(&self.fingerprint)
+        checkpoint_fingerprint(self.peer, self.operation) == Some(&self.fingerprint)
+    }
+
+    pub(super) fn report(&self, detail: &[u8]) {
+        uart::write(if self.operation == HttpsRequest::ModelPlan {
+            b"agent native model checkpoint "
+        } else {
+            b"agent native MCP checkpoint "
+        });
+        uart::write(detail);
     }
 
     pub(super) fn status(
@@ -154,7 +176,7 @@ impl NativeCheckpoint {
             peer: self.peer,
             fingerprint: self.fingerprint,
             peer_policy_matches: self.peer_matches(),
-            resource_read: self.operation == HttpsRequest::McpRead,
+            operation: self.operation,
             failure,
             traffic: match outcome {
                 NativeOutcome::Completed(receipt) => Some(receipt.traffic),
@@ -182,10 +204,12 @@ impl NativeCheckpoint {
             NativeOutcome::Completed(_) => [NATIVE_COMPLETED, NATIVE_EXTERNAL_COMPLETED],
             NativeOutcome::Cancelled => [NATIVE_CANCELLED, NATIVE_EXTERNAL_CANCELLED],
         };
-        let mut tag = tags[usize::from(self.executable.is_some())];
-        if self.operation == HttpsRequest::McpRead {
-            tag |= RESOURCE_READ_TAG;
-        }
+        let operation = match self.operation {
+            HttpsRequest::McpRead => RESOURCE_READ_TAG,
+            HttpsRequest::ModelPlan => MODEL_PLAN_TAG,
+            _ => 0,
+        };
+        let tag = tags[usize::from(self.executable.is_some())] | operation;
         bytes[..2].copy_from_slice(&[tag, self.peer as u8]);
         bytes[2..HEADER_BYTES].copy_from_slice(&self.fingerprint);
         let mut length = HEADER_BYTES;
@@ -194,10 +218,10 @@ impl NativeCheckpoint {
             length += EXECUTABLE_BYTES;
         }
         if let NativeOutcome::Completed(receipt) = outcome {
-            let (traffic, text) = bytes[length..].split_at_mut(TRAFFIC_BYTES);
+            let (traffic, body) = bytes[length..].split_at_mut(TRAFFIC_BYTES);
             traffic.copy_from_slice(receipt.traffic.map(u64::to_le_bytes).as_flattened());
-            text[..receipt.text().len()].copy_from_slice(receipt.text());
-            length += TRAFFIC_BYTES + receipt.text().len();
+            body[..receipt.body().len()].copy_from_slice(receipt.body());
+            length += TRAFFIC_BYTES + receipt.body().len();
         }
         (bytes, length)
     }
@@ -207,12 +231,13 @@ impl NativeCheckpoint {
             return None;
         };
         let (fingerprint, rest) = fields.split_first_chunk::<SHA256_BYTES>()?;
-        let operation = if *tag & RESOURCE_READ_TAG == 0 {
-            HttpsRequest::McpCall
-        } else {
-            HttpsRequest::McpRead
+        let operation = match tag & OPERATION_TAG_MASK {
+            0 => HttpsRequest::McpCall,
+            RESOURCE_READ_TAG => HttpsRequest::McpRead,
+            MODEL_PLAN_TAG => HttpsRequest::ModelPlan,
+            _ => return None,
         };
-        let tag = *tag & !RESOURCE_READ_TAG;
+        let tag = tag & !OPERATION_TAG_MASK;
         let (executable, rest) = if matches!(
             tag,
             NATIVE_EXTERNAL_PENDING
@@ -227,22 +252,18 @@ impl NativeCheckpoint {
         } else {
             (None, rest)
         };
+        let completed =
+            |status| NativeReceipt::decode(rest, operation, status).map(NativeOutcome::Completed);
         let outcome = match tag {
             NATIVE_PENDING | NATIVE_EXTERNAL_PENDING if rest.is_empty() => NativeOutcome::Pending,
-            NATIVE_COMPLETED | NATIVE_EXTERNAL_COMPLETED => {
-                NativeOutcome::Completed(NativeReceipt::decode(rest, HttpsStatus::Complete)?)
+            NATIVE_COMPLETED | NATIVE_EXTERNAL_COMPLETED => completed(HttpsStatus::Complete)?,
+            NATIVE_TOOL_FAILED | NATIVE_EXTERNAL_TOOL_FAILED => {
+                completed(HttpsStatus::McpToolFailed)?
             }
-            NATIVE_TOOL_FAILED | NATIVE_EXTERNAL_TOOL_FAILED
-                if operation == HttpsRequest::McpCall =>
-            {
-                NativeOutcome::Completed(NativeReceipt::decode(rest, HttpsStatus::McpToolFailed)?)
+            NATIVE_RPC_ERROR | NATIVE_EXTERNAL_RPC_ERROR => completed(HttpsStatus::McpRpcError)?,
+            NATIVE_REPLY_LIMIT | NATIVE_EXTERNAL_REPLY_LIMIT => {
+                completed(HttpsStatus::CheckpointReplyLimit)?
             }
-            NATIVE_RPC_ERROR | NATIVE_EXTERNAL_RPC_ERROR => {
-                NativeOutcome::Completed(NativeReceipt::decode(rest, HttpsStatus::McpRpcError)?)
-            }
-            NATIVE_REPLY_LIMIT | NATIVE_EXTERNAL_REPLY_LIMIT => NativeOutcome::Completed(
-                NativeReceipt::decode(rest, HttpsStatus::CheckpointReplyLimit)?,
-            ),
             NATIVE_CANCELLED | NATIVE_EXTERNAL_CANCELLED if rest.is_empty() => {
                 NativeOutcome::Cancelled
             }

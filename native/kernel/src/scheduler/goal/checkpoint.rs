@@ -695,43 +695,42 @@ impl Scheduler {
             uart::write(b"agent checkpoint journal invalid generation\r\n");
             return;
         }
-        uart::write(match &record {
-            Some(CheckpointRecord::Consumed) => b"agent checkpoint consumed\r\n",
-            Some(CheckpointRecord::Cancelled) => b"agent checkpoint cancelled\r\n",
+        let recovery: Option<&[u8]> = match &record {
+            Some(CheckpointRecord::Consumed) => Some(b"agent checkpoint consumed\r\n"),
+            Some(CheckpointRecord::Cancelled) => Some(b"agent checkpoint cancelled\r\n"),
             Some(CheckpointRecord::Paused(checkpoint)) if checkpoint.definition_is_current() => {
-                b"agent checkpoint recovered (paused)\r\n"
+                Some(b"agent checkpoint recovered (paused)\r\n")
             }
             Some(CheckpointRecord::Completed(checkpoint)) if checkpoint.definition_is_current() => {
-                b"agent checkpoint completed\r\n"
+                Some(b"agent checkpoint completed\r\n")
             }
             Some(CheckpointRecord::Host(pending, receipt)) if pending.definition_is_current() => {
-                if receipt.is_some() {
+                Some(if receipt.is_some() {
                     b"agent host checkpoint completed\r\n"
                 } else {
                     b"agent host checkpoint recovered (pending)\r\n"
-                }
+                })
             }
-            Some(CheckpointRecord::Native(_, NativeOutcome::Pending)) => {
-                b"agent native MCP checkpoint recovered (pending)\r\n"
-            }
-            Some(CheckpointRecord::Native(saved, NativeOutcome::Completed(_))) => {
-                if saved.peer_matches() {
-                    b"agent native MCP checkpoint completed\r\n"
-                } else {
-                    b"agent native MCP checkpoint peer policy mismatch\r\n"
-                }
-            }
-            Some(CheckpointRecord::Native(_, NativeOutcome::Cancelled)) => {
-                b"agent native MCP checkpoint cancelled\r\n"
+            Some(CheckpointRecord::Native(saved, outcome)) => {
+                saved.report(match outcome {
+                    NativeOutcome::Pending => b"recovered (pending)\r\n",
+                    NativeOutcome::Completed(_) if saved.peer_matches() => b"completed\r\n",
+                    NativeOutcome::Completed(_) => b"peer policy mismatch\r\n",
+                    NativeOutcome::Cancelled => b"cancelled\r\n",
+                });
+                None
             }
             Some(
                 CheckpointRecord::Paused(_)
                 | CheckpointRecord::Completed(_)
                 | CheckpointRecord::Host(..),
-            ) => b"agent checkpoint definition mismatch\r\n",
-            None if disk.is_writable() => b"agent checkpoint journal ready\r\n",
-            None => b"agent checkpoint journal writes unavailable\r\n",
-        });
+            ) => Some(b"agent checkpoint definition mismatch\r\n"),
+            None if disk.is_writable() => Some(b"agent checkpoint journal ready\r\n"),
+            None => Some(b"agent checkpoint journal writes unavailable\r\n"),
+        };
+        if let Some(recovery) = recovery {
+            uart::write(recovery);
+        }
         self.checkpoint_disk = Some(CheckpointJournal {
             disk,
             operation,
@@ -764,6 +763,7 @@ impl Scheduler {
             .and_then(|request| match request.kind {
                 MessageKind::Request(RequestKind::McpCall) => Some(HttpsRequest::McpCall),
                 MessageKind::Request(RequestKind::McpRead) => Some(HttpsRequest::McpRead),
+                MessageKind::Request(RequestKind::NativeModelPlan) => Some(HttpsRequest::ModelPlan),
                 _ => None,
             });
         if let Some(operation) = native_operation {
@@ -789,8 +789,9 @@ impl Scheduler {
             {
                 return Err(Unavailable);
             }
-            if super::https::peer_settings(goal.https_peer)
-                .is_some_and(|(_, bearer_required, _, _, _)| bearer_required)
+            if operation.is_mcp()
+                && super::https::peer_settings(goal.https_peer)
+                    .is_some_and(|(_, bearer_required, _, _, _)| bearer_required)
                 && goal.mcp_token.is_none()
             {
                 return Err(AgentLaunchError::CheckpointAuthenticationRequired);
@@ -909,11 +910,13 @@ impl Scheduler {
         } else if let Some(pending) = journal.host_pending() {
             self.dispatch_host_checkpoint(pending, goal, child);
         } else {
+            if let Some(CheckpointRecord::Native(saved, _)) = &journal.record {
+                saved.report(b"saved (pending)\r\n");
+            }
             let slot = self
                 .launch_index(child)
                 .expect("checkpoint child is installed");
             self.tasks[slot].state.wake_from(TaskState::Suspended);
-            uart::write(b"agent native MCP checkpoint saved (pending)\r\n");
         }
         Some(Poll::Ready(AgentLaunch { agent, child }))
     }
@@ -1039,8 +1042,8 @@ impl Scheduler {
             let Poll::Ready((_, flushed)) = journal.collect_save() else {
                 unreachable!("native checkpoint already has a storage result");
             };
-            if flushed {
-                uart::write(b"agent native MCP checkpoint saved (completed)\r\n");
+            if flushed && let Some(CheckpointRecord::Native(saved, _)) = &journal.record {
+                saved.report(b"saved (completed)\r\n");
             }
             if let Some(slot) = self.launch_index(child) {
                 self.tasks[slot]

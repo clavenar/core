@@ -1466,7 +1466,15 @@ pub(super) fn agent_command(
                     return print(b"host checkpoint outcome unknown\r\n");
                 }
                 Err(agent::CheckpointResumeError::NativeOutcomeUnknown) => {
-                    return print(b"native MCP checkpoint outcome unknown\r\n");
+                    return print(
+                        if agent::checkpoint_native()
+                            .is_some_and(|saved| saved.operation == HttpsRequest::ModelPlan)
+                        {
+                            b"native model checkpoint outcome unknown\r\n"
+                        } else {
+                            b"native MCP checkpoint outcome unknown\r\n"
+                        },
+                    );
                 }
                 Err(agent::CheckpointResumeError::JournalWritesUnavailable) => {
                     return print(b"checkpoint journal writes unavailable\r\n");
@@ -1600,8 +1608,12 @@ fn print_checkpoint_status() {
                 b"no"
             },
         ]);
-        if native.resource_read {
-            print_line(&[b"checkpoint_https_operation=mcp-read"]);
+        match native.operation {
+            HttpsRequest::McpRead => print_line(&[b"checkpoint_https_operation=mcp-read"]),
+            HttpsRequest::ModelPlan => {
+                print_line(&[b"checkpoint_https_operation=native-model-plan"])
+            }
+            _ => {}
         }
         if let Some(failure) = native.failure {
             print_line(&[b"checkpoint_https_terminal=", failure.name()]);

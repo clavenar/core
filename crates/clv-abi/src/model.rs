@@ -1,8 +1,39 @@
 //! A bounded planning decision and the provider's measured token usage.
 
+use core::fmt::{self, Write};
+
 pub const PROMPT_TOKEN_LIMIT: u16 = 2048;
 pub const GENERATION_TOKEN_LIMIT: u16 = 32;
 pub const PLAN_BYTES: usize = 5;
+pub const OLLAMA_STATUS_PATH: &str = "/api/status";
+pub const OLLAMA_CHAT_PATH: &str = "/api/chat";
+
+pub fn valid_ollama_model_name(model: &str) -> bool {
+    (1..=64).contains(&model.len())
+        && model
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-:/".contains(&byte))
+}
+
+/// Keep the request bytes shared by the runtime exchange and its checkpoint policy digest.
+pub fn write_ollama_chat(request: &mut impl Write, model: &str) -> fmt::Result {
+    if !valid_ollama_model_name(model) {
+        return Err(fmt::Error);
+    }
+    write!(request, r#"{{"model":"{model}","#)?;
+    request.write_str(concat!(
+        r#""messages":[{"role":"system","content":"Choose an action and return only a JSON object."},"#,
+        r#"{"role":"user","content":"Goal: check whether a granted file contains Hello. "#,
+        "The search action checks the file. The skip action leaves it alone. ",
+        r#"Choose the action that checks the file."}],"#,
+        r#""format":{"type":"object","properties":{"action":{"type":"string","enum":["search","skip"]}},"#,
+        r#""required":["action"],"additionalProperties":false},"stream":false,"think":false,"options":{"num_ctx":"#
+    ))?;
+    write!(
+        request,
+        r#"{PROMPT_TOKEN_LIMIT},"num_predict":{GENERATION_TOKEN_LIMIT},"temperature":0}}}}"#
+    )
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]

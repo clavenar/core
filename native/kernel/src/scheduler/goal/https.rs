@@ -23,6 +23,8 @@ const PEER_SETTINGS: [Option<PeerSettings>; HttpsPeer::COUNT] =
     include!(concat!(env!("OUT_DIR"), "/https-peer-settings.rs"));
 const PEER_FINGERPRINTS: [Option<[u8; SHA256_BYTES]>; HttpsPeer::COUNT] =
     include!(concat!(env!("OUT_DIR"), "/https-peer-fingerprints.rs"));
+const MODEL_FINGERPRINTS: [Option<[u8; SHA256_BYTES]>; HttpsPeer::COUNT] =
+    include!(concat!(env!("OUT_DIR"), "/https-model-fingerprints.rs"));
 const HTTPS_CLEANUP_GRACE_NS: u64 = 250_000_000;
 
 pub(crate) enum HttpsServiceTimeout {
@@ -34,8 +36,18 @@ pub(super) fn peer_settings(peer: HttpsPeer) -> Option<PeerSettings> {
     PEER_SETTINGS[peer as usize]
 }
 
-pub(super) fn peer_fingerprint(peer: HttpsPeer) -> Option<&'static [u8; SHA256_BYTES]> {
+fn peer_fingerprint(peer: HttpsPeer) -> Option<&'static [u8; SHA256_BYTES]> {
     PEER_FINGERPRINTS[peer as usize].as_ref()
+}
+
+pub(super) fn checkpoint_fingerprint(
+    peer: HttpsPeer,
+    operation: HttpsRequest,
+) -> Option<&'static [u8; SHA256_BYTES]> {
+    match operation {
+        HttpsRequest::ModelPlan => MODEL_FINGERPRINTS[peer as usize].as_ref(),
+        _ => peer_fingerprint(peer),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,13 +96,14 @@ struct HttpsExchange {
 }
 
 impl HttpsExchange {
-    fn has_mcp_receipt(&self, status: HttpsStatus) -> bool {
+    fn has_checkpoint_receipt(&self, status: HttpsStatus) -> bool {
         matches!(
             (self.kind, status),
             (
                 HttpsRequest::McpCall | HttpsRequest::McpRead,
                 HttpsStatus::Complete | HttpsStatus::McpRpcError
             ) | (HttpsRequest::McpCall, HttpsStatus::McpToolFailed)
+                | (HttpsRequest::ModelPlan, HttpsStatus::Complete)
         )
     }
 
@@ -305,7 +318,7 @@ impl Scheduler {
             Phase::Finished { status, length } => (status, length),
             _ => return Some((0, None)),
         };
-        let status = if exchange.has_mcp_receipt(network_status) {
+        let status = if exchange.has_checkpoint_receipt(network_status) {
             match self.poll_native_checkpoint_result(exchange.launch) {
                 Some(Poll::Pending) => return Some((0, None)),
                 Some(Poll::Ready(status)) => status,
@@ -576,14 +589,14 @@ impl Scheduler {
         } else {
             (status, length)
         };
-        let receipt = if exchange.has_mcp_receipt(status)
+        let receipt = if exchange.has_checkpoint_receipt(status)
             && let Some(goal) = self
                 .goal
                 .as_ref()
                 .filter(|goal| goal.checkpoint_child == Some(launch))
             && let Some(member) = goal.live_member(launch)
         {
-            let (status, text) = if member
+            let (status, body) = if member
                 .replies
                 .remaining()
                 .is_some_and(|remaining| length > remaining)
@@ -593,8 +606,9 @@ impl Scheduler {
                 (status, &exchange.result[..length])
             };
             NativeReceipt::capture(
+                exchange.kind,
                 status,
-                text,
+                body,
                 goal.https_tx.sent.saturating_sub(exchange.tx_start),
                 goal.https_rx.received.saturating_sub(exchange.rx_start),
             )
