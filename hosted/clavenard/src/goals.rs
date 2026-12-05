@@ -690,11 +690,20 @@ impl Goals {
             |_| Some(GoalHierarchy::Supervisor { reserved_cpu_ms: 0 }),
         );
         if hierarchy.is_some()
-            && !matches!(sandbox, Some(backend @ Backend::Linux(_)) if backend.limits().is_some() && !backend.requires_input())
+            && !matches!(sandbox, Some(backend @ Backend::Linux(_)) if backend.limits().is_some())
         {
             return Reply::error(
                 ErrorCode::Unavailable,
-                "goal delegation needs a delegated Linux sandbox without required input",
+                "goal delegation needs a delegated Linux sandbox",
+            );
+        }
+        if matches!(hierarchy, Some(GoalHierarchy::Child { .. }))
+            && sandbox.is_some_and(Backend::requires_input)
+            && input.is_none()
+        {
+            return Reply::error(
+                ErrorCode::InvalidRequest,
+                "select the supervisor's input archive for this child",
             );
         }
         if !sandbox.map_or(

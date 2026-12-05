@@ -1362,6 +1362,13 @@ reservations are retained.
 To issue different bytes, revoke the earlier source grant and create new
 children with the replacement grant.
 
+A delegated Linux profile can mount a sealed `newc` archive read-only
+under `/input`. Give the supervisor the archive file and supply its grant
+ID with `--parent-input` when creating a child for that profile. The
+daemon validates the archive and applies the profile's size limit when
+issuing the grant. Recovery uses the same archive and grant IDs.
+[Set up an archive profile](#mount-a-sealed-input-archive-in-a-hosted-worker)
+
 #### Recover a Hosted worker outcome
 
 With a durable ledger, the daemon exposes a captured worker result after

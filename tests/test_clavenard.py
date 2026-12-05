@@ -2594,6 +2594,45 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(require(self.runtime, "goal-grant-input", "error", **fields)["code"], "invalid-state")
 
     @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
+    def test_child_inherits_a_validated_read_only_archive(self):
+        config, _ = self.delegated_profile("input-archive")
+        profile = Path(json.loads(config.read_text())["sandbox"])
+        profile.write_text(json.dumps(json.loads(profile.read_text()) | {"input_format": "newc", "input_max_bytes": 512}))
+        state, restored = self.runtime / "state", self.runtime / "restored"
+        data = newc_archive([(b"left.txt", b"Approved "), (b"nested/right.txt", b"workspace\n")])
+        self.assertEqual(len(data), 512)
+        with serve(self.runtime, "--config", config, "--state", state):
+            supervisor = require(self.runtime, "goal-create", "goal", name="Supervisor", egress="offline",
+                                 child_cpu_ms=200)["goal"]
+            parent = supervisor["id"]
+            options = {"name": "Archive worker", "egress": "offline", "parent": parent, "cpu_ms": 100}
+            self.assertEqual(require(self.runtime, "goal-create", "error", **options)["code"], "invalid-request")
+            invalid = newc_archive([(b"left.txt", b"First"), (b"left.txt", b"Duplicate")])
+            self.assertEqual(require(self.runtime, "goal-grant-input", "error", id=parent, data_hex=invalid.hex())["code"],
+                             "invalid-request")
+            large = newc_archive([(b"left.txt", b"x" * 512)])
+            self.assertEqual(require(self.runtime, "goal-grant-input", "error", id=parent, data_hex=large.hex())["code"],
+                             "forbidden")
+            self.assertEqual(require(self.runtime, "goal-status", "goal", id=parent)["goal"], supervisor)
+            grant = require(self.runtime, "goal-grant-input", "goal-input", id=parent, data_hex=data.hex())["input"]
+            child = require(self.runtime, "goal-create", "goal", **options, parent_input=grant["grant_id"])["goal"]
+            child_id = child["id"]
+            original = require(self.runtime, "goal-input-status", "goal-input", id=child_id)["input"]
+            self.assertEqual(original["sha256"], sha256(data).hexdigest())
+        backup_and_restore(self.runtime, state, restored)
+        with serve(self.runtime, "--config", config, "--state", restored):
+            self.assertEqual(require(self.runtime, "goal-start", "error", id=child_id)["code"], "invalid-state")
+            require(self.runtime, "goal-grant-input", "goal-input", id=parent, data_hex=data.hex(),
+                    reissue_grant=grant["grant_id"])
+            self.assertEqual(require(self.runtime, "goal-input-status", "goal-input", id=child_id)["input"], original)
+            require(self.runtime, "goal-start", "goal", id=child_id)
+            completed = await_outcome(self.runtime, child_id)
+            self.assertEqual(completed["state"], "succeeded")
+            self.assertEqual(completed["sandbox_sha256"], supervisor["sandbox_sha256"])
+            self.assertEqual(require(self.runtime, "goal-result", "goal-result", id=child_id)["stdout_hex"],
+                             b"Approved workspace\n".hex())
+
+    @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
     def test_select_approved_linux_profiles_and_preserve_their_checkpoint_binding(self):
         config, parent = self.delegated_profile("hold-input")
         settings = json.loads(config.read_text())
