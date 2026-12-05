@@ -938,6 +938,23 @@ checks the batch digest before the guest commits. The machine receipt
 records both changes under `goal.file_updates`. Approve the resulting
 tree digest before using it as another machine's input.
 
+## Roll back a reviewed pair
+
+Use the same `update-tree` workflow with the earlier generation in
+place of `changes`. The verified inventory exposes this value as
+`previous.generation`.
+
+```json
+{"schema":1,"definition":"update-tree","restore_generation":2}
+```
+
+The earlier and current slots must have the same directory inventory.
+The launcher derives two exact file changes from the earlier bytes.
+A same-directory rename can return an unchanged file to its earlier
+basename. The guest stages the pair, obtains a separate review and
+commits the previous contents as a new generation. `goal.tree_restore`
+records the earlier slot, and `goal.file_updates` records both effects.
+
 ## Transfer only the latest committed tree
 
 A full-tree image can retain old file versions in its previous slot.

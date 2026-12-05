@@ -121,18 +121,29 @@ def publication_path(spec, existing_tree):
     return directory.rstrip("/") + "/" + name
 
 
-def historical_file_spec(spec, approved_base):
-    definition = spec.get("definition")
-    if (definition not in ("publish-note", "replace-input", "delete-input")
-            or spec.keys() & {"text", "text_hex", "apply_model_action"}):
-        raise ValueError("a historical file update uses only the retained generation")
-    generation = spec["restore_generation"]
+def approved_tree_history(approved_base, generation):
     if approved_base is None or type(generation) is not int or not 1 <= generation < 2**64:
         raise ValueError("file restoration requires an approved tree and a positive generation")
     slots = tree_slots(approved_base.image, approved_base.format)
     if len(slots) != 2 or slots[0].generation != generation:
         raise ValueError("the approved tree lacks the requested earlier committed generation")
     previous = slots[0]
+    return previous, {"tree_sha256": approved_base.digest, "generation": generation,
+                      "checksum": f"{previous.checksum:08x}", "batch_sha256": previous.contents.batch_digest}
+
+
+def historical_payload(contents):
+    if re.fullmatch(TREE_TEXT.encode("ascii"), contents):
+        return {"text": contents.decode("ascii")}
+    return {"text_hex": contents.hex()}
+
+
+def historical_file_spec(spec, approved_base):
+    definition = spec.get("definition")
+    if (definition not in ("publish-note", "replace-input", "delete-input")
+            or spec.keys() & {"text", "text_hex", "apply_model_action"}):
+        raise ValueError("a historical file update uses only the retained generation")
+    previous, history = approved_tree_history(approved_base, spec["restore_generation"])
     path = publication_path(spec, existing_tree=True) if definition == "publish-note" else spec.get("source")
     if not isinstance(path, str):
         raise ValueError("file restoration requires a path")
@@ -146,14 +157,41 @@ def historical_file_spec(spec, approved_base):
     else:
         if contents is None:
             raise ValueError("the requested file is absent from the earlier generation")
-        if re.fullmatch(TREE_TEXT.encode("ascii"), contents):
-            resolved["text"] = contents.decode("ascii")
-        else:
-            resolved["text_hex"] = contents.hex()
+        resolved.update(historical_payload(contents))
         measurement = {"bytes": len(contents), "sha256": sha256(contents).hexdigest()}
-    return resolved, {"tree_sha256": approved_base.digest, "generation": generation, "path": path,
-                      "checksum": f"{previous.checksum:08x}", "batch_sha256": previous.contents.batch_digest,
-                      **measurement}
+    return resolved, history | {"path": path, **measurement}
+
+
+def historical_tree_spec(spec, approved_base):
+    if spec.keys() != {"schema", "definition", "restore_generation"}:
+        raise ValueError("a tree rollback selects only the earlier generation")
+    previous, history = approved_tree_history(approved_base, spec["restore_generation"])
+    if approved_base.directories != previous.contents.directories:
+        raise ValueError("a two-file rollback requires the same retained directories")
+    current = approved_base.files
+    earlier = previous.contents.files
+    introduced = current.keys() - earlier.keys()
+    operations = []
+    for path in sorted(earlier.keys() - current.keys()):
+        parent, _, name = path.rpartition(b"/")
+        # A same-directory rename can restore an unchanged file at its earlier name.
+        source = next((candidate for candidate in sorted(introduced)
+                       if candidate.rpartition(b"/")[0] == parent and current[candidate] == earlier[path]), None)
+        if source is None:
+            raise ValueError("the earlier tree requires recreating a missing file")
+        introduced.remove(source)
+        operations.append(("rename", source, {"destination": name.decode("ascii")}))
+    for path in sorted(current.keys() & earlier.keys()):
+        if current[path] != earlier[path]:
+            operations.append(("replace", path, historical_payload(earlier[path])))
+    operations.extend(("delete", path, {}) for path in sorted(introduced))
+    if len(operations) != 2:
+        raise ValueError("use a retained generation requiring exactly two file changes")
+    changes = [{"operation": operation, "source": path.decode("ascii"),
+                "input_sha256": sha256(current[path]).hexdigest(), **arguments}
+               for operation, path, arguments in operations]
+    resolved = {"schema": spec["schema"], "definition": spec["definition"], "changes": changes}
+    return resolved, history, earlier
 
 
 def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, input_data=None, sd_input=None,
@@ -166,12 +204,20 @@ def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, in
         raise ValueError("goal specification exceeds 4096 bytes")
     spec = decode_json(data)
     restored = None
+    previous_files = None
     if isinstance(spec, dict) and "restore_generation" in spec:
-        spec, restored = historical_file_spec(spec, approved_base)
+        if spec.get("definition") == UPDATE_TREE_GOAL:
+            spec, restored, previous_files = historical_tree_spec(spec, approved_base)
+        else:
+            spec, restored = historical_file_spec(spec, approved_base)
     goal = MachineGoal(spec, source=data, provenance=provenance, release=release,
                        tree=tree, bundle=bundle, input_data=input_data, sd_input=sd_input, sd_tree=sd_tree,
                        approved_base=approved_base)
-    if restored is not None:
+    if previous_files is not None:
+        if goal.expected_tree_files != previous_files:
+            raise ValueError("the rollback batch differs from the earlier tree")
+        goal.receipt["tree_restore"] = restored
+    elif restored is not None:
         goal.receipt["file_restore"] = restored
     return goal
 
