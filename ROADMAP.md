@@ -1045,6 +1045,11 @@ Core 0.11.245 applies explicit protected display to older Internal
 checkpoint manifests. Their original digests and recovery claims remain
 usable through migration.
 
+Core 0.11.246 adds Internal checkpoint recovery to the signed Hosted
+outcome qualification. The verifier compares the paused and restored
+commitments, checks the charged tokens and confirms one provider call
+with protected checkpoint and audit receipts.
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

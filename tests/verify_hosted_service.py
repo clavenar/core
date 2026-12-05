@@ -10,10 +10,12 @@ import sqlite3
 from subprocess import check_output, run
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from uuid import uuid4
 
 from test_clavenard import (
-    ROOT, OllamaFixture, await_outcome, build_worker, create, ollama_arguments, require, serve,
+    ROOT, OllamaFixture, await_outcome, backup_and_restore, begin_ollama, build_worker, create,
+    mcp_search_fixture, ollama_arguments, require, serve,
     verify_mcp_outcome_retry, verify_model_outcome_retry, verify_worker_outcome_retry,
 )
 
@@ -27,9 +29,9 @@ def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
     publisher = load_publisher_key(publisher_key) if publisher_key is not None else None
     installed = verify_bundle(bundle, manifest, publisher_key=publisher)
     version = installed["build"].get("outcome_retry")
-    restart_before_commit = version in (2, 3, 4)
-    restore_pending_backup = version in (3, 4)
-    owner_ceilings = version == 4
+    restart_before_commit = version in (2, 3, 4, 5)
+    restore_pending_backup = version in (3, 4, 5)
+    owner_ceilings = version in (4, 5)
     daemon = bundle / "bin/clavenard"
     worker = bundle / "bin/clavenar-wasm-worker"
     broker = bundle / "hosted/broker_effect.py"
@@ -68,7 +70,78 @@ def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
             result["worker_backup_schema"] = installed["build"]["ledger_schema"]
         if owner_ceilings:
             result["owner_provider_ceilings"] = True
+        if version == 5:
+            internal_runtime = root / "internal"
+            internal_runtime.mkdir(mode=0o700)
+            result["internal_checkpoint_seal"] = True
+            result["internal_checkpoint"] = verify_internal_checkpoint(internal_runtime, daemon, broker)
         return result
+
+
+def verify_internal_checkpoint(runtime, daemon, broker):
+    fixture = OllamaFixture()
+    fixture.release.set()
+    state, restored = runtime / "state", runtime / "restored"
+    request = "1" * 32
+    with fixture.serve() as port, mcp_search_fixture() as (tool_port, tool_calls):
+        args = ollama_arguments(runtime, port, broker)
+        agents = runtime / "agents.json"
+        definitions = json.loads(agents.read_text())
+        definitions["agents"][0]["mcp"] = {
+            "tool": "text.search@1", "protocol": "2025-11-25", "port": tool_port, "calls": 1,
+        }
+        agents.write_text(json.dumps(definitions))
+        with serve(runtime, *args, daemon=daemon):
+            goal = begin_ollama(runtime, request, egress="internal", inference_requests=1)
+            fields = {"id": goal, "request_id": request}
+            deadline = monotonic() + 4
+            while True:
+                status = require(runtime, "model-status", "model-operation", **fields)
+                operation = status["operation"]
+                if operation["state"] != "dispatched":
+                    break
+                assert monotonic() < deadline, "Internal inference did not settle"
+                sleep(0.02)
+            assert operation["state"] == "completed" and "result" not in operation, operation
+            tool = require(runtime, "tool-reserve", "error", id=goal, request_id="2" * 32, plan_id=request)
+            staged = require(runtime, "publication-stage", "error", id=goal, target="private.bin")
+            assert (tool["code"], staged["code"]) == ("forbidden", "forbidden")
+            require(runtime, "goal-pause", "goal", id=goal)
+            checkpoint = require(runtime, "checkpoint-inspect", "checkpoint", id=goal)["checkpoint"]
+            snapshot = checkpoint["manifest"]
+            assert snapshot["goal"]["egress"] == "internal" and snapshot["model_operations"] == [operation]
+            assert "model_nonce" not in json.dumps(checkpoint)
+            identity = {"id": goal, "generation": 1, "checkpoint_sha256": checkpoint["sha256"]}
+            claim = require(runtime, "checkpoint-claim", "checkpoint", **identity)["checkpoint"]["claim"]["id"]
+        backup = backup_and_restore(runtime, state, restored, daemon=daemon)
+        restored_args = tuple(restored if option == state else option for option in args)
+        with serve(runtime, *restored_args, daemon=daemon):
+            recovered = require(runtime, "checkpoint-inspect", "checkpoint", id=goal)["checkpoint"]
+            assert recovered["manifest"] == snapshot and recovered["claim"]["id"] == claim
+            resumed = require(runtime, "goal-resume", "goal", **identity, claim_id=claim)["goal"]
+            assert resumed["egress"] == "internal"
+            assert require(runtime, "model-dispatch", "model-operation", **fields) == status
+            protected = require(runtime, "model-status", "model-operation", show_protected=True, **fields)
+            assert protected["operation"]["result"] == {
+                "action": "search", "prompt_tokens": 8, "generation_tokens": 4,
+            }
+            require(runtime, "goal-close", "goal", id=goal)
+            exported = runtime / "audit.json"
+            run_result = run([daemon, "goal", runtime, "audit", goal], capture_output=True, check=True, timeout=4)
+            exported.write_bytes(run_result.stdout)
+            packet = json.loads(run_result.stdout)["result"]["packet"]
+            assert packet["record"]["model_operations"] == [operation]
+            assert "sha256" not in packet["record"]["checkpoint"]
+            audited = run([daemon, "verify-audit", exported, "--sha256", packet["sha256"]],
+                          capture_output=True, check=True, timeout=4)
+            counts = json.loads(audited.stdout)
+    return {"classification": resumed["egress"], "schema": backup["backup"]["schema"],
+            "checkpoint_version": snapshot["version"], "audit_version": packet["record"]["version"],
+            "checkpoint_sha256": checkpoint["sha256"], "restored_checkpoint_sha256": recovered["sha256"],
+            "model_evidence_sha256": snapshot["model_evidence_sha256"], "audit_sha256": counts["audit_sha256"],
+            "backup_sha256": backup["manifest_sha256"], "charged_tokens": operation["charged_tokens"],
+            "model_calls": len(fixture.chat_calls), "tool_calls": len(tool_calls),
+            "model_operations": counts["model_operations"], "tool_operations": counts["tool_operations"]}
 
 
 def verify_workspace_review(bundle, manifest, launcher, *, publisher_key=None):

@@ -254,6 +254,22 @@ def supports_internal_goals(release):
     return supports_goal_egress(release, 5)
 
 
+def confirm_hosted_internal_checkpoint(evidence, approved):
+    schema = approved.get("worker_backup_schema")
+    if approved.get("internal_checkpoint_seal") is not True or type(schema) is not int or schema < 26:
+        raise ValueError("the approved Hosted ledger does not seal Internal checkpoints")
+    expected = {"classification": "internal", "schema": schema, "checkpoint_version": 2, "audit_version": 2,
+                "model_operations": 1, "tool_operations": 0, "model_calls": 1, "tool_calls": 0, "charged_tokens": 12}
+    pins = ("checkpoint_sha256", "restored_checkpoint_sha256", "model_evidence_sha256", "audit_sha256", "backup_sha256")
+    if (not isinstance(evidence, dict) or set(evidence) != set(expected) | set(pins)
+            or any(type(evidence[name]) is not type(value) or evidence[name] != value for name, value in expected.items())
+            or any(not isinstance(evidence[name], str) or re.fullmatch(r"[a-f0-9]{64}", evidence[name]) is None
+                   for name in pins)
+            or evidence["checkpoint_sha256"] != evidence["restored_checkpoint_sha256"]):
+        raise ValueError("the signed report lacks the protected Hosted Internal checkpoint recovery evidence")
+    return evidence
+
+
 WASM_MODULE_LIMIT_FIELDS = ("imports", "functions", "types", "locals", "operands", "control_blocks", "call_frames")
 
 

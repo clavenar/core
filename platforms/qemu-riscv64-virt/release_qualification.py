@@ -9,7 +9,7 @@ from struct import pack
 
 from boot_bundle import (
     PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES, WASI_IMPORT_DIGEST_PROBE_SHA256,
-    confirm_confidential_score_boot, read_limited, validate_compatible_abi_versions,
+    confirm_confidential_score_boot, confirm_hosted_internal_checkpoint, read_limited, validate_compatible_abi_versions,
     supports_confidential_goals, supports_model_token_ceiling, verify_wasi_command_imports, verify_wasm_module_limits,
 )
 from boot_images import snapshot
@@ -452,7 +452,8 @@ def confirm_hosted_outcome_retry(report):
     provider_programs = programs | {"broker_sha256"}
     backup_programs = provider_programs | {"worker_backup_schema"}
     if not isinstance(approved, dict) or set(approved) not in (
-            programs, provider_programs, backup_programs, backup_programs | {"owner_provider_ceilings"}):
+            programs, provider_programs, backup_programs, backup_programs | {"owner_provider_ceilings"},
+            backup_programs | {"owner_provider_ceilings", "internal_checkpoint_seal"}):
         raise ValueError("the signed report lacks the approved Hosted outcome programs")
     for key in approved.keys() & provider_programs:
         measured_digest(report, "Hosted outcome program digest", field, key)
@@ -482,6 +483,9 @@ def confirm_hosted_outcome_retry(report):
                                                 "held_at_restart": 1, "charged_requests": 1,
                                                 "refused_token_reservation": 2081, "refused_second_request": True}
         expected["mcp"]["owner_ceilings"] = {"tool_calls": 1, "held_at_restart": 1, "refused_second_call": True}
+    if "internal_checkpoint_seal" in approved:
+        expected["internal_checkpoint"] = confirm_hosted_internal_checkpoint(
+            report_value(acceptance, field, "internal_checkpoint"), approved)
     if field not in checks or qualification_bytes(acceptance.get(field)) != qualification_bytes(expected):
         raise ValueError("the signed report lacks the approved Hosted outcome recovery evidence")
 
