@@ -8990,6 +8990,11 @@ and SHA-256 of every kernel the fixture booted. The host records cases after
 its assertions finish. A fixture may build instrumented kernels and use
 temporary certificates.
 
+Set `CLV_NETWORK_JOURNAL_DIR` to choose where the TLS fixtures create
+their disposable journal images. CI uses tmpfs for these images and
+measures deployment journal operations separately on the qualification
+host's storage.
+
 The following example collects the TLS smoke receipts on both TCG targets.
 
 ```sh

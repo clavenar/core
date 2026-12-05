@@ -19,7 +19,7 @@ from shutil import copyfile
 from socket import SOCK_DGRAM, SOCK_STREAM, inet_aton, inet_ntoa, socketpair
 import ssl
 from struct import iter_unpack, pack, unpack
-from subprocess import PIPE, STDOUT, Popen, run
+from subprocess import PIPE, STDOUT, Popen, TimeoutExpired, run
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -559,6 +559,7 @@ def boot(image, *, exercise_network=False, http_case=None, response_delay=0, ext
             *extra_args,
         ], stdin=PIPE, stdout=PIPE, stderr=STDOUT, pass_fds=(fd, *extra_fds))
         nic.close()
+        fixture_error = None
         try:
             ready = task_exit(2) if shell_exits else prompt
             boot_log = wait_for_serial(guest, ready)
@@ -590,9 +591,22 @@ def boot(image, *, exercise_network=False, http_case=None, response_delay=0, ext
                 check_tcp(host, guest)
             print()
             return boot_log, connection
+        except BaseException as error:
+            fixture_error = error
+            raise
         finally:
             guest.terminate()
-            guest.wait(timeout=5)
+            try:
+                guest.communicate(timeout=5)
+            except TimeoutExpired as timeout:
+                guest.kill()
+                try:
+                    guest.communicate(timeout=5)
+                except TimeoutExpired as killed:
+                    timeout = killed
+                if fixture_error is None:
+                    raise RuntimeError("QEMU did not shut down after the network fixture") from timeout
+                fixture_error.add_note("QEMU did not stop after the network fixture's termination request.")
 
 
 def read_entropy_request(peer):
@@ -2357,14 +2371,14 @@ def rename_journal_args(journal, *, read_only=False):
     )
 
 
-def check_independent_organizer(image, files, args, *, credentials, profile, version=None, durable=False):
+def check_independent_organizer(image, files, args, *, journals, credentials, profile, version=None, durable=False):
     cargo_target = files / "external"
     stager = build_cargo_example(cargo_target, "stage_rename", target=target_triple).read_bytes()
     reviewer = build_cargo_example(cargo_target, "review_publication", target=target_triple).read_bytes()
     archive = files / "organizer.cpio"
     archive.write_bytes(newc_archive(((b"external.elf", reviewer), (b"external2.elf", stager))))
     digests = sha256(stager).hexdigest(), sha256(reviewer).hexdigest()
-    journal = files / "organizer-rename.img"
+    journal = journals / "organizer-rename.img"
     initial_args = args + ("-initrd", archive)
     if durable:
         journal.write_bytes(b"CLVRNM06".ljust(9 * 512, b"\0"))
@@ -3308,15 +3322,15 @@ def check_native_checkpoint_write_failure(image, directory, args, *, credentials
     )
 
 
-def check_native_checkpoints(image, directory, args, *, credentials, profile, different_peer_image=None):
-    check_native_checkpoint(image, directory, args, credentials=credentials, profile=profile,
+def check_native_checkpoints(image, directory, args, *, journals, credentials, profile, different_peer_image=None):
+    check_native_checkpoint(image, journals, args, credentials=credentials, profile=profile,
                             different_peer_image=different_peer_image)
     worker = build_cargo_example(directory / "external", "read_grant", target=target_triple)
     for options in ({"worker": worker}, {"case": "tool-error"}, {"case": "short-budget"}):
-        check_native_checkpoint(image, directory, args, credentials=credentials, profile=profile, **options)
-    check_native_checkpoint_interruption(image, directory, args, credentials=credentials, profile=profile)
-    check_native_checkpoint_deadline(image, directory, args, profile=profile)
-    check_native_checkpoint_write_failure(image, directory, args, credentials=credentials, profile=profile)
+        check_native_checkpoint(image, journals, args, credentials=credentials, profile=profile, **options)
+    check_native_checkpoint_interruption(image, journals, args, credentials=credentials, profile=profile)
+    check_native_checkpoint_deadline(image, journals, args, profile=profile)
+    check_native_checkpoint_write_failure(image, journals, args, credentials=credentials, profile=profile)
 
 
 def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extra_peers=(),
@@ -3333,8 +3347,12 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
         if secondary.mcp_bearer_required:
             name = "mcp-required"
     target = core_root / "target" / name
-    with TemporaryDirectory(prefix="clavenar-tls-") as directory:
+    with (
+        TemporaryDirectory(prefix="clavenar-tls-") as directory,
+        TemporaryDirectory(prefix="journals-", dir=os.environ.get("CLV_NETWORK_JOURNAL_DIR", directory)) as storage,
+    ):
         files = Path(directory)
+        journals = Path(storage)
         keygen = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-noenc")
         authorities = ("fixture", "other") if routed or not (mcp_operation or restart) else ("fixture",)
         authorities += tuple(peer.selection for peer in extra_peers)
@@ -3416,7 +3434,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             args = ("-object", "rng-random,id=rng0,filename=/dev/urandom",
                     "-device", virtio(arch, "rng", "rng=rng0"))
             image = bundle / f"{bundle.name}.elf"
-            check_independent_organizer(image, files, args, credentials=valid, profile=profile,
+            check_independent_organizer(image, files, args, journals=journals, credentials=valid, profile=profile,
                                         version=metadata["kernel_version"], durable=True)
             alternate_ca = files / "alternate.der"
             openssl("x509", "-in", files / "other.pem", "-outform", "DER", "-out", alternate_ca)
@@ -3426,7 +3444,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             ))
             different_peer_image = build_kernel(files / "alternate-target", feature="tls-probe",
                                                 profile=alternate_profile)
-            check_native_checkpoints(image, files, args, credentials=valid, profile=profile,
+            check_native_checkpoints(image, files, args, journals=journals, credentials=valid, profile=profile,
                                      different_peer_image=different_peer_image)
             verified(
                 "packaged_review_and_checkpoint",
@@ -3479,7 +3497,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
 
         if smoke:
             wrong_name = leaf("wrong-name", "other.clavenar.test", "fixture", 2)
-            checkpoint = files / "offline-checkpoint.img"
+            checkpoint = journals / "offline-checkpoint.img"
             checkpoint.write_bytes(b"CLVCHK01".ljust(3 * 512, b"\0"))
             disk = ("-drive", f"file={checkpoint},format=raw,if=none,id=checkpoint,cache=writeback",
                     "-device", block_device("checkpoint", 0))
@@ -3622,7 +3640,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     "mcp_credentials_required_before_frames",
                     "Host verified required MCP tokens, zero-frame denials and a regular HTTPS GET",
                 )
-                check_native_checkpoint(image, files, args, credentials=secondary_leaf,
+                check_native_checkpoint(image, journals, args, credentials=secondary_leaf,
                                         profile=secondary, case="bearer")
                 boot(image, extra_args=args,
                      verify=partial(check_mcp_certificate_denial, credentials=wrong_ca, profile=secondary,
@@ -3798,14 +3816,14 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     f"Host verified that {peer.selection} rejects the primary address and CA",
                 )
                 if peer.selection == "peer8":
-                    completed = check_native_checkpoint(image, files, args, credentials=credentials, profile=peer)
+                    completed = check_native_checkpoint(image, journals, args, credentials=credentials, profile=peer)
                     receipt = native_checkpoint_receipt(completed)
                     if (receipt["peer"] != peer.selection or
                             receipt.get("reply_sha256") != sha256(peer.result_text.encode()).hexdigest()):
                         raise RuntimeError("The retained journal differs from the eighth peer's reply")
                     verified("checkpoint_eighth_peer", "Host verified the recovered eighth-peer MCP journal")
             if additional:
-                check_https_with_journals(image, files, args, credentials=secondary_leaf, profile=secondary)
+                check_https_with_journals(image, journals, args, credentials=secondary_leaf, profile=secondary)
             if secondary.mcp_version == "2026-07-28":
                 for operation, case in (
                     ("mcp-init", "complete"), ("mcp-init", "unsupported-version"),
@@ -3852,7 +3870,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 "mcp_routed_rejects_untrusted_ca",
                 "Host verified routed MCP rejects the untrusted CA before any POST",
             )
-            check_native_checkpoints(image, files, args, credentials=valid, profile=profile)
+            check_native_checkpoints(image, files, args, journals=journals, credentials=valid, profile=profile)
             return
 
         if mcp_operation:
@@ -3890,7 +3908,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     "mcp_organizer_denial_reflex_revokes_grant",
                     "Host verified the native denial reflex revokes an in-flight organizer's grant",
                 )
-                check_independent_organizer(image, files, system_rng + rtc(now),
+                check_independent_organizer(image, files, system_rng + rtc(now), journals=journals,
                                             credentials=valid, profile=profile)
                 verified(
                     "mcp_independent_organizer_and_reviewer",

@@ -3,6 +3,7 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+from subprocess import TimeoutExpired
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -21,6 +22,26 @@ class SerialTest(unittest.TestCase):
               patch.object(network.fixture, "read_serial", side_effect=[b"py unavail", b"able\r\n"])):
             self.assertIs(network.fixture.wait_for_serial(guest, marker, log=log), log)
         self.assertEqual(log, network.fixture.prompt + marker + b"\r\n")
+
+    def test_guest_shutdown_preserves_the_original_fixture_failure(self):
+        fixture = network.fixture
+        guest = Mock()
+        guest.communicate.side_effect = [TimeoutExpired("qemu", 5), (b"", None)]
+        error = RuntimeError("expected checkpoint flush did not complete")
+
+        def verify(*_):
+            raise error
+
+        with (patch.object(fixture, "Popen", return_value=guest),
+              patch.object(fixture, "wait_for_serial", return_value=b"virtio net ready mac=52:54:00:12:34:56"),
+              patch.object(fixture, "check_shell", return_value=b""),
+              self.assertRaises(RuntimeError) as failed):
+            fixture.boot(Path("fixture.elf"), verify=verify)
+        self.assertIs(failed.exception, error)
+        self.assertIn("QEMU did not stop after the network fixture's termination request.", error.__notes__)
+        guest.terminate.assert_called_once_with()
+        guest.kill.assert_called_once_with()
+        self.assertEqual(guest.communicate.call_count, 2)
 
 
 class TlsClosureTest(unittest.TestCase):
