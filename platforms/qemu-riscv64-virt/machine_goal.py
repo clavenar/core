@@ -9,11 +9,11 @@ from select import select
 import stat
 
 from boot_bundle import (
-    PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
+    PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES,
     portable_fuel_limit, read_limited, resolve_wasi_import_approval, supports_confidential_goals,
     supports_internal_goals, supports_model_token_ceiling, supports_secret_goals, supports_wasi_import_inspection,
 )
-from host_json import decode_json
+from host_json import decode_json, measured_digest, qualification_bytes, report_value
 from machine_artifact import SHELL_PATH_COMPONENT, TREE_FILE_MAX_BYTES, WORK_FILE_PATH, tree_slots
 from machine_checkpoint import (
     INTERNAL_PAUSED, MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_RECORD, MODEL_TOKEN_BUDGET_EXHAUSTED, MODEL_TOKEN_RESERVATION,
@@ -1103,8 +1103,8 @@ def public_wasi_result(record):
     return reply
 
 
-def confidential_wasi_spec(workload, *, boot_input):
-    spec = {"schema": 1, "definition": WASI_COMMAND_GOAL, "classification": "confidential",
+def classified_wasi_spec(workload, classification, *, boot_input):
+    spec = {"schema": 1, "definition": WASI_COMMAND_GOAL, "classification": classification,
             "arguments": workload["arguments"], "expected_imports_sha256": workload["runtime_imports_sha256"],
             "expected_result_sha256": workload["result_sha256"]}
     if not boot_input:
@@ -1114,59 +1114,170 @@ def confidential_wasi_spec(workload, *, boot_input):
     return spec
 
 
-def requires_confidential_machines(report):
-    return tuple(map(int, report["core_version"].split("."))) >= (0, 11, 232)
+def requires_classified_machines(report, classification):
+    return classification == "internal" or tuple(map(int, report["core_version"].split("."))) >= (0, 11, 232)
 
 
-def confidential_machine_wasi_limits(workload):
+def classified_machine_wasi_limits(workload, classification):
     limits = {}
     if workload["arguments"]:
         limits["arguments"] = workload["arguments"]
     if "fuel_limit" in workload:
         limits["fuel"] = workload["fuel_limit"]
     limits.update(expected_result_sha256=workload["result_sha256"],
-                  expected_imports_sha256=workload["runtime_imports_sha256"], classification="confidential")
+                  expected_imports_sha256=workload["runtime_imports_sha256"], classification=classification)
     return limits
 
 
-def confirm_confidential_machines(report, workload, proof):
+CONFIDENTIAL_WASI_QUALIFICATION_SINCE = (0, 11, 226)
+CONFIDENTIAL_BOOT_QUALIFICATION_SINCE = (0, 11, 229)
+INTERNAL_WASI_QUALIFICATION_SINCE = (0, 11, 248)
+INTERNAL_WASI_DEFINITION = {"name": "wasi-qualification", "workflow": "find-greeting@2", "model_tokens": 64,
+                            "provider": {"kind": "mock", "action": "search", "prompt_tokens": 8, "generation_tokens": 4}}
+INTERNAL_WASI_DEFINITION_SHA256 = sha256(json.dumps(INTERNAL_WASI_DEFINITION, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def internal_wasi_inference(run):
+    audit = measured_digest(run, "Internal WASI audit digest", "audit_sha256")
+    expected = {"definition_sha256": INTERNAL_WASI_DEFINITION_SHA256, "requests": 1, "charged_tokens": 12}
+    if audit == "0" * 64 or qualification_bytes(report_value(run, "inference")) != qualification_bytes(expected):
+        raise ValueError("the signed Internal WASI audit lacks its approved inference accounting")
+    return {"audit_sha256": audit, "inference": expected}
+
+
+def confirm_classified_machines(report, workload, proof, classification):
     ordinary = {name: workload[name] for name in ("hosted_kvm", "hosted_firecracker") if name in workload}
     machines = proof["machines"]
-    if (type(report.get("hosted_confidential_wasi")) is not int or report["hosted_confidential_wasi"] != 1
+    feature = report.get(f"hosted_{classification}_wasi")
+    if (type(feature) is not int or feature != 1
             or "hosted_kvm" not in ordinary or not isinstance(machines, dict) or machines.keys() != ordinary.keys()):
-        raise ValueError("the signed release lacks its Confidential Hosted Goal Machine runs")
+        raise ValueError(f"the signed release lacks its {classification.title()} Hosted Goal Machine runs")
     boot = report["native"]["amd64"]
     initrd = next(run["initrd_sha256"] for run in proof["native"] if run["architecture"] == "amd64")
-    spec = {"definition": WASI_COMMAND_GOAL, "schema": 1, **confidential_machine_wasi_limits(workload)}
+    spec = {"definition": WASI_COMMAND_GOAL, "schema": 1, **classified_machine_wasi_limits(workload, classification)}
     spec_sha256 = sha256(json.dumps(spec, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
     common = {"hosted_manifest_sha256": report["hosted_manifest_sha256"], "bundle_sha256": boot["manifest_sha256"],
               "kernel_sha256": boot["kernel_sha256"], "initrd_sha256": initrd, "spec_sha256": spec_sha256,
-              "launcher_manifest_sha256": report["launcher_manifest_sha256"], "classification": "confidential",
-              "confidential_input_sha256": workload["input_sha256"], "output_sha256": workload["result_sha256"],
+              "launcher_manifest_sha256": report["launcher_manifest_sha256"], "classification": classification,
+              f"{classification}_input_sha256": workload["input_sha256"], "output_sha256": workload["result_sha256"],
               "inspected_imports_sha256": workload["runtime_imports_sha256"], "reply_bytes": workload["stdout_bytes"] + 4}
     identifiers = {proof["hosted"]["goal_id"], *(run["machine_id"] for run in proof["native"])}
     for name, run in machines.items():
         if not isinstance(run, dict):
-            raise ValueError("invalid Confidential Hosted Goal Machine receipt")
+            raise ValueError(f"invalid {classification.title()} Hosted Goal Machine receipt")
         expected = common.copy()
         for field in ("goal_id", "machine_id"):
             identifier = run.get(field)
             if not isinstance(identifier, str) or re.fullmatch(r"[a-f0-9]{32}", identifier) is None or identifier in identifiers:
-                raise ValueError("Confidential Hosted Goal Machines require distinct run identities")
+                raise ValueError(f"{classification.title()} Hosted Goal Machines require distinct run identities")
             identifiers.add(identifier)
             expected[field] = identifier
         for field in ("policy_sha256", "audit_sha256"):
             digest = run.get(field)
             if not isinstance(digest, str) or re.fullmatch(r"[a-f0-9]{64}", digest) is None or digest == "0" * 64:
-                raise ValueError("the Confidential Hosted Goal Machine lacks a measured policy or audit")
+                raise ValueError(f"the {classification.title()} Hosted Goal Machine lacks a measured policy or audit")
             expected[field] = digest
+        if classification == "internal":
+            expected.update(internal_wasi_inference(run))
         field = "qemu_sha256" if name == "hosted_kvm" else "firecracker_sha256"
         if field in ordinary[name]:
             expected[field] = ordinary[name][field]
         cpu = run.get("guest_cpu_ns")
         if (type(cpu) is not int or cpu <= 0 or type(run.get("reply_bytes")) is not int
                 or run != expected | {"guest_cpu_ns": cpu}):
-            raise ValueError("the Confidential Hosted Goal Machine differs from its approved workload or boot")
+            raise ValueError(f"the {classification.title()} Hosted Goal Machine differs from its approved workload or boot")
+
+
+def requires_confidential_boot_wasi(report):
+    return tuple(map(int, report["core_version"].split("."))) >= CONFIDENTIAL_BOOT_QUALIFICATION_SINCE
+
+
+def requires_internal_wasi(report):
+    return tuple(map(int, report["core_version"].split("."))) >= INTERNAL_WASI_QUALIFICATION_SINCE
+
+
+def confirm_classified_wasi(report, classification, native_profiles):
+    workload = report_value(report, "acceptance", "linear_score")
+    proof = report_value(workload, classification)
+    internal = classification == "internal"
+    since = INTERNAL_WASI_QUALIFICATION_SINCE if internal else CONFIDENTIAL_WASI_QUALIFICATION_SINCE
+    if proof is None and tuple(map(int, report["core_version"].split("."))) < since:
+        return
+    fields = {"module_bytes", "input_bytes", "hosted", "native"}
+    machines = requires_classified_machines(report, classification)
+    if machines:
+        fields.add("machines")
+    policy = "hosted_internal_wasi" if internal else "hosted_confidential_goal_policy"
+    if (report.get(policy) != 1 or not isinstance(proof, dict)
+            or proof.keys() != fields):
+        raise ValueError(f"the signed report lacks the {classification.title()} WASI qualification")
+    digest = measured_digest(workload, f"{classification.title()} WASI expected result", "result_sha256")
+    imports = measured_digest(workload, f"{classification.title()} WASI expected imports", "runtime_imports_sha256")
+    module = measured_digest(report, f"{classification.title()} WASI module digest", "linear_score", "module_sha256")
+    input_pin = measured_digest(report, f"{classification.title()} WASI input digest", "linear_score", "input_sha256")
+    output_bytes = workload.get("stdout_bytes")
+    if (workload.get("module_sha256") != module or workload.get("input_sha256") != input_pin
+            or type(output_bytes) is not int or not 0 <= output_bytes <= 60
+            or any(type(proof[field]) is not int or not 1 <= proof[field] <= limit
+                   for field, limit in (("module_bytes", PORTABLE_MODULE_BYTES), ("input_bytes", PORTABLE_STDIN_BYTES)))):
+        raise ValueError(f"the {classification.title()} WASI qualification differs from the approved workload")
+    reply_bytes = output_bytes + 4
+    hosted = report_value(proof, "hosted")
+    goal_id = report_value(hosted, "goal_id")
+    hosted_goal = {"goal_id": goal_id, "manifest_sha256": report["hosted_manifest_sha256"],
+                   "worker_sha256": measured_digest(workload, "classified WASI Hosted worker", "hosted", "worker_sha256"),
+                   "policy_sha256": measured_digest(workload, "classified WASI Hosted sandbox", "hosted", "policy_sha256"),
+                   "classification": classification, "result_sha256": digest, "reply_bytes": reply_bytes}
+    if internal:
+        hosted_goal.update(internal_wasi_inference(hosted))
+    if (not isinstance(goal_id, str) or re.fullmatch(r"[a-f0-9]{32}", goal_id) is None
+            or qualification_bytes(hosted) != qualification_bytes(hosted_goal)):
+        raise ValueError(f"the {classification.title()} WASI result differs from the approved Hosted worker")
+
+    boot_input = internal or requires_confidential_boot_wasi(report)
+    spec = classified_wasi_spec(workload, classification, boot_input=boot_input)
+    expected_goal = {"classification": classification, "egress_policy": classification, "result_sha256": digest,
+                     "module_sha256": module, "input_sha256": input_pin, "spec_sha256": sha256(qualification_bytes(spec)).hexdigest(),
+                     "imports_sha256": imports, "inspected_imports_sha256": imports, "reply_bytes": reply_bytes,
+                     "read_bytes": proof["module_bytes"] + proof["input_bytes"]}
+    if boot_input:
+        expected_goal["input_classification"] = classification
+    records = proof["native"]
+    if not isinstance(records, list) or len(records) != len(native_profiles):
+        raise ValueError(f"the signed {classification.title()} WASI qualification lacks the Native profiles")
+    profiles, identities = set(), {goal_id}
+    archives = {}
+    for record in records:
+        arch, accelerator = (report_value(record, key) for key in ("architecture", "accelerator"))
+        identity = report_value(record, "machine_id")
+        if (not isinstance(arch, str) or not isinstance(accelerator, str)
+                or (arch, accelerator) not in native_profiles or (arch, accelerator) in profiles
+                or not isinstance(identity, str) or re.fullmatch(r"[a-f0-9]{32}", identity) is None
+                or identity in identities):
+            raise ValueError(f"the {classification.title()} WASI qualification lacks distinct Native measurements")
+        boot = report["native"][arch]
+        initrd = boot["initrd_sha256"]
+        if boot_input:
+            initrd = measured_digest(record, f"{classification.title()} boot archive", "initrd_sha256")
+            feature = boot.get(f"{classification}_boot_input")
+            if type(feature) is not int or feature != 1 or initrd == boot["initrd_sha256"] or initrd == "0" * 64:
+                raise ValueError(f"the {classification.title()} WASI qualification lacks a classified boot archive")
+            if archives.setdefault(arch, initrd) != initrd:
+                raise ValueError(f"the Native profiles launched different {classification.title()} boot archives")
+        expected = expected_goal | {"machine_id": identity, "architecture": arch, "accelerator": accelerator,
+                                    "manifest_sha256": boot["manifest_sha256"], "kernel_sha256": boot["kernel_sha256"],
+                                    "initrd_sha256": initrd}
+        if internal:
+            for ordinary in workload["native"]:
+                if (ordinary.get("architecture"), ordinary.get("accelerator")) == (arch, accelerator) and "qemu_sha256" in ordinary:
+                    expected["qemu_sha256"] = ordinary["qemu_sha256"]
+        supports_label = supports_internal_goals(boot) if internal else supports_confidential_goals(boot)
+        if not supports_label or qualification_bytes(record) != qualification_bytes(expected):
+            raise ValueError(f"the {classification.title()} WASI result differs from the approved Native deployment")
+        profiles.add((arch, accelerator))
+        identities.add(identity)
+    if machines:
+        confirm_classified_machines(report, workload, proof, classification)
 
 
 def wasi_command_options(spec, *, hex_arguments=False, fuel_limit=PORTABLE_MAX_FUEL):

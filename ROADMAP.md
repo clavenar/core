@@ -1055,6 +1055,12 @@ and Firecracker profiles. The daemon validates the sealed input label
 and protected result, and ledger schema 27 preserves the machine
 receipt alongside approved inference accounting.
 
+Core 0.11.248 checks the same Internal WASI classifier on Native RV64
+TCG, AMD64 TCG and AMD64 KVM, Hosted Linux and the configured Hosted
+Goal Machines. The paired verifier reconstructs the classified boot
+archives and checks the protected result, import digests and Hosted
+inference accounting.
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

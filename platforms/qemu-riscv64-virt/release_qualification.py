@@ -9,13 +9,13 @@ from struct import pack
 
 from boot_bundle import (
     PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES, WASI_IMPORT_DIGEST_PROBE_SHA256,
-    confirm_confidential_score_boot, confirm_hosted_internal_checkpoint, read_limited, validate_compatible_abi_versions,
+    confirm_classified_score_boot, confirm_hosted_internal_checkpoint, read_limited, validate_compatible_abi_versions,
     supports_confidential_goals, supports_model_token_ceiling, verify_wasi_command_imports, verify_wasm_module_limits,
 )
 from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
-from host_json import decode_json
-from machine_goal import confidential_wasi_spec, confirm_confidential_machines, requires_confidential_machines
+from host_json import decode_json, measured_digest, qualification_bytes, report_value
+from machine_goal import confirm_classified_wasi, requires_confidential_boot_wasi, requires_internal_wasi
 from machine_artifact import (
     EMPTY_EXTENDED_TREE, EMPTY_TREE, EXTENDED_TREE, SECTOR_BYTES, committed_tree_storage,
     latest_tree, parse_tree_format, tree_receipt, tree_slots,
@@ -62,13 +62,7 @@ NATIVE_JOURNAL_RETIREMENT_SINCE = (0, 10, 331)
 NATIVE_INTERRUPTED_TREE_ROLLBACK_SINCE = (0, 11, 217)
 NATIVE_UNCONFIRMED_TREE_RECOVERY_SINCE = (0, 11, 220)
 NATIVE_CONFIDENTIAL_CHECKPOINT_SINCE = (0, 11, 223)
-CONFIDENTIAL_WASI_QUALIFICATION_SINCE = (0, 11, 226)
-CONFIDENTIAL_BOOT_QUALIFICATION_SINCE = (0, 11, 229)
 RETAINED_WASI_RESULT_SHA256 = sha256(pack("<Ii", 0, 159)).hexdigest()
-
-
-def qualification_bytes(report):
-    return json.dumps(report, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
 
 
 def qualification_digest(report):
@@ -125,7 +119,8 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     confirm_native_model_checkpoint(report)
     confirm_native_tree_rollbacks(report)
     confirm_native_checkpoint_classification(report)
-    confirm_confidential_wasi(report)
+    for classification in ("confidential", "internal"):
+        confirm_classified_wasi(report, classification, NATIVE_DEVICE_PROFILES)
     confirm_native_wasi_reuse(report)
     confirm_signed_native_device_io(report)
     confirm_rv64_vector_receipts(report)
@@ -356,89 +351,6 @@ def confirm_native_checkpoint_classification(report):
                         (completed["checkpoint_completion"], terminal), (proof["claim"], claim))
             if any(qualification_bytes(actual) != qualification_bytes(approved) for actual, approved in receipts):
                 raise ValueError("the Confidential checkpoint outcome differs from the classified source and claim")
-
-
-def requires_confidential_boot_wasi(report):
-    return tuple(map(int, report["core_version"].split("."))) >= CONFIDENTIAL_BOOT_QUALIFICATION_SINCE
-
-
-def confirm_confidential_wasi(report):
-    workload = report_value(report, "acceptance", "linear_score")
-    proof = report_value(workload, "confidential")
-    if proof is None and tuple(map(int, report["core_version"].split("."))) < CONFIDENTIAL_WASI_QUALIFICATION_SINCE:
-        return
-    fields = {"module_bytes", "input_bytes", "hosted", "native"}
-    machines = requires_confidential_machines(report)
-    if machines:
-        fields.add("machines")
-    if (report.get("hosted_confidential_goal_policy") != 1 or not isinstance(proof, dict)
-            or proof.keys() != fields):
-        raise ValueError("the signed report lacks the Confidential WASI qualification")
-    digest = measured_digest(workload, "Confidential WASI expected result", "result_sha256")
-    imports = measured_digest(workload, "Confidential WASI expected imports", "runtime_imports_sha256")
-    module = measured_digest(report, "Confidential WASI module digest", "linear_score", "module_sha256")
-    input_pin = measured_digest(report, "Confidential WASI input digest", "linear_score", "input_sha256")
-    output_bytes = workload.get("stdout_bytes")
-    if (workload.get("module_sha256") != module or workload.get("input_sha256") != input_pin
-            or type(output_bytes) is not int or not 0 <= output_bytes <= 60
-            or any(type(proof[field]) is not int or not 1 <= proof[field] <= limit
-                   for field, limit in (("module_bytes", PORTABLE_MODULE_BYTES), ("input_bytes", PORTABLE_STDIN_BYTES)))):
-        raise ValueError("the Confidential WASI qualification differs from the approved workload")
-    reply_bytes = output_bytes + 4
-    hosted = report_value(proof, "hosted")
-    goal_id = report_value(hosted, "goal_id")
-    hosted_goal = {"goal_id": goal_id, "manifest_sha256": report["hosted_manifest_sha256"],
-                   "worker_sha256": measured_digest(workload, "Confidential Hosted worker", "hosted", "worker_sha256"),
-                   "policy_sha256": measured_digest(workload, "Confidential Hosted sandbox", "hosted", "policy_sha256"),
-                   "classification": "confidential", "result_sha256": digest, "reply_bytes": reply_bytes}
-    if (not isinstance(goal_id, str) or re.fullmatch(r"[a-f0-9]{32}", goal_id) is None
-            or qualification_bytes(hosted) != qualification_bytes(hosted_goal)):
-        raise ValueError("the Confidential WASI result differs from the approved Hosted worker")
-
-    boot_input = requires_confidential_boot_wasi(report)
-    spec = confidential_wasi_spec(workload, boot_input=boot_input)
-    expected_goal = {"classification": "confidential", "egress_policy": "confidential", "result_sha256": digest,
-                     "module_sha256": module, "input_sha256": input_pin, "spec_sha256": qualification_digest(spec),
-                     "imports_sha256": imports, "inspected_imports_sha256": imports, "reply_bytes": reply_bytes,
-                     "read_bytes": proof["module_bytes"] + proof["input_bytes"]}
-    if boot_input:
-        expected_goal["input_classification"] = "confidential"
-    records = proof["native"]
-    if not isinstance(records, list) or len(records) != len(NATIVE_DEVICE_PROFILES):
-        raise ValueError("the signed Confidential WASI qualification lacks the Native profiles")
-    profiles, identities = set(), {goal_id}
-    archives = {}
-    for record in records:
-        arch, accelerator = (report_value(record, key) for key in ("architecture", "accelerator"))
-        identity = report_value(record, "machine_id")
-        if (not isinstance(arch, str) or not isinstance(accelerator, str)
-                or (arch, accelerator) not in NATIVE_DEVICE_PROFILES or (arch, accelerator) in profiles
-                or not isinstance(identity, str) or re.fullmatch(r"[a-f0-9]{32}", identity) is None
-                or identity in identities):
-            raise ValueError("the Confidential WASI qualification lacks distinct Native measurements")
-        boot = report["native"][arch]
-        initrd = boot["initrd_sha256"]
-        if boot_input:
-            initrd = measured_digest(record, "Confidential boot archive", "initrd_sha256")
-            feature = boot.get("confidential_boot_input")
-            if type(feature) is not int or feature != 1 or initrd == boot["initrd_sha256"] or initrd == "0" * 64:
-                raise ValueError("the Confidential WASI qualification lacks a classified boot archive")
-            if archives.setdefault(arch, initrd) != initrd:
-                raise ValueError("the Native profiles launched different Confidential boot archives")
-        expected = expected_goal | {"machine_id": identity, "architecture": arch, "accelerator": accelerator,
-                                    "manifest_sha256": boot["manifest_sha256"], "kernel_sha256": boot["kernel_sha256"],
-                                    "initrd_sha256": initrd}
-        if not supports_confidential_goals(boot) or qualification_bytes(record) != qualification_bytes(expected):
-            raise ValueError("the Confidential WASI result differs from the approved Native deployment")
-        profiles.add((arch, accelerator))
-        identities.add(identity)
-    if machines:
-        confirm_confidential_machines(report, workload, proof)
-
-
-def confirm_confidential_wasi_boot(bundle, report):
-    if requires_confidential_boot_wasi(report):
-        confirm_confidential_score_boot(bundle, report["acceptance"]["linear_score"])
 
 
 def confirm_hosted_outcome_retry(report):
@@ -1764,30 +1676,23 @@ def verify_native_qualification(bundle, report):
         pins["measures_wasi_command_imports"] = True
     pins["measures_wasi_import_digest"] = release.get("native_abi_probe", {}).get("measures_wasi_import_digest")
     pins["native_model_checkpoint_ceiling"] = release.get("native_model_checkpoint_ceiling")
+    boot_labels = []
     if requires_confidential_boot_wasi(report):
-        pins["confidential_boot_input"] = release.get("confidential_boot_input")
+        boot_labels.append("confidential")
+    if requires_internal_wasi(report):
+        boot_labels.append("internal")
+    for classification in boot_labels:
+        key = f"{classification}_boot_input"
+        pins[key] = release.get(key)
     native = report.get("native")
     candidate = native.get(bundle.arch) if isinstance(native, dict) else None
     if (any(report.get(field) != value for field, value in expected.items())
             or not isinstance(candidate, dict) or any(candidate.get(field) != value for field, value in pins.items())):
         raise ValueError("the signed qualification differs from the approved native release")
     confirm_stock_wasi_command(bundle, report)
-    confirm_confidential_wasi_boot(bundle, report)
+    for classification in boot_labels:
+        confirm_classified_score_boot(bundle, report["acceptance"]["linear_score"], classification)
     return qualification_digest(report)
-
-
-def report_value(report, *fields):
-    value = report
-    for field in fields:
-        value = value.get(field) if isinstance(value, dict) else None
-    return value
-
-
-def measured_digest(report, description, *fields):
-    pin = report_value(report, *fields)
-    if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
-        raise ValueError(f"the signed qualification lacks a {description}")
-    return pin
 
 
 def confirm_native_wasi_reuse(report):
