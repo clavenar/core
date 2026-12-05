@@ -2533,17 +2533,20 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                 machine_goal["expected_imports_sha256"] = machine_imports_pin
             stock_machine = stock_command or stock_sample
             sealed_input = None if stock_machine else data
-            profile = machine_profile(hosted, options.manifest_sha256, options.amd64_bundle, expected["manifest_sha256"],
-                                      publisher_key=native_publisher,
-                                      wasi_stdin=sealed_input is not None and not preopened_files,
-                                      wasi_files=sealed_input is not None and preopened_files,
-                                      wasi_command=stock_command, wasi_module=None if stock_machine else module,
-                                      module_pin=None if stock_machine else options.module_sha256,
-                                      wasi_goal=machine_goal, **runtime_pins)
+            vm_profile = machine_profile(
+                hosted, options.manifest_sha256, options.amd64_bundle, expected["manifest_sha256"],
+                publisher_key=native_publisher,
+                wasi_stdin=sealed_input is not None and not preopened_files,
+                wasi_files=sealed_input is not None and preopened_files,
+                wasi_command=stock_command, wasi_module=None if stock_machine else module,
+                module_pin=None if stock_machine else options.module_sha256,
+                wasi_goal=machine_goal, **runtime_pins,
+            )
             run_directory = runtime / name
-            machine, machine_output = run_hosted_wasi(run_directory, daemon, "--machine", profile,
-                                                       options.module_sha256, sealed_input, options.stdin_sha256,
-                                                       qemu_pin=runtime_pins.get("qemu_pin"))
+            machine, machine_output = run_hosted_wasi(
+                run_directory, daemon, "--machine", vm_profile, options.module_sha256,
+                sealed_input, options.stdin_sha256, qemu_pin=runtime_pins.get("qemu_pin"),
+            )
             receipt = machine["machine"]
             firecracker_pin = runtime_pins.get("firecracker_pin")
             if (machine_output != output or receipt["wasi_status"] != status or receipt["output_sha256"] != digest
