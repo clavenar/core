@@ -46,7 +46,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard verify-audit FILE [--sha256 HASH]
        clavenard verify-audit FILE --sha256 HASH --source-audit FILE --source-sha256 HASH [--backup DIRECTORY [--backup-sha256 HASH]]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
-       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--egress offline] [--sandbox-sha256 HASH] [--definition NAME --definition-sha256 HASH]
+       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--model-tokens N] [--egress offline] [--sandbox-sha256 HASH] [--definition NAME --definition-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|start|pause|cancel|result|usage|input-status|audit> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR events ID [--after SEQ] [--limit N] [--category NAME] [--reason CODE]
        clavenard goal ABSOLUTE_RUNTIME_DIR revoke-input ID [--grant-id GRANT]
@@ -263,6 +263,7 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
     let bad_options = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
     let mut timeout_ms = None;
     let mut cpu_ms = None;
+    let mut model_tokens = None;
     let mut def_name = None;
     let mut def_pin = None;
     let mut egress = None;
@@ -278,6 +279,9 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
             }
             "--cpu-ms" if cpu_ms.is_none() => {
                 cpu_ms = Some(value.parse().map_err(|_| bad_options())?)
+            }
+            "--model-tokens" if model_tokens.is_none() => {
+                model_tokens = Some(value.parse().map_err(|_| bad_options())?)
             }
             "--egress" if egress.is_none() && value == "offline" => {
                 egress = Some(EgressPolicy::Offline)
@@ -298,6 +302,7 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
         timeout_ms,
         cpu_ms,
         definition,
+        model_tokens,
         egress: egress.unwrap_or_default(),
         sandbox_sha256,
     }))

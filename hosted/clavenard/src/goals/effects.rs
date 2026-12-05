@@ -258,7 +258,7 @@ impl Goals {
             request_id,
             &definition.pin.sha256,
             tokens,
-            definition.model_tokens,
+            goal.model_token_limit(definition.model_tokens),
         ) {
             Ok(operation) => Reply::ModelOperation { id, operation },
             Err(error) => reservation_error(error),
@@ -481,7 +481,10 @@ impl Goals {
         let definition = self.definitions.lookup(pin);
         match kind {
             EffectKind::Model => store
-                .model_budget(&id, definition.map(|definition| definition.model_tokens))
+                .model_budget(
+                    &id,
+                    definition.map(|definition| goal.model_token_limit(definition.model_tokens)),
+                )
                 .map(|budget| Reply::ModelBudget { id, budget }),
             EffectKind::Tool => {
                 let limit = definition

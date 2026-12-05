@@ -209,6 +209,8 @@ pub struct CreateGoal {
     pub timeout_ms: Option<u32>,
     pub cpu_ms: Option<u32>,
     pub definition: Option<DefinitionPin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "EgressPolicy::permits_providers")]
     pub egress: EgressPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]

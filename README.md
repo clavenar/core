@@ -1195,6 +1195,14 @@ The profile sets the upper limit on CPU time. A goal can narrow it with
 `--cpu-ms`. The process can run for up to three seconds by default, and
 `--timeout-ms` can set a shorter deadline.
 
+For a goal with a pinned model definition, `goal create --model-tokens N`
+sets an owner ceiling. Model reservations share the lower of this limit
+and the definition's allowance. A ceiling of zero denies reservations.
+Inspect charged, held and available tokens with
+`clavenard model RUNTIME budget GOAL`. Hosted ledger schema 19 preserves
+the ceiling in goal status, checkpoint and audit records through restart
+and backup restore.
+
 The version 1 service configuration defaults to one active worker.
 Set `"worker_slots": 2` alongside the approved sandbox profile to run
 two workers concurrently. The daemon accepts up to four slots with

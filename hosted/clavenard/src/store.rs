@@ -24,7 +24,8 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-pub const SCHEMA_VERSION: u32 = 18;
+// Version 19 can persist an owner model token ceiling in a goal summary.
+pub const SCHEMA_VERSION: u32 = 19;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -163,6 +164,19 @@ impl Store {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "offline goal contains stored provider effects",
+                    ));
+                }
+            }
+            if let Some(limit) = summary.model_token_ceiling {
+                let budget = self.model_budget(&summary.id, Some(limit))?;
+                if budget
+                    .charged_tokens
+                    .checked_add(budget.held_tokens)
+                    .is_none_or(|used| used > limit)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "stored model operations exceed their owner token ceiling",
                     ));
                 }
             }

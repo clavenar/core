@@ -864,6 +864,53 @@ class ControlPlaneTest(unittest.TestCase):
             blocked = require(self.runtime, "model-reserve", "error", id=goal, request_id="1"*32, tokens=1)
             self.assertEqual(blocked["code"], "forbidden")
 
+    def test_owner_model_ceiling_survives_backup_and_checkpoint_claim(self):
+        state = self.runtime / "state"
+        restored = self.runtime / "restored"
+        agents = self.runtime / "agents.json"
+        agents.write_text(json.dumps({"version": 1, "agents": [{
+            "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64,
+            "provider": {"kind": "mock", "action": "search", "prompt_tokens": 8, "generation_tokens": 4},
+        }]}))
+        reserved, extra = "1" * 32, "2" * 32
+        with serve(self.runtime, "--state", state, "--agents", agents):
+            definition, = require(self.runtime, "definitions", "definitions")["agents"]
+            pin = definition["pin"]
+            created = run([DAEMON, "goal", self.runtime, "create", "Capped model",
+                           "--definition", pin["name"], "--definition-sha256", pin["sha256"], "--model-tokens", "20"],
+                          capture_output=True, check=True, timeout=3)
+            goal = json.loads(created.stdout)["result"]["goal"]
+            self.assertEqual(goal["model_token_ceiling"], 20)
+            for value, expected in ((None, 64), (0, 0), (72, 64)):
+                fields = {} if value is None else {"model_tokens": value}
+                other = create(self.runtime, definition=pin, **fields)
+                budget = require(self.runtime, "model-budget", "model-budget", id=other)["budget"]
+                self.assertEqual(budget["limit_tokens"], expected)
+                if value == 0:
+                    refused = require(self.runtime, "model-reserve", "error", id=other, request_id=reserved, tokens=1)
+                    self.assertEqual(refused["code"], "limit")
+            goal_id = goal["id"]
+            require(self.runtime, "model-reserve", "model-operation", id=goal_id, request_id=reserved, tokens=15)
+            require(self.runtime, "goal-pause", "goal", id=goal_id)
+            checkpoint = require(self.runtime, "checkpoint-inspect", "checkpoint", id=goal_id)["checkpoint"]
+            self.assertEqual(checkpoint["manifest"]["goal"]["model_token_ceiling"], 20)
+            recovery = {"id": goal_id, "generation": 1, "checkpoint_sha256": checkpoint["sha256"]}
+            claim = require(self.runtime, "checkpoint-claim", "checkpoint", **recovery)["checkpoint"]["claim"]["id"]
+        backup_and_restore(self.runtime, state, restored)
+        with serve(self.runtime, "--state", restored, "--agents", agents):
+            resumed = require(self.runtime, "goal-resume", "goal", **recovery, claim_id=claim)["goal"]
+            self.assertEqual((resumed["state"], resumed["model_token_ceiling"]), ("ready", 20))
+            denied = require(self.runtime, "model-reserve", "error", id=goal_id, request_id=extra, tokens=6)
+            self.assertEqual(denied["code"], "limit")
+            completed = require(self.runtime, "model-dispatch", "model-operation", id=goal_id, request_id=reserved)["operation"]
+            self.assertEqual((completed["state"], completed["charged_tokens"]), ("completed", 12))
+            require(self.runtime, "model-reserve", "model-operation", id=goal_id, request_id=extra, tokens=8)
+            budget = require(self.runtime, "model-budget", "model-budget", id=goal_id)["budget"]
+            self.assertEqual((budget["charged_tokens"], budget["held_tokens"], budget["available_tokens"]), (12, 8, 0))
+            require(self.runtime, "goal-close", "goal", id=goal_id)
+            audit = require(self.runtime, "goal-audit", "goal-audit", id=goal_id)["packet"]["record"]
+            self.assertEqual(audit["goal"]["model_token_ceiling"], 20)
+
     def test_resume_consumes_the_exact_checkpoint_claim_across_restart(self):
         state = self.runtime / "state"
         with serve(self.runtime, "--state", state):
