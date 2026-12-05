@@ -1261,6 +1261,8 @@ def run_command(parser, lease_options, args, boot_sources):
         definition = goal.receipt["definition"]
         if args.wasi_result and definition != WASI_COMMAND_GOAL:
             parser.error("--wasi-result requires a wasi-command goal")
+        if args.wasi_result and goal.receipt.get("classification") == "confidential":
+            parser.error("a Confidential WASI command exposes a protected result receipt")
         if per_run_wasi and definition != WASI_COMMAND_GOAL:
             parser.error("per-run WASI files require a wasi-command goal")
         if per_run_wasi and "packaged_sample" in goal.receipt:
@@ -1278,7 +1280,7 @@ def run_command(parser, lease_options, args, boot_sources):
         if definition == "pause-search" and not args.scratch_checkpoint:
             parser.error("pause-search requires --scratch-checkpoint")
         if "classification" in goal.receipt and (not args.standalone or not args.bundle_sha256 or args.native_tap):
-            parser.error("Confidential search requires a pinned standalone bundle without a network attachment")
+            parser.error("a Confidential goal requires a pinned standalone bundle without a network attachment")
         if args.standalone:
             try:
                 goal.use_standalone()

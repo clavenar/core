@@ -6706,6 +6706,14 @@ and the checkpoint receipt. The private disk retains the protected reply
 for collection by the trusted shell.
 [Managed checkpoint handoff](#hand-a-paused-search-to-another-native-machine)
 
+A pinned `wasi-command` goal specification also accepts
+`"classification":"confidential"`. Provide the approved import digest
+for the selected module. Both import inspection and execution open a
+Confidential goal before granting input. The supervisor collects the
+protected reply to verify its digest and records the digest and byte
+counts. Use `--machine-status` to read that receipt. The `--wasi-result`
+output option requires a public WASI command.
+
 ### Use a guest-only goal
 
 Choose `--egress guest-only` at goal creation to block native HTTPS and

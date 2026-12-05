@@ -932,6 +932,10 @@ and cancellation in both directions of paired Native qualification.
 Offline verification checks the measured releases, original classification
 and reconciled claim using digests and receipts.
 
+Core 0.11.225 applies Confidential classification to managed Native WASI
+import inspection and execution. The machine retains the verified result
+digest and byte counts in its receipt.
+
 Managed local goals confirm their egress policy from guest status when
 the pinned release advertises offline policy support. Publication and
 classifier goals use `offline`. Protected search confirms `guest-only`
