@@ -258,6 +258,10 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
                                                    or metadata.get("confidential_goal_policy") != 1
                                                    or metadata["ledger_schema"] < 24):
         raise ValueError("unrecognized Confidential Goal Machine capability")
+    if "secret_goal_policy" in metadata and (type(metadata["secret_goal_policy"]) is not int
+                                              or metadata["secret_goal_policy"] != 1
+                                              or metadata.get("confidential_goal_policy") != 1):
+        raise ValueError("unrecognized Hosted Secret goal policy capability")
     if "publication_backup" in metadata and (type(metadata["publication_backup"]) is not int
                                                or metadata["publication_backup"] not in (2, 3)):
         raise ValueError("unrecognized Hosted publication backup format")
@@ -494,6 +498,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "offline_goal_policy": 1,
                 "confidential_goal_policy": 1,
                 "native_confidential_wasi": 1,
+                "secret_goal_policy": 1,
                 "native_publisher_key": 1,
                 "native_qemu_pin": 1,
                 "native_qemu_cpu_pin": 1,

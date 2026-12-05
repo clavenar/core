@@ -98,10 +98,13 @@ impl Backend {
     }
 
     pub fn permits_egress(&self, policy: EgressPolicy) -> bool {
-        let confidential = policy == EgressPolicy::Confidential;
         match self {
-            Self::Linux(sandbox) => !confidential || sandbox.module_sha256().is_some(),
-            Self::Kvm(machine) => confidential == machine.info.classification.is_some(),
+            Self::Linux(sandbox) => !policy.protects_result() || sandbox.module_sha256().is_some(),
+            Self::Kvm(machine) => {
+                !policy.requires_volatile_state()
+                    && (policy == EgressPolicy::Confidential)
+                        == machine.info.classification.is_some()
+            }
         }
     }
 

@@ -194,8 +194,7 @@ impl Goals {
             };
         };
         if !sandbox.permits_egress(goal.summary.egress)
-            || goal.summary.egress == super::EgressPolicy::Confidential
-                && goal.summary.sandbox_sha256.is_none()
+            || goal.summary.egress.protects_result() && goal.summary.sandbox_sha256.is_none()
         {
             return Reply::error(
                 ErrorCode::Unavailable,

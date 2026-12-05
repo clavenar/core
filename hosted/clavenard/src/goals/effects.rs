@@ -20,6 +20,7 @@ fn provider_denial(policy: EgressPolicy) -> Option<Reply> {
         EgressPolicy::GrantControlled => return None,
         EgressPolicy::Offline => "the offline goal cannot use providers",
         EgressPolicy::Confidential => "the Confidential goal cannot use providers",
+        EgressPolicy::Secret => "the Secret goal cannot use providers",
     };
     Some(Reply::error(ErrorCode::Forbidden, message))
 }

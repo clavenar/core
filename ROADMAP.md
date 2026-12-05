@@ -992,6 +992,11 @@ The kernel admits Secret input only to Secret goals, protects results and
 denies checkpoint creation before child admission and journal writes.
 [Keep a Secret goal in RAM](docs/qemu-walkthroughs.md#keep-a-native-secret-goal-in-ram)
 
+Core 0.11.234 admits Secret goals in a volatile Hosted Linux Wasm sandbox.
+The profile pins the module before granting input, protects result and
+completion details and refuses checkpoints and publication.
+[Keep a Hosted Secret goal in memory](README.md#keep-a-hosted-secret-goal-in-memory)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

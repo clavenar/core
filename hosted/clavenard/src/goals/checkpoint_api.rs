@@ -222,6 +222,9 @@ impl Goals {
         let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
+        if goal.summary.egress.requires_volatile_state() {
+            return Reply::error(ErrorCode::Forbidden, "checkpoint denied by Secret policy");
+        }
         let Some(store) = &self.store else {
             return Reply::error(
                 ErrorCode::Unavailable,

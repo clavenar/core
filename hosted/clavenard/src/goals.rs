@@ -62,11 +62,20 @@ pub enum EgressPolicy {
     GrantControlled,
     Offline,
     Confidential,
+    Secret,
 }
 
 impl EgressPolicy {
     pub const fn permits_providers(&self) -> bool {
         matches!(self, Self::GrantControlled)
+    }
+
+    pub const fn protects_result(self) -> bool {
+        matches!(self, Self::Confidential | Self::Secret)
+    }
+
+    pub const fn requires_volatile_state(self) -> bool {
+        matches!(self, Self::Secret)
     }
 }
 
@@ -107,7 +116,7 @@ pub struct GoalSummary {
 
 impl GoalSummary {
     pub(crate) fn hide_protected_completion(&mut self) {
-        if self.egress == EgressPolicy::Confidential {
+        if self.egress.protects_result() {
             self.exit_code = None;
         }
     }
@@ -569,6 +578,9 @@ impl Goals {
             egress,
             sandbox_sha256,
         } = request;
+        if egress.requires_volatile_state() && self.store.is_some() {
+            return Reply::error(ErrorCode::Forbidden, "Secret goals require volatile state");
+        }
         if definition
             .as_ref()
             .is_some_and(|pin| self.definitions.lookup(pin).is_none())
@@ -596,13 +608,13 @@ impl Goals {
             Ok(sandbox) => sandbox,
             Err(reply) => return reply,
         };
-        if !sandbox.map_or(egress != EgressPolicy::Confidential, |backend| {
+        if !sandbox.map_or(!egress.protects_result(), |backend| {
             backend.permits_egress(egress)
         }) {
             return Reply::error(
                 ErrorCode::Unavailable,
-                if egress == EgressPolicy::Confidential {
-                    "Confidential goals require a pinned Wasm module in an approved profile"
+                if egress.protects_result() {
+                    "protected goals require a pinned Wasm module in an approved profile"
                 } else {
                     "the selected profile requires a Confidential goal"
                 },
@@ -649,7 +661,7 @@ impl Goals {
             sandbox_sha256: sandbox_sha256.or_else(|| {
                 sandbox
                     .filter(|backend| {
-                        egress == EgressPolicy::Confidential
+                        egress.protects_result()
                             || self.backends.has_alternatives()
                             || matches!(backend, Backend::Kvm(_))
                     })
@@ -993,12 +1005,10 @@ impl Goals {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
         match &goal.output {
-            Some(_) if goal.summary.egress == EgressPolicy::Confidential && !show_protected => {
-                Reply::error(
-                    ErrorCode::Forbidden,
-                    "collect a Confidential result with --show-protected",
-                )
-            }
+            Some(_) if goal.summary.egress.protects_result() && !show_protected => Reply::error(
+                ErrorCode::Forbidden,
+                "collect a protected result with --show-protected",
+            ),
             Some(stdout) => Reply::GoalResult {
                 id,
                 stdout_hex: crate::protocol::encode_hex(stdout),

@@ -146,6 +146,12 @@ impl Store {
             let stored_owner: u32 = row.get(1).map_err(io::Error::other)?;
             let summary: String = row.get(2).map_err(io::Error::other)?;
             let summary: GoalSummary = serde_json::from_str(&summary)?;
+            if summary.egress.requires_volatile_state() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "a Secret goal requires volatile state",
+                ));
+            }
             if stored_owner != owner || id != summary.id.as_str() || goals.len() == MAX_GOALS {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,

@@ -1168,6 +1168,15 @@ result from the VM and applies the same `--show-protected` rule. Ledger
 schema 24 retains the machine's classification and input digest.
 [Run a Hosted Goal Machine](#verify-the-hosted-kvm-goal-machine)
 
+### Keep a Hosted Secret goal in memory
+
+Start `clavenard serve "$runtime" --sandbox "$profile"` with a pinned Wasm
+module and volatile state. Create the goal with `clavenard goal "$runtime"
+create "Secret analysis" --classification secret` before granting input.
+Checkpoints, provider requests and publication are denied. Collect the
+result with `clavenard goal "$runtime" result "$goal_id" --show-protected`.
+The goal and its output expire when the daemon stops.
+
 ### Run a supervised Hosted goal
 
 On AMD64 Debian 13, install `bubblewrap`, `gcc`, `libc6-dev` and `python3`.

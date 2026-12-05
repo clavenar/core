@@ -46,7 +46,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard verify-audit FILE [--sha256 HASH]
        clavenard verify-audit FILE --sha256 HASH --source-audit FILE --source-sha256 HASH [--backup DIRECTORY [--backup-sha256 HASH]]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
-       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--model-tokens N] [--inference-requests N] [--tool-calls N] [--egress offline | --classification confidential] [--sandbox-sha256 HASH] [--definition NAME --definition-sha256 HASH]
+       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--model-tokens N] [--inference-requests N] [--tool-calls N] [--egress offline | --classification LABEL] [--sandbox-sha256 HASH] [--definition NAME --definition-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|start|pause|cancel|usage|input-status|audit> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR result ID [--show-protected]
        clavenard goal ABSOLUTE_RUNTIME_DIR events ID [--after SEQ] [--limit N] [--category NAME] [--reason CODE]
@@ -307,8 +307,12 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
             "--egress" if egress.is_none() && value == "offline" => {
                 egress = Some(EgressPolicy::Offline)
             }
-            "--classification" if egress.is_none() && value == "confidential" => {
-                egress = Some(EgressPolicy::Confidential)
+            "--classification" if egress.is_none() => {
+                egress = Some(match value.as_str() {
+                    "confidential" => EgressPolicy::Confidential,
+                    "secret" => EgressPolicy::Secret,
+                    _ => return Err(bad_options()),
+                })
             }
             "--definition" if def_name.is_none() => def_name = Some(value.clone()),
             "--definition-sha256" if def_pin.is_none() => def_pin = Some(value.clone()),

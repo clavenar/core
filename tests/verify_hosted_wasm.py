@@ -44,13 +44,21 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
     profile.write_text(json.dumps(config))
     exports = runtime / "published"
     publication = None
-    with serve(runtime, "--sandbox", profile, "--state", runtime / "state", "--publish-dir", exports,
-               daemon=daemon):
+    persistence = () if egress == "secret" else ("--state", runtime / "state", "--publish-dir", exports)
+    with serve(runtime, "--sandbox", profile, *persistence, daemon=daemon):
         if pinned:
             sandbox = require(runtime, "features", "features")["sandbox"]
             assert sandbox["module_sha256"] == module_sha256, sandbox
             path.write_bytes(b"changed after daemon startup")
         goal = create(runtime, **({"egress": egress} if egress else {}))
+        if egress == "secret":
+            for operation, fields in (
+                ("goal-pause", {}),
+                ("model-reserve", {"request_id": "1" * 32, "tokens": 1}),
+                ("tool-reserve", {"request_id": "1" * 32, "plan_id": "2" * 32}),
+            ):
+                denied = require(runtime, operation, "error", id=goal, **fields)
+                assert denied["code"] == "forbidden" and "Secret" in denied["message"], denied
         payload = stdin if pinned else module
         if payload is not None:
             grant = call(runtime, "goal-grant-input", id=goal, data_hex=payload.hex())
@@ -70,7 +78,7 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
         assert summary["worker_sha256"] == worker_sha256, summary
         assert summary.get("module_sha256") == (module_sha256 if pinned else None), summary
         result_flags = {}
-        if egress == "confidential":
+        if egress in ("confidential", "secret"):
             listed = require(runtime, "goal-list", "goal-list")["goals"]
             matching = [item for item in listed if item["id"] == goal]
             assert matching == [summary], matching
@@ -81,12 +89,19 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
             result_flags["show_protected"] = True
         observed = require(runtime, "goal-result", "goal-result", id=goal, **result_flags)
         assert bytes.fromhex(observed["stdout_hex"]) == output, observed
-        if pinned and state == "succeeded" and egress != "confidential":
+        if pinned and state == "succeeded" and egress not in ("confidential", "secret"):
             publication = confirm_portable_publication(runtime, goal, module_sha256, output)
-        if pinned:
+        if egress == "secret":
+            closed = require(runtime, "goal-close", "goal", id=goal)["goal"]
+            assert closed["egress"] == "secret" and "exit_code" not in closed, closed
+            assert require(runtime, "goal-audit", "error", id=goal)["code"] == "unavailable"
+        elif pinned:
             audit = confirm_portable_audit(runtime, goal, summary)
             if egress is not None:
                 assert audit["record"]["goal"]["egress"] == egress, audit
+    if egress == "secret":
+        with serve(runtime, daemon=daemon):
+            assert require(runtime, "goal-status", "error", id=goal)["code"] == "not-found"
     if archive:
         assert publication is not None
         return confirm_portable_archive(runtime, daemon, goal, publication, output, handoff=handoff)
@@ -428,6 +443,12 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
                        pinned=True, stdin=b"AB\n", egress="confidential")
                 launch(command, ["--module", "command", "hey"], "failed", b"exit!\n",
                        None if protected_completion else 116, pinned=True, egress="confidential")
+            if hosted_bundle is None or metadata.get("secret_goal_policy") == 1:
+                with serve(runtime, "--state", runtime / "state", daemon=daemon):
+                    denied = require(runtime, "goal-create", "error", name="Durable Secret goal", egress="secret")
+                    assert denied["code"] == "forbidden" and "volatile state" in denied["message"], denied
+                launch(command_input, mode, "succeeded", b"AB\n", None,
+                       pinned=True, stdin=b"AB\n", egress="secret")
             launch(command_input, mode, "failed", b"", 1, pinned=True)
             launch(command_input, mode, "failed", b"", 1, pinned=True,
                    stdin=b"A" * (stdin_limit + 1), oversized_stdin=True)
