@@ -45,6 +45,7 @@ NATIVE_MODEL_PLAN = 0x40
 NATIVE_MODEL_CEILING = 0x80
 NATIVE_OPERATION_MASK = NATIVE_RESOURCE_READ | NATIVE_MODEL_PLAN
 NATIVE_RECORD_FLAGS = NATIVE_OPERATION_MASK | NATIVE_MODEL_CEILING
+NATIVE_PAGE_LIMIT_FLAG = 0x40
 MODEL_PLAN = "native-model-plan"
 MODEL_PLAN_ACTIONS = {"search": 1, "skip": 3}
 MODEL_PLAN_RECORD = Struct("<BHH")
@@ -246,15 +247,18 @@ def native_checkpoint_receipt(data, *, allow_pending=False):
     if (pending is None or len(pending) < NATIVE_HEADER_BYTES
             or pending[0] & ~NATIVE_RECORD_FLAGS != NATIVE_PENDING
             or pending[0] & NATIVE_OPERATION_MASK == NATIVE_OPERATION_MASK
-            or pending[1] >= len(NATIVE_PEERS)):
+            or (pending[1] & ~NATIVE_PAGE_LIMIT_FLAG) >= len(NATIVE_PEERS)):
         raise ValueError("native HTTPS journal has no valid pending record")
     operation = pending[0] & NATIVE_OPERATION_MASK
     has_ceiling = bool(pending[0] & NATIVE_MODEL_CEILING)
-    header_bytes = NATIVE_HEADER_BYTES + (8 if has_ceiling else 0)
+    has_page_limit = bool(pending[1] & NATIVE_PAGE_LIMIT_FLAG)
+    page_limit_offset = NATIVE_HEADER_BYTES + (8 if has_ceiling else 0)
+    header_bytes = page_limit_offset + (8 if has_page_limit else 0)
     if len(pending) != header_bytes or has_ceiling and operation != NATIVE_MODEL_PLAN:
         raise ValueError("invalid native HTTPS pending record length or operation")
     binding = {"bytes": len(data), "sha256": sha256(data).hexdigest(),
-               "peer": NATIVE_PEERS[pending[1]], "peer_policy_sha256": pending[2:NATIVE_HEADER_BYTES].hex()}
+               "peer": NATIVE_PEERS[pending[1] & ~NATIVE_PAGE_LIMIT_FLAG],
+               "peer_policy_sha256": pending[2:NATIVE_HEADER_BYTES].hex()}
     if operation == NATIVE_RESOURCE_READ:
         binding["checkpoint_operation"] = "mcp-read"
     elif operation == NATIVE_MODEL_PLAN:
@@ -264,6 +268,11 @@ def native_checkpoint_receipt(data, *, allow_pending=False):
         if ceiling < MODEL_TOKEN_RESERVATION:
             raise ValueError("the saved model ceiling cannot cover the required reservation")
         binding["model_token_ceiling"] = ceiling
+    if has_page_limit:
+        limit = unpack_from("<Q", pending, page_limit_offset)[0]
+        if not limit:
+            raise ValueError("invalid native HTTPS checkpoint writable-page limit")
+        binding["writable_page_limit"] = limit
     if allow_pending and not any(terminal_slot):
         checksum = unpack_from("<I", pending_slot, SLOT_CHECKSUM_OFFSET)[0]
         return {**binding, "phase": "native-pending", "generation": 1, "checksum": f"{checksum:08x}"}
@@ -306,7 +315,7 @@ def native_checkpoint_receipt(data, *, allow_pending=False):
 def confirm_native_checkpoint(path, goal):
     receipt = native_checkpoint_receipt(checkpoint_image(path))
     for key in ("peer", "peer_policy_sha256", "network_tx", "network_rx", "reply_sha256", "terminal_status",
-                "checkpoint_operation", *MODEL_PLAN_FIELDS):
+                "checkpoint_operation", "writable_page_limit", *MODEL_PLAN_FIELDS):
         if receipt.get(key) != goal.get(key):
             raise ValueError("native HTTPS journal differs from the completed guest audit")
     if receipt.get("model_token_ceiling") != goal.get("checkpoint_model_token_ceiling"):
@@ -318,7 +327,8 @@ def confirm_pending_native_checkpoint(path, goal):
     receipt = native_checkpoint_receipt(checkpoint_image(path), allow_pending=True)
     if (receipt["phase"] != "native-pending" or receipt["peer"] != goal["peer"]
             or receipt.get("checkpoint_operation") != goal.get("checkpoint_operation")
-            or receipt.get("model_token_ceiling") != goal.get("expected_checkpoint_model_ceiling")):
+            or receipt.get("model_token_ceiling") != goal.get("expected_checkpoint_model_ceiling")
+            or receipt.get("writable_page_limit") != goal.get("writable_page_limit")):
         raise ValueError("the pending journal differs from the admitted HTTPS operation")
     # Model journals extend the active peer digest with the fixed inference request.
     if (receipt.get("checkpoint_operation") != MODEL_PLAN

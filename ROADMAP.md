@@ -1152,6 +1152,10 @@ checks the receiving task's footprint before requesting the saved receipt,
 and the original tool call keeps its existing charge.
 [Host checkpoint budgets](docs/native-syscall-abi.md#host-mcp-search-checkpoint)
 
+Core 0.11.276 preserves the ceiling in pending and terminal Native HTTPS
+records. The journal verifier binds it to the same peer and reply or
+measured model outcome. [Native HTTPS checkpoint budgets](docs/native-syscall-abi.md#native-mcp-checkpoint)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

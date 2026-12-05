@@ -790,7 +790,7 @@ def send_dns_answer(host, query, address, profile=default_https):
 def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout_ms=None,
                      allowance=None, peer=None, tx_limit=None, rx_limit=None, egress=None,
                      bearer=None, program="hello", agent_digest=None, checkpoint=False,
-                     replace_checkpoint=None, model_tokens=None):
+                     replace_checkpoint=None, model_tokens=None, writable_pages=None):
     if allowance is None:
         allowance = {"https-probe": 24, "mcp-init": 16, "mcp-list": 12, "mcp-call": 14, "mcp-read": 14,
                      "native-model-plan": 5}[operation]
@@ -808,6 +808,8 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
         command += f" --https-rx-bytes {rx_limit}"
     if model_tokens is not None:
         command += f" --model-tokens {model_tokens}"
+    if writable_pages is not None:
+        command += f" --writable-pages {writable_pages}"
     if egress is not None:
         flag = "--classification" if egress == "internal" else "--egress"
         command += f" {flag} {egress}"
@@ -1978,7 +1980,8 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
 
 def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                    profile=default_https, cached=False, tx_limit=None, program="hello", agent_digest=None,
-                   checkpoint=False, hold_tool_reply=None, timeout_ms=None, replace_checkpoint=None):
+                   checkpoint=False, hold_tool_reply=None, timeout_ms=None, replace_checkpoint=None,
+                   writable_pages=None):
     if case == "guest-only":
         return check_egress_denial(host, guest, log, operation=operation, profile=profile,
                                       tx_limit=tx_limit, program=program, agent_digest=agent_digest)
@@ -2001,7 +2004,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         tx_limit=tx_limit,
         bearer=MCP_FIXTURE_BEARERS.get(case),
         program=program, agent_digest=agent_digest, checkpoint=checkpoint, timeout_ms=timeout_ms,
-        replace_checkpoint=replace_checkpoint,
+        replace_checkpoint=replace_checkpoint, writable_pages=writable_pages,
     )
     label = operation.replace("mcp-", "MCP ").encode()
     held_reply = None
@@ -2282,14 +2285,14 @@ def serve_model_exchange(host, guest, trace, *, credentials, profile, case, cach
 
 def check_model_exchange(host, guest, *, credentials, profile, case, cached=False, allowance=None,
                          checkpoint=False, replace_checkpoint=None, hold_reply=None, model_tokens=None,
-                         egress=None):
+                         egress=None, writable_pages=None):
     operation = "native-model-plan"
     trace = bytearray()
     limit = 32768
     allowance = start_https_goal(
         guest, trace, operation=operation, peer=profile.selection, allowance=allowance,
         tx_limit=limit, rx_limit=limit, checkpoint=checkpoint, replace_checkpoint=replace_checkpoint,
-        model_tokens=model_tokens, egress=egress,
+        model_tokens=model_tokens, egress=egress, writable_pages=writable_pages,
     )
     tx_bytes = serve_model_exchange(host, guest, trace, credentials=credentials, profile=profile, case=case,
                                     cached=cached, hold_reply=hold_reply)
@@ -2318,6 +2321,8 @@ def check_model_exchange(host, guest, *, credentials, profile, case, cached=Fals
     require_transmit_balance(budget, tx_bytes, limit)
     closed = guest_command(guest, "goal budget --last-closed")
     for snapshot in (budget, closed):
+        if writable_pages is not None and b"writable_page_limit=%d" % writable_pages not in snapshot.splitlines():
+            raise RuntimeError("The model exchange lost its goal's writable-page ceiling")
         if complete:
             require_model_tokens(snapshot, "measured", spent=65)
         else:
@@ -3300,13 +3305,14 @@ def checkpoint_journal_args(journal, *, read_only=False):
 
 def check_native_model_checkpoint(image, directory, args, *, credentials, profile):
     journal = directory / "native-model-checkpoint.img"
-    journal.write_bytes(b"CLVCHK01".ljust(1024 * 1024, b"\0"))
+    journal.write_bytes(EMPTY_CHECKPOINT)
     writable = args + checkpoint_journal_args(journal)
     readonly = args + checkpoint_journal_args(journal, read_only=True)
     exchange = partial(check_model_exchange, credentials=credentials, profile=profile, case="complete")
     create = f"goal create --https-peer {profile.selection} --reply-bytes 5 --allow-native-model-plan"
     launch = "agent run --checkpoint hello --native-model-plan"
     initial_ceiling = (1 << 64) - 1
+    page_limit = 256
 
     def save(host, guest, log):
         original = journal.read_bytes()
@@ -3324,7 +3330,14 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
                 or select([host], [], [], 0.1)[0] or journal.read_bytes() != original):
             raise RuntimeError("The insufficient model token allowance mutated the checkpoint or sent frames")
         guest_command(guest, "goal close")
-        exchange(host, guest, checkpoint=True, model_tokens=initial_ceiling)
+        allowed = guest_command(guest, create + " --writable-pages 1").splitlines()
+        denied = guest_command(guest, launch).splitlines()
+        if (not any(line.startswith(b"goal created ") for line in allowed)
+                or b"cannot start agent" not in denied
+                or select([host], [], [], 0.1)[0] or journal.read_bytes() != original):
+            raise RuntimeError("The insufficient page allowance changed the journal or sent frames")
+        guest_command(guest, "goal close")
+        exchange(host, guest, checkpoint=True, model_tokens=initial_ceiling, writable_pages=page_limit)
 
     def read_only(host, guest, log, *, state, generation, ceiling, size, expected, protected=False):
         status = guest_command(guest, "agent status").splitlines()
@@ -3368,10 +3381,13 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
                 or select([host], [], [], 0.1)[0] or journal.read_bytes() != original):
             raise RuntimeError("An implicit or stale model checkpoint replacement changed state")
         guest_command(guest, "goal close")
-        exchange(host, guest, allowance=4, replace_checkpoint=2, model_tokens=2081)
+        exchange(host, guest, allowance=4, replace_checkpoint=2, model_tokens=2081, writable_pages=512)
 
     boot(image, extra_args=writable, verify=save)
     original = journal.read_bytes()
+    receipt = native_checkpoint_receipt(original)
+    if receipt.get("writable_page_limit") != page_limit or receipt.get("model_token_ceiling") != initial_ceiling:
+        raise RuntimeError("The Native model journal lost a configured ceiling")
     boot(image, extra_args=readonly, verify=partial(
         read_only, state="completed", generation=2, ceiling=initial_ceiling, size=5,
         expected=b"native model action=search prompt_tokens=55 generated_tokens=10",
@@ -3403,7 +3419,8 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
             guest.kill()
             raise InterruptedPlan
 
-        exchange(host, guest, replace_checkpoint=4, hold_reply=stop_before_reply, model_tokens=2082)
+        exchange(host, guest, replace_checkpoint=4, hold_reply=stop_before_reply, model_tokens=2082,
+                 writable_pages=page_limit)
 
     def recover_pending(host, guest, log):
         read_only(host, guest, log, state="pending", generation=5, ceiling=2082, size=0,
@@ -3431,7 +3448,7 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
     internal_journal.write_bytes(EMPTY_CHECKPOINT)
 
     def save_internal(host, guest, log):
-        exchange(host, guest, checkpoint=True, model_tokens=2080, egress="internal")
+        exchange(host, guest, checkpoint=True, model_tokens=2080, egress="internal", writable_pages=page_limit)
 
     boot(image, extra_args=args + checkpoint_journal_args(internal_journal), verify=save_internal)
     protected = internal_journal.read_bytes()
@@ -3451,7 +3468,7 @@ def worker_archive(directory, worker):
 
 
 def check_native_checkpoint(image, directory, args, *, credentials, profile, worker=None, case="complete",
-                            different_peer_image=None, operation="mcp-call"):
+                            different_peer_image=None, operation="mcp-call", writable_pages=None):
     program = "hello" if worker is None else "external"
     worker_digest = None if worker is None else sha256(worker.read_bytes()).hexdigest()
     resource = operation == "mcp-read"
@@ -3498,7 +3515,10 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
         link = CountingLink(host)
         budget = check_mcp_peer(link, guest, log, credentials=credentials, profile=profile,
                                 case=case, operation=operation, checkpoint=True,
-                                program=program, agent_digest=worker_digest, timeout_ms=4000)
+                                program=program, agent_digest=worker_digest, timeout_ms=4000,
+                                writable_pages=writable_pages)
+        if writable_pages is not None and b"writable_page_limit=%d" % writable_pages not in budget.splitlines():
+            raise RuntimeError("The MCP exchange lost its goal's writable-page ceiling")
         require_transmit_balance(budget, link.guest_bytes, None)
         digest = re.search(rb"(?m)^https_peer_policy_sha256=([0-9a-f]{64})\r?$", log)
         received = re.search(rb"(?m)^https_rx_received=(\d+) ", budget)
@@ -3576,6 +3596,9 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
     completed = journal.read_bytes()
     if completed == blank:
         raise RuntimeError("The completed test call left no record")
+    if writable_pages is not None and worker is None:
+        if native_checkpoint_receipt(completed).get("writable_page_limit") != writable_pages:
+            raise RuntimeError("The Native MCP journal lost the configured page ceiling")
     if MCP_TOOL_ERROR_DETAIL.encode() in completed:
         raise RuntimeError("The native checkpoint stored the tool's error text")
     if MCP_RPC_ERROR_DETAIL.encode() in completed:
@@ -3647,7 +3670,7 @@ def check_native_checkpoint_replacement(image, journal, args, *, credentials, pr
 
 def check_native_checkpoint_interruption(image, directory, args, *, credentials, profile):
     journal = directory / "native-mcp-interrupted.img"
-    journal.write_bytes(b"CLVCHK01".ljust(1024 * 1024, b"\0"))
+    journal.write_bytes(EMPTY_CHECKPOINT)
     identity = None
 
     class InterruptedCall(Exception):
@@ -3660,7 +3683,7 @@ def check_native_checkpoint_interruption(image, directory, args, *, credentials,
 
         check_mcp_peer(host, guest, log, credentials=credentials, profile=profile,
                        case="complete", operation="mcp-call", checkpoint=True,
-                       hold_tool_reply=stop_before_reply)
+                       hold_tool_reply=stop_before_reply, writable_pages=256)
 
     def abandon(host, guest, log):
         nonlocal identity
@@ -3694,6 +3717,9 @@ def check_native_checkpoint_interruption(image, directory, args, *, credentials,
         pass
     else:
         raise RuntimeError("The test did not interrupt the guest after MCP invocation")
+    pending = native_checkpoint_receipt(journal.read_bytes(), allow_pending=True)
+    if pending["phase"] != "native-pending" or pending.get("writable_page_limit") != 256:
+        raise RuntimeError("The interrupted MCP journal lost the configured page ceiling")
     boot(image, extra_args=writable, verify=abandon)
     cancelled = journal.read_bytes()
     boot(image, extra_args=args + checkpoint_journal_args(journal, read_only=True), verify=recover_cancelled)
@@ -3839,10 +3865,10 @@ def check_native_checkpoint_launch_flush_timeout(image, directory, args, *, prof
 
 def check_native_checkpoints(image, directory, args, *, journals, credentials, profile, different_peer_image=None):
     check_native_checkpoint(image, journals, args, credentials=credentials, profile=profile,
-                            different_peer_image=different_peer_image)
+                            different_peer_image=different_peer_image, writable_pages=256)
     worker = build_cargo_example(directory / "external", "read_grant", target=target_triple)
     for options in (
-        {"worker": worker}, {"case": "tool-error"}, {"case": "short-budget"},
+        {"worker": worker, "writable_pages": 256}, {"case": "tool-error"}, {"case": "short-budget"},
         {"case": "rpc-error-call"}, {"case": "rpc-error-call", "worker": worker},
     ):
         check_native_checkpoint(image, journals, args, credentials=credentials, profile=profile, **options)
@@ -4347,7 +4373,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     profile_with_reply = peer._replace(result_text=reply)
                     completed = check_native_checkpoint(
                         image, journals, args, credentials=credentials, profile=profile_with_reply,
-                        case="at-result-limit", operation="mcp-read",
+                        case="at-result-limit", operation="mcp-read", writable_pages=256,
                     )
                     receipt = native_checkpoint_receipt(completed)
                     if (receipt.get("checkpoint_operation") != "mcp-read" or receipt["peer"] != peer.selection

@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "clavenar-kernel"
-version = "0.11.275"
+version = "0.11.276"
 dependencies = [
  "clavenar-kernel-portable",
  "clv-abi",

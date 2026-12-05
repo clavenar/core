@@ -8,7 +8,7 @@ use clv_abi::net::{HttpsPeer, HttpsRequest, HttpsStatus, valid_mcp_result_text};
 use clv_abi::{MESSAGE_MAX_BYTES, ReplyKind};
 
 use super::super::https::checkpoint_fingerprint;
-use super::{CheckpointExecutable, EXECUTABLE_BYTES, Goal};
+use super::{CheckpointExecutable, EXECUTABLE_BYTES, Goal, PAGE_LIMIT_BYTES};
 use crate::drivers::uart;
 
 const NATIVE_PENDING: u8 = 9;
@@ -28,10 +28,12 @@ const MODEL_PLAN_TAG: u8 = 0x40;
 const MODEL_CEILING_TAG: u8 = 0x80;
 const OPERATION_TAG_MASK: u8 = RESOURCE_READ_TAG | MODEL_PLAN_TAG;
 const INTERNAL_PEER_FLAG: u8 = 0x80;
+const PAGE_LIMIT_PEER_FLAG: u8 = 0x40;
 const HEADER_BYTES: usize = 2 + SHA256_BYTES;
 const TRAFFIC_BYTES: usize = 2 * size_of::<u64>();
-const RECORD_BYTES: usize = HEADER_BYTES + EXECUTABLE_BYTES + TRAFFIC_BYTES + MESSAGE_MAX_BYTES;
-// The optional ceiling and typed model decision fit within the existing body capacity.
+const RECORD_BYTES: usize =
+    HEADER_BYTES + EXECUTABLE_BYTES + PAGE_LIMIT_BYTES + TRAFFIC_BYTES + MESSAGE_MAX_BYTES;
+// The model token ceiling and typed decision fit together in the body capacity.
 const _: () = assert!(size_of::<u64>() + PLAN_BYTES <= MESSAGE_MAX_BYTES);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,6 +44,7 @@ pub(in crate::scheduler) struct NativeCheckpoint {
     pub(super) operation: HttpsRequest,
     pub(super) executable: Option<CheckpointExecutable>,
     pub(super) model_token_ceiling: Option<NonZeroU64>,
+    writable_page_limit: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -171,6 +174,7 @@ impl NativeCheckpoint {
             } else {
                 None
             },
+            writable_page_limit: goal.writable_page_limit,
         })
     }
 
@@ -246,7 +250,10 @@ impl NativeCheckpoint {
         if self.model_token_ceiling.is_some() {
             tag |= MODEL_CEILING_TAG;
         }
-        let peer = self.peer as u8 | if self.internal { INTERNAL_PEER_FLAG } else { 0 };
+        let mut peer = self.peer as u8 | if self.internal { INTERNAL_PEER_FLAG } else { 0 };
+        if self.writable_page_limit.is_some() {
+            peer |= PAGE_LIMIT_PEER_FLAG;
+        }
         bytes[..2].copy_from_slice(&[tag, peer]);
         bytes[2..HEADER_BYTES].copy_from_slice(&self.fingerprint);
         let mut length = HEADER_BYTES;
@@ -257,6 +264,10 @@ impl NativeCheckpoint {
         if let Some(ceiling) = self.model_token_ceiling {
             bytes[length..length + size_of::<u64>()].copy_from_slice(&ceiling.get().to_le_bytes());
             length += size_of::<u64>();
+        }
+        if let Some(limit) = self.writable_page_limit {
+            bytes[length..length + PAGE_LIMIT_BYTES].copy_from_slice(&(limit as u64).to_le_bytes());
+            length += PAGE_LIMIT_BYTES;
         }
         if let NativeOutcome::Completed(receipt) = outcome {
             let (traffic, body) = bytes[length..].split_at_mut(TRAFFIC_BYTES);
@@ -310,6 +321,16 @@ impl NativeCheckpoint {
         } else {
             (None, rest)
         };
+        let (writable_page_limit, rest) = if peer & PAGE_LIMIT_PEER_FLAG != 0 {
+            let (encoded, rest) = rest.split_first_chunk::<PAGE_LIMIT_BYTES>()?;
+            let limit = usize::try_from(u64::from_le_bytes(*encoded)).ok()?;
+            if limit == 0 {
+                return None;
+            }
+            (Some(limit), rest)
+        } else {
+            (None, rest)
+        };
         let completed =
             |status| NativeReceipt::decode(rest, operation, status).map(NativeOutcome::Completed);
         let outcome = match tag {
@@ -329,12 +350,15 @@ impl NativeCheckpoint {
         };
         Some((
             Self {
-                peer: HttpsPeer::from_selector((peer & !INTERNAL_PEER_FLAG).into())?,
+                peer: HttpsPeer::from_selector(
+                    (peer & !(INTERNAL_PEER_FLAG | PAGE_LIMIT_PEER_FLAG)).into(),
+                )?,
                 internal,
                 fingerprint: *fingerprint,
                 operation,
                 executable,
                 model_token_ceiling,
+                writable_page_limit,
             },
             outcome,
         ))

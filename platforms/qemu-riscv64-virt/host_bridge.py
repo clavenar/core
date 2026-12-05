@@ -1448,7 +1448,9 @@ def run_command(parser, lease_options, args, boot_sources):
                     goal.expect_classified_checkpoint(release, checkpoint_classification, checkpoint_source.get("journal_tag"))
                 if limit := checkpoint_source.get("writable_page_limit"):
                     if not args.bundle_sha256:
-                        raise ValueError("capped local checkpoint recovery requires a pinned standalone bundle")
+                        raise ValueError("capped checkpoint recovery requires a pinned standalone bundle")
+                    if native_inspection and tuple(map(int, release["version"].split("."))) < (0, 11, 276):
+                        raise ValueError("the pinned release lacks native HTTPS checkpoint writable-page limits")
                     goal.expect_checkpoint_page_limit(release, limit)
             except (OSError, ValueError) as error:
                 parser.error(str(error))

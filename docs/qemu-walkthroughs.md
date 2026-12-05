@@ -4568,9 +4568,8 @@ A local search checkpoint keeps the ceiling. Add `--writable-pages 256` to
 the goal creation command in the [local checkpoint walkthrough](#resume-a-local-search-checkpoint).
 After reboot, `agent resume` applies the saved limit and `goal budget` reports
 it. If the restored program needs more pages, the journal remains paused.
-The host-backed search also retains the ceiling across reboot.
-Native HTTPS checkpoints require an unlimited allowance.
-[Host-backed search recovery](#recover-a-host-mcp-search-checkpoint)
+Host-backed searches and native HTTPS checkpoints also retain the ceiling
+across reboot. [Host-backed search recovery](#recover-a-host-mcp-search-checkpoint) · [Native checkpoint ABI](native-syscall-abi.md#native-mcp-checkpoint)
 
 ```sh
 python3 -B -m unittest discover -s tests -k local_checkpoint_writable_page_limit -v

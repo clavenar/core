@@ -2359,6 +2359,12 @@ in `a1` and its generation in `a2` for a checkpoint with matching peer
 policy. Otherwise it returns -1 in `a0`. The shell prints that value as
 `checkpoint_model_token_ceiling=`.
 
+A finite writable-page ceiling sets bit 6 of the peer byte. It adds one
+positive little-endian `u64` after the executable identity and token ceiling
+when present. Pending and terminal records carry the same page ceiling.
+The host can verify it from the journal with the peer policy and outcome.
+The kernel checks the live goal's ceiling before it writes a pending record.
+
 The native checkpoint view distinguishes pending, completed, failed and
 cancelled records. State 10 (`NativeFailed`) retains the original peer
 fingerprint and traffic totals. Bits 0 and 1 of the native metadata
@@ -3085,9 +3091,8 @@ finished member leaves the total before its completion is collected.
 The count covers private writable user mappings. The physical allocator
 reserves frames at boot and retains them for task-slot reuse. Admission
 checks the live total plus the prospective member before installing the
-member or granting its startup file handles. Local and host-backed search
-checkpoints retain the ceiling. Native HTTPS checkpoints require an unlimited
-writable-page allowance.
+member or granting its startup file handles. Local searches, host-backed
+searches and native HTTPS checkpoints retain the configured ceiling.
 [Inspect goal memory](qemu-walkthroughs.md#inspect-live-goal-memory)
 
 ### RamFS read balances

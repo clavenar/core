@@ -822,9 +822,6 @@ impl Scheduler {
                 _ => None,
             });
         if let Some(operation) = native_operation {
-            if goal.writable_page_limit.is_some() {
-                return Err(Unavailable);
-            }
             match options.replace_checkpoint_generation {
                 Some(generation) if !journal.can_replace_native(generation) => {
                     return Err(AgentLaunchError::CheckpointGenerationMismatch);
