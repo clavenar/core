@@ -1200,6 +1200,11 @@ the owner. Standard model receipts display state and token charges.
 New Internal closed audit packets keep the operation and checkpoint
 accounting. Earlier audit packets still verify with their original digests.
 
+Ledger schema 26 keeps the salt for an Internal checkpoint's inference
+commitment in the private SQLite ledger. New checkpoint manifests
+display token accounting and the commitment. Recovery verifies it
+against the exact saved model receipts before consuming the claim.
+
 ### Run a supervised Hosted goal
 
 On AMD64 Debian 13, install `bubblewrap`, `gcc`, `libc6-dev` and `python3`.

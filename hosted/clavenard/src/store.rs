@@ -24,8 +24,8 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-// Version 25 admits the Internal goal policy in persisted summaries.
-pub const SCHEMA_VERSION: u32 = 25;
+// Version 26 keeps the Internal model evidence salt in the private checkpoint row.
+pub const SCHEMA_VERSION: u32 = 26;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -381,7 +381,7 @@ impl Store {
         }
         Ok(&manifest.goal == goal
             && planned_input.as_ref() == input
-            && manifest.model_operations == ledger::list(&self.connection, &goal.id)?
+            && checkpoint.model_agrees(&self.connection)?
             && manifest.tool_operations == tool_ledger::list(&self.connection, &goal.id)?)
     }
 
@@ -1002,6 +1002,12 @@ pub(crate) fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
                 output BLOB CHECK(output IS NULL OR length(output) <= 4096),
                 usage TEXT CHECK(usage IS NULL OR length(CAST(usage AS BLOB)) BETWEEN 1 AND 1024)
             ) STRICT;",
+        )?;
+    }
+    if version < 26 {
+        tx.execute_batch(
+            "ALTER TABLE goal_checkpoints ADD COLUMN model_nonce TEXT
+             CHECK(model_nonce IS NULL OR length(model_nonce) = 32);",
         )?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;

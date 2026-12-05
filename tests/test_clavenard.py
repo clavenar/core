@@ -1422,11 +1422,28 @@ class BrokerTest(unittest.TestCase):
                 require(self.runtime, "goal-pause", "goal", id=goal_id)
                 checkpoint = require(self.runtime, "checkpoint-inspect", "checkpoint", id=goal_id)["checkpoint"]
                 self.assertEqual(checkpoint["manifest"]["goal"]["egress"], "internal")
+                self.assertEqual(checkpoint["manifest"]["version"], 2)
+                self.assertEqual(checkpoint["manifest"]["model_operations"], [reply["operation"]])
+                self.assertRegex(checkpoint["manifest"]["model_evidence_sha256"], r"^[0-9a-f]{64}$")
+                self.assertNotIn("model_nonce", json.dumps(checkpoint))
                 recovery = {"id": goal_id, "generation": 1, "checkpoint_sha256": checkpoint["sha256"]}
                 claim = require(self.runtime, "checkpoint-claim", "checkpoint", **recovery)["checkpoint"]["claim"]["id"]
 
             backup_and_restore(self.runtime, state, restored)
             restored_args = tuple(restored if value == state else value for value in self.arguments)
+            ledger = restored / "goals.sqlite3"
+            with ledger_connection(ledger) as database:
+                original, = database.execute("SELECT result FROM model_operations WHERE goal_id=?", (goal_id,)).fetchone()
+                amended = json.loads(original)
+                amended["action"] = "skip"
+                database.execute("UPDATE model_operations SET result=? WHERE goal_id=?",
+                                 (json.dumps(amended), goal_id))
+            with serve(self.runtime, *restored_args):
+                refused = require(self.runtime, "goal-resume", "error", **recovery, claim_id=claim)
+                self.assertEqual((refused["code"], refused["message"]),
+                                 ("conflict", "the logical checkpoint resources differ"))
+            with ledger_connection(ledger) as database:
+                database.execute("UPDATE model_operations SET result=? WHERE goal_id=?", (original, goal_id))
             with serve(self.runtime, *restored_args):
                 resumed = require(self.runtime, "goal-resume", "goal", **recovery, claim_id=claim)["goal"]
                 self.assertEqual((resumed["egress"], resumed["definition"]), ("internal", pin))
