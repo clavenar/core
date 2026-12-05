@@ -555,20 +555,24 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         raise ValueError("the HiFive Unleashed boot record requires a native TLS profile")
     if network is not None:
         release["native_network"] = network
-    if "native_organizer" in metadata:
-        organizer = metadata["native_organizer"]
-        plan = "organize-file-v5.toml"
-        if (network is None or not isinstance(organizer, dict)
-                or set(organizer) - {"worker_sha256"} != {"definition", "plan_file", "plan_sha256"}
-                or organizer["definition"] != "organize-file@5" or organizer["plan_file"] != plan
-                or sums.get(plan) is None or sums[plan] != organizer["plan_sha256"]
-                or sha256(read_limited(directory / plan, 4096)).hexdigest() != sums[plan]):
-            raise ValueError("the organizer plan differs from its measured native release")
-        if "worker_sha256" in organizer:
-            worker = organizer["worker_sha256"]
+    for field, revision, filename, optional in (
+        ("native_organizer", "organize-file@5", "organize-file-v5.toml", {"worker_sha256"}),
+        ("native_model_search", "find-greeting@9", "find-greeting-v9.toml", set()),
+    ):
+        if field not in metadata:
+            continue
+        plan = metadata[field]
+        if (network is None or not isinstance(plan, dict)
+                or set(plan) - optional != {"definition", "plan_file", "plan_sha256"}
+                or plan["definition"] != revision or plan["plan_file"] != filename
+                or sums.get(filename) is None or sums[filename] != plan["plan_sha256"]
+                or sha256(read_limited(directory / filename, 4096)).hexdigest() != sums[filename]):
+            raise ValueError(f"the {revision} plan differs from its measured native release")
+        if "worker_sha256" in plan:
+            worker = plan["worker_sha256"]
             if not isinstance(worker, str) or not re.fullmatch(r"[a-f0-9]{64}", worker):
                 raise ValueError("invalid native organizer worker measurement")
-        release["native_organizer"] = organizer
+        release[field] = plan
     version = tuple(map(int, metadata["kernel_version"].split(".")))
     if "local_checkpoint_template" in metadata or version >= (0, 4, 198):
         name = "local-checkpoint.img"

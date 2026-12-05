@@ -15,7 +15,7 @@ from boot_bundle import (
 )
 from host_json import decode_json
 from machine_checkpoint import (
-    MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_RECORD, MODEL_TOKEN_BUDGET_EXHAUSTED,
+    MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_RECORD, MODEL_TOKEN_BUDGET_EXHAUSTED, MODEL_TOKEN_RESERVATION,
     native_model_plan_receipt, native_model_usage,
     valid_native_checkpoint_text,
 )
@@ -363,8 +363,9 @@ RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, NATIVE_INSPECT_GOAL: native_
 SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, **RECOVERY_GOALS, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
 NATIVE_CHECKPOINT_GOAL = "native-record-search"
 NATIVE_ORGANIZER_GOAL = "native-organize"
+NATIVE_SEARCH = "native-search"
 ORGANIZER_SOURCE = "approved Hello from work"
-NATIVE_GOALS = {"native-probe": "https-probe", "native-search": "mcp-call",
+NATIVE_GOALS = {"native-probe": "https-probe", NATIVE_SEARCH: "mcp-call",
                 NATIVE_CHECKPOINT_GOAL: "mcp-call", NATIVE_ORGANIZER_GOAL: "mcp-call"}
 MEASURE_INPUT_GOAL = "measure-input"
 WASI_COMMAND_GOAL = "wasi-command"
@@ -376,6 +377,12 @@ SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 
 
 NATIVE_MAX_TRAFFIC = 32768
+GREETING_REPLY = b"Hello from RamFS\r\n"
+LOCAL_SEARCH_AUDIT = (
+    rb"^agent=" + HANDLE + rb" program=grep bytes=1024 file=yes accepted child=(?P<search_helper>"
+    + HANDLE + rb") caller=agent caller_child=(?P<search_caller>" + HANDLE
+    + rb") tool=text\.search@1 elf_sha256=(?P<search_elf_sha256>[0-9a-f]{64})\r?$"
+)
 
 
 def native_steps(spec, release):
@@ -387,19 +394,29 @@ def native_steps(spec, release):
         operation = spec["operation"]
         if operation not in ("mcp-call", "mcp-read", MODEL_PLAN):
             raise ValueError("the Native checkpoint operation must be mcp-call, mcp-read or native-model-plan")
+    elif spec["definition"] == NATIVE_SEARCH and "operation" in spec:
+        fields.remove("operation")
+        operation = spec["operation"]
+        if operation != MODEL_PLAN:
+            raise ValueError("the Native model search operation must be native-model-plan")
     resource = operation == "mcp-read"
     model = operation == MODEL_PLAN
+    model_search = model and not checkpoint
     if resource and (release or {}).get("native_resource_checkpoint") is not True:
         raise ValueError("the measured release does not support Native MCP resource checkpoints")
-    if model and (release or {}).get("native_model_checkpoint") is not True:
+    if model and checkpoint and (release or {}).get("native_model_checkpoint") is not True:
         raise ValueError("the measured release does not support Native model checkpoints")
+    if model_search and not (release or {}).get("native_model_search"):
+        raise ValueError("the measured release does not include the Native model search plan")
     model_limit = spec.get("model_tokens")
     if "model_tokens" in fields:
         if not model or type(model_limit) is not int or not 0 <= model_limit < 2**64:
             raise ValueError("model_tokens requires a Native model plan and an unsigned 64-bit integer")
-        if not supports_model_token_ceiling(release):
-            raise ValueError("the measured release does not support goal model token ceilings")
         fields.remove("model_tokens")
+    elif model_search:
+        model_limit = MODEL_TOKEN_RESERVATION
+    if model_limit is not None and not supports_model_token_ceiling(release):
+        raise ValueError("the measured release does not support goal model token ceilings")
     organizer = spec["definition"] == NATIVE_ORGANIZER_GOAL
     if organizer:
         fields -= {"destination", "source_name", "text", "input_sha256"}
@@ -452,7 +469,7 @@ def native_steps(spec, release):
             "mcp-tool-failed": b"tool failed", "mcp-rpc-error": b"RPC error", "checkpoint-reply-limit": b"complete",
         }[failure]
         expectation = {"expected_failure": failure}
-    if resource or model:
+    if resource or model and checkpoint:
         expectation["checkpoint_operation"] = operation
     audit = (
         rb"(?m)^goal=(?P<network_goal>" + HANDLE + rb") entries=1 overwritten=0\r?\n"
@@ -483,6 +500,16 @@ def native_steps(spec, release):
         balance = f"model_tokens=available available={model_limit} reserved=0 spent=0".encode("ascii")
         policy_status += (("goal budget", rb"(?m)^" + balance + rb"\r?$"),)
         expectation["model_token_ceiling"] = model_limit
+    if model_search:
+        search = action == "search"
+        expectation["expected_definition_sha256"] = release["native_model_search"]["plan_sha256"]
+        expectation["local_search_read_bytes"] = len(GREETING_REPLY) if search else 0
+        expectation["model_plan_bytes"] = reply_bytes
+        if search:
+            expectation["reply_bytes"] = len(GREETING_REPLY)
+            expectation["expected_reply_sha256"] = sha256(GREETING_REPLY).hexdigest()
+            reply_pattern = rb"(?m)^" + re.escape(GREETING_REPLY.rstrip(b"\r\n")) + rb"\r?$"
+        return native_model_search_steps(network, policy_status, audit, reply_pattern, search), expectation
     if organizer:
         destination = spec.get("destination", "final.txt")
         source_name = spec.get("source_name", "source.txt")
@@ -539,6 +566,41 @@ def native_steps(spec, release):
     return steps, expectation
 
 
+def native_model_search_steps(network, policy_status, audit, reply, search):
+    if search:
+        limits = "--children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 1042"
+        grant = (("goal grant-file --delegate-to grep --argument Hello /hello.txt", b"file granted"),)
+        available, spent, read_bytes = 580, 462, 18
+        delegation = rb"(?m)^goal=" + HANDLE + rb" entries=1 overwritten=0\r?\n" + LOCAL_SEARCH_AUDIT
+    else:
+        limits = "--read-bytes 0 --reply-bytes 5"
+        grant = ()
+        available, spent, read_bytes = 0, 5, 0
+        delegation = rb"(?m)^goal=" + HANDLE + rb" entries=0 overwritten=0\r?$"
+    reply_balance = f"available={available} reserved=0 spent={spent}".encode("ascii")
+    read_balance = f"read_bytes={read_bytes} read_limit_bytes={read_bytes} read_remaining_bytes=0".encode("ascii")
+    closed_budget = (
+        rb"(?ms)^goal=(?P<model_budget_goal>" + HANDLE + rb")\r?\n^" + reply_balance + rb"\r?$"
+        rb".*^model_tokens=measured available=0 reserved=0 spent=(?P<model_tokens_spent>[0-9]{1,4})\r?$"
+        rb".*^model_prompt_tokens=(?P<model_prompt_tokens>[0-9]{1,4})"
+        rb" generated_tokens=(?P<model_generated_tokens>[0-9]{1,2})\r?$.*^" + read_balance + rb"\r?$"
+    )
+    return (
+        (None, b"Clavenar kernel booted"),
+        (f"goal create {limits} {network}", CREATED),
+        *policy_status,
+        *grant,
+        ("agent run hello --plan find-greeting@9", LAUNCHED),
+        ("agent status", rb"(?m)^definition=find-greeting@9 sha256=(?P<definition_sha256>[0-9a-f]{64})\r?$"),
+        ("wait hello", b"hello exited 0x0000000000000000"),
+        ("recv hello", reply),
+        ("goal close", b"goal closed"),
+        ("goal budget --last-closed", closed_budget),
+        ("goal audit --last-closed", delegation),
+        ("goal audit --https-results --last-closed", audit),
+    )
+
+
 def native_organizer_steps(network, policy_status, audit, source_name, destination, source_text, worker, worker_pin):
     pin = f" --agent-sha256 {worker_pin}" if worker_pin else ""
     source = "/work/" + source_name
@@ -562,10 +624,7 @@ def native_organizer_steps(network, policy_status, audit, source_name, destinati
          rb"Suspended child=(?P<suspended_organizer>" + HANDLE + rb")\r?$"),
         ("agent resume", rb"(?m)^agent resumed\r?$"),
         (f"wait {worker}", rb"(?m)^" + worker.encode("ascii") + rb" exited 0x0000000000000000\r?$"),
-        ("goal audit",
-         rb"(?m)^agent=" + HANDLE + rb" program=grep bytes=1024 file=yes accepted child=(?P<search_helper>"
-         + HANDLE + rb") caller=agent caller_child=(?P<search_caller>" + HANDLE
-         + rb") tool=text\.search@1 elf_sha256=(?P<search_elf_sha256>[0-9a-f]{64})\r?$"),
+        ("goal audit", rb"(?m)" + LOCAL_SEARCH_AUDIT),
         ("goal audit --https-results", audit),
         ("goal diff --digest", BATCH),
         ("goal diff --via echo", REVIEW),
@@ -1097,7 +1156,7 @@ class MachineGoal:
 
         if spec["definition"] in NATIVE_GOALS:
             operation = NATIVE_GOALS[spec["definition"]]
-            if network_expectation.get("checkpoint_operation") == MODEL_PLAN:
+            if spec.get("operation") == MODEL_PLAN:
                 operation = MODEL_PLAN
             self.receipt.update(peer=spec["peer"], operation=operation,
                                 timeout_ms=spec.get("timeout_ms", 5000),
@@ -1300,17 +1359,26 @@ class MachineGoal:
         if "model_prompt_tokens" in fields:
             prompt = int(fields["model_prompt_tokens"])
             generated = int(fields["model_generated_tokens"])
-            if "model_action" in fields:
-                action = fields["model_action"]
+            model_search = self.receipt["definition"] == NATIVE_SEARCH and self.receipt.get("operation") == MODEL_PLAN
+            action = fields.get("model_action")
+            if model_search:
+                action = action or self.receipt["expected_model_action"]
+                if (prompt != self.receipt.get("model_prompt_tokens", prompt)
+                        or generated != self.receipt.get("model_generated_tokens", generated)):
+                    raise ValueError("the reported model decision and settled token usage differ")
+            if action is not None:
                 if action != self.receipt.get("expected_model_action", action):
                     raise ValueError("the native model decision differs from the approved action")
                 fields.update(native_model_plan_receipt(action, prompt, generated))
+                if model_search:
+                    fields["model_plan_sha256"] = fields["reply_sha256"]
             else:
                 fields.update(native_model_usage(prompt, generated))
         if "model_tokens_spent" in fields:
             spent = int(fields["model_tokens_spent"])
+            usage = fields if "model_prompt_tokens" in fields else self.receipt
             if (fields.pop("model_budget_goal") != self.receipt["goal_id"]
-                    or spent != self.receipt["model_prompt_tokens"] + self.receipt["model_generated_tokens"]
+                    or spent != usage["model_prompt_tokens"] + usage["model_generated_tokens"]
                     or spent > self.receipt["model_token_ceiling"]):
                 raise ValueError("the closed goal model token balance differs from the measured usage or ceiling")
             fields["model_tokens_spent"] = spent
@@ -1357,11 +1425,14 @@ class MachineGoal:
                                           or not 0 < int(fields["network_tx"]) <= self.receipt["tx_limit"]
                                           or not 0 < int(fields["network_rx"]) <= self.receipt["rx_limit"]):
             raise ValueError("native HTTPS audit differs from the admitted launch or traffic budget")
-        if "network_reply_sha256" in fields and (
-                fields["network_reply_sha256"] != self.receipt.get("expected_reply_sha256", self.receipt.get("reply_sha256"))
-                or int(fields["network_reply_bytes"]) != self.receipt["reply_bytes"]):
-            self.receipt["failure"] = "native-reply-mismatch"
-            raise ValueError("native HTTPS result metadata differs from the admitted reply")
+        if "network_reply_sha256" in fields:
+            expected = self.receipt.get("model_plan_sha256") or self.receipt.get(
+                "expected_reply_sha256", self.receipt.get("reply_sha256")
+            )
+            length = self.receipt.get("model_plan_bytes", self.receipt["reply_bytes"])
+            if fields["network_reply_sha256"] != expected or int(fields["network_reply_bytes"]) != length:
+                self.receipt["failure"] = "native-reply-mismatch"
+                raise ValueError("native HTTPS result metadata differs from the admitted reply")
         for name in ("base_revision", "cpu_ns", "read_bytes", "reply_bytes", "suppressed", "wakeups",
                      "samples", "network_tx", "network_rx", "network_elapsed", "peer_timeout",
                      "network_reply_bytes", "deadline_ns", "worker_exit_status", "checkpoint_model_token_ceiling"):

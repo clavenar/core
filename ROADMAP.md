@@ -144,6 +144,11 @@ The signed report includes both journals and checks
 their backup digests, cold offline recovery and transmit refusals.
 [Paired native checkpoints](docs/qemu-walkthroughs.md#run-and-recover-a-managed-native-mcp-call)
 
+The pinned Native greeting plan accepts a verified search or skip decision
+from an approved local-only model. Its managed goal checks the settled
+token budget and the scoped local tool invocation. A skip goal uses no
+file grant. [Native model-guided search](docs/qemu-walkthroughs.md#search-a-granted-file-with-a-native-model-decision)
+
 The managed standalone organizer uses a scoped local search and a native
 MCP call on Linux TAP. An independent reviewer and monitor verify the
 committed rename. Both architectures recover each other's approved tree

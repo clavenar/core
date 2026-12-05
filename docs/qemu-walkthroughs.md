@@ -3084,6 +3084,19 @@ and 18 bytes charged for reading the file. A skip decision prints the
 typed model reply with zero tool invocations and zero file reads. An
 invalid model reply ends the goal's worker before any file read.
 
+The managed `native-search` goal can run this plan from a signed TLS
+bundle that measures `find-greeting@9`. Pass the following file to the
+launcher with `--goal-spec` and the approved `--native-tap`.
+
+```json
+{"schema":1,"definition":"native-search","operation":"native-model-plan","peer":"secondary","reply":"search","model_tokens":2080}
+```
+
+The machine receipt binds the approved decision and settled token counts
+to the measured definition, local search and verified model result. A
+goal with `"reply":"skip"` expects a skip decision and receives no file
+grant.
+
 #### Exercise MCP 2026-07-28
 
 With the same loopback fixture running, run the mixed-version QEMU case

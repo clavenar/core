@@ -2358,6 +2358,8 @@ def check_native_model_search(host, guest, *, credentials, profile):
             require_model_tokens(budget, "reserved", reserved=2080)
         else:
             require_model_tokens(budget, "measured", spent=65)
+            if b"model_prompt_tokens=55 generated_tokens=10" not in budget.splitlines():
+                raise RuntimeError("The goal budget omitted the measured prompt and generation counts")
         delegation = guest_command(guest, "goal audit --last-closed")
         calls = [line for line in delegation.splitlines() if b"tool=text.search@1" in line]
         reads = f"read_bytes={read_bytes} read_limit_bytes=18 read_remaining_bytes={18 - read_bytes}".encode()

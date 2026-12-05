@@ -876,6 +876,14 @@ fn show_budget(handle: Option<usize>, scope: GoalBudgetScope) {
             b" spent=",
             decimal(spent, &mut [0; DIGITS]),
         ]);
+        if let ModelTokenBudget::Measured { prompt, generated } = tokens {
+            print_line(&[
+                b"model_prompt_tokens=",
+                decimal(prompt.into(), &mut [0; DIGITS]),
+                b" generated_tokens=",
+                decimal(generated.into(), &mut [0; DIGITS]),
+            ]);
+        }
     }
     if let Some((cpu, helpers)) = goal::cpu_budget(handle, scope) {
         print_line(&[b"cpu_ms=", decimal(cpu.used_ms, &mut [0; DIGITS])]);

@@ -233,13 +233,14 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
             metadata["rv64_image"] = {"file": boot_image.name, "format": "riscv-image-v0.2",
                                      "sha256": sha256(flat).hexdigest()}
         if network is not None:
-            plan = "organize-file-v5.toml"
-            definition = (ROOT / "userspace/hello/definitions" / plan).read_bytes()
-            (output / plan).write_bytes(definition)
-            metadata["native_organizer"] = {
-                "definition": "organize-file@5", "plan_file": plan,
-                "plan_sha256": sha256(definition).hexdigest(),
-            }
+            for capability, plan_revision, plan in (
+                ("native_organizer", "organize-file@5", "organize-file-v5.toml"),
+                ("native_model_search", "find-greeting@9", "find-greeting-v9.toml"),
+            ):
+                definition = (ROOT / "userspace/hello/definitions" / plan).read_bytes()
+                (output / plan).write_bytes(definition)
+                metadata[capability] = {"definition": plan_revision, "plan_file": plan,
+                                        "plan_sha256": sha256(definition).hexdigest()}
         (output / metadata["ramfs_journal_template"]).write_bytes(EMPTY_TREE)
         (output / metadata["extended_tree_template"]).write_bytes(EMPTY_EXTENDED_TREE)
         (output / metadata["local_checkpoint_template"]).write_bytes(EMPTY_CHECKPOINT)
