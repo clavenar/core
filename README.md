@@ -1323,8 +1323,16 @@ The supervisor reports `cpu_ms` of 150 and `hierarchy.reserved_cpu_ms` of
 Child admission and its reservation commit together. When the child stops,
 the ledger charges its measured cgroup CPU time, rounded up to milliseconds
 and capped at its allowance. The same transaction releases the unused
-portion for another child. A child closed before launch returns its full
+portion for another child. Cancelling a queued child returns its full
 allowance. A worker outcome with missing usage retains the full charge.
+
+Set `--child-memory-mib 128` on the supervisor command to cap the total
+memory reserved by its children. With a Linux profile whose `memory_mib`
+is 64, two ready or running children fill that ceiling. The daemon checks
+both budgets before admitting a child. The supervisor reports the ceiling
+and reserved MiB in `hierarchy.memory`. Schema 34 retains those balances
+through restart and backup. A terminal outcome returns the full memory
+reservation in the same commit that settles CPU.
 
 Each child inherits the pinned Linux sandbox and can request up to the
 supervisor's wall-time limit for its worker. The initial offline authority
@@ -1353,7 +1361,7 @@ and running children that selected it. Revocation for hierarchical goals
 uses the explicit command and their reflex watches can observe outcomes.
 After restart, the ledger retains the receipts and marks unstarted sealed
 input discarded. Reissue the exact original file to restore the source and
-the queued children that selected it. The original grant IDs and CPU
+the queued children that selected it. The original grant IDs and resource
 reservations are retained.
 
 ```sh

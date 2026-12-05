@@ -1,9 +1,10 @@
-//! Reserve CPU and delegate sealed input for offline Linux child goals.
+//! Reserve CPU and memory and delegate sealed input for offline Linux child goals.
 
 use super::{
-    EgressPolicy, Goal, GoalId, GoalState, GoalSummary, Goals, persistence_error, valid_id,
-    valid_sha256,
+    EgressPolicy, Goal, GoalId, GoalState, GoalSummary, Goals, configured_backend,
+    persistence_error, valid_id, valid_sha256,
 };
+use crate::backend::Backend;
 use crate::cgroup::ResourceUsage;
 use crate::protocol::{CreateGoal, ErrorCode, Reply};
 use crate::sandbox::{InputGrant, InputOrigin, InputState};
@@ -13,10 +14,19 @@ use std::collections::BTreeMap;
 use std::io;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChildMemoryBudget {
+    pub limit_mib: u32,
+    pub reserved_mib: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "role", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum GoalHierarchy {
     Supervisor {
         reserved_cpu_ms: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory: Option<ChildMemoryBudget>,
     },
     Child {
         parent: GoalId,
@@ -24,12 +34,15 @@ pub enum GoalHierarchy {
         charged_cpu_ms: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_grant_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory_mib: Option<u16>,
     },
 }
 
 pub(super) struct ChildAdmission {
     pub supervisor: GoalSummary,
     pub input: Option<InputGrant>,
+    pub memory_mib: Option<u16>,
 }
 
 impl Goal {
@@ -61,6 +74,12 @@ impl Goals {
             return Err(Reply::error(
                 ErrorCode::InvalidRequest,
                 "supply a supervisor and a valid input grant ID",
+            ));
+        }
+        if request.child_memory_mib.is_some() && request.child_cpu_ms.is_none() {
+            return Err(Reply::error(
+                ErrorCode::InvalidRequest,
+                "a supervisor memory ceiling requires a supervisor CPU budget",
             ));
         }
         if request.child_cpu_ms.is_none() && request.parent.is_none() {
@@ -104,7 +123,11 @@ impl Goals {
             .filter(|goal| goal.owner == owner)
             .ok_or_else(|| Reply::error(ErrorCode::NotFound, "the supervisor does not exist"))?;
         let mut updated = parent.summary.clone();
-        let Some(GoalHierarchy::Supervisor { reserved_cpu_ms }) = &mut updated.hierarchy else {
+        let Some(GoalHierarchy::Supervisor {
+            reserved_cpu_ms,
+            memory,
+        }) = &mut updated.hierarchy
+        else {
             return Err(Reply::error(
                 ErrorCode::Forbidden,
                 "the parent has no delegable CPU budget",
@@ -143,6 +166,29 @@ impl Goals {
         }
         request.sandbox_sha256.clone_from(&updated.sandbox_sha256);
         request.timeout_ms = Some(timeout);
+        let memory_mib = if let Some(memory) = memory {
+            let limits = configured_backend(&self.backends, updated.sandbox_sha256.as_deref())?
+                .and_then(Backend::limits)
+                .ok_or_else(|| {
+                    Reply::error(
+                        ErrorCode::Unavailable,
+                        "the supervisor sandbox has no memory limit",
+                    )
+                })?;
+            memory.reserved_mib = memory
+                .reserved_mib
+                .checked_add(u32::from(limits.memory_mib))
+                .filter(|reserved| *reserved <= memory.limit_mib)
+                .ok_or_else(|| {
+                    Reply::error(
+                        ErrorCode::Limit,
+                        "the supervisor memory allowance is exhausted",
+                    )
+                })?;
+            Some(limits.memory_mib)
+        } else {
+            None
+        };
         let input = request
             .parent_input
             .as_deref()
@@ -151,6 +197,7 @@ impl Goals {
         Ok(Some(ChildAdmission {
             supervisor: updated,
             input,
+            memory_mib,
         }))
     }
 
@@ -293,6 +340,7 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid Hosted goal hierarchy");
     let retained: BTreeMap<_, _> = goals.iter().map(|goal| (&goal.summary.id, goal)).collect();
     let mut child_reservations = BTreeMap::<_, u32>::new();
+    let mut live_memory = BTreeMap::<_, u32>::new();
     for goal in goals {
         let summary = &goal.summary;
         let Some(hierarchy) = &summary.hierarchy else {
@@ -317,8 +365,14 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
             return Err(invalid());
         }
         match hierarchy {
-            GoalHierarchy::Supervisor { reserved_cpu_ms } => {
+            GoalHierarchy::Supervisor {
+                reserved_cpu_ms,
+                memory,
+            } => {
                 if *reserved_cpu_ms > cpu
+                    || memory.as_ref().is_some_and(|budget| {
+                        budget.limit_mib == 0 || budget.reserved_mib > budget.limit_mib
+                    })
                     || !matches!(
                         summary.state,
                         GoalState::Ready | GoalState::Cancelled | GoalState::Closed
@@ -339,10 +393,13 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
                 parent,
                 charged_cpu_ms,
                 source_grant_id,
+                memory_mib,
             } => {
                 let supervisor = retained.get(parent).ok_or_else(invalid)?;
-                let Some(GoalHierarchy::Supervisor { reserved_cpu_ms }) =
-                    supervisor.summary.hierarchy.as_ref()
+                let Some(GoalHierarchy::Supervisor {
+                    reserved_cpu_ms,
+                    memory,
+                }) = supervisor.summary.hierarchy.as_ref()
                 else {
                     return Err(invalid());
                 };
@@ -385,7 +442,35 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
                     .checked_add(charged_cpu_ms.unwrap_or(cpu))
                     .filter(|total| total <= reserved_cpu_ms)
                     .ok_or_else(invalid)?;
+                match (memory_mib, memory) {
+                    (None, None) => {}
+                    (Some(mib), Some(budget))
+                        if (1..=budget.limit_mib).contains(&u32::from(*mib)) =>
+                    {
+                        if live {
+                            let total = live_memory.entry(parent).or_default();
+                            *total = total
+                                .checked_add(u32::from(*mib))
+                                .filter(|total| *total <= budget.reserved_mib)
+                                .ok_or_else(invalid)?;
+                        } else if charged_cpu_ms.is_none() {
+                            return Err(invalid());
+                        }
+                    }
+                    _ => return Err(invalid()),
+                }
             }
+        }
+    }
+    // Unlike CPU, every memory reservation is released with the terminal child.
+    for goal in goals {
+        if let Some(GoalHierarchy::Supervisor {
+            memory: Some(memory),
+            ..
+        }) = &goal.summary.hierarchy
+            && memory.reserved_mib != live_memory.get(&goal.summary.id).copied().unwrap_or(0)
+        {
+            return Err(invalid());
         }
     }
     Ok(())

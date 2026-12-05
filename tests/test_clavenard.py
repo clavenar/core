@@ -2379,15 +2379,27 @@ class SandboxTest(unittest.TestCase):
         return config, parent
 
     @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
-    def test_child_cpu_reservations_survive_backup_and_cancel(self):
+    def test_child_reservations_survive_backup_and_cancel(self):
         config, cgroups = self.delegated_profile("burn")
         state, restored = self.runtime / "state", self.runtime / "restored"
+
+        def memory(goal, reserved):
+            self.assertEqual(goal["hierarchy"]["memory"], {"limit_mib": 128, "reserved_mib": reserved})
+
+        def parent_status():
+            return require(self.runtime, "goal-status", "goal", id=parent)["goal"]
+
         with serve(self.runtime, "--config", config, "--state", state):
+            for options in ({"child_memory_mib": 128}, {"child_cpu_ms": 800, "child_memory_mib": 63}):
+                refused = require(self.runtime, "goal-create", "error", name="Refused supervisor", egress="offline", **options)
+                self.assertEqual(refused["code"], "invalid-request")
             created = run([DAEMON, "goal", self.runtime, "create", "Supervisor", "--egress", "offline",
-                           "--child-cpu-ms", "800", "--timeout-ms", "2000"], capture_output=True, check=True, timeout=4)
+                           "--child-cpu-ms", "800", "--child-memory-mib", "128", "--timeout-ms", "2000"],
+                          capture_output=True, check=True, timeout=4)
             supervisor = json.loads(created.stdout)["result"]["goal"]
             parent = supervisor["id"]
-            self.assertEqual(supervisor["hierarchy"], {"role": "supervisor", "reserved_cpu_ms": 0})
+            self.assertEqual(supervisor["hierarchy"]["reserved_cpu_ms"], 0)
+            memory(supervisor, 0)
             self.assertEqual(require(self.runtime, "goal-start", "error", id=parent)["code"], "forbidden")
             child = {"name": "Child work", "egress": "offline", "parent": parent, "cpu_ms": 100}
             for overrides, refusal in (
@@ -2410,29 +2422,49 @@ class SandboxTest(unittest.TestCase):
                 self.assertEqual(json.loads(recorded), supervisor)
                 database.execute("DROP TRIGGER hold_child")
             first = require(self.runtime, "goal-create", "goal", **child)["goal"]
-            second = require(self.runtime, "goal-create", "goal", **(child | {"cpu_ms": 700}))["goal"]
+            second = require(self.runtime, "goal-create", "goal", **(child | {"cpu_ms": 600}))["goal"]
             for admitted in (first, second):
-                self.assertEqual(admitted["hierarchy"], {"role": "child", "parent": parent})
+                self.assertEqual(admitted["hierarchy"], {"role": "child", "parent": parent, "memory_mib": 64})
                 self.assertEqual(admitted["sandbox_sha256"], supervisor["sandbox_sha256"])
                 self.assertEqual(admitted["timeout_ms"], 2000)
             self.assertEqual(require(self.runtime, "goal-create", "error", **(child | {"parent": first["id"]}))["code"],
                              "forbidden")
 
         backup = backup_and_restore(self.runtime, state, restored)
-        self.assertGreaterEqual(backup["backup"]["schema"], 31)
+        self.assertGreaterEqual(backup["backup"]["schema"], 34)
         first, second = first["id"], second["id"]
         args = ("--config", config, "--state", restored)
+        with ledger_connection(restored / "goals.sqlite3") as database:
+            saved_summary, = database.execute("SELECT summary FROM goals WHERE id=?", (parent,)).fetchone()
+            invalid = json.loads(saved_summary)
+            invalid["hierarchy"]["memory"]["reserved_mib"] = 64
+            database.execute("UPDATE goals SET summary=? WHERE id=?", (json.dumps(invalid), parent))
+        with self.assertRaisesRegex(AssertionError, "invalid Hosted goal hierarchy"), serve(self.runtime, *args):
+            self.fail("the daemon started with an incomplete memory reservation")
+        with ledger_connection(restored / "goals.sqlite3") as database:
+            database.execute("UPDATE goals SET summary=? WHERE id=?", (saved_summary, parent))
+
         with serve(self.runtime, *args) as daemon:
             saved = require(self.runtime, "goal-status", "goal", id=parent)["goal"]
-            self.assertEqual(saved["hierarchy"]["reserved_cpu_ms"], 800)
+            self.assertEqual(saved["hierarchy"]["reserved_cpu_ms"], 700)
+            memory(saved, 128)
             self.assertEqual(require(self.runtime, "goal-create", "error", **(child | {"cpu_ms": 1}))["code"], "limit")
+            self.assertEqual(require(self.runtime, "goal-status", "goal", id=parent)["goal"], saved)
             self.assertEqual(require(self.runtime, "goal-grant-input", "error", id=first, data_hex="ff")["code"], "forbidden")
             self.assertEqual(require(self.runtime, "publication-stage", "error", id=first, target="result")["code"], "forbidden")
             self.assertEqual(require(self.runtime, "goal-pause", "error", id=first)["code"], "forbidden")
             require(self.runtime, "goal-start", "goal", id=first)
             self.assertEqual(await_outcome(self.runtime, first)["state"], "cpu-limit")
+            memory(parent_status(), 64)
+            queued = require(self.runtime, "goal-create", "goal", **child)["goal"]["id"]
+            memory(parent_status(), 128)
+            require(self.runtime, "goal-cancel", "goal", id=queued)
+            memory(parent_status(), 64)
+            require(self.runtime, "goal-close", "goal", id=queued)
+            require(self.runtime, "goal-forget", "goal-forgotten", id=queued)
             self.assertEqual(require(self.runtime, "goal-close", "error", id=parent)["code"], "invalid-state")
             require(self.runtime, "goal-start", "goal", id=second)
+            self.assertEqual((cgroups / f"clv-goal-{second}" / "memory.max").read_text().strip(), str(64 * 1024 * 1024))
             with ledger_connection(restored / "goals.sqlite3") as database:
                 database.execute("""
                     CREATE TRIGGER hold_child_cancel BEFORE UPDATE ON goals
@@ -2443,22 +2475,25 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(require(self.runtime, "goal-cancel", "error", id=parent)["code"], "unavailable")
             self.assertFalse((cgroups / f"clv-goal-{second}").exists())
             held = require(self.runtime, "goal-status", "goal", id=parent)["goal"]
-            self.assertEqual((held["state"], held["hierarchy"]["reserved_cpu_ms"]), ("ready", 800))
+            self.assertEqual((held["state"], held["hierarchy"]["reserved_cpu_ms"]), ("ready", 700))
+            memory(held, 64)
             daemon.kill()
             daemon.wait(timeout=3)
 
         with serve(self.runtime, *args):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=second)["goal"]["state"], "running")
+            memory(parent_status(), 64)
             self.assertEqual(require(self.runtime, "goal-close", "error", id=parent)["code"], "invalid-state")
             with ledger_connection(restored / "goals.sqlite3") as database:
                 database.execute("DROP TRIGGER hold_child_cancel")
             recovered = await_outcome(self.runtime, second)
             self.assertEqual(recovered["state"], "cancelled")
             usec = require(self.runtime, "goal-usage", "goal-usage", id=second)["usage"]["cpu_usec"]
-            charge = min((usec + 999) // 1000, 700)
+            charge = min((usec + 999) // 1000, 600)
             self.assertEqual(recovered["hierarchy"]["charged_cpu_ms"], charge)
             cancelled = require(self.runtime, "goal-cancel", "goal", id=parent)["goal"]
             self.assertEqual((cancelled["state"], cancelled["hierarchy"]["reserved_cpu_ms"]), ("cancelled", 100 + charge))
+            memory(cancelled, 0)
             for goal in (parent, first, second):
                 require(self.runtime, "goal-close", "goal", id=goal)
             self.assertEqual(require(self.runtime, "goal-forget", "error", id=parent)["code"], "invalid-state")
@@ -2466,6 +2501,39 @@ class SandboxTest(unittest.TestCase):
                 audit = require(self.runtime, "goal-audit", "goal-audit", id=goal)["packet"]["record"]
                 self.assertIn("hierarchy", audit["goal"])
                 require(self.runtime, "goal-forget", "goal-forgotten", id=goal)
+
+    @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
+    def test_failed_child_launch_settles_memory_after_rollback_refusal(self):
+        config, cgroups = self.delegated_profile("burn")
+        launcher = self.runtime / "fixture-bwrap"
+        launcher.write_bytes(Path(LAUNCHER).read_bytes())
+        launcher.chmod(0o700)
+        profile = self.runtime / "worker.json"
+        settings = json.loads(profile.read_bytes())
+        settings["launcher"] = str(launcher)
+        profile.write_text(json.dumps(settings))
+        ledger = self.runtime / "state"
+        with serve(self.runtime, "--config", config, "--state", ledger):
+            parent = create(self.runtime, "Supervisor", egress="offline", child_cpu_ms=200, child_memory_mib=64)
+            child = create(self.runtime, "Child", egress="offline", parent=parent, cpu_ms=50)
+            with ledger_connection(ledger / "goals.sqlite3") as database:
+                database.execute("""
+                    CREATE TRIGGER hold_launch_rollback BEFORE UPDATE ON goals
+                    WHEN json_extract(OLD.summary, '$.state') = 'running'
+                     AND json_extract(NEW.summary, '$.state') = 'ready'
+                    BEGIN SELECT RAISE(ABORT, 'fixture holds launch rollback'); END
+                """)
+            launcher.rename(launcher.with_suffix(".removed"))
+            self.assertEqual(require(self.runtime, "goal-start", "error", id=child)["code"], "unavailable")
+            failed = await_outcome(self.runtime, child)
+            self.assertEqual(failed["state"], "failed")
+            self.assertEqual(failed["hierarchy"]["charged_cpu_ms"], 50)
+            saved = require(self.runtime, "goal-status", "goal", id=parent)["goal"]
+            self.assertEqual(saved["hierarchy"]["memory"], {"limit_mib": 64, "reserved_mib": 0})
+            self.assertFalse((cgroups / f"clv-goal-{child}").exists())
+            with ledger_connection(ledger / "goals.sqlite3") as database:
+                self.assertEqual(database.execute("SELECT COUNT(*) FROM worker_domains").fetchone()[0], 0)
+                self.assertEqual(database.execute("SELECT COUNT(*) FROM pending_worker_outcomes").fetchone()[0], 0)
 
     @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
     def test_child_releases_only_unused_cpu_when_the_outcome_commits(self):

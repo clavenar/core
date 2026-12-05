@@ -27,7 +27,7 @@ use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
 // Version 33 records the source grant for delegated child input.
-pub const SCHEMA_VERSION: u32 = 33;
+pub const SCHEMA_VERSION: u32 = 34;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -510,7 +510,7 @@ impl Store {
             .map_err(io::Error::other)?;
         // A failed terminal write leaves both the charge and the credit pending.
         let mut finished = summary.clone();
-        let supervisor = settle_child_cpu(&tx, owner, &mut finished, usage)?;
+        let supervisor = settle_child_reservations(&tx, owner, &mut finished, usage)?;
         let text = serde_json::to_string(&finished)?;
         let changed = tx.execute("UPDATE goals SET summary=?3, output=?4, usage=?5, input=?6 WHERE id=?1 AND owner=?2",
             params![summary.id.as_str(), owner, text, stdout, usage_json, input]).map_err(io::Error::other)?;
@@ -1103,7 +1103,7 @@ fn owned_summary(
     Ok(serde_json::from_str(&text)?)
 }
 
-fn settle_child_cpu(
+fn settle_child_reservations(
     database: &Connection,
     owner: libc::uid_t,
     summary: &mut GoalSummary,
@@ -1112,12 +1112,13 @@ fn settle_child_cpu(
     let Some(GoalHierarchy::Child {
         parent,
         charged_cpu_ms: None,
+        memory_mib,
         ..
     }) = &summary.hierarchy
     else {
         return Ok(None);
     };
-    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid child CPU reservation");
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid child reservation");
     let prior = owned_summary(database, owner, &summary.id)?;
     if !matches!(prior.state, GoalState::Ready | GoalState::Running) {
         return Ok(None);
@@ -1135,15 +1136,26 @@ fn settle_child_cpu(
         usage.map_or(allowance, |usage| measured_charge(usage, allowance))
     };
     let credit = allowance - charge;
-    let supervisor = if credit > 0 {
+    let supervisor = if credit > 0 || memory_mib.is_some() {
         let mut supervisor = owned_summary(database, owner, parent)?;
-        let Some(GoalHierarchy::Supervisor { reserved_cpu_ms }) = &mut supervisor.hierarchy else {
+        let Some(GoalHierarchy::Supervisor {
+            reserved_cpu_ms,
+            memory,
+        }) = &mut supervisor.hierarchy
+        else {
             return Err(invalid());
         };
         if supervisor.state != GoalState::Ready {
             return Err(invalid());
         }
         *reserved_cpu_ms = reserved_cpu_ms.checked_sub(credit).ok_or_else(invalid)?;
+        if let Some(mib) = memory_mib {
+            let memory = memory.as_mut().ok_or_else(invalid)?;
+            memory.reserved_mib = memory
+                .reserved_mib
+                .checked_sub(u32::from(*mib))
+                .ok_or_else(invalid)?;
+        }
         update_supervisor(database, owner, &supervisor)?;
         Some(supervisor)
     } else {

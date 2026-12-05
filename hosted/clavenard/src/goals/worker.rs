@@ -177,7 +177,7 @@ impl Goals {
         ) {
             return Reply::error(
                 ErrorCode::Forbidden,
-                "a supervisor reserves CPU for its children",
+                "a supervisor reserves resources for its children",
             );
         }
         if goal
@@ -234,6 +234,17 @@ impl Goals {
             return Reply::error(
                 ErrorCode::Unavailable,
                 "the selected profile cannot enforce the admitted goal classification",
+            );
+        }
+        if let Some(GoalHierarchy::Child {
+            memory_mib: Some(memory_mib),
+            ..
+        }) = &goal.summary.hierarchy
+            && !matches!(sandbox, Backend::Linux(_) if sandbox.limits().is_some_and(|limits| limits.memory_mib == *memory_mib))
+        {
+            return Reply::error(
+                ErrorCode::Conflict,
+                "the admitted worker memory limit differs from the sandbox",
             );
         }
         let cpu_ms = match cpu_allowance(Some(sandbox), goal.summary.cpu_ms) {
@@ -341,9 +352,14 @@ impl Goals {
                     &goal.summary,
                     goal.input_receipt(),
                 ) {
-                    admitted.state = GoalState::Interrupted;
-                    admitted.outcome = Some(GoalState::Interrupted);
+                    // Settle the durable launch before releasing its reservations.
                     goal.summary = admitted;
+                    let outcome = goal.collect_worker_outcome(GoalState::Failed, None, None);
+                    if let Ok(Some(supervisor)) =
+                        goal.settle_worker_outcome(self.store.as_ref(), outcome)
+                    {
+                        self.publish_supervisor(supervisor);
+                    }
                     return persistence_error(error);
                 }
                 Reply::error(ErrorCode::Unavailable, "the sandbox could not start")
@@ -496,6 +512,10 @@ impl Goals {
                 Ok(Some(Completion::OutputLimit)) => (GoalState::OutputLimit, None, None),
                 Err(error) => {
                     eprintln!("clavenard worker supervision: {error}");
+                    if let Err(error) = run.terminate() {
+                        eprintln!("clavenard worker reap: {error}");
+                        continue;
+                    }
                     (GoalState::Failed, None, None)
                 }
             };

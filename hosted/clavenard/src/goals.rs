@@ -621,9 +621,13 @@ impl Goals {
     }
 
     fn create(&mut self, owner: libc::uid_t, mut request: CreateGoal) -> Reply {
-        let (parent_update, input) = match self.prepare_hierarchy(owner, &mut request) {
-            Ok(Some(admission)) => (Some(admission.supervisor), admission.input),
-            Ok(None) => (None, None),
+        let (parent_update, input, memory_mib) = match self.prepare_hierarchy(owner, &mut request) {
+            Ok(Some(admission)) => (
+                Some(admission.supervisor),
+                admission.input,
+                admission.memory_mib,
+            ),
+            Ok(None) => (None, None, None),
             Err(reply) => return reply,
         };
         let CreateGoal {
@@ -631,6 +635,7 @@ impl Goals {
             timeout_ms,
             cpu_ms,
             child_cpu_ms,
+            child_memory_mib,
             parent,
             parent_input,
             definition,
@@ -679,17 +684,7 @@ impl Goals {
             Ok(sandbox) => sandbox,
             Err(reply) => return reply,
         };
-        let hierarchy = child_cpu_ms.map_or_else(
-            || {
-                parent.map(|parent| GoalHierarchy::Child {
-                    parent,
-                    charged_cpu_ms: None,
-                    source_grant_id: parent_input,
-                })
-            },
-            |_| Some(GoalHierarchy::Supervisor { reserved_cpu_ms: 0 }),
-        );
-        if hierarchy.is_some()
+        if (child_cpu_ms.is_some() || parent.is_some())
             && !matches!(sandbox, Some(backend @ Backend::Linux(_)) if backend.limits().is_some())
         {
             return Reply::error(
@@ -697,6 +692,40 @@ impl Goals {
                 "goal delegation needs a delegated Linux sandbox",
             );
         }
+        let memory = if let Some(limit_mib) = child_memory_mib {
+            let worker_mib = sandbox
+                .and_then(Backend::limits)
+                .expect("supervisors require delegated limits")
+                .memory_mib;
+            if limit_mib < u32::from(worker_mib) {
+                return Reply::error(
+                    ErrorCode::InvalidRequest,
+                    "the supervisor memory ceiling must fit one worker",
+                );
+            }
+            Some(hierarchy::ChildMemoryBudget {
+                limit_mib,
+                reserved_mib: 0,
+            })
+        } else {
+            None
+        };
+        let hierarchy = child_cpu_ms.map_or_else(
+            || {
+                parent.map(|parent| GoalHierarchy::Child {
+                    parent,
+                    charged_cpu_ms: None,
+                    source_grant_id: parent_input,
+                    memory_mib,
+                })
+            },
+            |_| {
+                Some(GoalHierarchy::Supervisor {
+                    reserved_cpu_ms: 0,
+                    memory,
+                })
+            },
+        );
         if matches!(hierarchy, Some(GoalHierarchy::Child { .. }))
             && sandbox.is_some_and(Backend::requires_input)
             && input.is_none()
