@@ -128,10 +128,12 @@ mcp-peers mcp_peer5_resource_scope
 mcp-peers mcp_peer6_requires_pinned_tool
 mcp-peers mcp_peer6_resource_result_limit
 mcp-peers mcp_peer6_resource_scope
+mcp-peers mcp_quaternary_requires_integer
 mcp-peers mcp_quaternary_result_limit
 mcp-peers mcp_secondary_rejects_primary_address
 mcp-peers mcp_secondary_rejects_primary_ca
 mcp-peers mcp_secondary_requires_grant
+mcp-peers mcp_tertiary_requires_boolean
 mcp-peers mcp_tertiary_result_limit
 mcp-modern checkpoint_hello_bearer
 mcp-modern https_2_peers_after_exhaustion

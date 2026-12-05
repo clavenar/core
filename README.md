@@ -2432,14 +2432,19 @@ Set `mcp_tool` in a peer section to pin the name of its approved read-only
 tool. The default is `text.search`. A name can contain 1–63 ASCII letters,
 digits, periods, underscores or hyphens. The `mcp-list` reply gives the
 approved name after verifying its descriptor. Set `mcp_argument` to pin
-the required string property and its value, for example
-`mcp_argument = { name = "query", value = "Hello" }`. The name can contain
-1–32 ASCII letters, digits, periods, underscores or hyphens. The value
-takes 1–64 UTF-8 bytes on one line with no surrounding whitespace.
+the required property, type and value. For example,
+`mcp_argument = { name = "query", value = "Hello" }` pins a string.
+`value = 10` pins a signed 32-bit integer and `value = false` pins a
+boolean. The name can contain 1–32 ASCII letters, digits, periods,
+underscores or hyphens. A string takes 1–64 UTF-8 bytes on one line
+with no surrounding whitespace. A mismatched schema stops discovery
+before the tool call.
 Use `mcp_pattern` by itself to set the value for the default `pattern`
 property. The default value is `Hello`. The client encodes a declared
 `Mcp-Param-*` header when the value contains non-ASCII text or matches
-the Base64 marker. Decoding the header yields the JSON argument exactly.
+the Base64 marker. Integer headers use decimal notation. Boolean
+headers use `true` or `false`. Each header represents the same value as
+the JSON argument.
 [MCP header encoding](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#value-encoding)
 Use `mcp_catalog_pages` to set the peer's discovery limit from one to
 three pages. The default is three. A cursor on the last allowed page

@@ -96,7 +96,7 @@ class HttpsFixture(NamedTuple):
     leaf_sha256: str | tuple[str, str] | None = None
     mcp_tool: str = "text.search"
     mcp_argument: str = "pattern"
-    mcp_pattern: str = "Hello"
+    mcp_pattern: str | int | bool = "Hello"
     mcp_catalog_pages: int | None = None
     mcp_result_max_bytes: int | None = None
     mcp_resource: tuple[str, int] | None = None
@@ -121,13 +121,14 @@ authenticated_https = modern_https._replace(mcp_bearer_required=True)
 tertiary_https = routed_https._replace(
     peer_ip=inet_aton("198.51.100.9"), hostname="mcp3.lab.clavenar.test",
     port=9445, selection="tertiary", result_text="Hello from Red", mcp_path="/services/search",
+    mcp_tool="catalog.ready", mcp_argument="detailed", mcp_pattern=False,
     https_body="x" * 63 + "\n", mcp_result_max_bytes=16,
 )
 quaternary_https = routed_https._replace(
     peer_ip=inet_aton("198.51.100.10"), hostname="mcp4.lab.clavenar.test",
     port=9446, selection="quaternary", result_text="Hello from Sun", mcp_path="/rpc/text",
     mcp_version="2026-07-28",
-    mcp_pattern='Read "this" \\ file',
+    mcp_tool="catalog.size", mcp_argument="offset", mcp_pattern=-2147483648,
     mcp_catalog_pages=1,
     mcp_result_max_bytes=16,
     https_path="/status/ready", https_response_max_bytes=16, https_body="Lab ready λ\n",
@@ -1616,6 +1617,8 @@ def modern_mcp_reply(method, message_id, case):
 
 
 def mcp_header_value(value):
+    if not isinstance(value, str):
+        return json.dumps(value)
     if not value.isascii() or (value.startswith("=?base64?") and value.endswith("?=")):
         return f"=?base64?{b64encode(value.encode()).decode('ascii')}?="
     return value
@@ -1660,7 +1663,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
     pattern_header = MCP_PATTERN_HEADERS.get(case)
     expected_params = (
         [(f"mcp-param-{pattern_header.lower()}", mcp_header_value(profile.mcp_pattern))]
-        if pattern_header is not None and method == "tools/call" else []
+        if modern and pattern_header is not None and method == "tools/call" else []
     )
     expected_name = []
     if modern and method == "tools/call":
@@ -1711,7 +1714,9 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
             "io.modelcontextprotocol/clientInfo": {"name": "clavenar-netd", "version": "1"},
             "io.modelcontextprotocol/clientCapabilities": {},
         }
-    if json.loads(body) != message:
+    actual = json.loads(body)
+    if (actual != message or method == "tools/call"
+            and type(actual["params"]["arguments"][profile.mcp_argument]) is not type(profile.mcp_pattern)):
         raise RuntimeError(f"Unexpected MCP message {body!r}")
 
     if method == MCP_NOT_FOUND.get(case) or (attempt == 1 and method == MCP_SESSION_RESTARTS.get(case)):
@@ -1781,7 +1786,8 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         tools = result["result"]["tools"]
         descriptor = tools[0]
         schema = descriptor["inputSchema"]
-        properties = {profile.mcp_argument: schema["properties"]["pattern"]}
+        value_type = {str: "string", int: "integer", bool: "boolean"}[type(profile.mcp_pattern)]
+        properties = {profile.mcp_argument: {**schema["properties"]["pattern"], "type": value_type}}
         approved = {**descriptor, "name": profile.mcp_tool,
                     "inputSchema": {**schema, "properties": properties, "required": [profile.mcp_argument]}}
         if profile.mcp_tool == descriptor["name"]:
@@ -1816,7 +1822,9 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
             tool = next(tool for tool in result["result"]["tools"] if tool["name"] == profile.mcp_tool)
             schema = tool["inputSchema"]
             if case == "wrong-schema":
-                schema["properties"][profile.mcp_argument]["type"] = "integer"
+                schema["properties"][profile.mcp_argument]["type"] = (
+                    "integer" if isinstance(profile.mcp_pattern, str) else "string"
+                )
             else:
                 schema["properties"] = {"other": {"type": "string"}}
                 schema["required"] = ["other"]
@@ -2889,7 +2897,7 @@ def profile_endpoint(section, profile, ca):
     pin = "" if profile.leaf_sha256 is None else f"leaf_sha256 = {json.dumps(profile.leaf_sha256)}\n"
     tool = "" if profile.mcp_tool == "text.search" else f"mcp_tool = {json.dumps(profile.mcp_tool)}\n"
     value = json.dumps(profile.mcp_pattern, ensure_ascii=False)
-    if profile.mcp_argument != "pattern":
+    if profile.mcp_argument != "pattern" or not isinstance(profile.mcp_pattern, str):
         argument = f"mcp_argument = {{ name = {json.dumps(profile.mcp_argument)}, value = {value} }}\n"
     else:
         argument = "" if profile.mcp_pattern == "Hello" else f"mcp_pattern = {value}\n"
@@ -3839,6 +3847,12 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                             f"mcp_{peer.selection}_requires_pinned_tool",
                             f"Host verified {peer.mcp_version} admission for {peer.mcp_tool} with {peer.mcp_argument}",
                         )
+                        if not isinstance(peer.mcp_pattern, str):
+                            kind = "boolean" if isinstance(peer.mcp_pattern, bool) else "integer"
+                            verified(
+                                f"mcp_{peer.selection}_requires_{kind}",
+                                f"Host verified the exact pinned MCP {kind} and refused a different schema",
+                            )
                     if peer.mcp_result_max_bytes is not None:
                         check_mcp_result_limit(host, guest, credentials=credentials, profile=peer)
                     if peer.mcp_resource is not None:

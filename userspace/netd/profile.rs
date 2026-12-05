@@ -1,4 +1,6 @@
 #[cfg(feature = "tls-probe")]
+use clv::mcp::ToolArgument;
+#[cfg(feature = "tls-probe")]
 use clv::net::HttpsPeer;
 #[cfg(feature = "tls-probe")]
 use smoltcp::wire::IpAddress;
@@ -37,7 +39,7 @@ pub(crate) struct HttpsEndpoint {
     pub mcp_path: &'static str,
     pub mcp_tool: &'static str,
     pub mcp_argument_name: &'static str,
-    pub mcp_argument_value: &'static str,
+    pub mcp_argument_value: ToolArgument<'static>,
     pub mcp_resource: Option<McpResource>,
     pub mcp_catalog_pages: usize,
     pub mcp_version: McpVersion,
@@ -78,6 +80,19 @@ macro_rules! mcp_tool_and_argument {
 }
 
 #[cfg(feature = "tls-probe")]
+macro_rules! mcp_argument_value {
+    ($text:expr) => {
+        ToolArgument::Text(match $text {
+            Some(value) => value,
+            None => "Hello",
+        })
+    };
+    ($text:expr, $kind:ident, $value:expr) => {
+        ToolArgument::$kind($value)
+    };
+}
+
+#[cfg(feature = "tls-probe")]
 macro_rules! mcp_resource {
     () => {
         None
@@ -95,7 +110,8 @@ macro_rules! https_endpoint {
     ($hostname:literal, $port:literal, $ca:expr, ($https_path:literal, $($https_response:tt)+),
      $mcp_path:literal, $argument_value:expr, $pages:expr, $mcp_version:ident, $pins:expr
      $(, $result_bytes:literal)? $(; tool($tool:literal $(, $argument:literal)?))?
-     $(=> resource($uri:literal, $resource_limit:literal))?) => {{
+     $(=> resource($uri:literal, $resource_limit:literal))?
+     $(; scalar($kind:ident($value:expr)))?) => {{
         let (mcp_tool, mcp_argument_name) = mcp_tool_and_argument!($($tool $(, $argument)?)?);
         HttpsEndpoint {
             hostname: $hostname,
@@ -107,10 +123,7 @@ macro_rules! https_endpoint {
             mcp_path: $mcp_path,
             mcp_tool,
             mcp_argument_name,
-            mcp_argument_value: match $argument_value {
-                Some(value) => value,
-                None => "Hello",
-            },
+            mcp_argument_value: mcp_argument_value!($argument_value $(, $kind, $value)?),
             mcp_resource: mcp_resource!($($uri, $resource_limit)?),
             mcp_catalog_pages: $pages,
             mcp_version: McpVersion::$mcp_version,

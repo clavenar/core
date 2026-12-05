@@ -269,10 +269,11 @@ fn find_search(
     for (index, &(_, response_id)) in pages.iter().enumerate() {
         let result = https.post(Method::List, request, session.as_ref(), response)?;
         let list = result.result(response_id, version, Method::List)?;
-        let page = mcp::validate_tool_page(
+        let page = mcp::validate_typed_tool_page(
             list,
             https.endpoint.mcp_tool,
             https.endpoint.mcp_argument_name,
+            https.endpoint.mcp_argument_value.schema_type(),
             per_request,
         )
         .ok_or(Failure::InvalidResponse)?;
@@ -335,12 +336,12 @@ pub(super) fn call_search(
     let request = if version == McpVersion::PerRequest {
         let mut frame = method.per_request(&mut buffer, 3)?;
         frame.write_char(',')?;
-        frame.tool_arguments(tool, argument, value)?;
+        frame.typed_tool_arguments(tool, argument, value)?;
         frame.write_str("}}")?;
         frame
     } else {
         let mut frame = Frame::new(&mut buffer);
-        frame.tool_request(tool, argument, value)?;
+        frame.typed_tool_request(tool, argument, value)?;
         frame
     };
     let result = https.post(
@@ -497,15 +498,20 @@ impl HttpsConnection<'_, '_> {
     }
 }
 
-fn write_argument_header(header: &mut Frame<'_>, name: &str, value: &str) -> Result<(), Failure> {
-    let sentinel = value.starts_with("=?base64?") && value.ends_with("?=");
-    if value.is_ascii() && !sentinel {
-        write!(header, "Mcp-Param-{name}: {value}\r\n")?;
-    } else {
+fn write_argument_header(
+    header: &mut Frame<'_>,
+    name: &str,
+    value: mcp::ToolArgument<'_>,
+) -> Result<(), Failure> {
+    if let mcp::ToolArgument::Text(text) = value
+        && (!text.is_ascii() || (text.starts_with("=?base64?") && text.ends_with("?=")))
+    {
         let mut encoded = [0; ENCODED_ARGUMENT_BYTES];
         let value =
-            Base64::encode(value.as_bytes(), &mut encoded).map_err(|_| Failure::InvalidResponse)?;
+            Base64::encode(text.as_bytes(), &mut encoded).map_err(|_| Failure::InvalidResponse)?;
         write!(header, "Mcp-Param-{name}: =?base64?{value}?=\r\n")?;
+    } else {
+        write!(header, "Mcp-Param-{name}: {value}\r\n")?;
     }
     Ok(())
 }

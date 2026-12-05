@@ -2880,9 +2880,12 @@ routed network. Each peer has its own DNS name, address, port and CA.
 The handshake endpoints use the loopback MCP server. The fourth peer
 uses the per-request fixture. Each peer returns its own search result
 and spends that result's byte length from the reply allowance.
-The fourth peer sets `mcp_pattern` to a string with spaces, quotes and a
-backslash. The fixture checks the decoded JSON argument and the matching
-`Mcp-Param-Search-Pattern` header.
+The third peer pins a boolean `detailed` argument. The fourth pins
+the integer `offset` at −2,147,483,648. The fixture checks the exact
+JSON types and values, the fourth peer's matching
+`Mcp-Param-Search-Pattern` header and refusal before invocation when
+either peer lists a different type. Peer six checks an encoded UTF-8
+argument with quotes and a backslash.
 That peer also sets `mcp_catalog_pages = 1`. When its first catalog page
 carries a cursor, the call reports `MCP call catalog page limit reached`.
 A fresh goal succeeds when the same peer returns a complete first page.

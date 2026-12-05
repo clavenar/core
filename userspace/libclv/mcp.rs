@@ -22,6 +22,34 @@ pub const LIST_TOOLS_REQUEST: &str =
 pub const FRAME_BYTES: usize = 576;
 const MAX_ID_BYTES: usize = 64;
 
+/// One scalar argument approved by the caller before discovery.
+#[derive(Clone, Copy)]
+pub enum ToolArgument<'a> {
+    Text(&'a str),
+    Integer(i32),
+    Boolean(bool),
+}
+
+impl ToolArgument<'_> {
+    pub fn schema_type(self) -> &'static [u8] {
+        match self {
+            Self::Text(_) => b"string",
+            Self::Integer(_) => b"integer",
+            Self::Boolean(_) => b"boolean",
+        }
+    }
+}
+
+impl fmt::Display for ToolArgument<'_> {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(value) => output.write_str(value),
+            Self::Integer(value) => value.fmt(output),
+            Self::Boolean(value) => value.fmt(output),
+        }
+    }
+}
+
 pub struct Stdio {
     handle: usize,
     pending: [u8; PIPE_CAPACITY],
@@ -141,18 +169,40 @@ impl<'a> Frame<'a> {
     }
 
     pub fn tool_request(&mut self, name: &str, argument: &str, value: &str) -> fmt::Result {
+        self.typed_tool_request(name, argument, ToolArgument::Text(value))
+    }
+
+    pub fn typed_tool_request(
+        &mut self,
+        name: &str,
+        argument: &str,
+        value: ToolArgument<'_>,
+    ) -> fmt::Result {
         self.write_str(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"#)?;
-        self.tool_arguments(name, argument, value)?;
+        self.typed_tool_arguments(name, argument, value)?;
         self.write_str("}}")
     }
 
     pub fn tool_arguments(&mut self, name: &str, argument: &str, value: &str) -> fmt::Result {
+        self.typed_tool_arguments(name, argument, ToolArgument::Text(value))
+    }
+
+    pub fn typed_tool_arguments(
+        &mut self,
+        name: &str,
+        argument: &str,
+        value: ToolArgument<'_>,
+    ) -> fmt::Result {
         self.write_str(r#""name":"#)?;
         self.string(name)?;
         self.write_str(r#","arguments":{"#)?;
         self.string(argument)?;
         self.write_char(':')?;
-        self.string(value)?;
+        if let ToolArgument::Text(text) = value {
+            self.string(text)?;
+        } else {
+            write!(self, "{value}")?;
+        }
         self.write_char('}')
     }
 
@@ -394,6 +444,23 @@ pub fn validate_tool_page<'a>(
     argument: &str,
     allow_argument_header: bool,
 ) -> Option<SearchPage<'a>> {
+    validate_typed_tool_page(
+        list,
+        pinned_name,
+        argument,
+        b"string",
+        allow_argument_header,
+    )
+}
+
+/// Checks a page for the approved tool and the exact name and type of its required argument.
+pub fn validate_typed_tool_page<'a>(
+    list: Value<'a>,
+    pinned_name: &str,
+    argument: &str,
+    argument_type: &[u8],
+    allow_argument_header: bool,
+) -> Option<SearchPage<'a>> {
     let [tools, next_cursor] = list.fields([b"tools", b"nextCursor"])?;
     if next_cursor.is_some_and(|cursor| !cursor.is_string()) {
         return None;
@@ -409,7 +476,12 @@ pub fn validate_tool_page<'a>(
         Some(())
     })?;
     let pattern_header = match selected {
-        Some(schema) => validate_tool_schema(schema, argument.as_bytes(), allow_argument_header)?,
+        Some(schema) => validate_tool_schema(
+            schema,
+            argument.as_bytes(),
+            argument_type,
+            allow_argument_header,
+        )?,
         None => None,
     };
     Some(SearchPage {
@@ -422,6 +494,7 @@ pub fn validate_tool_page<'a>(
 fn validate_tool_schema<'a>(
     schema: Value<'a>,
     argument: &[u8],
+    argument_type: &[u8],
     allow_argument_header: bool,
 ) -> Option<Option<Value<'a>>> {
     let [kind, properties, required, additional, _] = schema.fields_only([
@@ -436,7 +509,7 @@ fn validate_tool_schema<'a>(
             .sole_field(argument)?
             .fields_only([b"type", b"title", b"x-mcp-header"])?;
     (kind?.string_is(b"object")
-        && value_type?.string_is(b"string")
+        && value_type?.string_is(argument_type)
         && required?.sole_item()?.string_is(argument)
         && additional.is_none_or(|value| value.boolean() == Some(false))
         && header.is_none_or(|value| allow_argument_header && value.is_string()))

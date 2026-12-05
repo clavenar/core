@@ -107,7 +107,15 @@ struct Peer {
 #[serde(deny_unknown_fields)]
 struct McpArgument {
     name: String,
-    value: String,
+    value: McpArgumentValue,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum McpArgumentValue {
+    Text(String),
+    Integer(i32),
+    Boolean(bool),
 }
 
 #[derive(Deserialize)]
@@ -280,7 +288,7 @@ impl Peer {
                 "network profile {field}.mcp_argument.name must be 1–{MCP_ARGUMENT_NAME_MAX_BYTES} ASCII letters, digits, periods, underscores or hyphens"
             );
         }
-        if let Some(value) = self.mcp_argument_value() {
+        if let Some(value) = self.mcp_argument_text() {
             assert!(
                 (1..=MCP_ARGUMENT_VALUE_MAX_BYTES).contains(&value.len())
                     && !value.chars().any(|character| {
@@ -328,10 +336,13 @@ impl Peer {
         );
     }
 
-    fn mcp_argument_value(&self) -> Option<&str> {
+    fn mcp_argument_text(&self) -> Option<&str> {
         self.mcp_argument
             .as_ref()
-            .map(|argument| argument.value.as_str())
+            .and_then(|argument| match &argument.value {
+                McpArgumentValue::Text(value) => Some(value.as_str()),
+                _ => None,
+            })
             .or(self.mcp_pattern.as_deref())
     }
 
@@ -358,7 +369,12 @@ impl Peer {
             _ if tool != MCP_SEARCH_TOOL => format!("; tool({tool:?})"),
             _ => String::new(),
         };
-        let argument_value = self.mcp_argument_value();
+        let argument_value = self.mcp_argument_text();
+        let argument_type = match self.mcp_argument.as_ref().map(|argument| &argument.value) {
+            Some(McpArgumentValue::Integer(value)) => format!("; scalar(Integer({value}))"),
+            Some(McpArgumentValue::Boolean(value)) => format!("; scalar(Boolean({value}))"),
+            _ => String::new(),
+        };
         let mcp_resource = self
             .mcp_resource
             .as_ref()
@@ -401,7 +417,7 @@ impl Peer {
             "network profile {field}.leaf_sha256 fingerprints must differ"
         );
         format!(
-            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_response}), {mcp_path:?}, {argument_value:?}, {pages}, {:?}, &{pins:?}{mcp_result}{mcp_tool}{mcp_resource})",
+            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_response}), {mcp_path:?}, {argument_value:?}, {pages}, {:?}, &{pins:?}{mcp_result}{mcp_tool}{mcp_resource}{argument_type})",
             self.hostname, self.port, self.mcp_version,
         )
     }
