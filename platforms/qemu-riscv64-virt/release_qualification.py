@@ -9,7 +9,7 @@ from struct import pack
 
 from boot_bundle import (
     PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES, WASI_IMPORT_DIGEST_PROBE_SHA256,
-    confirm_classified_score_boot, confirm_hosted_internal_checkpoint, read_limited, validate_compatible_abi_versions,
+    confirm_classified_score_boot, confirm_hosted_outcome_retry, read_limited, validate_compatible_abi_versions,
     supports_confidential_goals, supports_model_token_ceiling, verify_wasi_command_imports, verify_wasm_module_limits,
 )
 from boot_images import snapshot
@@ -40,7 +40,6 @@ QUALIFICATION_SIGNER = "clavenar-qualification"
 MAX_QUALIFICATION_BYTES = 1024 * 1024
 FIRECRACKER_SNAPSHOT_PROFILE = "amd64-kvm-firecracker"
 NATIVE_WASI_REUSE_ROUNDS = 128
-HOSTED_RETRY_EXPECTED_REPLY = pack("<Iiii", 0, 163, -5, 111)
 FIRECRACKER_CHECKPOINT_HANDOFFS = (
     ("completed", "resume-search", "firecracker", "qemu"),
     ("cancelled", "cancel-search", "qemu", "firecracker"),
@@ -442,55 +441,6 @@ def confirm_native_checkpoint_classification(report):
                         (completed["checkpoint_completion"], terminal), (proof["claim"], claim))
             if any(qualification_bytes(actual) != qualification_bytes(approved) for actual, approved in receipts):
                 raise ValueError("the Confidential checkpoint outcome differs from the classified source and claim")
-
-
-def confirm_hosted_outcome_retry(report):
-    field = "hosted_outcome_retry"
-    acceptance = report["acceptance"]
-    checks = report["qualification"]["checks"]
-    if field not in report and field not in acceptance and field not in checks:
-        return
-    approved = report.get(field)
-    programs = {"daemon_sha256", "worker_sha256"}
-    provider_programs = programs | {"broker_sha256"}
-    backup_programs = provider_programs | {"worker_backup_schema"}
-    if not isinstance(approved, dict) or set(approved) not in (
-            programs, provider_programs, backup_programs, backup_programs | {"owner_provider_ceilings"},
-            backup_programs | {"owner_provider_ceilings", "internal_checkpoint_seal"}):
-        raise ValueError("the signed report lacks the approved Hosted outcome programs")
-    for key in approved.keys() & provider_programs:
-        measured_digest(report, "Hosted outcome program digest", field, key)
-    expected = approved | {
-        "manifest_sha256": report["hosted_manifest_sha256"],
-        "worker": {"state_before_commit": "running", "state_after_restart": "succeeded",
-                   "result_visible_before_commit": False, "bytes": len(HOSTED_RETRY_EXPECTED_REPLY),
-                   "result_sha256": sha256(HOSTED_RETRY_EXPECTED_REPLY).hexdigest()},
-        "model": {"state_before_commit": "dispatched", "state_after_restart": "completed",
-                  "charged_tokens": 12, "http_calls": 1, "action": "search"},
-    }
-    if "broker_sha256" in approved:
-        expected["model"]["state_at_restart"] = "dispatched"
-        expected["mcp"] = {"state_before_commit": "dispatched", "state_at_restart": "dispatched",
-                           "state_after_restart": "completed", "charged_calls": 1, "tool_calls": 1,
-                           "result_sha256": sha256(b"Hello from MCP").hexdigest()}
-    if "worker_backup_schema" in approved:
-        schema = approved["worker_backup_schema"]
-        if type(schema) is not int or not 18 <= schema <= 2**31 - 1:
-            raise ValueError("the signed report lacks the approved Hosted worker backup schema")
-        backup = measured_digest(acceptance, "Hosted pending worker backup digest", field, "worker", "backup_manifest_sha256")
-        expected["worker"].update(state_at_restart="running", backup_manifest_sha256=backup, backup_schema=schema)
-    if "owner_provider_ceilings" in approved:
-        if approved["owner_provider_ceilings"] is not True or approved["worker_backup_schema"] < 21:
-            raise ValueError("the signed report lacks the approved Hosted owner ceilings")
-        expected["model"]["owner_ceilings"] = {"model_tokens": 2080, "inference_requests": 1,
-                                                "held_at_restart": 1, "charged_requests": 1,
-                                                "refused_token_reservation": 2081, "refused_second_request": True}
-        expected["mcp"]["owner_ceilings"] = {"tool_calls": 1, "held_at_restart": 1, "refused_second_call": True}
-    if "internal_checkpoint_seal" in approved:
-        expected["internal_checkpoint"] = confirm_hosted_internal_checkpoint(
-            report_value(acceptance, field, "internal_checkpoint"), approved)
-    if field not in checks or qualification_bytes(acceptance.get(field)) != qualification_bytes(expected):
-        raise ValueError("the signed report lacks the approved Hosted outcome recovery evidence")
 
 
 def hosted_workspace_sample():

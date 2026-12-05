@@ -2048,6 +2048,60 @@ def verify_worker_outcome_retry(runtime, profile, expected, *, daemon, stdin=Non
     return outcome
 
 
+def verify_worker_deadline_recovery(runtime, profile, *, daemon):
+    state, restored = runtime / "state", runtime / "restored"
+    rule = {"category": "worker-deadline", "reason": "limit", "threshold": 1}
+    with serve(runtime, "--state", state, "--sandbox", profile, daemon=daemon) as running:
+        goal = create(runtime, timeout_ms=200)
+        armed = require(runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)["watch"]
+        assert armed["state"] == "armed", armed
+        with ledger_connection(state / "goals.sqlite3") as database:
+            database.execute("""
+                CREATE TRIGGER hold_worker_event BEFORE INSERT ON goal_events
+                BEGIN SELECT RAISE(ABORT, 'fixture holds worker event'); END
+            """)
+        require(runtime, "goal-start", "goal", id=goal)
+        readable, _, _ = select([running.stderr], [], [], 4)
+        assert readable, "the timed-out worker did not stage its event"
+        assert b"fixture holds worker event" in running.stderr.readline()
+        before = require(runtime, "goal-status", "goal", id=goal)["goal"]["state"]
+        events_before = require(runtime, "goal-events", "goal-events", id=goal)["log"]["events"]
+        assert before == "running" and events_before == []
+        assert require(runtime, "reflex-status", "reflex-watch", id=goal)["watch"] == armed
+        running.kill()
+        running.wait(timeout=3)
+
+    backup = backup_and_restore(runtime, state, restored, daemon=daemon)
+    with serve(runtime, "--state", restored, daemon=daemon):
+        restarted = require(runtime, "goal-status", "goal", id=goal)["goal"]["state"]
+        assert restarted == "running", restarted
+        assert require(runtime, "goal-events", "goal-events", id=goal)["log"]["events"] == events_before
+        assert require(runtime, "reflex-status", "reflex-watch", id=goal)["watch"] == armed
+        with ledger_connection(restored / "goals.sqlite3") as database:
+            staged, = database.execute("SELECT summary FROM pending_worker_outcomes WHERE goal_id=?", (goal,)).fetchone()
+            assert json.loads(staged)["state"] == "timed-out"
+            database.execute("DROP TRIGGER hold_worker_event")
+        after = await_outcome(runtime, goal)["state"]
+        assert after == "timed-out", after
+        log = require(runtime, "goal-events", "goal-events", id=goal)["log"]
+        event, = log["events"]
+        assert event == {"sequence": 1, "category": rule["category"], "reason": rule["reason"]}, event
+        assert log["counters"] == [{"category": rule["category"], "reason": rule["reason"], "total": 1}], log
+        fired = require(runtime, "reflex-status", "reflex-watch", id=goal)["watch"]
+        assert (fired["state"], fired["trigger"]) == ("triggered", event), fired
+        require(runtime, "goal-close", "goal", id=goal)
+    with serve(runtime, "--state", restored, daemon=daemon):
+        assert require(runtime, "goal-events", "goal-events", id=goal)["log"] == log
+        assert require(runtime, "reflex-status", "reflex-watch", id=goal)["watch"] == fired
+    return {
+        "backup_sha256": backup["manifest_sha256"], "backup_schema": backup["backup"]["schema"],
+        "fixture_sha256": json.loads(profile.read_text())["worker"]["sha256"],
+        "state_before_commit": before, "state_at_restart": restarted, "state_after_commit": after,
+        "events_before_commit": len(events_before), "event": event, "events_after_commit": len(log["events"]),
+        "watch_after_commit": fired["state"], "restart_preserved": True,
+    }
+
+
 @unittest.skipUnless(LAUNCHER, "set CLV_HOSTED_BWRAP to an absolute Bubblewrap executable path")
 class SandboxTest(unittest.TestCase):
     @classmethod
@@ -2071,55 +2125,12 @@ class SandboxTest(unittest.TestCase):
         self.enterContext(serve(self.runtime, "--sandbox", profile, *options))
 
     def test_worker_deadline_event_recovers_with_the_outcome(self):
-        state = self.runtime / "state"
         profile = self.runtime / "deadline.json"
         profile.write_text(json.dumps({
             "version": 1, "launcher": LAUNCHER, "arguments": ["child"],
             "worker": {"file": str(self.worker), "sha256": self.worker_pin},
         }))
-        with serve(self.runtime, "--state", state, "--sandbox", profile) as running:
-            goal = create(self.runtime, timeout_ms=200)
-            rule = {"category": "worker-deadline", "reason": "limit", "threshold": 1}
-            tracked = require(self.runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)["watch"]
-            with ledger_connection(state / "goals.sqlite3") as database:
-                database.execute("""
-                    CREATE TRIGGER hold_worker_event BEFORE INSERT ON goal_events
-                    BEGIN SELECT RAISE(ABORT, 'fixture holds worker event'); END
-                """)
-            require(self.runtime, "goal-start", "goal", id=goal)
-            readable, _, _ = select([running.stderr], [], [], 4)
-            self.assertTrue(readable, "the timed-out worker did not stage its event")
-            self.assertIn(b"fixture holds worker event", running.stderr.readline())
-            self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal)["goal"]["state"],
-                             "running")
-            self.assertEqual(require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"],
-                             tracked)
-            self.assertEqual(require(self.runtime, "goal-events", "goal-events", id=goal)["log"]["events"],
-                             [])
-            running.kill()
-            running.wait(timeout=3)
-
-        restored = self.runtime / "restored"
-        backup = backup_and_restore(self.runtime, state, restored)
-        self.assertEqual(backup["backup"]["schema"], 30)
-        with ledger_connection(restored / "goals.sqlite3") as database:
-            staged, = database.execute("SELECT summary FROM pending_worker_outcomes").fetchone()
-            self.assertEqual(json.loads(staged)["state"], "timed-out")
-            database.execute("DROP TRIGGER hold_worker_event")
-        with serve(self.runtime, "--state", restored):
-            self.assertEqual(await_outcome(self.runtime, goal)["state"], "timed-out")
-            event = {"sequence": 1, "category": "worker-deadline", "reason": "limit"}
-            log = require(self.runtime, "goal-events", "goal-events", id=goal)["log"]
-            self.assertEqual(log["events"], [event])
-            self.assertEqual(log["counters"], [{
-                "category": "worker-deadline", "reason": "limit", "total": 1,
-            }])
-            fired = require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"]
-            self.assertEqual((fired["state"], fired["trigger"]), ("triggered", event))
-            require(self.runtime, "goal-close", "goal", id=goal)
-        with serve(self.runtime, "--state", restored):
-            self.assertEqual(require(self.runtime, "goal-events", "goal-events", id=goal)["log"], log)
-            self.assertEqual(require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"], fired)
+        verify_worker_deadline_recovery(self.runtime, profile, daemon=DAEMON)
 
     def test_worker_output_limit_records_one_event(self):
         self.start_profile("flood", "--state", self.runtime / "state")

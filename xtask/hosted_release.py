@@ -26,7 +26,7 @@ from boot_images import digest_argument
 from firecracker_native import MAX_FIRECRACKER_BYTES
 from release_archive import publish_bundle
 from release_qualification import (
-    MAX_QUALIFICATION_BYTES, confirm_hosted_outcome_retry, confirm_hosted_workspace_review,
+    MAX_QUALIFICATION_BYTES, confirm_hosted_workspace_review,
     confirm_wasi_command_import_receipts,
     decode_signed_qualification, measured_digest, qualification_digest,
     qualified_qemu_digest, qualified_snapshot_digest, read_signed_qualification, stage_qualified_archive,
@@ -35,7 +35,7 @@ from release_qualification import (
 from release_withdrawals import add_withdrawal_options, load_withdrawals
 from boot_bundle import (
     APPROVED_WASI_COMMAND, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
-    PORTABLE_STDIN_BYTES, RELEASE_SIGNATURE, boot_bundle,
+    PORTABLE_STDIN_BYTES, RELEASE_SIGNATURE, boot_bundle, confirm_hosted_outcome_retry,
     load_publisher_key, portable_fuel_limit, portable_launch_limits, portable_module_limit, portable_stdin_limit,
     read_approved_command, read_limited, native_bundle_directory, resolve_wasi_import_approval,
     validate_compatible_abi_versions, verify_release_files,
@@ -378,16 +378,8 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
         raise ValueError("invalid Hosted ledger schema capability")
     outcome_retry = metadata.get("outcome_retry")
     broker = "hosted/broker_effect.py"
-    if "outcome_retry" in metadata and (type(outcome_retry) is not int or outcome_retry not in (1, 2, 3, 4, 5)):
+    if "outcome_retry" in metadata and (type(outcome_retry) is not int or not 1 <= outcome_retry <= 6):
         raise ValueError("invalid Hosted outcome retry capability")
-    if outcome_retry in (2, 3, 4, 5) and (metadata.get("ledger_schema", 0) < 17 or broker not in admitted):
-        raise ValueError("Hosted provider recovery requires a durable ledger and a measured broker")
-    if outcome_retry in (3, 4, 5) and metadata.get("ledger_schema", 0) < 18:
-        raise ValueError("Hosted worker recovery needs a ledger that stores measured outcomes")
-    if outcome_retry in (4, 5) and metadata.get("ledger_schema", 0) < 21:
-        raise ValueError("Hosted owner ceiling qualification requires the corresponding ledger schema")
-    if outcome_retry == 5 and metadata.get("internal_checkpoint_seal") != 1:
-        raise ValueError("Hosted Internal recovery qualification requires sealed checkpoints")
     if "backup_migration" in metadata and (type(metadata["backup_migration"]) is not int
                                             or metadata["backup_migration"] != 1 or "ledger_schema" not in metadata):
         raise ValueError("invalid Hosted backup migration capability")
@@ -397,16 +389,29 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
         raise ValueError("invalid Hosted workspace review capability")
     receipt = {"manifest_sha256": manifest_sha256, "files": len(files), "build": metadata}
     if outcome_retry is not None:
-        receipt["outcome_programs"] = {"daemon_sha256": admitted["bin/clavenard"],
-                                       "worker_sha256": admitted["bin/clavenar-wasm-worker"]}
-        if outcome_retry in (2, 3, 4, 5):
-            receipt["outcome_programs"]["broker_sha256"] = admitted[broker]
-        if outcome_retry in (3, 4, 5):
-            receipt["outcome_programs"]["worker_backup_schema"] = metadata["ledger_schema"]
-        if outcome_retry in (4, 5):
-            receipt["outcome_programs"]["owner_provider_ceilings"] = True
-        if outcome_retry == 5:
-            receipt["outcome_programs"]["internal_checkpoint_seal"] = True
+        schema = metadata.get("ledger_schema", 0)
+        programs = {"daemon_sha256": admitted["bin/clavenard"], "worker_sha256": admitted["bin/clavenar-wasm-worker"]}
+        if outcome_retry >= 2:
+            if schema < 17 or broker not in admitted:
+                raise ValueError("Hosted provider recovery requires a durable ledger and a measured broker")
+            programs["broker_sha256"] = admitted[broker]
+        if outcome_retry >= 3:
+            if schema < 18:
+                raise ValueError("Hosted worker recovery needs a ledger that stores measured outcomes")
+            programs["worker_backup_schema"] = schema
+        if outcome_retry >= 4:
+            if schema < 21:
+                raise ValueError("Hosted owner ceiling qualification requires the corresponding ledger schema")
+            programs["owner_provider_ceilings"] = True
+        if outcome_retry >= 5:
+            if metadata.get("internal_checkpoint_seal") != 1:
+                raise ValueError("Hosted Internal recovery qualification requires sealed checkpoints")
+            programs["internal_checkpoint_seal"] = True
+        if outcome_retry >= 6:
+            if schema < 30:
+                raise ValueError("Hosted worker deadline recovery requires a ledger that stores limit events")
+            programs["worker_deadline_event"] = True
+        receipt["outcome_programs"] = programs
     if "workspace_review" in metadata:
         receipt["workspace_programs"] = {"daemon_sha256": admitted["bin/clavenard"]}
     if "Cargo.lock" in admitted:
@@ -494,7 +499,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "core_kernel_version": kernel_version, "git_revision": revision,
                 "rust_toolchain": toolchain, "daemon_version": version,
                 "ledger_schema": schema,
-                "outcome_retry": 5,
+                "outcome_retry": 6,
                 "workspace_review": 1,
                 "backup_migration": 1,
                 "publication_backup": 3,

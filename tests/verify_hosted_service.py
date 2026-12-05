@@ -16,22 +16,22 @@ from uuid import uuid4
 from test_clavenard import (
     ROOT, OllamaFixture, await_outcome, backup_and_restore, begin_ollama, build_worker, create,
     mcp_search_fixture, ollama_arguments, require, serve,
-    verify_mcp_outcome_retry, verify_model_outcome_retry, verify_worker_outcome_retry,
+    verify_mcp_outcome_retry, verify_model_outcome_retry, verify_worker_deadline_recovery, verify_worker_outcome_retry,
 )
 
 sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import verify_bundle, wasm_profile
-from boot_bundle import PORTABLE_SCORE_INPUTS, load_publisher_key
-from release_qualification import HOSTED_RETRY_EXPECTED_REPLY, hosted_workspace_sample
+from boot_bundle import HOSTED_RETRY_EXPECTED_REPLY, PORTABLE_SCORE_INPUTS, load_publisher_key
+from release_qualification import hosted_workspace_sample
 
 
 def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
     publisher = load_publisher_key(publisher_key) if publisher_key is not None else None
     installed = verify_bundle(bundle, manifest, publisher_key=publisher)
-    version = installed["build"].get("outcome_retry")
-    restart_before_commit = version in (2, 3, 4, 5)
-    restore_pending_backup = version in (3, 4, 5)
-    owner_ceilings = version in (4, 5)
+    version = installed["build"].get("outcome_retry", 0)
+    restart_before_commit = version >= 2
+    restore_pending_backup = version >= 3
+    owner_ceilings = version >= 4
     daemon = bundle / "bin/clavenard"
     worker = bundle / "bin/clavenar-wasm-worker"
     broker = bundle / "hosted/broker_effect.py"
@@ -70,11 +70,23 @@ def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
             result["worker_backup_schema"] = installed["build"]["ledger_schema"]
         if owner_ceilings:
             result["owner_provider_ceilings"] = True
-        if version == 5:
+        if version >= 5:
             internal_runtime = root / "internal"
             internal_runtime.mkdir(mode=0o700)
             result["internal_checkpoint_seal"] = True
             result["internal_checkpoint"] = verify_internal_checkpoint(internal_runtime, daemon, broker)
+        if version >= 6:
+            deadline_runtime = root / "deadline"
+            deadline_runtime.mkdir(mode=0o700)
+            sleeper = root / "sleeper"
+            pin = build_worker(sleeper)
+            deadline_profile = root / "deadline.json"
+            deadline_profile.write_text(json.dumps({
+                "version": 1, "launcher": str(launcher), "arguments": ["child"],
+                "worker": {"file": str(sleeper), "sha256": pin},
+            }), encoding="ascii")
+            result["worker_deadline_event"] = True
+            result["worker_deadline"] = verify_worker_deadline_recovery(deadline_runtime, deadline_profile, daemon=daemon)
         return result
 
 
