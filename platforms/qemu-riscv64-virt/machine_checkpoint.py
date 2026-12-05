@@ -28,6 +28,12 @@ NATIVE_TOOL_FAILED = 15
 NATIVE_REPLY_LIMIT = 17
 NATIVE_RPC_ERROR = 19
 NATIVE_RESOURCE_READ = 0x20
+NATIVE_MODEL_PLAN = 0x40
+NATIVE_OPERATION_MASK = NATIVE_RESOURCE_READ | NATIVE_MODEL_PLAN
+MODEL_PLAN = "native-model-plan"
+MODEL_PLAN_ACTIONS = {"search": 1, "skip": 3}
+MODEL_PLAN_RECORD = Struct("<BHH")
+MODEL_PLAN_FIELDS = ("model_action", "model_prompt_tokens", "model_generated_tokens")
 NATIVE_FAILURES = {
     NATIVE_TOOL_FAILED: "mcp-tool-failed",
     NATIVE_REPLY_LIMIT: "checkpoint-reply-limit",
@@ -172,31 +178,43 @@ def reconcile_checkpoint(directory, digest, consumer_directory):
 
 def native_checkpoint_receipt(data):
     if len(data) != MIN_BYTES or data[:SECTOR] != HEADER:
-        raise ValueError("expected a bounded local native MCP journal")
+        raise ValueError("expected a bounded local native HTTPS journal")
     pending = _slot_payload(data[SECTOR:2 * SECTOR], 1)
     terminal = _slot_payload(data[2 * SECTOR:], 2)
     if (pending is None or len(pending) != NATIVE_HEADER_BYTES
-            or pending[0] not in (NATIVE_PENDING, NATIVE_PENDING | NATIVE_RESOURCE_READ)
+            or pending[0] & ~NATIVE_OPERATION_MASK != NATIVE_PENDING
+            or pending[0] & NATIVE_OPERATION_MASK == NATIVE_OPERATION_MASK
             or pending[1] >= len(NATIVE_PEERS) or terminal is None
             or len(terminal) < NATIVE_HEADER_BYTES + 16
             or pending[1:] != terminal[1:NATIVE_HEADER_BYTES]
-            or (pending[0] ^ terminal[0]) & NATIVE_RESOURCE_READ):
-        raise ValueError("native MCP journal does not contain a matching pending and terminal pair")
-    resource = bool(pending[0] & NATIVE_RESOURCE_READ)
-    tag = terminal[0] & ~NATIVE_RESOURCE_READ
+            or (pending[0] ^ terminal[0]) & NATIVE_OPERATION_MASK):
+        raise ValueError("native HTTPS journal does not contain a matching pending and terminal pair")
+    operation = pending[0] & NATIVE_OPERATION_MASK
+    tag = terminal[0] & ~NATIVE_OPERATION_MASK
     tx, rx = unpack_from("<QQ", terminal, NATIVE_HEADER_BYTES)
     reply = terminal[NATIVE_HEADER_BYTES + 16:]
     outcome = NATIVE_FAILURES.get(tag)
     if not tx or not rx:
-        raise ValueError("native MCP terminal checkpoint has no exchanged traffic")
-    if outcome is not None and not reply and not (resource and tag == NATIVE_TOOL_FAILED):
+        raise ValueError("native HTTPS terminal checkpoint has no exchanged traffic")
+    if outcome is not None and not reply:
+        if (tag == NATIVE_TOOL_FAILED and operation or
+                tag == NATIVE_RPC_ERROR and operation == NATIVE_MODEL_PLAN):
+            raise ValueError("native checkpoint failure belongs to a different operation")
         details = {"phase": "native-failed", "terminal_status": outcome}
-    elif tag == NATIVE_COMPLETED and valid_native_checkpoint_text(reply, resource):
+    elif tag == NATIVE_COMPLETED and operation == NATIVE_MODEL_PLAN:
+        if len(reply) != MODEL_PLAN_RECORD.size:
+            raise ValueError("invalid native model checkpoint reply length")
+        code, prompt, generated = MODEL_PLAN_RECORD.unpack(reply)
+        action = next((name for name, value in MODEL_PLAN_ACTIONS.items() if value == code), None)
+        details = {"phase": "native-completed", **native_model_plan_receipt(action, prompt, generated)}
+    elif tag == NATIVE_COMPLETED and valid_native_checkpoint_text(reply, operation == NATIVE_RESOURCE_READ):
         details = {"phase": "native-completed", "reply_sha256": sha256(reply).hexdigest()}
     else:
-        raise ValueError("invalid native MCP terminal checkpoint payload")
-    if resource:
+        raise ValueError("invalid native HTTPS terminal checkpoint payload")
+    if operation == NATIVE_RESOURCE_READ:
         details["checkpoint_operation"] = "mcp-read"
+    elif operation == NATIVE_MODEL_PLAN:
+        details["checkpoint_operation"] = MODEL_PLAN
     checksum = unpack_from("<I", data, len(data) - 4)[0]
     return {**details, "generation": 2, "bytes": len(data),
             "sha256": sha256(data).hexdigest(), "checksum": f"{checksum:08x}",
@@ -207,10 +225,18 @@ def native_checkpoint_receipt(data):
 def confirm_native_checkpoint(path, goal):
     receipt = native_checkpoint_receipt(checkpoint_image(path))
     for key in ("peer", "peer_policy_sha256", "network_tx", "network_rx", "reply_sha256", "terminal_status",
-                "checkpoint_operation"):
+                "checkpoint_operation", *MODEL_PLAN_FIELDS):
         if receipt.get(key) != goal.get(key):
-            raise ValueError("native MCP journal differs from the completed guest audit")
+            raise ValueError("native HTTPS journal differs from the completed guest audit")
     return receipt
+
+
+def native_model_plan_receipt(action, prompt, generated):
+    if action not in MODEL_PLAN_ACTIONS or not 0 <= prompt <= 2048 or not 0 <= generated <= 32:
+        raise ValueError("invalid native model checkpoint decision or token usage")
+    reply = MODEL_PLAN_RECORD.pack(MODEL_PLAN_ACTIONS[action], prompt, generated)
+    return {"model_action": action, "model_prompt_tokens": prompt, "model_generated_tokens": generated,
+            "reply_sha256": sha256(reply).hexdigest()}
 
 
 def valid_native_checkpoint_text(reply, resource):

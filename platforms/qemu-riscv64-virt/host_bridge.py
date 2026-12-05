@@ -26,7 +26,7 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
-from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint, native_checkpoint_seed, reconcile_checkpoint
+from machine_checkpoint import EMPTY_CHECKPOINT, MODEL_PLAN, checkpoint_image, checkpoint_seed, claim_checkpoint, native_checkpoint_seed, reconcile_checkpoint
 from machine_artifact import (
     EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, deleted_file, export_artifact, export_tree, export_tree_file, load_base, owner_status, renamed_files, replaced_file, select_tree_file, tree_base, tree_inventory,
 )
@@ -1399,6 +1399,9 @@ def run_command(parser, lease_options, args, boot_sources):
             if (checkpoint_source.get("checkpoint_operation") == "mcp-read"
                     and release.get("native_resource_checkpoint") is not True):
                 parser.error("the pinned bundle does not support Native MCP resource checkpoints")
+            if (checkpoint_source.get("checkpoint_operation") == MODEL_PLAN
+                    and release.get("native_model_checkpoint") is not True):
+                parser.error("the pinned bundle does not support Native model checkpoints")
             goal.expect_native_inspection(checkpoint_source,
                                           require_failure_status=release.get("native_checkpoint_status") == 1)
         _, worker_args = lease_options.parse_known_args()

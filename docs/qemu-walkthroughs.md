@@ -3154,9 +3154,23 @@ Use signed releases that measure support for resource checkpoints at
 both ends. The read-only inspection receipt includes
 `"checkpoint_operation":"mcp-read"`.
 
+The same managed backup and inspection commands also carry a Native model
+checkpoint. Use signed releases that measure model checkpoint support,
+select a peer with `ollama_model` configured, and pass this goal spec
+to the producer with `--goal-spec` in place of its `--run-goal` option.
+
+```json
+{"schema":1,"definition":"native-record-search","operation":"native-model-plan","peer":"secondary","reply":"search","timeout_ms":5000,"tx_bytes":32768,"rx_bytes":32768}
+```
+
+Set `reply` to the expected `search` or `skip` decision. The producer
+binds the decision and measured token counts to the guest's result
+digest. Backup verification and the read-only inspection check those
+same bytes, the peer policy and the original frame charges.
+
 For a known failure, use `expected_failure` in place of `reply`.
 `mcp-tool-failed` expects an authenticated tool failure on `mcp-call`.
-`mcp-rpc-error` expects a verified JSON-RPC error for either operation.
+`mcp-rpc-error` expects a verified JSON-RPC error on `mcp-call` or `mcp-read`.
 `checkpoint-reply-limit` reserves one byte and expects a longer verified
 result. The terminal checkpoint records the reason and traffic totals.
 A lost or unconfirmed exchange remains unavailable for inspection.
