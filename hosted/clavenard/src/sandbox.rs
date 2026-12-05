@@ -396,6 +396,32 @@ impl InputGrant {
         })
     }
 
+    pub fn reissue_direct(data: &[u8], receipt: &InputReceipt) -> io::Result<Self> {
+        Ok(Self::reuse_receipt(
+            seal_bytes(c"clavenar-input", data)?,
+            receipt,
+        ))
+    }
+
+    pub fn reissue_delegation(&self, receipt: &InputReceipt) -> io::Result<Self> {
+        if !self.receipt.permits_reissued_snapshot(receipt) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "delegated input differs from its source",
+            ));
+        }
+        Ok(Self::reuse_receipt(self.reopen()?, receipt))
+    }
+
+    fn reuse_receipt(sealed: File, previous: &InputReceipt) -> Self {
+        let mut receipt = previous.clone();
+        receipt.state = InputState::Issued;
+        Self {
+            sealed: Some(sealed),
+            receipt,
+        }
+    }
+
     pub fn from_bytes(bytes: &[u8], origin: InputOrigin) -> io::Result<Self> {
         if bytes.len() > MAX_INPUT_BYTES {
             return Err(io::Error::new(

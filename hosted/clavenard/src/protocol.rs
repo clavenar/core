@@ -131,6 +131,8 @@ pub enum Operation {
         data_hex: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         native_tree: Option<NativeTreeSource>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reissue_grant: Option<String>,
     },
     GoalResume {
         id: GoalId,

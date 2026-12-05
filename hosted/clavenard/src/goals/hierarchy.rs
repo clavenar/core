@@ -6,7 +6,7 @@ use super::{
 };
 use crate::cgroup::ResourceUsage;
 use crate::protocol::{CreateGoal, ErrorCode, Reply};
-use crate::sandbox::{InputGrant, InputState};
+use crate::sandbox::{InputGrant, InputOrigin, InputState};
 use crate::store::StoredGoal;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -171,6 +171,97 @@ impl Goals {
             .get_mut(&summary.id)
             .expect("a child update retains its supervisor");
         supervisor.summary = summary;
+    }
+
+    pub(super) fn reissue_supervised_input(
+        &mut self,
+        owner: libc::uid_t,
+        id: GoalId,
+        expected: &str,
+        data: &[u8],
+    ) -> Reply {
+        let Some(supervisor) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "the supervisor does not exist");
+        };
+        if !matches!(
+            supervisor.summary.hierarchy,
+            Some(GoalHierarchy::Supervisor { .. })
+        ) {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "reissue the input through its supervisor",
+            );
+        }
+        let Some(prior) = supervisor.input_receipt() else {
+            return Reply::error(ErrorCode::NotFound, "the supervisor has no input grant");
+        };
+        if prior.grant_id.as_deref() != Some(expected) {
+            return Reply::error(ErrorCode::Conflict, "the supervisor's input grant differs");
+        }
+        if supervisor.summary.state != GoalState::Ready
+            || !matches!(prior.state, InputState::Discarded | InputState::Issued)
+        {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the supervisor cannot reissue this input grant",
+            );
+        }
+        if !prior.matches_payload(data, &InputOrigin::Direct, false) {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "reissue the exact original input bytes",
+            );
+        }
+        if prior.state == InputState::Issued {
+            return Reply::GoalInput {
+                id,
+                input: prior.clone(),
+            };
+        }
+        let source = match InputGrant::reissue_direct(data, prior) {
+            Ok(grant) => grant,
+            Err(error) => return persistence_error(error),
+        };
+        let mut delegated = Vec::new();
+        for child in self.children(owner, &id).filter(|child| {
+            child.summary.state == GoalState::Ready
+                && child.delegated_input_source() == Some(expected)
+        }) {
+            let Some(receipt) = child
+                .input_receipt()
+                .filter(|input| input.state == InputState::Discarded)
+            else {
+                return Reply::error(
+                    ErrorCode::InvalidState,
+                    "the child input receipt cannot be reissued",
+                );
+            };
+            match source.reissue_delegation(receipt) {
+                Ok(grant) => delegated.push((child.summary.id.clone(), grant)),
+                Err(error) => return persistence_error(error),
+            }
+        }
+        let store = self
+            .store
+            .as_ref()
+            .expect("goal delegation requires durable state");
+        let receipts = std::iter::once((&id, &source.receipt))
+            .chain(delegated.iter().map(|(goal, grant)| (goal, &grant.receipt)));
+        if let Err(error) = store.reissue_inputs(owner, receipts) {
+            return persistence_error(error);
+        }
+        for (child, grant) in delegated {
+            self.goals
+                .get_mut(&child)
+                .expect("the input child still exists")
+                .input = Some(grant);
+        }
+        let input = source.receipt.clone();
+        self.goals
+            .get_mut(&id)
+            .expect("the input supervisor still exists")
+            .input = Some(source);
+        Reply::GoalInput { id, input }
     }
 }
 

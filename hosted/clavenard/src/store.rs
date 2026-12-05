@@ -15,7 +15,7 @@ use crate::process::OUTPUT_LIMIT;
 use crate::protocol::ErrorCode;
 use crate::publication::{self, Publication, PublicationRoot, PublicationState};
 use crate::reflex::{self, ActionState, GrantObservation, Metrics, Rule, Watch, WatchChange};
-use crate::sandbox::InputReceipt;
+use crate::sandbox::{InputReceipt, InputState};
 use crate::tool_ledger::{self, ToolBudget, ToolReceipt, ToolResult};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -365,6 +365,35 @@ impl Store {
         if summary.state == GoalState::Closed {
             publication::discard_pending(&tx, &summary.id)?;
             checkpoint::cancel_pending(&tx, &summary.id)?;
+        }
+        tx.commit().map_err(io::Error::other)
+    }
+
+    pub fn reissue_inputs<'a>(
+        &self,
+        owner: libc::uid_t,
+        receipts: impl IntoIterator<Item = (&'a GoalId, &'a InputReceipt)>,
+    ) -> io::Result<()> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(io::Error::other)?;
+        for (id, receipt) in receipts {
+            let mut discarded = receipt.clone();
+            discarded.state = InputState::Discarded;
+            let changed = tx
+                .execute(
+                    "UPDATE goals SET input=?3 WHERE id=?1 AND owner=?2 AND input=?4
+                 AND json_extract(summary, '$.state')='ready'",
+                    params![
+                        id.as_str(),
+                        owner,
+                        serde_json::to_string(receipt)?,
+                        serde_json::to_string(&discarded)?
+                    ],
+                )
+                .map_err(io::Error::other)?;
+            verify_change(changed)?;
         }
         tx.commit().map_err(io::Error::other)
     }

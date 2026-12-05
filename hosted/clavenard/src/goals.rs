@@ -499,7 +499,8 @@ impl Goals {
                 id,
                 data_hex,
                 native_tree,
-            } => self.grant_input(owner, id, &data_hex, native_tree),
+                reissue_grant,
+            } => self.grant_input(owner, id, &data_hex, native_tree, reissue_grant.as_deref()),
             Operation::GoalStart { id } => self.start(owner, &id),
             Operation::Definitions {} => Reply::Definitions {
                 agents: self.definitions.list(),
@@ -895,6 +896,7 @@ impl Goals {
         id: GoalId,
         encoded: &str,
         native_tree: Option<crate::sandbox::NativeTreeSource>,
+        reissue_grant: Option<&str>,
     ) -> Reply {
         let Some(data) = crate::protocol::decode_hex(encoded, MAX_INPUT_BYTES) else {
             return Reply::error(
@@ -902,6 +904,15 @@ impl Goals {
                 format!("expected up to {MAX_INPUT_BYTES} input bytes as lowercase hexadecimal"),
             );
         };
+        if let Some(expected) = reissue_grant {
+            if native_tree.is_some() || !valid_id(expected) {
+                return Reply::error(
+                    ErrorCode::InvalidRequest,
+                    "supply one direct supervisor input grant ID",
+                );
+            }
+            return self.reissue_supervised_input(owner, id, expected, &data);
+        }
         let origin = if let Some(source) = native_tree {
             if !source.matches_bytes(&data) {
                 return Reply::error(

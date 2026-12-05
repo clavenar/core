@@ -1351,8 +1351,16 @@ and closed-goal audit. Revoking the supervisor's grant cancels ready
 and running children that selected it. Revocation for hierarchical goals
 uses the explicit command and their reflex watches can observe outcomes.
 After restart, the ledger retains the receipts and marks unstarted sealed
-input discarded. Revoke the old source grant to cancel its remaining
-children before issuing new input.
+input discarded. Reissue the exact original file to restore the source and
+the queued children that selected it. The original grant IDs and CPU
+reservations are retained.
+
+```sh
+"$daemon_bin" goal "$runtime" grant-input "$supervisor" ./input.txt --reissue-grant "$grant"
+```
+
+To issue different bytes, revoke the earlier source grant and create new
+children with the replacement grant.
 
 #### Recover a Hosted worker outcome
 
