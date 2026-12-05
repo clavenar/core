@@ -3291,8 +3291,11 @@ prevents provider traffic. The signed report binds the original decision
 and token counts to the journal and the cold inspection. When both
 releases support goal creation layout 12, the verifier checks the
 settled charge under a 2,080-token ceiling and a separate pre-dispatch
-refusal at 2,079 tokens in each direction. Use the same option with
-`--verify-qualification` to require this evidence offline.
+refusal at 2,079 tokens in each direction. For a search decision, the
+paired check also applies the recovered decision to a reviewed snapshot
+in the offline inspection guest. The report binds the approved file and
+the measured local reply to the recovered checkpoint. Use the same
+option with `--verify-qualification` to verify the recorded evidence.
 
 ### Run and recover a native organizer publication
 

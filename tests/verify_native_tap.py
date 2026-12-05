@@ -19,7 +19,8 @@ from native_tap import tap_descriptor, tap_name
 from qemu_native import NETWORK_PEERS, virtio
 from qemu_shell import QemuShell
 from release_qualification import (
-    NATIVE_RESOURCE_FRAME_LIMIT, native_mcp_resource_profiles, native_model_checkpoint_request,
+    MODEL_SNAPSHOT_PATH, MODEL_SNAPSHOT_TEXT, NATIVE_RESOURCE_FRAME_LIMIT,
+    model_snapshot_search_spec, native_mcp_resource_profiles, native_model_checkpoint_request, qualification_bytes,
 )
 
 
@@ -116,6 +117,30 @@ def archive_and_restore(root, producer, machine, saved):
     assert recovery["checkpoint"] == saved and recovery["machine_id"] != machine["machine_id"]
     assert recovery["restored_from"]["backup_sha256"] == pin
     return restored, recovery
+
+
+def approve_model_search_snapshot(source_args, consumer, release):
+    seed = consumer.with_name(consumer.name + "-tree")
+    publication = seed.with_suffix(".json")
+    publication.write_bytes(qualification_bytes({"schema": 1, "definition": "publish-note",
+                                                 "name": Path(MODEL_SNAPSHOT_PATH).name, "text": MODEL_SNAPSHOT_TEXT}))
+    run([sys.executable, "-B", PLATFORM / "host_bridge.py", *source_args[:-1], seed,
+         "--goal-spec", publication, "--retain-tree"], cwd=ROOT, timeout=25, check=True)
+    produced = status("--machine-status", seed)
+    assert produced["state"] == "finished" and produced["transport"] == "standalone"
+    assert produced["broker_session"] is None and produced["release"]["manifest_sha256"] == release["manifest_sha256"]
+    saved = produced["tree"]
+    image = (seed / "tree.img").read_bytes()
+    assert saved["state"] == "pending" and sha256(image).hexdigest() == saved["sha256"]
+    approved = status("--approve-tree", seed, "--tree-sha256", saved["sha256"])
+    assert approved["tree"]["state"] == "approved"
+    recipe = consumer.with_suffix(".json")
+    recipe.write_bytes(qualification_bytes(model_snapshot_search_spec()))
+    options = ("--goal-spec", recipe, "--goal-sha256", sha256(recipe.read_bytes()).hexdigest(),
+               "--tree-from-machine", seed, "--tree-sha256", saved["sha256"], "--tree-file", MODEL_SNAPSHOT_PATH)
+    evidence = {"publisher_machine_id": produced["machine_id"], "publisher_manifest_sha256": release["manifest_sha256"],
+                "approval": approved["tree"]["state"], "tree_hex": image.hex()}
+    return options, evidence
 
 
 def restore_organizer_tree(producer, machine, tree, guest_path, expected, publication):
@@ -383,6 +408,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
     if model_checkpoint:
         native = {first.arch: left, second.arch: right}
         model_ceiling = native_model_checkpoint_request(native, peer, reply).get("model_token_ceiling")
+    apply_saved_search = (model_checkpoint and failure is None and reply == "search" and recover_backup
+                          and all(entry.get("offline_goal_policy") == 1 for entry in (left, right)))
     if organizer:
         plans = [release.get("native_organizer", {}).get("plan_sha256") for release in (left, right)]
         if plans[0] != plans[1]:
@@ -463,8 +490,12 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             source_directory, source_record = producer, machine
             if recover_backup:
                 source_directory, source_record = archive_and_restore(root, producer, machine, checkpoint)
+            search = None
+            goal_options = ("--run-goal", "inspect-native-search")
+            if apply_saved_search:
+                goal_options, search = approve_model_search_snapshot(source_args, consumer, release)
             run([sys.executable, "-B", PLATFORM / "host_bridge.py", *target_args,
-                 "--run-goal", "inspect-native-search", "--checkpoint-from-machine", source_directory,
+                 *goal_options, "--checkpoint-from-machine", source_directory,
                  "--checkpoint-sha256", checkpoint["sha256"]], cwd=ROOT, check=True, timeout=25)
             inspected = status("--machine-status", consumer)
             assert inspected["state"] == "finished" and inspected["transport"] == "standalone", inspected
@@ -499,6 +530,11 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             }
             if model_checkpoint:
                 row["producer_goal"] = machine["goal"]
+            if search is not None:
+                assert inspected["storage"]["state"] == "unchanged"
+                row["offline_snapshot_search"] = search | {key: inspected[key] for key in (
+                    "input_tree", "input_artifact", "storage",
+                )}
             if model_ceiling is not None:
                 row["model_token_refusal"] = verify_model_token_refusal(
                     source_args, root / f"denied-model-tokens-{index}", tap, workload, persistence,

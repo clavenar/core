@@ -12,7 +12,7 @@ from boot_bundle import (
 from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
-from machine_artifact import EMPTY_EXTENDED_TREE, SECTOR_BYTES, latest_tree, tree_receipt
+from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE, SECTOR_BYTES, latest_tree, tree_receipt
 from machine_checkpoint import (
     MIN_BYTES as LOCAL_CHECKPOINT_BYTES, MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_FIELDS,
     MODEL_PLAN_RECORD, MODEL_TOKEN_BUDGET_EXHAUSTED, MODEL_TOKEN_RESERVATION, native_checkpoint_receipt,
@@ -286,11 +286,22 @@ def confirm_native_mcp_checkpoint(report):
     confirm_native_checkpoint_recovery(report, rows, peer, reply)
 
 
-def native_model_checkpoint_request(native, peer, action):
+MODEL_SNAPSHOT_PATH = "/work/note.txt"
+MODEL_SNAPSHOT_TEXT = "Hello_paired_model_search"
+
+
+def native_model_checkpoint_request(native, peer, action, *, offline_snapshot_search=False):
     request = {"peer": peer, "action": action}
     if all(supports_model_token_ceiling(report_value(native, arch) or {}) for arch in ("rv64", "amd64")):
         request["model_token_ceiling"] = MODEL_TOKEN_RESERVATION
+    if offline_snapshot_search and action == "search":
+        request["offline_snapshot_search"] = True
     return request
+
+
+def model_snapshot_search_spec():
+    return {"schema": 1, "definition": "inspect-native-search", "apply_model_action": "search",
+            "source": MODEL_SNAPSHOT_PATH, "input_sha256": sha256(MODEL_SNAPSHOT_TEXT.encode("ascii")).hexdigest()}
 
 
 def confirm_native_model_checkpoint(report):
@@ -306,16 +317,60 @@ def confirm_native_model_checkpoint(report):
         raise ValueError("the signed report lacks the approved Native model checkpoint recovery")
     # Keep signed reports created before the token ceiling check readable.
     legacy = {"peer": peer, "action": action}
+    offline_search = requested.get("offline_snapshot_search") is True
     if requested != legacy and qualification_bytes(requested) != qualification_bytes(
-        native_model_checkpoint_request(report["native"], peer, action)
+        native_model_checkpoint_request(report["native"], peer, action, offline_snapshot_search=offline_search)
     ):
-        raise ValueError("the signed report differs from the approved Native model token ceiling")
+        raise ValueError("the signed report differs from the approved Native model recovery requirements")
     confirm_native_checkpoint_recovery(report, acceptance.get(field), peer, None, model_action=action,
-                                       model_ceiling=requested.get("model_token_ceiling"))
+                                       model_ceiling=requested.get("model_token_ceiling"), offline_search=offline_search)
+
+
+def confirm_model_snapshot_search(row):
+    observed = report_value(row, "offline_snapshot_search")
+    image_hex = report_value(observed, "tree_hex")
+    if (not isinstance(image_hex, str) or len(image_hex) != 2 * len(EMPTY_TREE)
+            or re.fullmatch(r"[a-f0-9]+", image_hex) is None):
+        raise ValueError("invalid measured snapshot for the recovered Native model search")
+    image = bytes.fromhex(image_hex)
+    tree = latest_tree(image)
+    path, data = MODEL_SNAPSHOT_PATH, MODEL_SNAPSHOT_TEXT.encode("ascii")
+    if tree is None or tree.generation != 1 or tree.contents.files != {path.encode("ascii"): data}:
+        raise ValueError("the approved Native model search snapshot differs from its file and generation")
+    publisher = report_value(observed, "publisher_machine_id")
+    tree_sha256, file_sha256 = sha256(image).hexdigest(), sha256(data).hexdigest()
+    tree_state = {"generation": tree.generation, "revision": tree.contents.revision,
+                  "checksum": f"{tree.checksum:08x}", "batch_sha256": tree.contents.batch_digest}
+    expected_tree = tree_state | {"format": "full-tree", "sha256": tree_sha256,
+                                  "machine_id": publisher, "source_machine_id": publisher}
+    expected_file = {"guest_path": path, "bytes": len(data), "sha256": file_sha256,
+                     "tree_sha256": tree_sha256, "machine_id": publisher}
+    if (report_value(observed, "publisher_manifest_sha256") != row.get("producer_manifest_sha256")
+            or report_value(observed, "approval") != "approved"
+            or qualification_bytes(report_value(observed, "input_tree")) != qualification_bytes(expected_tree)
+            or qualification_bytes(report_value(observed, "input_artifact")) != qualification_bytes(expected_file)
+            or qualification_bytes(report_value(observed, "storage")) != qualification_bytes(tree_state | {"state": "unchanged"})):
+        raise ValueError("the read-only snapshot search differs from the approved Native tree")
+    goal = report_value(row, "inspection", "goal")
+    expected_goal = {"apply_model_action": "search", "egress_policy": "offline", "search_source_path": path,
+                     "search_input_sha256": file_sha256, "search_read_bytes": len(data),
+                     "search_reply_bytes": len(data), "search_reply_sha256": file_sha256,
+                     "search_tree_sha256": tree_sha256,
+                     "spec_sha256": sha256(qualification_bytes(model_snapshot_search_spec())).hexdigest()}
+    handles = tuple(report_value(goal, key) for key in ("goal_id", "child_id", "search_helper"))
+    limit, available, spent = (report_value(goal, "search_reply_" + key) for key in ("limit", "available", "spent"))
+    if (qualification_bytes({key: report_value(goal, key) for key in expected_goal}) != qualification_bytes(expected_goal)
+            or any(not isinstance(handle, str) or re.fullmatch(r"0x[0-9a-f]{16}", handle) is None for handle in handles)
+            or len(set(handles)) != len(handles)
+            or any(type(value) is not int for value in (limit, available, spent))
+            or limit != 1024 + len(data) or available + spent != limit or not len(data) <= spent <= limit):
+        raise ValueError("the recovered Native model search differs from the approved file and budgets")
+    measured_digest(goal, "local search tool digest", "search_elf_sha256")
+    return publisher
 
 
 def confirm_native_checkpoint_recovery(report, rows, peer, reply, *, resource_policy=None, model_action=None,
-                                       model_ceiling=None):
+                                       model_ceiling=None, offline_search=False):
     if not isinstance(rows, list) or len(rows) != 2:
         raise ValueError("the signed report lacks both Native HTTPS recovery directions")
     operation = MODEL_PLAN if model_action is not None else "mcp-read" if resource_policy is not None else None
@@ -371,6 +426,10 @@ def confirm_native_checkpoint_recovery(report, rows, peer, reply, *, resource_po
             ids += (refusal_id,)
         elif "model_token_refusal" in row:
             raise ValueError("unexpected model token refusal without an approved ceiling")
+        if offline_search:
+            ids += (confirm_model_snapshot_search(row),)
+        elif "offline_snapshot_search" in row:
+            raise ValueError("unexpected search of an approved snapshot in Native checkpoint evidence")
         if (any(not isinstance(value, str) or re.fullmatch(r"[a-f0-9]{32}", value) is None for value in ids)
                 or len(set(ids)) != len(ids) or machines.intersection(ids)):
             raise ValueError("Native HTTPS recovery requires distinct machine identities")

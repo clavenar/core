@@ -3575,7 +3575,10 @@ def main():
                 raise ValueError("the signed qualification differs from the requested RV64 vector width")
             if options.native_model_checkpoint:
                 peer, action = options.native_model_checkpoint
-                if qualified.get("native_model_checkpoint") != native_model_checkpoint_request(report["native"], peer, action):
+                applied = report_value(qualified, "native_model_checkpoint", "offline_snapshot_search") is True
+                if qualified.get("native_model_checkpoint") != native_model_checkpoint_request(
+                    report["native"], peer, action, offline_snapshot_search=applied,
+                ):
                     raise ValueError("the signed qualification lacks the requested Native model checkpoint recovery")
             verify_qualification(qualified, report, previous_hosted_pin=options.previous_hosted_sha256,
                                  previous_qualification=previous_approval, hosted_bundle=options.hosted_bundle)
@@ -3703,7 +3706,10 @@ def main():
                 confirm_native_mcp_resource(report)
             if options.native_model_checkpoint:
                 peer, action = options.native_model_checkpoint
-                report["native_model_checkpoint"] = native_model_checkpoint_request(report["native"], peer, action)
+                observations = report["acceptance"]["native_model_checkpoint"]
+                report["native_model_checkpoint"] = native_model_checkpoint_request(
+                    report["native"], peer, action, offline_snapshot_search=any("offline_snapshot_search" in row for row in observations),
+                )
                 confirm_native_model_checkpoint(report)
             if options.qualify_paired:
                 report["qualification"]["profile"] = "paired-qemu-linux"
