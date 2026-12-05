@@ -27,7 +27,7 @@ use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
 // Version 33 records the source grant for delegated child input.
-pub const SCHEMA_VERSION: u32 = 35;
+pub const SCHEMA_VERSION: u32 = 36;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,

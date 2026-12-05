@@ -48,7 +48,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard verify-audit FILE --sha256 HASH --source-audit FILE --source-sha256 HASH [--backup DIRECTORY [--backup-sha256 HASH]]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--model-tokens N] [--inference-requests N] [--tool-calls N] [--egress offline | --classification LABEL] [--sandbox-sha256 HASH] [--definition NAME --definition-sha256 HASH]
-       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME --egress offline (--child-cpu-ms N [--child-memory-mib N] [--child-deadline-ms N] | --parent GOAL_ID --cpu-ms N [--parent-input GRANT_ID]) [--timeout-ms N] [--sandbox-sha256 HASH]
+       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME --egress offline (--child-cpu-ms N [--child-memory-mib N] [--child-deadline-ms N] [--child-limit N] | --parent GOAL_ID --cpu-ms N [--parent-input GRANT_ID]) [--timeout-ms N] [--sandbox-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|start|pause|cancel|usage|input-status|audit> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR result ID [--show-protected]
        clavenard goal ABSOLUTE_RUNTIME_DIR events ID [--after SEQ] [--limit N] [--category NAME] [--reason CODE]
@@ -288,6 +288,7 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
     let mut child_cpu_ms = None;
     let mut child_memory_mib = None;
     let mut child_deadline_ms = None;
+    let mut child_limit = None;
     let mut parent = None;
     let mut parent_input = None;
     let mut model_tokens = None;
@@ -317,6 +318,9 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
             }
             "--child-deadline-ms" if child_deadline_ms.is_none() => {
                 child_deadline_ms = Some(value.parse().map_err(|_| bad_options())?)
+            }
+            "--child-limit" if child_limit.is_none() => {
+                child_limit = Some(value.parse().map_err(|_| bad_options())?)
             }
             "--parent" if parent.is_none() => {
                 parent = Some(GoalId::try_from(value.clone()).map_err(|_| bad_options())?)
@@ -360,6 +364,7 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
         child_cpu_ms,
         child_memory_mib,
         child_deadline_ms,
+        child_limit,
         parent,
         parent_input,
         definition,

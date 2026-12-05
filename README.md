@@ -1352,6 +1352,12 @@ and after its supervisor deadline. The unexpired copy can reissue its
 original grant and finish. The expired copy settles the queued child,
 returns its memory reservation and refuses grant reissue and launch.
 
+Set `--child-limit 1` to allow one queued or running child at a time.
+A zero limit allows the supervisor to admit no children. The slot stays
+reserved until the child outcome commits, then becomes available even
+when the child spent its full CPU allowance. Schema 36 retains the
+ceiling and verifies it against the live child records during recovery.
+
 Each child inherits the pinned Linux sandbox and can request up to the
 supervisor's wall-time limit for its worker. The initial offline authority
 covers pinned execution, private result collection, status and explicit

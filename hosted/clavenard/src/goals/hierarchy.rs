@@ -30,6 +30,8 @@ pub enum GoalHierarchy {
         memory: Option<ChildMemoryBudget>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         deadline: Option<BootDeadline>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        child_limit: Option<u16>,
     },
     Child {
         parent: GoalId,
@@ -117,6 +119,12 @@ impl Goals {
                 "a shared deadline requires a positive duration and a supervisor CPU budget",
             ));
         }
+        if request.child_limit.is_some() && request.child_cpu_ms.is_none() {
+            return Err(Reply::error(
+                ErrorCode::InvalidRequest,
+                "a child limit requires a supervisor CPU budget",
+            ));
+        }
         if request.child_cpu_ms.is_none() && request.parent.is_none() {
             return Ok(None);
         }
@@ -161,6 +169,7 @@ impl Goals {
         let Some(GoalHierarchy::Supervisor {
             reserved_cpu_ms,
             memory,
+            child_limit,
             ..
         }) = &mut updated.hierarchy
         else {
@@ -182,6 +191,17 @@ impl Goals {
                 "supply a positive CPU budget for the child",
             )
         })?;
+        if child_limit.is_some_and(|limit| {
+            self.children(owner, &parent.summary.id)
+                .filter(|child| child.has_live_child_work())
+                .count()
+                >= usize::from(limit)
+        }) {
+            return Err(Reply::error(
+                ErrorCode::Limit,
+                "the supervisor child limit is full",
+            ));
+        }
         *reserved_cpu_ms = reserved_cpu_ms
             .checked_add(cpu)
             .filter(|total| updated.cpu_ms.is_some_and(|budget| *total <= budget))
@@ -408,6 +428,7 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
     let retained: BTreeMap<_, _> = goals.iter().map(|goal| (&goal.summary.id, goal)).collect();
     let mut child_reservations = BTreeMap::<_, u32>::new();
     let mut live_memory = BTreeMap::<_, u32>::new();
+    let mut live_children = BTreeMap::<_, usize>::new();
     for goal in goals {
         let summary = &goal.summary;
         let Some(hierarchy) = &summary.hierarchy else {
@@ -436,6 +457,7 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
                 reserved_cpu_ms,
                 memory,
                 deadline,
+                ..
             } => {
                 if *reserved_cpu_ms > cpu
                     || summary.outcome == Some(GoalState::TimedOut) && deadline.is_none()
@@ -515,6 +537,9 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
                     .checked_add(charged_cpu_ms.unwrap_or(cpu))
                     .filter(|total| total <= reserved_cpu_ms)
                     .ok_or_else(invalid)?;
+                if live {
+                    *live_children.entry(parent).or_default() += 1;
+                }
                 match (memory_mib, memory) {
                     (None, None) => {}
                     (Some(mib), Some(budget))
@@ -535,13 +560,18 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
             }
         }
     }
-    // Unlike CPU, every memory reservation is released with the terminal child.
+    // Count only children whose terminal outcome has yet to commit.
     for goal in goals {
         if let Some(GoalHierarchy::Supervisor {
-            memory: Some(memory),
+            memory,
+            child_limit,
             ..
         }) = &goal.summary.hierarchy
-            && memory.reserved_mib != live_memory.get(&goal.summary.id).copied().unwrap_or(0)
+            && (memory.as_ref().is_some_and(|budget| {
+                budget.reserved_mib != live_memory.get(&goal.summary.id).copied().unwrap_or(0)
+            }) || child_limit.is_some_and(|limit| {
+                live_children.get(&goal.summary.id).copied().unwrap_or(0) > usize::from(limit)
+            }))
         {
             return Err(invalid());
         }

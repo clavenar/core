@@ -638,6 +638,7 @@ impl Goals {
             child_cpu_ms,
             child_memory_mib,
             child_deadline_ms,
+            child_limit,
             parent,
             parent_input,
             definition,
@@ -733,6 +734,7 @@ impl Goals {
                     reserved_cpu_ms: 0,
                     memory,
                     deadline,
+                    child_limit,
                 })
             },
         );

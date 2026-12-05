@@ -2702,6 +2702,71 @@ class SandboxTest(unittest.TestCase):
                     self.assertEqual(await_outcome(runtime, queued)["state"], "timed-out")
 
     @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
+    def test_supervisor_child_limit_tracks_durable_live_children(self):
+        config, cgroups = self.delegated_profile("burn")
+        runtime = self.runtime
+        state, restored = runtime / "state", runtime / "restored"
+        with serve(runtime, "--config", config, "--state", state):
+            refused = require(runtime, "goal-create", "error", name="Ordinary goal", egress="offline", child_limit=1)
+            self.assertEqual(refused["code"], "invalid-request")
+            empty = create(runtime, "No children", egress="offline", child_cpu_ms=250, child_limit=0)
+            refused = require(runtime, "goal-create", "error", name="Child", egress="offline", parent=empty, cpu_ms=100)
+            self.assertEqual(refused["code"], "limit")
+            created = run([DAEMON, "goal", runtime, "create", "Supervisor", "--egress", "offline",
+                           "--child-cpu-ms", "250", "--child-limit", "1"], capture_output=True, check=True, timeout=4)
+            supervisor = json.loads(created.stdout)["result"]["goal"]
+            parent = supervisor["id"]
+            self.assertEqual(supervisor["hierarchy"]["child_limit"], 1)
+            child = {"egress": "offline", "parent": parent, "cpu_ms": 100}
+            active = create(runtime, "First child", **child)
+            refused = require(runtime, "goal-create", "error", name="Excess child", **child)
+            self.assertEqual(refused["code"], "limit")
+        backup = backup_and_restore(runtime, state, restored)
+        self.assertGreaterEqual(backup["backup"]["schema"], 36)
+
+        with ledger_connection(restored / "goals.sqlite3") as database:
+            original, = database.execute("SELECT summary FROM goals WHERE id=?", (parent,)).fetchone()
+            invalid = json.loads(original)
+            invalid["hierarchy"]["child_limit"] = 0
+            database.execute("UPDATE goals SET summary=? WHERE id=?", (json.dumps(invalid), parent))
+        args = ("--config", config, "--state", restored)
+        with self.assertRaisesRegex(AssertionError, "invalid Hosted goal hierarchy"), serve(runtime, *args):
+            self.fail("the daemon started with an oversubscribed supervisor")
+        with ledger_connection(restored / "goals.sqlite3") as database:
+            database.execute("UPDATE goals SET summary=? WHERE id=?", (original, parent))
+            database.execute("""
+                CREATE TRIGGER hold_child_completion BEFORE UPDATE ON goals
+                WHEN json_extract(NEW.summary, '$.hierarchy.role') = 'child'
+                 AND json_extract(NEW.summary, '$.state') = 'cpu-limit'
+                BEGIN SELECT RAISE(ABORT, 'fixture holds child completion'); END
+            """)
+
+        with serve(runtime, *args):
+            saved = require(runtime, "goal-status", "goal", id=parent)["goal"]
+            self.assertEqual(saved["hierarchy"], {"role": "supervisor", "reserved_cpu_ms": 100, "child_limit": 1})
+            refused = require(runtime, "goal-create", "error", name="Excess restored child", **child)
+            self.assertEqual(refused["code"], "limit")
+            require(runtime, "goal-start", "goal", id=active)
+            domain = cgroups / f"clv-goal-{active}"
+            limit = monotonic() + 4
+            while domain.exists():
+                self.assertLess(monotonic(), limit, "the running child did not reach its CPU limit")
+                sleep(0.02)
+            self.assertEqual(require(runtime, "goal-status", "goal", id=active)["goal"]["state"], "running")
+            refused = require(runtime, "goal-create", "error", name="Child while outcome is pending", **child)
+            self.assertEqual(refused["code"], "limit")
+            with ledger_connection(restored / "goals.sqlite3") as database:
+                database.execute("DROP TRIGGER hold_child_completion")
+            finished = await_outcome(runtime, active)
+            self.assertEqual(finished["state"], "cpu-limit")
+            self.assertEqual(finished["hierarchy"]["charged_cpu_ms"], 100)
+            self.assertEqual(require(runtime, "goal-status", "goal", id=parent)["goal"], saved)
+            queued = create(runtime, "Second child", **child)
+            require(runtime, "goal-close", "goal", id=queued)
+            self.assertEqual(require(runtime, "goal-status", "goal", id=parent)["goal"], saved)
+            create(runtime, "Third child", **(child | {"cpu_ms": 150}))
+
+    @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
     def test_child_releases_only_unused_cpu_when_the_outcome_commits(self):
         config, _ = self.delegated_profile("binary")
         state = self.runtime / "state"
