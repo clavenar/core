@@ -626,7 +626,13 @@ impl Scheduler {
                 .remaining()
                 .is_some_and(|remaining| length > remaining)
             {
-                (HttpsStatus::CheckpointReplyLimit, &[][..])
+                // Preserve accounting from a verified plan while withholding its action.
+                let usage = if exchange.kind == HttpsRequest::ModelPlan {
+                    &exchange.result[1..length]
+                } else {
+                    &[]
+                };
+                (HttpsStatus::CheckpointReplyLimit, usage)
             } else {
                 (status, &exchange.result[..length])
             };

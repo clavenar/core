@@ -3177,6 +3177,9 @@ For a known failure, use `expected_failure` in place of `reply`.
 `mcp-rpc-error` expects a verified JSON-RPC error on `mcp-call` or `mcp-read`.
 `checkpoint-reply-limit` reserves one byte and expects a longer verified
 result. The terminal checkpoint records the reason and traffic totals.
+Model reply-limit records also retain the verified prompt and generation
+counts. Use releases that measure model checkpoint usage support at both
+ends to inspect those counts from the backup.
 
 If a producer lease expires after confirming the launch, `--retain-checkpoint`
 keeps a valid initial native checkpoint with an empty completion slot.

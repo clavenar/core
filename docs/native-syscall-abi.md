@@ -2284,7 +2284,10 @@ If the verified result exceeds the agent's remaining reply reservation,
 tag 17 for `hello` or 18 for an external worker keeps the peer binding and
 frame totals. The kernel withholds the result bytes and delivers status 24
 to the live agent and on recovery, using operation-specific failure
-envelopes. A model reply limit uses `NativeModelPlanFailed`.
+envelopes. A model reply limit uses `NativeModelPlanFailed` and appends
+only the reported prompt and generation counts as two little-endian
+16-bit words. Earlier model limit records still recover their failure
+and traffic totals.
 
 External native records use tags 11 and 12 for pending and completed.
 They place the program selector and its 32-byte ELF digest directly
@@ -2316,6 +2319,11 @@ and cancelled records). It returns 48 in `a0`, the peer in `a1`, flags in `a2`
 and the record generation in `a3`. Flag bit 0 means the peer policy
 matches this boot. Bit 1 indicates that the frame totals are present.
 `agent status` displays this metadata without copying the saved reply.
+
+For `agent_status` with `a0=0` and `a1=6`, a terminal model record with
+a matching peer policy returns prompt tokens in `a0`, generated tokens
+in `a1` and the generation in `a2`. When measured usage is available,
+the shell displays it alongside the same generation's checkpoint status.
 
 ## Audit records
 

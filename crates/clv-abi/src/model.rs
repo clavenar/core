@@ -58,7 +58,38 @@ pub struct ModelPlan {
     pub generated_tokens: u16,
 }
 
+#[derive(Clone, Copy)]
+pub struct ModelUsage {
+    pub prompt_tokens: u16,
+    pub generated_tokens: u16,
+}
+
+impl ModelUsage {
+    pub fn new(prompt_tokens: u16, generated_tokens: u16) -> Option<Self> {
+        (prompt_tokens <= PROMPT_TOKEN_LIMIT && generated_tokens <= GENERATION_TOKEN_LIMIT)
+            .then_some(Self {
+                prompt_tokens,
+                generated_tokens,
+            })
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let (prompt, generated) = bytes.split_first_chunk::<2>()?;
+        Self::new(
+            u16::from_le_bytes(*prompt),
+            u16::from_le_bytes(generated.try_into().ok()?),
+        )
+    }
+}
+
 impl ModelPlan {
+    pub fn usage(self) -> ModelUsage {
+        ModelUsage {
+            prompt_tokens: self.prompt_tokens,
+            generated_tokens: self.generated_tokens,
+        }
+    }
+
     pub fn encode(self) -> [u8; PLAN_BYTES] {
         let [prompt_low, prompt_high] = self.prompt_tokens.to_le_bytes();
         let [generated_low, generated_high] = self.generated_tokens.to_le_bytes();
@@ -72,28 +103,20 @@ impl ModelPlan {
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let &[
-            action,
-            prompt_low,
-            prompt_high,
-            generated_low,
-            generated_high,
-        ] = bytes
-        else {
-            return None;
-        };
+        let (&action, usage) = bytes.split_first()?;
         let action = match action {
             1 => ModelAction::Search,
             3 => ModelAction::Skip,
             _ => return None,
         };
-        let prompt_tokens = u16::from_le_bytes([prompt_low, prompt_high]);
-        let generated_tokens = u16::from_le_bytes([generated_low, generated_high]);
-        (prompt_tokens <= PROMPT_TOKEN_LIMIT && generated_tokens <= GENERATION_TOKEN_LIMIT)
-            .then_some(Self {
-                action,
-                prompt_tokens,
-                generated_tokens,
-            })
+        let ModelUsage {
+            prompt_tokens,
+            generated_tokens,
+        } = ModelUsage::decode(usage)?;
+        Some(Self {
+            action,
+            prompt_tokens,
+            generated_tokens,
+        })
     }
 }

@@ -1,13 +1,14 @@
 use clv_abi::agent::{
-    AGENT_STATUS_CHECKPOINT, AGENT_STATUS_CHECKPOINT_EXECUTABLE, AGENT_STATUS_CHECKPOINT_NATIVE,
-    EncodedDefinitionPin, LAUNCH_REQUEST_MAX_BYTES, NATIVE_CHECKPOINT_METADATA_BYTES,
-    RECV_CHECKPOINT, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE,
-    RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_MCP_READ, RUN_NATIVE_MODEL_PLAN,
-    RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_READ_FILE, RUN_REPLY_LIMIT,
-    RUN_STAGE_CREATION, RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME,
-    RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, RUN_WASM, RUN_WASM_FILE,
-    RUN_WASM_FILE_METERED, RUN_WASM_FILE_WITH_ARGS, RUN_WASM_METERED, RUN_WASM_WITH_ARGS,
-    SHA256_BYTES, encode_granted_file_pair, encode_rename_pair,
+    AGENT_STATUS_CHECKPOINT, AGENT_STATUS_CHECKPOINT_EXECUTABLE,
+    AGENT_STATUS_CHECKPOINT_MODEL_USAGE, AGENT_STATUS_CHECKPOINT_NATIVE, EncodedDefinitionPin,
+    LAUNCH_REQUEST_MAX_BYTES, NATIVE_CHECKPOINT_METADATA_BYTES, RECV_CHECKPOINT,
+    RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL,
+    RUN_MCP_INIT, RUN_MCP_LIST, RUN_MCP_READ, RUN_NATIVE_MODEL_PLAN, RUN_PLAN_DEFINITION,
+    RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_READ_FILE, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
+    RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
+    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, RUN_WASM, RUN_WASM_FILE, RUN_WASM_FILE_METERED,
+    RUN_WASM_FILE_WITH_ARGS, RUN_WASM_METERED, RUN_WASM_WITH_ARGS, SHA256_BYTES,
+    encode_granted_file_pair, encode_rename_pair,
 };
 pub use clv_abi::agent::{
     AgentLaunch, AgentLaunchError, AgentStatus, CURRENT_AGENT, CheckpointExecutableStatus,
@@ -583,7 +584,7 @@ pub fn checkpoint_executable() -> Option<CheckpointExecutableStatus> {
     })
 }
 
-/// Reads the native MCP checkpoint's peer policy, traffic and confirmed failure, if any.
+/// Reads the native checkpoint's peer policy, traffic and confirmed failure, if any.
 pub fn checkpoint_native() -> Option<NativeCheckpointStatus> {
     let mut bytes = [0; NATIVE_CHECKPOINT_METADATA_BYTES];
     let (length, peer, flags, generation) = ecall(
@@ -598,6 +599,23 @@ pub fn checkpoint_native() -> Option<NativeCheckpointStatus> {
         return None;
     }
     NativeCheckpointStatus::decode(&bytes, peer, flags, generation)
+}
+
+pub fn checkpoint_model_usage() -> Option<(clv_abi::model::ModelUsage, u64)> {
+    let (prompt, generated, generation, _) = ecall(
+        SYS_AGENT_STATUS,
+        CURRENT_AGENT,
+        AGENT_STATUS_CHECKPOINT_MODEL_USAGE,
+        0,
+        0,
+        0,
+    );
+    if generation == 0 {
+        return None;
+    }
+    let usage =
+        clv_abi::model::ModelUsage::new(prompt.try_into().ok()?, generated.try_into().ok()?)?;
+    Some((usage, generation as u64))
 }
 
 /// Reads an agent's original launch state and its optional definition pin together.

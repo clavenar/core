@@ -1,5 +1,5 @@
 use clv_abi::agent::{NativeCheckpointFailure, NativeCheckpointStatus, SHA256_BYTES};
-use clv_abi::model::ModelPlan;
+use clv_abi::model::{ModelPlan, ModelUsage};
 use clv_abi::net::{HttpsPeer, HttpsRequest, HttpsStatus, valid_mcp_result_text};
 use clv_abi::{MESSAGE_MAX_BYTES, ReplyKind};
 
@@ -62,6 +62,9 @@ impl NativeReceipt {
             (HttpsRequest::McpCall | HttpsRequest::McpRead, HttpsStatus::Complete) => {
                 valid_mcp_result_text(body)
             }
+            (HttpsRequest::ModelPlan, HttpsStatus::CheckpointReplyLimit) => {
+                body.is_empty() || ModelUsage::decode(body).is_some()
+            }
             (HttpsRequest::McpCall, HttpsStatus::McpToolFailed)
             | (HttpsRequest::McpCall | HttpsRequest::McpRead, HttpsStatus::McpRpcError)
             | (_, HttpsStatus::CheckpointReplyLimit) => body.is_empty(),
@@ -86,6 +89,14 @@ impl NativeReceipt {
 
     pub(super) fn status(&self) -> HttpsStatus {
         self.status
+    }
+
+    pub(super) fn model_usage(&self) -> Option<ModelUsage> {
+        match self.status {
+            HttpsStatus::Complete => ModelPlan::decode(self.body()).map(ModelPlan::usage),
+            HttpsStatus::CheckpointReplyLimit => ModelUsage::decode(self.body()),
+            _ => None,
+        }
     }
 
     pub(super) fn reply(&self, operation: HttpsRequest) -> (ReplyKind, &[u8]) {

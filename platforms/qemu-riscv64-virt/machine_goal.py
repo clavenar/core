@@ -14,7 +14,7 @@ from boot_bundle import (
 )
 from host_json import decode_json
 from machine_checkpoint import (
-    MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_RECORD, native_model_plan_receipt,
+    MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_RECORD, native_model_plan_receipt, native_model_usage,
     valid_native_checkpoint_text,
 )
 from qemu_native import NETWORK_PEERS
@@ -291,7 +291,7 @@ def native_failure_reply(failure, operation):
 
 
 def native_checkpoint_status_step(failure, operation, *, require_failure_status=False,
-                                  writable=False, pending=False):
+                                  writable=False, pending=False, usage=False):
     state = b"native-pending" if pending else b"native-completed"
     terminal = b""
     operation_line = b""
@@ -308,6 +308,10 @@ def native_checkpoint_status_step(failure, operation, *, require_failure_status=
             state = rb"native-(?:failed|completed)"
             terminal = b"(?:" + terminal + b")?"
     writes = b"available" if writable else b"unavailable"
+    model_usage = (
+        rb".*^checkpoint_model_prompt_tokens=(?P<model_prompt_tokens>[0-9]{1,4})"
+        rb" generated_tokens=(?P<model_generated_tokens>[0-9]{1,2})\r?$"
+    ) if usage else b""
     traffic = b"" if pending else (
         rb".*^checkpoint_https_tx_bytes=(?P<checkpoint_tx>[0-9]+) https_rx_bytes=(?P<checkpoint_rx>[0-9]+)\r?$"
     )
@@ -319,11 +323,12 @@ def native_checkpoint_status_step(failure, operation, *, require_failure_status=
         rb"policy_sha256=(?P<checkpoint_policy>[0-9a-f]{64}) peer_policy_matches=yes\r?$"
         + operation_line
         + terminal
+        + model_usage
         + traffic,
     )
 
 
-def native_inspection_steps(failure=None, *, require_failure_status=False, operation="mcp-call"):
+def native_inspection_steps(failure=None, *, require_failure_status=False, operation="mcp-call", usage=False):
     model = operation == MODEL_PLAN
     reply = rb"(?P<checkpoint_reply>[ -~]{1,63})"
     ending = rb"\r?\n"
@@ -340,7 +345,7 @@ def native_inspection_steps(failure=None, *, require_failure_status=False, opera
     service = b"model" if model else b"MCP"
     return (
         (None, b"agent native " + service + b" checkpoint completed"),
-        native_checkpoint_status_step(failure, operation, require_failure_status=require_failure_status),
+        native_checkpoint_status_step(failure, operation, require_failure_status=require_failure_status, usage=usage),
         ("recv --checkpoint hello",
          rb"(?m)^" + reply + ending + rb"read_bytes=0 reply_bytes=" + reply_bytes + rb"\r?$"),
     )
@@ -497,7 +502,10 @@ def native_steps(spec, release):
          else "goal audit --https --last-closed", audit),
     )
     if model:
-        steps += (native_checkpoint_status_step(failure, operation, require_failure_status=True, writable=True),)
+        usage = failure == "checkpoint-reply-limit" and release.get("native_model_checkpoint_usage") is True
+        steps += (native_checkpoint_status_step(
+            failure, operation, require_failure_status=True, writable=True, usage=usage,
+        ),)
     return steps, expectation
 
 
@@ -1104,7 +1112,10 @@ class MachineGoal:
             return
         if status is not None and status not in NATIVE_FAILURE_REPLIES:
             raise ValueError("unknown retained native checkpoint outcome")
-        self.steps = native_inspection_steps(status, require_failure_status=require_failure_status, operation=operation)
+        self.steps = native_inspection_steps(
+            status, require_failure_status=require_failure_status, operation=operation,
+            usage=status == "checkpoint-reply-limit" and "model_prompt_tokens" in receipt,
+        )
         if status is not None:
             self.receipt["expected_failure"] = status
 
@@ -1251,13 +1262,16 @@ class MachineGoal:
                 raise ValueError(f"the guest reported an import approval {status}")
         if "checkpoint_failure" in fields and fields["checkpoint_failure"] != self.receipt["expected_failure"]:
             raise ValueError("the guest reports a different saved native failure")
-        if "model_action" in fields:
-            action = fields["model_action"]
-            if action != self.receipt.get("expected_model_action", action):
-                raise ValueError("the native model decision differs from the approved action")
-            fields.update(native_model_plan_receipt(
-                action, int(fields["model_prompt_tokens"]), int(fields["model_generated_tokens"]),
-            ))
+        if "model_prompt_tokens" in fields:
+            prompt = int(fields["model_prompt_tokens"])
+            generated = int(fields["model_generated_tokens"])
+            if "model_action" in fields:
+                action = fields["model_action"]
+                if action != self.receipt.get("expected_model_action", action):
+                    raise ValueError("the native model decision differs from the approved action")
+                fields.update(native_model_plan_receipt(action, prompt, generated))
+            else:
+                fields.update(native_model_usage(prompt, generated))
         if "checkpoint_policy" in fields and self.receipt["definition"] == NATIVE_CHECKPOINT_GOAL:
             if (fields["checkpoint_generation"] != "0x0000000000000002"
                     or fields["checkpoint_peer"] != self.receipt["peer"]

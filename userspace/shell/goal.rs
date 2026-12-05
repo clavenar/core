@@ -1642,6 +1642,17 @@ fn print_checkpoint_status() {
         if let Some(failure) = native.failure {
             print_line(&[b"checkpoint_https_terminal=", failure.name()]);
         }
+        if native.operation == HttpsRequest::ModelPlan
+            && let Some((usage, generation)) = agent::checkpoint_model_usage()
+            && generation == status.generation
+        {
+            print_line(&[
+                b"checkpoint_model_prompt_tokens=",
+                decimal(usage.prompt_tokens.into(), &mut [0; DIGITS]),
+                b" generated_tokens=",
+                decimal(usage.generated_tokens.into(), &mut [0; DIGITS]),
+            ]);
+        }
         if let Some([tx, rx]) = native.traffic {
             print_line(&[
                 b"checkpoint_https_tx_bytes=",

@@ -139,6 +139,7 @@ mcp-peers mcp_tertiary_requires_boolean
 mcp-peers mcp_tertiary_result_limit
 mcp-peers model_plan_checkpoint_does_not_repeat_unknown_request
 mcp-peers model_plan_checkpoint_recovers_verified_reply
+mcp-peers model_plan_checkpoint_retains_limited_usage
 mcp-peers model_plan_checks_local_provider_and_reply
 mcp-peers model_plan_requires_egress_and_grant
 mcp-peers model_plan_token_reservation

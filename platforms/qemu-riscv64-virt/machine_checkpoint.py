@@ -33,6 +33,7 @@ NATIVE_OPERATION_MASK = NATIVE_RESOURCE_READ | NATIVE_MODEL_PLAN
 MODEL_PLAN = "native-model-plan"
 MODEL_PLAN_ACTIONS = {"search": 1, "skip": 3}
 MODEL_PLAN_RECORD = Struct("<BHH")
+MODEL_USAGE_RECORD = Struct("<HH")
 MODEL_PLAN_FIELDS = ("model_action", "model_prompt_tokens", "model_generated_tokens")
 NATIVE_FAILURES = {
     NATIVE_TOOL_FAILED: "mcp-tool-failed",
@@ -208,11 +209,15 @@ def native_checkpoint_receipt(data, *, allow_pending=False):
     outcome = NATIVE_FAILURES.get(tag)
     if not tx or not rx:
         raise ValueError("native HTTPS terminal checkpoint has no exchanged traffic")
-    if outcome is not None and not reply:
+    usage_only = (operation == NATIVE_MODEL_PLAN and tag == NATIVE_REPLY_LIMIT
+                  and len(reply) == MODEL_USAGE_RECORD.size)
+    if outcome is not None and (not reply or usage_only):
         if (tag == NATIVE_TOOL_FAILED and operation or
                 tag == NATIVE_RPC_ERROR and operation == NATIVE_MODEL_PLAN):
             raise ValueError("native checkpoint failure belongs to a different operation")
         details = {"phase": "native-failed", "terminal_status": outcome}
+        if usage_only:
+            details.update(native_model_usage(*MODEL_USAGE_RECORD.unpack(reply)))
     elif tag == NATIVE_COMPLETED and operation == NATIVE_MODEL_PLAN:
         if len(reply) != MODEL_PLAN_RECORD.size:
             raise ValueError("invalid native model checkpoint reply length")
@@ -249,12 +254,18 @@ def confirm_pending_native_checkpoint(path, goal):
     return receipt
 
 
+def native_model_usage(prompt, generated):
+    if not 0 <= prompt <= 2048 or not 0 <= generated <= 32:
+        raise ValueError("invalid native model checkpoint token usage")
+    return {"model_prompt_tokens": prompt, "model_generated_tokens": generated}
+
+
 def native_model_plan_receipt(action, prompt, generated):
-    if action not in MODEL_PLAN_ACTIONS or not 0 <= prompt <= 2048 or not 0 <= generated <= 32:
-        raise ValueError("invalid native model checkpoint decision or token usage")
+    if action not in MODEL_PLAN_ACTIONS:
+        raise ValueError("invalid native model checkpoint decision")
+    usage = native_model_usage(prompt, generated)
     reply = MODEL_PLAN_RECORD.pack(MODEL_PLAN_ACTIONS[action], prompt, generated)
-    return {"model_action": action, "model_prompt_tokens": prompt, "model_generated_tokens": generated,
-            "reply_sha256": sha256(reply).hexdigest()}
+    return {**usage, "model_action": action, "reply_sha256": sha256(reply).hexdigest()}
 
 
 def valid_native_checkpoint_text(reply, resource):

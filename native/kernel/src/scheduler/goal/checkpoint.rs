@@ -12,6 +12,7 @@ use clv_abi::goal::{
     CheckpointCancelError, CreateOptions, CreatePolicy, EgressPolicy, GoalDeadline, GoalStatus,
     ReadLimits, RenameOptions,
 };
+use clv_abi::model::ModelUsage;
 use clv_abi::net::{HttpsRequest, HttpsStatus};
 use clv_abi::tool::TEXT_SEARCH_V1;
 use clv_abi::{LaunchParent, Program, ReplyKind, RequestKind, TaskCompletion};
@@ -1216,6 +1217,18 @@ impl Scheduler {
             return None;
         };
         Some(saved.status(outcome, status.generation))
+    }
+
+    pub(crate) fn checkpoint_model_usage(&self) -> Option<(ModelUsage, u64)> {
+        let status = self.checkpoint_status()?;
+        let record = self.checkpoint_disk.as_ref()?.record.as_ref()?;
+        let CheckpointRecord::Native(saved, NativeOutcome::Completed(receipt)) = record else {
+            return None;
+        };
+        if saved.operation != HttpsRequest::ModelPlan || !saved.peer_matches() {
+            return None;
+        }
+        Some((receipt.model_usage()?, status.generation))
     }
 
     pub(crate) fn checkpoint_reply(

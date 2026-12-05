@@ -1402,6 +1402,10 @@ def run_command(parser, lease_options, args, boot_sources):
             if (checkpoint_source.get("checkpoint_operation") == MODEL_PLAN
                     and release.get("native_model_checkpoint") is not True):
                 parser.error("the pinned bundle does not support Native model checkpoints")
+            if (checkpoint_source.get("terminal_status") == "checkpoint-reply-limit"
+                    and "model_prompt_tokens" in checkpoint_source
+                    and release.get("native_model_checkpoint_usage") is not True):
+                parser.error("the pinned bundle does not support Native model checkpoint usage")
             goal.expect_native_inspection(checkpoint_source,
                                           require_failure_status=release.get("native_checkpoint_status") == 1)
         _, worker_args = lease_options.parse_known_args()

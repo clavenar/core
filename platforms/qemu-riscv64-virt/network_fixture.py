@@ -3241,6 +3241,9 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
             raise RuntimeError(f"The model checkpoint lost its operation or policy: {status!r}")
         if state == "failed" and b"checkpoint_https_terminal=checkpoint-reply-limit" not in status:
             raise RuntimeError("The model checkpoint lost its typed failure")
+        if (state in ("completed", "failed")
+                and b"checkpoint_model_prompt_tokens=55 generated_tokens=10" not in status):
+            raise RuntimeError("The terminal model checkpoint lost its measured token usage")
         for _ in range(2):
             reply = guest_command(guest, "recv --checkpoint hello").splitlines()
             if expected not in reply or (size and b"read_bytes=0 reply_bytes=%d" % size not in reply):
@@ -3278,6 +3281,8 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
         raise RuntimeError("Cold recovery changed the failed model checkpoint")
     verified("model_plan_checkpoint_recovers_verified_reply",
              "Host verified cold recovery of a model decision and its generation-checked replacement")
+    verified("model_plan_checkpoint_retains_limited_usage",
+             "Host verified measured token usage survived a reply-limit failure and cold recovery")
 
     class InterruptedPlan(Exception):
         pass

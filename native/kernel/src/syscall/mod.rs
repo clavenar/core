@@ -3,11 +3,12 @@ mod network;
 
 use clv_abi::agent::{
     AGENT_STATUS_CHECKPOINT, AGENT_STATUS_CHECKPOINT_EXECUTABLE, AGENT_STATUS_CHECKPOINT_FAILURE,
-    AGENT_STATUS_CHECKPOINT_HEALTH, AGENT_STATUS_CHECKPOINT_NATIVE, AgentLaunch, AgentLaunchError,
-    CURRENT_AGENT, CheckpointResumeError, NO_DEFINITION, RECV_CHECKPOINT, RECV_PROTECTED,
-    RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL,
-    RUN_MCP_INIT, RUN_MCP_LIST, RUN_MCP_READ, RUN_NATIVE_MODEL_PLAN, RUN_PLAN_DEFINITION,
-    RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_READ_FILE, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
+    AGENT_STATUS_CHECKPOINT_HEALTH, AGENT_STATUS_CHECKPOINT_MODEL_USAGE,
+    AGENT_STATUS_CHECKPOINT_NATIVE, AgentLaunch, AgentLaunchError, CURRENT_AGENT,
+    CheckpointResumeError, NO_DEFINITION, RECV_CHECKPOINT, RECV_PROTECTED, RECV_SHOW_PROTECTED,
+    RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT,
+    RUN_MCP_LIST, RUN_MCP_READ, RUN_NATIVE_MODEL_PLAN, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT,
+    RUN_PROPOSE_REPLACEMENT, RUN_READ_FILE, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
     RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
     RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, RUN_WASM, RUN_WASM_FILE, RUN_WASM_FILE_METERED,
     RUN_WASM_FILE_WITH_ARGS, RUN_WASM_METERED, RUN_WASM_WITH_ARGS, SHA256_BYTES,
@@ -821,6 +822,20 @@ pub(crate) fn dispatch(
                     }
                     frame.results()[3] = status.generation as usize;
                     write_status(frame, (bytes.len(), status.peer as usize, status.flags()))
+                })
+        }
+        SYS_AGENT_STATUS if a0 == CURRENT_AGENT && a1 == AGENT_STATUS_CHECKPOINT_MODEL_USAGE => {
+            scheduler
+                .checkpoint_model_usage()
+                .map_or(SYSCALL_ERROR, |(usage, generation)| {
+                    write_status(
+                        frame,
+                        (
+                            usage.prompt_tokens.into(),
+                            usage.generated_tokens.into(),
+                            generation as usize,
+                        ),
+                    )
                 })
         }
         SYS_AGENT_STATUS | SYS_AGENT_STATUS_WITH_DEFINITION => {
