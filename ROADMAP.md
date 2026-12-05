@@ -1061,6 +1061,11 @@ Goal Machines. The paired verifier reconstructs the classified boot
 archives and checks the protected result, import digests and Hosted
 inference accounting.
 
+Core 0.11.249 bounds Hosted publication approval to five minutes on
+the same Linux boot. Ledger schema 28 records the deadline with the
+review. A fresh approval is required after expiry, and interrupted
+commits can still reconcile a file that was already installed.
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

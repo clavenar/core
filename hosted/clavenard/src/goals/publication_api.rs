@@ -269,13 +269,17 @@ impl Goals {
                 "the goal no longer accepts new publication approvals",
             );
         }
-        if matches!(
-            prior.state,
-            PublicationState::Approved | PublicationState::Published
-        ) {
+        if prior.state == PublicationState::Published {
             return Reply::Publication { receipt: prior };
         }
-        if prior.state != PublicationState::Staged {
+        let store = self.store.as_ref().expect("loaded review has a store");
+        if prior.state == PublicationState::Approved {
+            match store.publication_approval_current(&id) {
+                Ok(true) => return Reply::Publication { receipt: prior },
+                Ok(false) => {}
+                Err(error) => return publication_error(error),
+            }
+        } else if prior.state != PublicationState::Staged {
             return Reply::error(
                 ErrorCode::InvalidState,
                 "the publication is no longer staged",
@@ -300,7 +304,6 @@ impl Goals {
         }
         let mut receipt = prior.clone();
         receipt.state = PublicationState::Approved;
-        let store = self.store.as_ref().expect("loaded review has a store");
         match store.update_publication(&prior, &receipt) {
             Ok(()) => Reply::Publication { receipt },
             Err(error) => publication_error(error),
@@ -359,6 +362,16 @@ impl Goals {
         pending.state = PublicationState::Publishing;
         pending.file = Some(identity);
         let store = self.store.as_ref().expect("loaded review has a store");
+        match store.publication_approval_current(&id) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Reply::error(
+                    ErrorCode::InvalidState,
+                    "the publication approval expired or needs renewal",
+                );
+            }
+            Err(error) => return publication_error(error),
+        }
         if let Err(error) = store.update_publication(&prior, &pending) {
             return publication_error(error);
         }

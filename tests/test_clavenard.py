@@ -591,6 +591,7 @@ class ControlPlaneTest(unittest.TestCase):
             database.execute("DROP TABLE pending_worker_outcomes")
             database.execute("ALTER TABLE model_operations DROP COLUMN pending_result")
             database.execute("ALTER TABLE tool_operations DROP COLUMN pending_result")
+            database.execute("ALTER TABLE publications DROP COLUMN approval_deadline")
             database.execute("PRAGMA user_version=9")
         with serve(self.runtime, "--state", state):
             before = require(self.runtime, "goal-events", "goal-events", id=goal)["log"]
@@ -2465,6 +2466,38 @@ class SandboxTest(unittest.TestCase):
             require(self.runtime, "goal-close", "goal", id=goal_id)
             status = require(self.runtime, "publication-status", "publication", id=goal_id)
             self.assertEqual(status["receipt"]["state"], "conflict" if collision else "published")
+
+    def test_expired_publication_approval_needs_an_explicit_renewal(self):
+        exports = self.runtime / "exports"
+        state = self.runtime / "state"
+        ledger = state / "goals.sqlite3"
+        self.start_profile("binary", "--state", state, "--publish-dir", exports)
+        goal = create(self.runtime)
+        require(self.runtime, "goal-start", "goal", id=goal)
+        self.assertEqual(await_outcome(self.runtime, goal)["state"], "succeeded")
+        staged = require(self.runtime, "publication-stage", "publication", id=goal, target="verified.bin")
+        fields = {"id": goal, "review_sha256": staged["receipt"]["review_sha256"]}
+        approved = require(self.runtime, "publication-approve", "publication", **fields)
+        with ledger_connection(ledger) as database:
+            deadline, = database.execute("SELECT approval_deadline FROM publications WHERE goal_id=?", (goal,)).fetchone()
+        require(self.runtime, "publication-approve", "publication", **fields)
+        with ledger_connection(ledger) as database:
+            self.assertEqual(database.execute("SELECT approval_deadline FROM publications WHERE goal_id=?", (goal,)).fetchone(),
+                             (deadline,))
+        issued = json.loads(deadline)
+        for stale in (issued | {"expires_ms": 0}, issued | {"boot": "previous-boot"}, None):
+            with ledger_connection(ledger) as database:
+                database.execute("UPDATE publications SET approval_deadline=? WHERE goal_id=?",
+                                 (json.dumps(stale) if stale is not None else None, goal))
+            refused = require(self.runtime, "publication-commit", "error", **fields)
+            self.assertEqual(refused["code"], "invalid-state")
+            self.assertIn("approval expired or needs renewal", refused["message"])
+            self.assertFalse((exports / "verified.bin").exists())
+            self.assertEqual(require(self.runtime, "publication-approve", "publication", **fields), approved)
+        committed = require(self.runtime, "publication-commit", "publication", **fields)
+        self.assertEqual(committed["receipt"]["state"], "published")
+        self.assertEqual((exports / "verified.bin").read_bytes(), b"\0\xff\n")
+        self.assertEqual(require(self.runtime, "publication-commit", "publication", **fields), committed)
 
     def test_publication_diff_compares_a_staged_archive_with_its_sealed_input(self):
         base = newc_archive([(b"removed.txt", b"obsolete"), (b"nested/item.txt", b"old"), (b"same.txt", b"same")])

@@ -1445,6 +1445,13 @@ applicable version. `path` shows UTF-8 filenames and `path_hex` preserves
 the exact path bytes. Use the `review_sha256` from the receipt to approve
 and commit the reviewed archive as one file.
 
+From Core 0.11.249, a Hosted publication approval is valid for five
+minutes on the same host boot, including across a daemon restart. If
+the approval expires, approve the same `review_sha256` again before
+committing. An uncommitted approval from an older ledger also needs a
+fresh approval. The service reconciles a recorded publication intent
+against the reviewed file after a restart.
+
 ### Verify the Hosted organizer
 
 Use the same AMD64 Linux prerequisites. Run Ollama on loopback with cloud

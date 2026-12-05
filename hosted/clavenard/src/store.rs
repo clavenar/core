@@ -25,7 +25,7 @@ use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
 // Version 27 admits Internal WASI Goal Machine receipts.
-pub const SCHEMA_VERSION: u32 = 27;
+pub const SCHEMA_VERSION: u32 = 28;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -706,6 +706,10 @@ impl Store {
         publication::update(&self.connection, prior, next)
     }
 
+    pub fn publication_approval_current(&self, id: &GoalId) -> io::Result<bool> {
+        publication::approval_current(&self.connection, id)
+    }
+
     pub fn publication(&self, id: &GoalId) -> io::Result<Option<Publication>> {
         publication::get(&self.connection, id)
     }
@@ -1012,6 +1016,12 @@ pub(crate) fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
         tx.execute_batch(
             "ALTER TABLE goal_checkpoints ADD COLUMN model_nonce TEXT
              CHECK(model_nonce IS NULL OR length(model_nonce) = 32);",
+        )?;
+    }
+    if version < 28 {
+        tx.execute_batch(
+            "ALTER TABLE publications ADD COLUMN approval_deadline TEXT
+             CHECK(approval_deadline IS NULL OR length(approval_deadline) <= 128);",
         )?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;

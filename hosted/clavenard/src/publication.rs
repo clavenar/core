@@ -14,11 +14,35 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const CREATE_LEDGER: &str = "CREATE TABLE publications (
     goal_id TEXT PRIMARY KEY NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
     receipt TEXT NOT NULL
 ) STRICT;";
+
+const APPROVAL_LIFETIME_MS: u64 = 5 * 60 * 1_000;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovalDeadline {
+    boot: String,
+    expires_ms: u64,
+}
+
+fn boot_clock() -> io::Result<(String, u64)> {
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    let mut time = MaybeUninit::uninit();
+    // SAFETY: clock_gettime writes a timespec to the supplied pointer on success.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, time.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: The successful call initialized both fields of the timespec.
+    let time = unsafe { time.assume_init() };
+    let elapsed = Duration::new(time.tv_sec as u64, time.tv_nsec as u32);
+    let millis = u64::try_from(elapsed.as_millis()).map_err(io::Error::other)?;
+    Ok((boot.trim().to_owned(), millis))
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -550,13 +574,36 @@ pub fn update(database: &Connection, prior: &Publication, next: &Publication) ->
         ));
     }
     let previous = serde_json::to_string(prior)?;
+    // Only an explicit approval starts a new deadline. Reconciliation may
+    // return an unfinished installation to Approved with the original limit.
+    let deadline = if next.state == PublicationState::Approved
+        && matches!(
+            prior.state,
+            PublicationState::Staged | PublicationState::Approved
+        ) {
+        let (boot, now) = boot_clock()?;
+        let expires_ms = now.checked_add(APPROVAL_LIFETIME_MS).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "publication approval deadline overflow",
+            )
+        })?;
+        Some(serde_json::to_string(&ApprovalDeadline {
+            boot,
+            expires_ms,
+        })?)
+    } else {
+        None
+    };
     let changed = database
         .execute(
-            "UPDATE publications SET receipt=?2 WHERE goal_id=?1 AND receipt=?3",
+            "UPDATE publications SET receipt=?2, approval_deadline=COALESCE(?4, approval_deadline)
+             WHERE goal_id=?1 AND receipt=?3",
             params![
                 next.scope.id.as_str(),
                 serde_json::to_string(next)?,
-                previous
+                previous,
+                deadline,
             ],
         )
         .map_err(io::Error::other)?;
@@ -567,6 +614,21 @@ pub fn update(database: &Connection, prior: &Publication, next: &Publication) ->
         ));
     }
     Ok(())
+}
+
+pub fn approval_current(database: &Connection, id: &GoalId) -> io::Result<bool> {
+    let text: Option<String> = database
+        .query_row(
+            "SELECT approval_deadline FROM publications WHERE goal_id=?1",
+            [id.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)?;
+    let Some(text) = text else { return Ok(false) };
+    let deadline: ApprovalDeadline = serde_json::from_str(&text)?;
+    // Boottime includes suspend. A different boot cannot reuse the approval.
+    let (boot, now) = boot_clock()?;
+    Ok(boot == deadline.boot && now < deadline.expires_ms)
 }
 
 pub fn get(database: &Connection, id: &GoalId) -> io::Result<Option<Publication>> {
