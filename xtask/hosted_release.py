@@ -378,7 +378,7 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
         raise ValueError("invalid Hosted ledger schema capability")
     outcome_retry = metadata.get("outcome_retry")
     broker = "hosted/broker_effect.py"
-    if "outcome_retry" in metadata and (type(outcome_retry) is not int or not 1 <= outcome_retry <= 7):
+    if "outcome_retry" in metadata and (type(outcome_retry) is not int or not 1 <= outcome_retry <= 8):
         raise ValueError("invalid Hosted outcome retry capability")
     if "backup_migration" in metadata and (type(metadata["backup_migration"]) is not int
                                             or metadata["backup_migration"] != 1 or "ledger_schema" not in metadata):
@@ -415,6 +415,10 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
             if schema < 33:
                 raise ValueError("Hosted supervised archive recovery requires recorded child input grants")
             programs["supervised_archive_recovery"] = True
+        if outcome_retry >= 8:
+            if schema < 34:
+                raise ValueError("Hosted supervisor memory recovery requires durable memory reservations")
+            programs["supervised_memory_recovery"] = True
         receipt["outcome_programs"] = programs
     if "workspace_review" in metadata:
         receipt["workspace_programs"] = {"daemon_sha256": admitted["bin/clavenard"]}
@@ -503,7 +507,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "core_kernel_version": kernel_version, "git_revision": revision,
                 "rust_toolchain": toolchain, "daemon_version": version,
                 "ledger_schema": schema,
-                "outcome_retry": 7,
+                "outcome_retry": 8,
                 "workspace_review": 1,
                 "backup_migration": 1,
                 "publication_backup": 3,

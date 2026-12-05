@@ -22,7 +22,10 @@ from test_clavenard import (
 
 sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import verify_bundle, wasm_profile
-from boot_bundle import HOSTED_RETRY_EXPECTED_REPLY, PORTABLE_SCORE_INPUTS, hosted_workspace_sample, load_publisher_key
+from boot_bundle import (
+    HOSTED_CHILD_MEMORY_MIB, HOSTED_RETRY_EXPECTED_REPLY, PORTABLE_SCORE_INPUTS,
+    hosted_workspace_sample, load_publisher_key,
+)
 
 
 def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
@@ -93,10 +96,14 @@ def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
                 _, approved_archive, _, _ = hosted_workspace_sample()
                 archive_profile.write_text(json.dumps(fixture_profile | {
                     "arguments": ["input-archive"], "input_format": "newc", "input_max_bytes": len(approved_archive),
-                    "limits": {"tasks": 16, "memory_mib": 64, "cpu_percent": 100},
+                    "limits": {"tasks": 16, "memory_mib": HOSTED_CHILD_MEMORY_MIB, "cpu_percent": 100},
                 }), encoding="ascii")
                 result["supervised_archive_recovery"] = True
-                result["supervised_archive"] = verify_child_archive_recovery(archive_runtime, archive_profile, daemon=daemon)
+                result["supervised_archive"] = verify_child_archive_recovery(
+                    archive_runtime, archive_profile, daemon=daemon, verify_memory=version >= 8,
+                )
+                if version >= 8:
+                    result["supervised_memory_recovery"] = True
         return result
 
 

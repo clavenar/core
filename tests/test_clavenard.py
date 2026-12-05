@@ -17,7 +17,7 @@ from time import monotonic, sleep
 import unittest
 
 from test_qemu_guest_only import HOST_SEARCH_TEXT, mcp_search_fixture
-from boot_bundle import HOSTED_CHILD_CPU_MS, HOSTED_SUPERVISOR_CPU_MS, hosted_workspace_sample
+from boot_bundle import HOSTED_CHILD_CPU_MS, HOSTED_CHILD_MEMORY_MIB, HOSTED_SUPERVISOR_CPU_MS, hosted_workspace_sample
 from qemu_artifacts import newc_archive
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -2103,13 +2103,17 @@ def verify_worker_deadline_recovery(runtime, profile, *, daemon):
     }
 
 
-def verify_child_archive_recovery(runtime, profile, *, daemon):
+def verify_child_archive_recovery(runtime, profile, *, daemon, verify_memory=False):
     state, restored = runtime / "state", runtime / "restored"
     _, data, expected, _ = hosted_workspace_sample()
     refusals = {}
+    memory = None
+    allowances = {"child_cpu_ms": HOSTED_SUPERVISOR_CPU_MS}
+    if verify_memory:
+        allowances["child_memory_mib"] = HOSTED_CHILD_MEMORY_MIB
     with serve(runtime, "--sandbox", profile, "--state", state, daemon=daemon):
         supervisor = require(runtime, "goal-create", "goal", name="Supervisor", egress="offline",
-                             child_cpu_ms=HOSTED_SUPERVISOR_CPU_MS)["goal"]
+                             **allowances)["goal"]
         parent = supervisor["id"]
         options = {"name": "Archive worker", "egress": "offline", "parent": parent, "cpu_ms": HOSTED_CHILD_CPU_MS}
         refusals["missing_source"] = require(runtime, "goal-create", "error", **options)["code"]
@@ -2128,6 +2132,16 @@ def verify_child_archive_recovery(runtime, profile, *, daemon):
         overcommit = supervisor["cpu_ms"] - child["cpu_ms"] + 1
         refusals["overcommit"] = require(runtime, "goal-create", "error", **(options | {"cpu_ms": overcommit}))["code"]
         assert refusals["overcommit"] == "limit"
+        if verify_memory:
+            held_parent = require(runtime, "goal-status", "goal", id=parent)["goal"]
+            held = held_parent["hierarchy"]["memory"]
+            memory = {"limit_mib": held["limit_mib"], "worker_mib": child["hierarchy"]["memory_mib"],
+                      "reserved_before_backup_mib": held["reserved_mib"]}
+            assert all(value == HOSTED_CHILD_MEMORY_MIB for value in memory.values()), memory
+            # The second child fits in the CPU allowance and exceeds the memory allowance.
+            refusals["memory_overcommit"] = require(runtime, "goal-create", "error", **options)["code"]
+            assert refusals["memory_overcommit"] == "limit"
+            assert require(runtime, "goal-status", "goal", id=parent)["goal"] == held_parent
         original = require(runtime, "goal-input-status", "goal-input", id=child_id)["input"]
         assert original["sha256"] == grant["sha256"] == sha256(data).hexdigest()
         assert original["grant_id"] != grant["grant_id"]
@@ -2137,6 +2151,11 @@ def verify_child_archive_recovery(runtime, profile, *, daemon):
         restored_parent = require(runtime, "goal-status", "goal", id=parent)["goal"]
         reserved = restored_parent["hierarchy"]["reserved_cpu_ms"]
         assert reserved == child["cpu_ms"]
+        if memory is not None:
+            restored_memory = restored_parent["hierarchy"]["memory"]
+            assert restored_memory == held
+            assert require(runtime, "goal-status", "goal", id=child_id)["goal"]["hierarchy"] == child["hierarchy"]
+            memory["reserved_after_restore_mib"] = restored_memory["reserved_mib"]
         refusals["launch_before_reissue"] = require(runtime, "goal-start", "error", id=child_id)["code"]
         assert refusals["launch_before_reissue"] == "invalid-state"
         reissued = require(runtime, "goal-grant-input", "goal-input", id=parent, data_hex=data.hex(),
@@ -2155,7 +2174,11 @@ def verify_child_archive_recovery(runtime, profile, *, daemon):
         settled_parent = require(runtime, "goal-status", "goal", id=parent)["goal"]
         settled = settled_parent["hierarchy"]["reserved_cpu_ms"]
         assert settled == charge and charge < reserved
-    return {
+        if memory is not None:
+            released = settled_parent["hierarchy"]["memory"]
+            assert released == {"limit_mib": HOSTED_CHILD_MEMORY_MIB, "reserved_mib": 0}
+            memory["reserved_after_outcome_mib"] = released["reserved_mib"]
+    proof = {
         "backup_sha256": backup["manifest_sha256"], "backup_schema": backup["backup"]["schema"],
         "fixture_sha256": json.loads(profile.read_text())["worker"]["sha256"],
         "archive_sha256": original["sha256"], "result_sha256": sha256(result).hexdigest(),
@@ -2163,6 +2186,13 @@ def verify_child_archive_recovery(runtime, profile, *, daemon):
         "measured_cpu_usec": elapsed, "settled_cpu_ms": settled,
         "grant_ids_preserved": True, "refusals": refusals,
     }
+    if memory is not None:
+        with serve(runtime, "--sandbox", profile, "--state", restored, daemon=daemon):
+            restarted = require(runtime, "goal-status", "goal", id=parent)["goal"]
+            assert restarted == settled_parent
+            memory["reserved_after_restart_mib"] = restarted["hierarchy"]["memory"]["reserved_mib"]
+        proof["memory"] = memory
+    return proof
 
 
 @unittest.skipUnless(LAUNCHER, "set CLV_HOSTED_BWRAP to an absolute Bubblewrap executable path")

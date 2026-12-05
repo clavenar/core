@@ -50,6 +50,7 @@ NATIVE_RELEASE_MAX_FILE_BYTES = 64 * 1024 * 1024
 RV64_BOOT_VOLUME = "clavenar-riscv64-uboot.img"
 HOSTED_RETRY_EXPECTED_REPLY = pack("<Iiii", 0, 163, -5, 111)
 HOSTED_SUPERVISOR_CPU_MS = 200
+HOSTED_CHILD_MEMORY_MIB = 64
 HOSTED_CHILD_CPU_MS = 100
 
 
@@ -280,6 +281,7 @@ def confirm_hosted_outcome_retry(report):
     core = tuple(map(int, report["core_version"].split(".")))
     requires_deadline = core >= (0, 11, 264)
     requires_archive = core >= (0, 11, 270)
+    requires_memory = core >= (0, 11, 282)
     acceptance = report["acceptance"]
     checks = report["qualification"]["checks"]
     if not requires_deadline and field not in report and field not in acceptance and field not in checks:
@@ -292,14 +294,17 @@ def confirm_hosted_outcome_retry(report):
     sealed_programs = owner_programs | {"internal_checkpoint_seal"}
     deadline_programs = sealed_programs | {"worker_deadline_event"}
     archive_programs = deadline_programs | {"supervised_archive_recovery"}
+    memory_programs = archive_programs | {"supervised_memory_recovery"}
     if not isinstance(approved, dict) or set(approved) not in (
             programs, provider_programs, backup_programs, owner_programs, sealed_programs, deadline_programs,
-            archive_programs):
+            archive_programs, memory_programs):
         raise ValueError("the signed report lacks the approved Hosted outcome programs")
     if requires_deadline and "worker_deadline_event" not in approved:
         raise ValueError("the signed report lacks the approved Hosted deadline event")
     if requires_archive and "supervised_archive_recovery" not in approved:
         raise ValueError("the signed report lacks the approved Hosted supervised archive recovery")
+    if requires_memory and "supervised_memory_recovery" not in approved:
+        raise ValueError("the signed report lacks the approved Hosted supervisor memory recovery")
     for key in approved.keys() & provider_programs:
         measured_digest(report, "Hosted outcome program digest", field, key)
     expected = approved | {
@@ -348,20 +353,23 @@ def confirm_hosted_outcome_retry(report):
         schema = approved["worker_backup_schema"]
         if approved["supervised_archive_recovery"] is not True or schema < 33:
             raise ValueError("the approved Hosted ledger does not retain child archive grants")
+        memory = "supervised_memory_recovery" in approved
+        if memory and (approved["supervised_memory_recovery"] is not True or schema < 34):
+            raise ValueError("the approved Hosted ledger does not retain supervisor memory reservations")
         archive = report_value(acceptance, field, "supervised_archive")
-        expected["supervised_archive"] = confirmed_child_archive(archive, schema)
+        expected["supervised_archive"] = confirmed_child_archive(archive, schema, memory=memory)
         if expected["supervised_archive"]["fixture_sha256"] != expected["worker_deadline"]["fixture_sha256"]:
             raise ValueError("the Hosted supervised archive used a different worker fixture")
     if field not in checks or qualification_bytes(acceptance.get(field)) != qualification_bytes(expected):
         raise ValueError("the signed report lacks the approved Hosted outcome recovery evidence")
 
 
-def confirmed_child_archive(archive, schema):
+def confirmed_child_archive(archive, schema, *, memory=False):
     elapsed = report_value(archive, "measured_cpu_usec")
     if type(elapsed) is not int or not 1 <= elapsed <= (HOSTED_CHILD_CPU_MS - 1) * 1000:
         raise ValueError("the signed report lacks a bounded child CPU measurement")
     _, input_bytes, result, _ = hosted_workspace_sample()
-    return {
+    proof = {
         "backup_sha256": measured_digest(archive, "Hosted supervised backup digest", "backup_sha256"),
         "backup_schema": schema,
         "fixture_sha256": measured_digest(archive, "Hosted supervised fixture digest", "fixture_sha256"),
@@ -372,6 +380,15 @@ def confirmed_child_archive(archive, schema):
         "refusals": {"missing_source": "invalid-request", "duplicate_entry": "invalid-request",
                      "oversize_archive": "forbidden", "overcommit": "limit", "launch_before_reissue": "invalid-state"},
     }
+    if memory:
+        proof["memory"] = {
+            "limit_mib": HOSTED_CHILD_MEMORY_MIB, "worker_mib": HOSTED_CHILD_MEMORY_MIB,
+            "reserved_before_backup_mib": HOSTED_CHILD_MEMORY_MIB,
+            "reserved_after_restore_mib": HOSTED_CHILD_MEMORY_MIB,
+            "reserved_after_outcome_mib": 0, "reserved_after_restart_mib": 0,
+        }
+        proof["refusals"]["memory_overcommit"] = "limit"
+    return proof
 
 
 def confirm_hosted_internal_checkpoint(evidence, approved):

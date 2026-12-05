@@ -1334,6 +1334,12 @@ and reserved MiB in `hierarchy.memory`. Schema 34 retains those balances
 through restart and backup. A terminal outcome returns the full memory
 reservation in the same commit that settles CPU.
 
+Paired release qualification verifies a full memory reservation before
+backup, its restoration with the original sealed archive grant, and its
+release after the child result commits. It also checks that a second child
+is refused when CPU remains available and the memory ceiling is full.
+[Hosted paired recovery](tests/verify_hosted_service.py)
+
 Each child inherits the pinned Linux sandbox and can request up to the
 supervisor's wall-time limit for its worker. The initial offline authority
 covers pinned execution, private result collection, status and explicit
