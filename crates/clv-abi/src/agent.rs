@@ -231,6 +231,11 @@ pub const FIND_GREETING_V8: DefinitionId = DefinitionId {
     revision: 8,
 };
 
+pub const FIND_GREETING_V9: DefinitionId = DefinitionId {
+    intent: PlanIntent::FindGreeting,
+    revision: 9,
+};
+
 pub const ORGANIZE_FILE_V1: DefinitionId = DefinitionId {
     intent: PlanIntent::OrganizeFile,
     revision: 1,

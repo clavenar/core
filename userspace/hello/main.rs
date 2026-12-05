@@ -3,6 +3,7 @@
 
 use clv::{ChildReply, ChildStatus, LaunchRequest, agent, bridge, fs, mcp, net, pipe, wasm};
 use clv_abi::agent::{LAUNCH_REQUEST_MAX_BYTES, decode_granted_file_pair, decode_rename_pair};
+use clv_abi::model::{ModelAction, ModelPlan, PLAN_BYTES};
 use clv_abi::{GrantKind, MESSAGE_MAX_BYTES, ReplyKind, RequestKind, SYSCALL_ERROR};
 #[cfg(target_arch = "riscv64")]
 use clv_abi::{PROBE_VALUE, SYS_EXIT, SYS_PROBE, SYS_TIMER_FIRED, SYS_WRITE_CONSOLE};
@@ -242,6 +243,15 @@ fn run_plan(kind: RequestKind, bytes: &[u8], file: usize, grant: usize) -> usize
                 Err(reason) => host_failure(ReplyKind::HostToolFailed, reason),
             }
         }
+        Some(agent::FIND_GREETING_V9) => {
+            let Some(request) = agent::FileToolInvocation::decode(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/find-greeting-v9.action"
+            ))) else {
+                return delegation_failed();
+            };
+            run_model_search(&request)
+        }
         Some(agent::ORGANIZE_FILE_V1) => organize_file(
             file,
             grant,
@@ -375,6 +385,20 @@ fn run_mcp_search(invocation: &agent::FileToolInvocation<'_>, include_host: bool
     }
     destination[separator..].copy_from_slice(text);
     send_matches(&matches[..end])
+}
+
+fn run_model_search(invocation: &agent::FileToolInvocation<'_>) -> usize {
+    let mut reply = [0; PLAN_BYTES];
+    let plan = net::request_https(net::HttpsRequest::ModelPlan, &mut reply)
+        .and_then(|bytes| ModelPlan::decode(bytes).ok_or(net::HttpsStatus::InvalidResponse));
+    match plan {
+        Ok(plan) if plan.action == ModelAction::Search => run_mcp_search(invocation, false),
+        Ok(plan) => usize::from(!clv::send_reply(ReplyKind::NativeModelPlan, &plan.encode())),
+        Err(status) => {
+            clv::send_reply(ReplyKind::NativeModelPlanFailed, &[status as u8]);
+            1
+        }
+    }
 }
 
 fn report_mcp_failure(kind: ReplyKind) -> usize {

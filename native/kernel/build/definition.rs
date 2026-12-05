@@ -1,8 +1,8 @@
 use clv_abi::agent::{
     DELEGATION_REQUEST_MAX_BYTES, DefinitionId, DefinitionPin, FIND_GREETING_V1, FIND_GREETING_V2,
     FIND_GREETING_V3, FIND_GREETING_V4, FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7,
-    FIND_GREETING_V8, FileDelegation, FileToolInvocation, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2,
-    ORGANIZE_FILE_V3, ORGANIZE_FILE_V4, ORGANIZE_FILE_V5,
+    FIND_GREETING_V8, FIND_GREETING_V9, FileDelegation, FileToolInvocation, ORGANIZE_FILE_V1,
+    ORGANIZE_FILE_V2, ORGANIZE_FILE_V3, ORGANIZE_FILE_V4, ORGANIZE_FILE_V5,
 };
 use clv_abi::tool::{FileTool, HOST_TEXT_SEARCH_NAME};
 use clv_abi::{MESSAGE_MAX_BYTES, Program};
@@ -20,6 +20,8 @@ struct Definition {
     host_mock: bool,
     #[serde(default)]
     host_model: bool,
+    #[serde(default)]
+    native_model: bool,
     host_tool: Option<String>,
     #[serde(default)]
     native_mcp: bool,
@@ -63,6 +65,11 @@ pub(super) fn build(directory: &Path, output: &Path, id: DefinitionId) {
         "wrong planner for {stem}"
     );
 
+    assert_eq!(
+        definition.native_model,
+        id == FIND_GREETING_V9,
+        "wrong native planner for {stem}"
+    );
     assert_eq!(
         definition.host_tool.as_deref(),
         matches!(id, FIND_GREETING_V7 | FIND_GREETING_V8 | ORGANIZE_FILE_V4)
@@ -114,6 +121,7 @@ fn build_delegation(output: &Path, stem: &str, id: DefinitionId, step: Delegatio
                     | FIND_GREETING_V5
                     | FIND_GREETING_V6
                     | FIND_GREETING_V8
+                    | FIND_GREETING_V9
                     | ORGANIZE_FILE_V3
                     | ORGANIZE_FILE_V4
                     | ORGANIZE_FILE_V5
@@ -133,8 +141,8 @@ fn build_delegation(output: &Path, stem: &str, id: DefinitionId, step: Delegatio
         .encode(&mut buffer),
         (
             FIND_GREETING_V2 | FIND_GREETING_V3 | FIND_GREETING_V4 | FIND_GREETING_V5
-            | FIND_GREETING_V6 | FIND_GREETING_V8 | ORGANIZE_FILE_V3 | ORGANIZE_FILE_V4
-            | ORGANIZE_FILE_V5,
+            | FIND_GREETING_V6 | FIND_GREETING_V8 | FIND_GREETING_V9 | ORGANIZE_FILE_V3
+            | ORGANIZE_FILE_V4 | ORGANIZE_FILE_V5,
             None,
             Some(name),
         ) => FileToolInvocation {

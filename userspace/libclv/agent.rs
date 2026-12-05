@@ -16,9 +16,9 @@ pub use clv_abi::agent::{
     CheckpointReply, CheckpointResumeError, CheckpointState, CheckpointStatus, ControlResult,
     DefinitionId, DefinitionPin, FIND_GREETING_V1, FIND_GREETING_V2, FIND_GREETING_V3,
     FIND_GREETING_V4, FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8,
-    FileDelegation, FileToolInvocation, GrantedFileChange, NativeCheckpointStatus,
-    ORGANIZE_FILE_V1, ORGANIZE_FILE_V2, ORGANIZE_FILE_V3, ORGANIZE_FILE_V4, ORGANIZE_FILE_V5,
-    PlanIntent, ResumeReceipt,
+    FIND_GREETING_V9, FileDelegation, FileToolInvocation, GrantedFileChange,
+    NativeCheckpointStatus, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2, ORGANIZE_FILE_V3, ORGANIZE_FILE_V4,
+    ORGANIZE_FILE_V5, PlanIntent, ResumeReceipt,
 };
 use clv_abi::goal::{
     PREVIEW_GRANTED_DELETION, PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT,

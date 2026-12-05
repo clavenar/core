@@ -2259,16 +2259,7 @@ def require_model_tokens(budget, state, *, available=0, reserved=0, spent=0):
         raise RuntimeError(f"Expected model token balance {expected!r}, got {budget!r}")
 
 
-def check_model_exchange(host, guest, *, credentials, profile, case, cached=False, allowance=None,
-                         checkpoint=False, replace_checkpoint=None, hold_reply=None, model_tokens=None):
-    operation = "native-model-plan"
-    trace = bytearray()
-    limit = 32768
-    allowance = start_https_goal(
-        guest, trace, operation=operation, peer=profile.selection, allowance=allowance,
-        tx_limit=limit, rx_limit=limit, checkpoint=checkpoint, replace_checkpoint=replace_checkpoint,
-        model_tokens=model_tokens,
-    )
+def serve_model_exchange(host, guest, trace, *, credentials, profile, case, cached, hold_reply=None):
     link = CountingLink(host)
     resolve_tls_peer(
         link, profile=profile, cached=cached,
@@ -2280,6 +2271,21 @@ def check_model_exchange(host, guest, *, credentials, profile, case, cached=Fals
         peer.exchange(guest, trace, partial(relay_model_plan, status_check=status_check,
                                             profile=profile, case=case, hold_reply=hold_reply))
         peer.require_shutdown()
+    return link.guest_bytes
+
+
+def check_model_exchange(host, guest, *, credentials, profile, case, cached=False, allowance=None,
+                         checkpoint=False, replace_checkpoint=None, hold_reply=None, model_tokens=None):
+    operation = "native-model-plan"
+    trace = bytearray()
+    limit = 32768
+    allowance = start_https_goal(
+        guest, trace, operation=operation, peer=profile.selection, allowance=allowance,
+        tx_limit=limit, rx_limit=limit, checkpoint=checkpoint, replace_checkpoint=replace_checkpoint,
+        model_tokens=model_tokens,
+    )
+    tx_bytes = serve_model_exchange(host, guest, trace, credentials=credentials, profile=profile, case=case,
+                                    cached=cached, hold_reply=hold_reply)
     complete = case in ("complete", "skip")
     action, code = ("skip", 3) if case == "skip" else ("search", 1)
     result = "complete" if complete else "unavailable" if case == "cloud-enabled" else "invalid response"
@@ -2301,7 +2307,7 @@ def check_model_exchange(host, guest, *, credentials, profile, case, cached=Fals
         wire_reply=pack("<BHH", code, 55, 10) if complete else None,
         https_collected=not (withheld and checkpointed), https_result=not withheld,
     )
-    require_transmit_balance(budget, link.guest_bytes, limit)
+    require_transmit_balance(budget, tx_bytes, limit)
     closed = guest_command(guest, "goal budget --last-closed")
     for snapshot in (budget, closed):
         if complete:
@@ -2310,6 +2316,57 @@ def check_model_exchange(host, guest, *, credentials, profile, case, cached=Fals
             require_model_tokens(snapshot, "reserved", reserved=2080)
     if select([host], [], [], 0.1)[0]:
         raise RuntimeError("The native model exchange sent an additional request")
+
+
+def check_native_model_search(host, guest, *, credentials, profile):
+    allowance, limit = 1042, 32768
+    no_reads = b"read_bytes=0 read_limit_bytes=18 read_remaining_bytes=18"
+
+    def before_decision():
+        if no_reads not in guest_command(guest, "goal budget").splitlines():
+            raise RuntimeError("The native greeting plan read the file before the decision")
+
+    cases = (
+        ("complete", b"Hello from RamFS", 462, 0, 1, 18),
+        ("skip", b"native model action=skip prompt_tokens=55 generated_tokens=10", 5, 0, 3, 0),
+        ("tool-call", b"native model plan invalid response", 1, 1, None, 0),
+    )
+    for case, reply, spent, exit_status, action, read_bytes in cases:
+        created = guest_command(
+            guest, f"goal create --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes {allowance} "
+            f"--https-peer {profile.selection} --https-tx-bytes {limit} --https-rx-bytes {limit} "
+            "--allow-native-model-plan --model-tokens 2080",
+        )
+        granted = guest_command(guest, "goal grant-file --delegate-to grep --argument Hello /hello.txt")
+        launched = guest_command(guest, "agent run hello --plan find-greeting@9")
+        child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", launched)
+        definition = guest_command(guest, "agent status")
+        if (b"goal created " not in created or b"file granted" not in granted.splitlines() or child is None
+                or b"definition=find-greeting@9 sha256=" not in definition):
+            raise RuntimeError("The guest did not admit the pinned native greeting plan")
+        trace = bytearray(launched)
+        tx_bytes = serve_model_exchange(host, guest, trace, credentials=credentials, profile=profile, case=case,
+                                        cached=True, hold_reply=before_decision)
+        outcome = "complete" if action is not None else "invalid response"
+        budget = finish_https_goal(
+            guest, reply, allowance=allowance, spent=spent, exit_status=exit_status,
+            https_outcome=("native-model-plan", profile.selection, outcome), log=trace,
+            wire_reply=pack("<BHH", action, 55, 10) if action is not None else None,
+        )
+        require_transmit_balance(budget, tx_bytes, limit)
+        if action is None:
+            require_model_tokens(budget, "reserved", reserved=2080)
+        else:
+            require_model_tokens(budget, "measured", spent=65)
+        delegation = guest_command(guest, "goal audit --last-closed")
+        calls = [line for line in delegation.splitlines() if b"tool=text.search@1" in line]
+        reads = f"read_bytes={read_bytes} read_limit_bytes=18 read_remaining_bytes={18 - read_bytes}".encode()
+        if (reads not in budget.splitlines() or len(calls) != int(read_bytes != 0)
+                or any(b"caller_child=" + child[1] not in call for call in calls)):
+            raise RuntimeError("The model decision did not match the admitted file reads and local tool calls")
+        if select([host], [], [], 0.1)[0]:
+            raise RuntimeError("The native greeting plan sent an additional provider request")
+    verified("model_plan_scopes_local_search", "Host verified local search, skip and rejection under the pinned plan")
 
 
 def check_native_model(host, guest, log, *, credentials, profile):
@@ -2358,6 +2415,7 @@ def check_native_model(host, guest, log, *, credentials, profile):
              "Host verified the bounded native model plan and refused unapproved provider replies")
     verified("model_plan_token_reservation",
              "Host verified reserved, measured and released model tokens before and after goal close")
+    check_native_model_search(host, guest, credentials=credentials, profile=profile)
 
 
 def check_mcp_renewal(host, guest, log, *, credentials, operation):

@@ -919,6 +919,7 @@ fn agent_run_args<'a>(
                     agent::FIND_GREETING_V6
                         | agent::FIND_GREETING_V7
                         | agent::FIND_GREETING_V8
+                        | agent::FIND_GREETING_V9
                         | agent::ORGANIZE_FILE_V2
                         | agent::ORGANIZE_FILE_V4
                         | agent::ORGANIZE_FILE_V5

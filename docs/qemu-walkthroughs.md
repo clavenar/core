@@ -3060,6 +3060,30 @@ as above and use `agent run --replace-checkpoint GEN hello --native-model-plan`
 with the current `checkpoint_generation`.
 [Read-only journal attach](#inspect-a-native-checkpoint-without-a-broker) · [Native checkpoint ABI](native-syscall-abi.md#native-mcp-checkpoint)
 
+#### Search a granted file with a native model decision
+
+With the same configured model peer, run the pinned `find-greeting@9`
+plan. The provider receives the fixed planning prompt. The file stays in
+the guest and the local tool searches only the granted path for `Hello`.
+[Agent definition](../userspace/hello/definitions/find-greeting-v9.toml)
+
+```text
+goal create --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 1042 --https-peer secondary --allow-native-model-plan --model-tokens 2080
+goal grant-file --delegate-to grep --argument Hello /hello.txt
+agent run hello --plan find-greeting@9
+wait hello
+recv hello
+goal audit
+goal audit --https-results
+goal budget
+goal close
+```
+
+A search decision produces `Hello from RamFS`, one local tool invocation
+and 18 bytes charged for reading the file. A skip decision prints the
+typed model reply with zero tool invocations and zero file reads. An
+invalid model reply ends the goal's worker before any file read.
+
 #### Exercise MCP 2026-07-28
 
 With the same loopback fixture running, run the mixed-version QEMU case

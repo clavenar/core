@@ -144,6 +144,7 @@ mcp-peers model_plan_checkpoint_recovers_verified_reply
 mcp-peers model_plan_checkpoint_retains_limited_usage
 mcp-peers model_plan_checks_local_provider_and_reply
 mcp-peers model_plan_honors_goal_token_ceiling
+mcp-peers model_plan_scopes_local_search
 mcp-peers model_plan_requires_egress_and_grant
 mcp-peers model_plan_token_reservation
 mcp-modern checkpoint_hello_bearer
