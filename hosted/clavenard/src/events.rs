@@ -1,10 +1,11 @@
-//! Bounded durable denial events for an authenticated goal owner.
+//! Bounded denial events for an authenticated goal owner.
 
 use crate::goals::GoalId;
 use crate::protocol::{ErrorCode, Operation, Reply};
 use crate::reflex::{GrantObservation, Watch};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::io;
 
 const RETAINED_EVENTS: i64 = 32;
@@ -46,7 +47,7 @@ pub struct DenialEvent {
     pub reason: ErrorCode,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EventCount {
     pub category: EventCategory,
@@ -71,6 +72,15 @@ impl EventQuery {
                 .limit
                 .is_none_or(|limit| (1..=RETAINED_EVENTS).contains(&i64::from(limit)))
     }
+
+    fn limit(&self) -> usize {
+        self.limit.map_or(RETAINED_EVENTS as usize, usize::from)
+    }
+
+    fn matches(&self, category: EventCategory, reason: ErrorCode) -> bool {
+        self.category.is_none_or(|expected| expected == category)
+            && self.reason.is_none_or(|expected| expected == reason)
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -83,6 +93,90 @@ pub struct EventLog {
     pub unclassified: i64,
     pub counters: Vec<EventCount>,
     pub events: Vec<DenialEvent>,
+}
+
+impl EventLog {
+    fn page(
+        last_sequence: i64,
+        query: &EventQuery,
+        mut events: Vec<DenialEvent>,
+        counts: Vec<EventCount>,
+    ) -> Self {
+        let has_more = events.len() > query.limit();
+        if has_more {
+            events.pop();
+        }
+        let next_after = if has_more {
+            events
+                .last()
+                .expect("query has at least one event")
+                .sequence
+        } else {
+            last_sequence.max(query.after)
+        };
+        let known: i64 = counts.iter().map(|count| count.total).sum();
+        Self {
+            last_sequence,
+            overwritten: (last_sequence - RETAINED_EVENTS).max(0),
+            next_after,
+            has_more,
+            unclassified: (last_sequence - known).max(0),
+            counters: counts
+                .into_iter()
+                .filter(|count| query.matches(count.category, count.reason))
+                .collect(),
+            events,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct VolatileEvents {
+    last_sequence: i64,
+    events: VecDeque<DenialEvent>,
+    counts: Vec<EventCount>,
+}
+
+impl VolatileEvents {
+    pub fn record(&mut self, category: EventCategory, reason: ErrorCode) -> io::Result<()> {
+        let sequence = next_sequence(self.last_sequence)?;
+        if self.events.len() == RETAINED_EVENTS as usize {
+            self.events.pop_front();
+        }
+        self.events.push_back(DenialEvent {
+            sequence,
+            category,
+            reason,
+        });
+        if let Some(count) = self
+            .counts
+            .iter_mut()
+            .find(|count| count.category == category && count.reason == reason)
+        {
+            count.total += 1;
+        } else {
+            self.counts.push(EventCount {
+                category,
+                reason,
+                total: 1,
+            });
+        }
+        self.last_sequence = sequence;
+        Ok(())
+    }
+
+    pub fn log(&self, query: &EventQuery) -> EventLog {
+        let events = self
+            .events
+            .iter()
+            .filter(|event| {
+                event.sequence > query.after && query.matches(event.category, event.reason)
+            })
+            .take(query.limit() + 1)
+            .cloned()
+            .collect();
+        EventLog::page(self.last_sequence, query, events, self.counts.clone())
+    }
 }
 
 pub fn observed_operation(operation: &Operation) -> Option<(&GoalId, EventCategory)> {
@@ -119,6 +213,11 @@ pub fn reason(reply: &Reply) -> Option<ErrorCode> {
     }
 }
 
+fn next_sequence(last: i64) -> io::Result<i64> {
+    last.checked_add(1)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "goal event sequence exhausted"))
+}
+
 pub fn record(
     database: &Connection,
     goal: &GoalId,
@@ -127,9 +226,7 @@ pub fn record(
     grant: Option<GrantObservation<'_>>,
 ) -> io::Result<Option<Watch>> {
     let tx = database.unchecked_transaction().map_err(io::Error::other)?;
-    let sequence = latest(&tx, goal)?.checked_add(1).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidData, "goal event sequence exhausted")
-    })?;
+    let sequence = next_sequence(latest(&tx, goal)?)?;
     let pending = crate::reflex::observe(
         &tx,
         goal,
@@ -164,7 +261,6 @@ pub fn record(
 
 pub fn log(database: &Connection, goal: &GoalId, query: &EventQuery) -> io::Result<EventLog> {
     let last_sequence = latest(database, goal)?;
-    let limit = query.limit.map_or(RETAINED_EVENTS, i64::from);
     let category = query
         .category
         .map(|value| serde_json::to_string(&value))
@@ -182,7 +278,7 @@ pub fn log(database: &Connection, goal: &GoalId, query: &EventQuery) -> io::Resu
             query.after,
             category,
             reason,
-            limit + 1
+            query.limit() as i64 + 1
         ])
         .map_err(io::Error::other)?;
     let mut events = Vec::new();
@@ -195,38 +291,12 @@ pub fn log(database: &Connection, goal: &GoalId, query: &EventQuery) -> io::Resu
             reason: serde_json::from_str(&reason)?,
         });
     }
-    let has_more = events.len() > limit as usize;
-    if has_more {
-        events.pop();
-    }
-    let next_after = if has_more {
-        events
-            .last()
-            .expect("query has at least one event")
-            .sequence
-    } else {
-        last_sequence.max(query.after)
-    };
-    let counts = counts(database, goal)?;
-    let known: i64 = counts.iter().map(|count| count.total).sum();
-    let counters = counts
-        .into_iter()
-        .filter(|count| {
-            query
-                .category
-                .is_none_or(|category| category == count.category)
-                && query.reason.is_none_or(|reason| reason == count.reason)
-        })
-        .collect();
-    Ok(EventLog {
+    Ok(EventLog::page(
         last_sequence,
-        overwritten: (last_sequence - RETAINED_EVENTS).max(0),
-        next_after,
-        has_more,
-        unclassified: (last_sequence - known).max(0),
-        counters,
+        query,
         events,
-    })
+        counts(database, goal)?,
+    ))
 }
 
 fn counts(database: &Connection, goal: &GoalId) -> io::Result<Vec<EventCount>> {

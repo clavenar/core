@@ -1066,6 +1066,10 @@ the same Linux boot. Ledger schema 28 records the deadline with the
 review. A fresh approval is required after expiry, and interrupted
 commits can still reconcile a file that was already installed.
 
+Core 0.11.250 retains the last 32 Hosted Secret denial events and their
+cumulative counts in memory. The owner can page and filter them through
+the existing goal events command after closing the goal.
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

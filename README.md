@@ -1175,7 +1175,10 @@ module and volatile state. Create the goal with `clavenard goal "$runtime"
 create "Secret analysis" --classification secret` before granting input.
 Checkpoints, provider requests and publication are denied. Collect the
 result with `clavenard goal "$runtime" result "$goal_id" --show-protected`.
-The goal and its output expire when the daemon stops.
+From Core 0.11.250, `clavenard goal "$runtime" events "$goal_id"` shows
+the last 32 monitored denials and cumulative totals. Events record the
+operation category and reason. The goal, output and events expire when
+the daemon stops.
 
 ### Restrict a Hosted goal to approved inference
 

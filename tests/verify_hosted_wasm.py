@@ -29,7 +29,8 @@ def build_runner():
 
 
 def execute(runtime, launcher, worker, module, arguments, state, output, exit_code, *,
-            pinned=False, stdin=None, daemon=DAEMON, archive=False, handoff=None, egress=None, oversized_stdin=False):
+            pinned=False, stdin=None, daemon=DAEMON, archive=False, handoff=None, egress=None,
+            oversized_stdin=False, secret_events=False):
     profile = runtime / "profile.json"
     worker_sha256 = sha256(worker.read_bytes()).hexdigest()
     config = {
@@ -95,6 +96,8 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
             closed = require(runtime, "goal-close", "goal", id=goal)["goal"]
             assert closed["egress"] == "secret" and "exit_code" not in closed, closed
             assert require(runtime, "goal-audit", "error", id=goal)["code"] == "unavailable"
+            if secret_events:
+                confirm_secret_denials(runtime, daemon, goal)
         elif pinned:
             audit = confirm_portable_audit(runtime, goal, summary)
             if egress is not None:
@@ -102,9 +105,30 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
     if egress == "secret":
         with serve(runtime, daemon=daemon):
             assert require(runtime, "goal-status", "error", id=goal)["code"] == "not-found"
+            if secret_events:
+                assert require(runtime, "goal-events", "error", id=goal, query={})["code"] == "not-found"
     if archive:
         assert publication is not None
         return confirm_portable_archive(runtime, daemon, goal, publication, output, handoff=handoff)
+
+
+def confirm_secret_denials(runtime, daemon, goal):
+    refused = require(runtime, "publication-commit", "error", id=goal, review_sha256="1" * 64)
+    assert refused["code"] == "forbidden", refused
+    for _ in range(32):
+        refused = require(runtime, "model-reserve", "error", id=goal, request_id="2" * 32, tokens=1)
+        assert refused["code"] == "forbidden", refused
+    log = require(runtime, "goal-events", "goal-events", id=goal, query={})["log"]
+    assert (log["last_sequence"], log["overwritten"], log["unclassified"]) == (35, 3, 0), log
+    assert log["events"] == [{"sequence": index, "category": "model-reserve", "reason": "forbidden"}
+                             for index in range(4, 36)], log
+    assert {(item["category"], item["reason"]): item["total"] for item in log["counters"]} == {
+        ("model-reserve", "forbidden"): 33, ("tool-reserve", "forbidden"): 1, ("publication-commit", "forbidden"): 1,
+    }, log
+    read = run([daemon, "goal", runtime, "events", goal, "--after", "4", "--limit", "1",
+                "--category", "model-reserve", "--reason", "forbidden"], capture_output=True, check=True, timeout=4)
+    page = json.loads(read.stdout)["result"]["log"]
+    assert page["events"] == log["events"][1:2] and page["next_after"] == 5 and page["has_more"], page
 
 
 def verify_file_counter(bundle, pin, launcher, data, *, native_tree=None, native_export=None, metric="bytes"):
@@ -396,6 +420,7 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
         from hosted_release import verify_bundle
 
         metadata = verify_bundle(hosted_bundle, hosted_pin)["build"]
+        core_version = tuple(map(int, metadata["core_kernel_version"].split(".")))
         stdin_limit = portable_stdin_limit(metadata)
         fuel_limit = portable_fuel_limit(metadata)
         module_limit = portable_module_limit(metadata)
@@ -437,8 +462,7 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
             mode = ["--module", "command-stdin"]
             launch(command_input, mode, "succeeded", b"AB\n", 0, pinned=True, stdin=b"AB\n", egress="offline")
             if hosted_bundle is None or metadata.get("confidential_goal_policy") == 1:
-                protected_completion = (hosted_bundle is None
-                                        or tuple(map(int, metadata["core_kernel_version"].split("."))) >= (0, 11, 230))
+                protected_completion = hosted_bundle is None or core_version >= (0, 11, 230)
                 launch(command_input, mode, "succeeded", b"AB\n", None if protected_completion else 0,
                        pinned=True, stdin=b"AB\n", egress="confidential")
                 launch(command, ["--module", "command", "hey"], "failed", b"exit!\n",
@@ -448,7 +472,8 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
                     denied = require(runtime, "goal-create", "error", name="Durable Secret goal", egress="secret")
                     assert denied["code"] == "forbidden" and "volatile state" in denied["message"], denied
                 launch(command_input, mode, "succeeded", b"AB\n", None,
-                       pinned=True, stdin=b"AB\n", egress="secret")
+                       pinned=True, stdin=b"AB\n", egress="secret",
+                       secret_events=hosted_bundle is None or core_version >= (0, 11, 250))
             launch(command_input, mode, "failed", b"", 1, pinned=True)
             launch(command_input, mode, "failed", b"", 1, pinned=True,
                    stdin=b"A" * (stdin_limit + 1), oversized_stdin=True)

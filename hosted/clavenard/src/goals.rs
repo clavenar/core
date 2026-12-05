@@ -156,6 +156,7 @@ struct Goal {
     input: Option<InputGrant>,
     usage: Option<ResourceUsage>,
     pending_worker_outcome: Option<worker::WorkerOutcome>,
+    volatile_events: Option<events::VolatileEvents>,
 }
 
 impl Goal {
@@ -297,6 +298,7 @@ impl Goals {
                         input: input.map(InputGrant::restored),
                         usage,
                         pending_worker_outcome,
+                        volatile_events: None,
                     },
                 );
             }
@@ -363,18 +365,25 @@ impl Goals {
             .filter(|(id, _)| self.goals.get(id).is_some_and(|goal| goal.owner == owner))
             .map(|(id, category)| (id.clone(), category));
         let mut reply = self.handle_operation(owner, operation);
-        if let (Some(store), Some((id, category)), Some(reason)) =
-            (&self.store, observed, events::reason(&reply))
-        {
-            let grant = self.goals.get(&id).and_then(Goal::grant_observation);
-            match store.record_denial(&id, category, reason, grant) {
-                Ok(Some(watch)) => {
-                    if let Err(error) = self.apply_reflex(owner, id, watch) {
-                        return persistence_error(error);
+        if let (Some((id, category)), Some(reason)) = (observed, events::reason(&reply)) {
+            if let Some(store) = &self.store {
+                let grant = self.goals.get(&id).and_then(Goal::grant_observation);
+                match store.record_denial(&id, category, reason, grant) {
+                    Ok(Some(watch)) => {
+                        if let Err(error) = self.apply_reflex(owner, id, watch) {
+                            return persistence_error(error);
+                        }
                     }
+                    Ok(None) => {}
+                    Err(error) => return persistence_error(error),
                 }
-                Ok(None) => {}
-                Err(error) => return persistence_error(error),
+            } else if let Some(log) = self
+                .goals
+                .get_mut(&id)
+                .and_then(|goal| goal.volatile_events.as_mut())
+                && let Err(error) = log.record(category, reason)
+            {
+                return persistence_error(error);
             }
         }
         match &mut reply {
@@ -575,21 +584,23 @@ impl Goals {
     }
 
     fn event_log(&self, owner: libc::uid_t, id: GoalId, query: &EventQuery) -> Reply {
-        if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
-        }
-        let Some(store) = &self.store else {
-            return Reply::error(ErrorCode::Unavailable, "goal events need durable state");
         };
-        if !query.valid() {
-            return Reply::error(
+        match (&self.store, &goal.volatile_events) {
+            (None, None) => Reply::error(ErrorCode::Unavailable, "goal events need durable state"),
+            _ if !query.valid() => Reply::error(
                 ErrorCode::InvalidRequest,
                 "invalid audit cursor or page limit",
-            );
-        }
-        match store.event_log(&id, query) {
-            Ok(log) => Reply::GoalEvents { id, log },
-            Err(error) => persistence_error(error),
+            ),
+            (_, Some(events)) => Reply::GoalEvents {
+                id,
+                log: events.log(query),
+            },
+            (Some(store), None) => match store.event_log(&id, query) {
+                Ok(log) => Reply::GoalEvents { id, log },
+                Err(error) => persistence_error(error),
+            },
         }
     }
 
@@ -726,6 +737,9 @@ impl Goals {
             input: None,
             usage: None,
             pending_worker_outcome: None,
+            volatile_events: egress
+                .requires_volatile_state()
+                .then(events::VolatileEvents::default),
         });
         Reply::Goal { goal: summary }
     }
