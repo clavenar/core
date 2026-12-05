@@ -16,7 +16,7 @@ from boot_bundle import (
 from host_json import decode_json
 from machine_checkpoint import (
     MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_RECORD, MODEL_TOKEN_BUDGET_EXHAUSTED, MODEL_TOKEN_RESERVATION,
-    native_model_plan_receipt, native_model_usage,
+    confirm_native_checkpoint_inspection, native_model_plan_receipt, native_model_usage,
     valid_native_checkpoint_text,
 )
 from qemu_native import NETWORK_PEERS
@@ -382,6 +382,19 @@ LOCAL_SEARCH_AUDIT = (
     rb"^agent=" + HANDLE + rb" program=grep bytes=1024 file=yes accepted child=(?P<search_helper>"
     + HANDLE + rb") caller=agent caller_child=(?P<search_caller>" + HANDLE
     + rb") tool=text\.search@1 elf_sha256=(?P<search_elf_sha256>[0-9a-f]{64})\r?$"
+)
+RECOVERED_MODEL_SEARCH = (
+    ("goal create --egress offline --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 1042", CREATED),
+    ("goal status", rb"(?m)^egress=(?P<egress_policy>offline)\r?$"),
+    ("goal grant-file --delegate-to grep --argument Hello /hello.txt", b"file granted"),
+    ("agent run hello --mock find-greeting@4", LAUNCHED),
+    ("agent status", rb"(?m)^definition=find-greeting@4 sha256=(?P<definition_sha256>[0-9a-f]{64})\r?$"),
+    ("wait hello", b"hello exited 0x0000000000000000"),
+    ("recv hello", rb"(?m)^" + re.escape(GREETING_REPLY.rstrip(b"\r\n")) + rb"\r?$"),
+    ("goal budget", rb"(?ms)^available=580 reserved=0 spent=462\r?$"
+     rb".*^read_bytes=18 read_limit_bytes=18 read_remaining_bytes=0\r?$"),
+    ("goal audit", rb"(?m)^goal=" + HANDLE + rb" entries=1 overwritten=0\r?\n" + LOCAL_SEARCH_AUDIT),
+    ("goal close", b"goal closed"),
 )
 
 
@@ -1102,6 +1115,8 @@ class MachineGoal:
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
         self.offline_policy_supported = (release or {}).get("offline_goal_policy") == 1
+        apply_model_action = spec["definition"] == NATIVE_INSPECT_GOAL and "apply_model_action" in spec
+        self.checkpoint_search_source = None
         self.output_path = self.output_sha256 = None
         self.expected_base_revision = None
         self.expected_tree_files = self.output_data = None
@@ -1143,6 +1158,11 @@ class MachineGoal:
                 self.output_sha256 = sha256(self.output_data).hexdigest()
         elif spec["definition"] == "reflex-revoke":
             self.steps = reflex_steps(spec)
+        elif apply_model_action:
+            if (set(spec) != {"schema", "definition", "apply_model_action"} or spec["apply_model_action"] != "search"
+                    or not self.offline_policy_supported):
+                raise ValueError("applying a saved search decision requires an explicit search action and offline goal support")
+            self.steps = SEARCHES[NATIVE_INSPECT_GOAL]
         elif set(spec) == {"schema", "definition"}:
             self.steps = SEARCHES[spec["definition"]]
         else:
@@ -1153,6 +1173,8 @@ class MachineGoal:
             source = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode("ascii")
         self.receipt = {"definition": spec["definition"], "spec_sha256": sha256(source).hexdigest(),
                         "state": "running", "steps_completed": 0}
+        if apply_model_action:
+            self.receipt["apply_model_action"] = "search"
 
         if spec["definition"] in NATIVE_GOALS:
             operation = NATIVE_GOALS[spec["definition"]]
@@ -1188,6 +1210,11 @@ class MachineGoal:
         status = receipt.get("terminal_status")
         operation = receipt.get("checkpoint_operation", "mcp-call")
         model_ceiling = receipt.get("model_token_ceiling")
+        if self.receipt.get("apply_model_action") == "search":
+            if receipt["phase"] != "native-completed" or operation != MODEL_PLAN or receipt.get("model_action") != "search":
+                raise ValueError("the offline local search requires a completed model search decision")
+            self.checkpoint_search_source = receipt
+            self.receipt["expected_model_action"] = "search"
         if receipt["phase"] == "native-pending":
             service = b"model" if operation == MODEL_PLAN else b"MCP"
             self.steps = (
@@ -1207,6 +1234,8 @@ class MachineGoal:
             usage=status == "checkpoint-reply-limit" and "model_prompt_tokens" in receipt,
             model_ceiling=model_ceiling,
         )
+        if self.checkpoint_search_source is not None:
+            self.steps += RECOVERED_MODEL_SEARCH
         if status is not None:
             self.receipt["expected_failure"] = status
 
@@ -1483,6 +1512,12 @@ class MachineGoal:
             if len(reply) != int(fields.pop("checkpoint_reply_bytes")) or not valid_native_checkpoint_text(reply, resource):
                 raise ValueError("recovered native reply length differs from its guest report")
             fields["reply_sha256"] = sha256(reply).hexdigest()
+        if self.checkpoint_search_source is not None:
+            if command == "recv --checkpoint hello":
+                confirm_native_checkpoint_inspection(self.receipt | fields, self.checkpoint_search_source)
+            elif command == "recv hello":
+                fields["search_reply_sha256"] = sha256(GREETING_REPLY).hexdigest()
+                fields["search_reply_bytes"] = len(GREETING_REPLY)
         self.receipt.update(fields)
         self.index += 1
         self.receipt["steps_completed"] = self.index

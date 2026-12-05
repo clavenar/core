@@ -1409,8 +1409,11 @@ def run_command(parser, lease_options, args, boot_sources):
             if ("model_token_ceiling" in checkpoint_source
                     and release.get("native_model_checkpoint_ceiling") is not True):
                 parser.error("the pinned bundle does not support saved Native model token ceilings")
-            goal.expect_native_inspection(checkpoint_source,
-                                          require_failure_status=release.get("native_checkpoint_status") == 1)
+            try:
+                goal.expect_native_inspection(checkpoint_source,
+                                              require_failure_status=release.get("native_checkpoint_status") == 1)
+            except ValueError as error:
+                parser.error(str(error))
         _, worker_args = lease_options.parse_known_args()
         if args.qemu_sha256 is not None:
             worker_args.extend(["--qemu-sha256", args.qemu_sha256])

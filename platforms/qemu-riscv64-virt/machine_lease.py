@@ -15,8 +15,8 @@ import time
 from boot_images import BootFile, snapshot
 from machine_account import accounting
 from machine_checkpoint import (
-    MODEL_PLAN_FIELDS, MODEL_TOKEN_BUDGET_EXHAUSTED, checkpoint_image, confirm_native_checkpoint,
-    confirm_pending_native_checkpoint,
+    MODEL_TOKEN_BUDGET_EXHAUSTED, checkpoint_image, confirm_native_checkpoint,
+    confirm_native_checkpoint_inspection, confirm_pending_native_checkpoint,
     confirm_terminal, retain_pause,
 )
 from machine_artifact import EMPTY_TREE, inspect_scratch, retain_tree, review_deadline
@@ -331,23 +331,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                     try:
                         if checkpoint_image(checkpoint_disk) != checkpoint:
                             raise ValueError("read-only native checkpoint changed")
-                        source = record.data["checkpoint_source"]
-                        recovered = goal.receipt
-                        traffic = tuple(int(recovered[key]) if key in recovered else None
-                                        for key in ("checkpoint_tx", "checkpoint_rx"))
-                        actual = (int(recovered["checkpoint_generation"], 16), recovered["checkpoint_peer"],
-                                  recovered["checkpoint_policy"], *traffic, recovered.get("reply_sha256"),
-                                  recovered.get("terminal_status"), recovered.get("checkpoint_operation"),
-                                  *(recovered.get(key) for key in MODEL_PLAN_FIELDS))
-                        expected = (source["generation"], source["peer"], source["peer_policy_sha256"],
-                                    source.get("network_tx"), source.get("network_rx"), source.get("reply_sha256"),
-                                    source.get("terminal_status"), source.get("checkpoint_operation"),
-                                    *(source.get(key) for key in MODEL_PLAN_FIELDS))
-                        pending = source["phase"] == "native-pending"
-                        recovered_pending = recovered.get("checkpoint_phase") == "native-pending"
-                        if (actual != expected or pending != recovered_pending
-                                or recovered.get("checkpoint_model_token_ceiling") != source.get("model_token_ceiling")):
-                            raise ValueError("recovered native checkpoint differs from the admitted receipt")
+                        confirm_native_checkpoint_inspection(goal.receipt, record.data["checkpoint_source"])
                         disposition = {"state": "discarded", "phase": "read-only-inspection"}
                     except (OSError, ValueError):
                         code, result = 1, "failed"

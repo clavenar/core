@@ -3244,6 +3244,20 @@ restore and `inspect-native-search` commands to check the saved peer policy
 and unknown outcome. The inspection runs without a network device and
 has no saved reply to collect.
 
+After restoring a completed model search decision, the owner can apply
+it to `/hello.txt` in the offline inspection guest. Point
+`--checkpoint-from-machine` and `--checkpoint-sha256` at the approved
+restore and pass the following file with `--goal-spec`.
+
+```json
+{"schema":1,"definition":"inspect-native-search","apply_model_action":"search"}
+```
+
+The guest confirms the decision, peer policy and token counts from the
+read-only journal before it creates a fresh offline goal with a local
+file and tool grant. The receipt contains the recovered model digest
+and the local search reply digest.
+
 Use the paired acceptance script with the same TAP to exercise both
 architectures. The service should observe one tool invocation per
 producer, for a total of two.

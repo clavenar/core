@@ -272,6 +272,24 @@ def confirm_pending_native_checkpoint(path, goal):
     return receipt
 
 
+def confirm_native_checkpoint_inspection(recovered, source):
+    actual = {
+        "generation": int(recovered["checkpoint_generation"], 16),
+        "peer": recovered["checkpoint_peer"],
+        "peer_policy_sha256": recovered["checkpoint_policy"],
+        "network_tx": int(recovered["checkpoint_tx"]) if "checkpoint_tx" in recovered else None,
+        "network_rx": int(recovered["checkpoint_rx"]) if "checkpoint_rx" in recovered else None,
+        "reply_sha256": recovered.get("reply_sha256"),
+        "terminal_status": recovered.get("terminal_status"),
+        "checkpoint_operation": recovered.get("checkpoint_operation"),
+        "model_token_ceiling": recovered.get("checkpoint_model_token_ceiling"),
+        **{key: recovered.get(key) for key in MODEL_PLAN_FIELDS},
+    }
+    pending = recovered.get("checkpoint_phase") == "native-pending"
+    if actual != {key: source.get(key) for key in actual} or pending != (source["phase"] == "native-pending"):
+        raise ValueError("recovered native checkpoint differs from the admitted receipt")
+
+
 def native_model_usage(prompt, generated):
     if not 0 <= prompt <= MODEL_PROMPT_TOKEN_LIMIT or not 0 <= generated <= MODEL_GENERATED_TOKEN_LIMIT:
         raise ValueError("invalid native model checkpoint token usage")
