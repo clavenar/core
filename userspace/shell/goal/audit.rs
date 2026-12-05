@@ -419,6 +419,7 @@ fn print_file_grant(decision: FileGrantDecision) {
         FileGrantAction::ProposeReplacement => b"propose-write",
         FileGrantAction::Delete => b"stage-delete",
         FileGrantAction::Directory => b"directory",
+        FileGrantAction::ReadPair => b"read-pair",
     };
     let outcome: &[u8] = match decision.outcome {
         Ok(()) => b" granted",

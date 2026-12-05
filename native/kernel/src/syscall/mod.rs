@@ -613,6 +613,9 @@ pub(crate) fn dispatch(
         SYS_GOAL_GRANT_FILE_FOR_RENAME if a4 != 0 => rename_and_delegate_mode(memory, a2, a3, a4)
             .and_then(|mode| scheduler.grant_goal_file(a0, a1, mode, fs))
             .map_or(SYSCALL_ERROR, |()| 0),
+        SYS_GOAL_GRANT_FILE if a2 == clv_abi::goal::GRANT_READ_PAIR => scheduler
+            .grant_goal_read_pair(a0, [a1, a3], fs)
+            .map_or(SYSCALL_ERROR, |()| 0),
         SYS_GOAL_GRANT_FILE | SYS_GOAL_GRANT_DELEGABLE_FILE | SYS_GOAL_GRANT_FILE_FOR_RENAME => {
             let mode = match number {
                 SYS_GOAL_GRANT_DELEGABLE_FILE => Some(FileGrantMode::Delegate {

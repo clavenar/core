@@ -14,6 +14,7 @@ pub enum FileGrantAction {
     ProposeReplacement = 5,
     Delete = 6,
     Directory = 7,
+    ReadPair = 8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,6 +57,7 @@ impl FileGrantDecision {
             5 => FileGrantAction::ProposeReplacement,
             6 => FileGrantAction::Delete,
             7 => FileGrantAction::Directory,
+            8 => FileGrantAction::ReadPair,
             _ => return None,
         };
         let outcome = match outcome {

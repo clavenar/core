@@ -236,6 +236,19 @@ pub fn grant_directory(goal: usize, fd: usize) -> bool {
     ) == 0
 }
 
+/// Attaches two files to a ready goal in the supplied order.
+pub fn grant_read_pair(goal: usize, first: usize, second: usize) -> bool {
+    ecall(
+        SYS_GOAL_GRANT_FILE,
+        goal,
+        first,
+        clv_abi::goal::GRANT_READ_PAIR,
+        second,
+        0,
+    )
+    .0 == 0
+}
+
 /// Gives the direct agent permission to stage a rename of this writable RamFS file.
 /// On a two-rename goal, a second call adds another file in grant order.
 pub fn grant_file_for_rename(goal: usize, fd: usize) -> bool {

@@ -23,8 +23,8 @@ use clv_abi::agent::{
     decode_granted_file_pair,
 };
 use clv_abi::audit::{
-    DenialDetail, DenialEvent, DenialReason, EgressDenial, EgressOperation, FileGrantDecision,
-    FileGrantDenial, PublicationObservation, PublicationOutcome, ReplyRecord,
+    DenialDetail, DenialEvent, DenialReason, EgressDenial, EgressOperation, FileGrantAction,
+    FileGrantDecision, FileGrantDenial, PublicationObservation, PublicationOutcome, ReplyRecord,
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action, tool_text};
 use clv_abi::budget::{
@@ -408,8 +408,8 @@ impl Goal {
         }
         let slot = self.free_slot()?;
         let replies = ReplyReservation::new(self.budget().available, reply_bytes)?;
-        let child_fs = match request {
-            Some(request)
+        let child_fs = match (request, &self.file_grants) {
+            (Some(request), grants)
                 if matches!(
                     request.kind,
                     MessageKind::Request(
@@ -417,7 +417,7 @@ impl Goal {
                     )
                 ) =>
             {
-                let [Some(first), Some(second)] = &self.file_grants else {
+                let [Some(first), Some(second)] = grants else {
                     return None;
                 };
                 let matches_grants = match request.kind {
@@ -433,10 +433,11 @@ impl Goal {
                 }
                 first.open_for_child(fs, true, Some(second))?
             }
-            _ => match &self.file_grants[0] {
-                Some(file) => file.open_for_child(fs, agent.is_some(), None)?,
-                None => TaskFs::empty(),
-            },
+            (_, [Some(first), Some(second)]) if first.is_plain_read() && second.is_plain_read() => {
+                first.open_for_child(fs, agent.is_some(), Some(second))?
+            }
+            (_, [Some(file), _]) => file.open_for_child(fs, agent.is_some(), None)?,
+            (_, [None, _]) => TaskFs::empty(),
         };
         let role = agent.map_or(MemberRole::Child, MemberRole::Agent);
         self.admit(slot, child, role, replies, fs);
@@ -539,6 +540,29 @@ impl Goal {
             return Err(FileGrantDenial::DuplicateSource);
         }
         self.file_grants[slot] = Some(grant);
+        Ok(())
+    }
+
+    fn grant_read_pair(
+        &mut self,
+        files: &TaskFs,
+        fs: &mut RamFs,
+        handles: [usize; 2],
+    ) -> Result<(), FileGrantDenial> {
+        if self.status() != GoalStatus::Ready {
+            return Err(FileGrantDenial::GoalNotReady);
+        }
+        if self.file_grants.iter().any(Option::is_some) {
+            return Err(FileGrantDenial::NoSlot);
+        }
+        let grants = files.retain_read_pair(
+            fs,
+            self.handle,
+            handles,
+            FileProtection::for_goal(self.egress),
+            |fs, parent| self.reads.permits_directory(fs, parent),
+        )?;
+        self.file_grants = grants.map(Some);
         Ok(())
     }
 
@@ -804,6 +828,25 @@ impl Scheduler {
         goal.audit
             .file_grants
             .record(FileGrantDecision { action, outcome }.encode());
+        outcome.ok()
+    }
+
+    pub(crate) fn grant_goal_read_pair(
+        &mut self,
+        handle: usize,
+        handles: [usize; 2],
+        fs: &mut RamFs,
+    ) -> Option<()> {
+        self.shell_goal(handle)?;
+        let goal = self.goal.as_mut()?;
+        let outcome = goal.grant_read_pair(&self.tasks[self.current].fs, fs, handles);
+        goal.audit.file_grants.record(
+            FileGrantDecision {
+                action: FileGrantAction::ReadPair,
+                outcome,
+            }
+            .encode(),
+        );
         outcome.ok()
     }
 

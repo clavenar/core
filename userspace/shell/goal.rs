@@ -275,11 +275,44 @@ fn grant_options<'a>(
 }
 
 fn grant_file(goal: Option<usize>, arguments: &[u8]) {
+    let granted = if let (b"--read-pair", paths) = split_word(arguments) {
+        grant_read_pair(goal, paths)
+    } else {
+        grant_one_file(goal, arguments)
+    };
+    if let Some(granted) = granted {
+        print(if granted {
+            b"file granted\r\n"
+        } else {
+            b"cannot grant file\r\n"
+        });
+    }
+}
+
+fn grant_read_pair(goal: Option<usize>, paths: &[u8]) -> Option<bool> {
+    if let Some((first, rest)) = split_literal(paths)
+        && let Some((second, b"")) = split_literal(rest)
+        && !first.is_empty()
+        && !second.is_empty()
+    {
+        return with_goal_file(goal, first, |goal, first| {
+            with_goal_file(Some(goal), second, |goal, second| {
+                goal::grant_read_pair(goal, first, second)
+            })
+        })
+        .flatten();
+    }
+    Entry::GrantFile.usage();
+    None
+}
+
+fn grant_one_file(goal: Option<usize>, arguments: &[u8]) -> Option<bool> {
     let mut buffer = [0; FILE_REPLACEMENT_MAX_BYTES];
     let Some((target, path)) = grant_options(arguments, &mut buffer) else {
-        return Entry::GrantFile.usage();
+        Entry::GrantFile.usage();
+        return None;
     };
-    let granted = with_goal_file(goal, path, |goal, fd| match target {
+    with_goal_file(goal, path, |goal, fd| match target {
         FileTarget::Recipient(recipient) => goal::grant_file_with_recipient(goal, fd, recipient),
         FileTarget::Directory => goal::grant_directory(goal, fd),
         FileTarget::StageRename(None) => goal::grant_file_for_rename(goal, fd),
@@ -299,21 +332,14 @@ fn grant_file(goal: Option<usize>, arguments: &[u8]) {
         FileTarget::WithArgument(program, literal) => {
             goal::grant_file_to_with_arg(goal, fd, program, literal)
         }
-    });
-    if let Some(granted) = granted {
-        print(if granted {
-            b"file granted\r\n"
-        } else {
-            b"cannot grant file\r\n"
-        });
-    }
+    })
 }
 
-fn with_goal_file(
+fn with_goal_file<T>(
     goal: Option<usize>,
     path: &[u8],
-    operation: impl FnOnce(usize, usize) -> bool,
-) -> Option<bool> {
+    operation: impl FnOnce(usize, usize) -> T,
+) -> Option<T> {
     let Some(goal) = goal else {
         print(b"no current goal\r\n");
         return None;

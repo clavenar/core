@@ -293,6 +293,10 @@ impl FileGrant {
         self.mode.is_for_rename()
     }
 
+    pub(crate) fn is_plain_read(&self) -> bool {
+        self.mode == FileGrantMode::Read
+    }
+
     pub(crate) fn exact_file_change(&self) -> Option<GrantedFileChange> {
         self.mode.exact_file_change()
     }
@@ -454,6 +458,44 @@ impl TaskFs {
         mode: FileGrantMode,
         allowed_protection: FileProtection,
     ) -> Result<FileGrant, FileGrantDenial> {
+        let node = self.file_grant_source(fs, fd, mode, allowed_protection)?;
+        fs.retain(node);
+        Ok(FileGrant { node, goal, mode })
+    }
+
+    pub(crate) fn retain_read_pair(
+        &self,
+        fs: &mut RamFs,
+        goal: usize,
+        [first, second]: [usize; 2],
+        allowed_protection: FileProtection,
+        permits_read: impl Fn(&RamFs, Option<DirectoryId>) -> bool,
+    ) -> Result<[FileGrant; 2], FileGrantDenial> {
+        let mode = FileGrantMode::Read;
+        let source = |fd| {
+            let node = self.file_grant_source(fs, fd, mode, allowed_protection)?;
+            let (_, parent) = fs
+                .readable_file(node)
+                .ok_or(FileGrantDenial::InvalidSource)?;
+            if !permits_read(fs, parent) {
+                return Err(FileGrantDenial::OutsidePolicy);
+            }
+            Ok(node)
+        };
+        let nodes = [source(first)?, source(second)?];
+        Ok(nodes.map(|node| {
+            fs.retain(node);
+            FileGrant { node, goal, mode }
+        }))
+    }
+
+    fn file_grant_source(
+        &self,
+        fs: &RamFs,
+        fd: usize,
+        mode: FileGrantMode,
+        allowed_protection: FileProtection,
+    ) -> Result<Node, FileGrantDenial> {
         let kind = if mode == FileGrantMode::Directory {
             GrantKind::Directory
         } else {
@@ -474,8 +516,7 @@ impl TaskFs {
             fs.rename_source(node)
                 .ok_or(FileGrantDenial::InvalidSource)?;
         }
-        fs.retain(node);
-        Ok(FileGrant { node, goal, mode })
+        Ok(node)
     }
 
     fn grant_node(&self, fd: usize, kind: GrantKind) -> Option<Node> {
@@ -708,8 +749,17 @@ impl TaskFs {
         match &self.slots[1] {
             Some(second) => {
                 let rename = |handle: &Handle| matches!(&handle.access, Access::GoalFile { mode, .. } if mode.is_for_rename());
-                let kind = if first.access == Access::ReadOnly && second.access == Access::ReadOnly
-                {
+                let read = |handle: &Handle| {
+                    matches!(
+                        handle.access,
+                        Access::ReadOnly
+                            | Access::GoalFile {
+                                mode: FileGrantMode::Read,
+                                ..
+                            }
+                    )
+                };
+                let kind = if read(first) && read(second) {
                     GrantKind::ReadPair
                 } else if rename(first) && rename(second) {
                     GrantKind::RenamePair

@@ -541,6 +541,46 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"right", output.splitlines())
                 self.expect_line("wait external", b"external exited 0x0000000000000000")
 
+    def test_goal_read_pair_shares_budget_and_revocation(self):
+        with TemporaryDirectory(prefix="clavenar-goal-read-pair-") as directory:
+            path = Path(directory) / "external.elf"
+            build_external_probe(path, source="tests/fixtures/goal_read_pair.rs")
+            with self.boot_shell(qemu_args=("-initrd", shell_program_archive(path))):
+                self.shell.command("mkdir /inputs")
+                self.shell.command("write /inputs/left.txt left")
+                self.shell.command("write /inputs/right.txt right")
+                self.shell.command("write /outside.txt right")
+                self.shell.command("write --secret /inputs/protected.txt private")
+                grant = "goal grant-file --read-pair /inputs/left.txt"
+
+                self.create_goal("--read-under /inputs --read-bytes 13")
+                self.expect_line(f"{grant} /outside.txt", b"cannot grant file")
+                self.expect_line(f"{grant} /inputs/protected.txt", b"cannot grant file")
+                self.expect_line(f"{grant} '/inputs/right.txt'", b"file granted")
+                audit = self.expect_line("goal audit --file-grants", b"mode=read-pair granted caller=shell")
+                self.assertIn(b"mode=read-pair denied=outside-policy caller=shell", audit.splitlines())
+                self.assertIn(b"mode=read-pair denied=protected-source caller=shell", audit.splitlines())
+                self.shell.command("goal run external")
+                self.expect_line("wait external", b"external exited 0x0000000000000000")
+                self.expect_line("goal budget", b"read_bytes=13 read_limit_bytes=13 read_remaining_bytes=0")
+                self.expect_line("goal close", b"goal closed")
+
+                self.create_goal("--read-under /inputs --read-bytes 12")
+                self.expect_line(f"{grant} /inputs/right.txt", b"file granted")
+                self.shell.command("goal run external")
+                self.expect_line("wait external", b"external exited 0x0000000000000002")
+                self.expect_line("goal budget", b"read_bytes=6 read_limit_bytes=12 read_remaining_bytes=6")
+                self.expect_line("goal close", b"goal closed")
+
+                self.create_goal("--read-under /inputs --read-bytes 13")
+                self.expect_line(f"{grant} /inputs/right.txt", b"file granted")
+                self.agent_child_handle(self.shell.command("agent run --suspended external"))
+                self.expect_line("goal revoke-file", b"file revoked")
+                self.expect_line("agent resume", b"agent resumed")
+                self.expect_line("wait external", b"external exited 0x0000000000000003")
+                self.expect_line("goal budget", b"read_bytes=0 read_limit_bytes=13 read_remaining_bytes=13")
+                self.expect_line("goal close", b"goal closed")
+
     def test_external_elf_evaluates_a_wasm_constant(self):
         with TemporaryDirectory(prefix="clavenar-wasm-") as directory:
             worker = build_cargo_example(Path(directory), "wasm_const")

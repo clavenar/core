@@ -159,3 +159,4 @@ external_elf_discovers_native_goal_layouts
 external_read_pair_at_spawn
 external_read_handles_at_spawn
 external_read_handles_with_stdio
+goal_read_pair_shares_budget_and_revocation
