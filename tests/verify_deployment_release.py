@@ -59,6 +59,7 @@ from release_qualification import (
     confirm_firecracker_wasi_receipts,
     confirm_hosted_outcome_retry, confirm_hosted_workspace_review,
     confirm_native_abi_receipt, confirm_native_device_profile, confirm_native_mcp_checkpoint,
+    confirm_native_mcp_resource,
     confirm_retained_sdk_result, confirm_retained_wasi_results,
     confirm_rv64_vector_receipts,
     confirm_wasi_command_import_receipts, confirm_wasi_file_receipts,
@@ -2941,7 +2942,7 @@ def run_acceptance(report, options, snapshot_directory=None):
         acceptance["firecracker_publication"] = qualify_firecracker_publication(launches)
         acceptance["firecracker_checkpoint"] = qualify_firecracker_checkpoint(launches)
     if options.native_tap is not None:
-        from verify_native_tap import verify_pair
+        from verify_native_tap import verify_pair, verify_resource_pair
 
         rv64 = options.rv64_bundle, report["native"]["rv64"]["manifest_sha256"]
         amd64 = options.amd64_bundle, report["native"]["amd64"]["manifest_sha256"]
@@ -2957,6 +2958,12 @@ def run_acceptance(report, options, snapshot_directory=None):
                 rv64, amd64, tap=options.native_tap, reply=reply, peer=peer,
                 accel="kvm" if options.kvm else "tcg", revision=report["revision"],
                 recover_backup=True, progress=False,
+            )
+        if options.native_mcp_resource:
+            peer, reply = options.native_mcp_resource
+            acceptance["native_mcp_resource"] = verify_resource_pair(
+                rv64, amd64, tap=options.native_tap, reply=reply.encode("utf-8"), peer=peer,
+                accel="kvm" if options.kvm else "tcg", revision=report["revision"],
             )
     if options.native_recovery:
         acceptance["native_recovery"] = verify_native_recovery(report, options)
@@ -3126,6 +3133,8 @@ def main():
     parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
     parser.add_argument("--native-mcp-checkpoint", nargs=2, metavar=("PEER", "REPLY"),
                         help="qualify an approved MCP checkpoint and cold recovery in both directions")
+    parser.add_argument("--native-mcp-resource", nargs=2, metavar=("PEER", "REPLY"),
+                        help="qualify an approved resource read and denied traffic on the Native profiles")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
     parser.add_argument("--wasi-command", type=Path, help="compare one approved WASI command across the three runtimes")
@@ -3428,6 +3437,11 @@ def main():
         peer, reply = options.native_mcp_checkpoint
         if not options.qualify_standalone or peer not in NETWORK_PEERS or not re.fullmatch(r"[ -~]{1,63}", reply):
             parser.error("--native-mcp-checkpoint requires standalone qualification, a configured peer and a printable reply of 1–63 bytes")
+    if options.native_mcp_resource:
+        peer, reply = options.native_mcp_resource
+        if (not options.qualify_standalone or peer not in NETWORK_PEERS or not reply.isprintable()
+                or not 1 <= len(reply.encode("utf-8")) <= 64):
+            parser.error("--native-mcp-resource requires standalone qualification, a configured peer and a printable UTF-8 reply of 1–64 bytes")
     if options.hosted_kvm and options.bubblewrap is None:
         parser.error("--hosted-kvm requires deployment execution with --bubblewrap")
     if options.kvm and options.bubblewrap is None and not options.measure_native_devices:
@@ -3647,6 +3661,13 @@ def main():
                 peer, reply = options.native_mcp_checkpoint
                 report["native_mcp_checkpoint"] = {"peer": peer, "reply_sha256": sha256(reply.encode("ascii")).hexdigest()}
                 confirm_native_mcp_checkpoint(report)
+            if options.native_mcp_resource:
+                peer, reply = options.native_mcp_resource
+                approved = reply.encode("utf-8")
+                report["native_mcp_resource"] = {
+                    "peer": peer, "reply_bytes": len(approved), "reply_sha256": sha256(approved).hexdigest(),
+                }
+                confirm_native_mcp_resource(report)
             if options.qualify_paired:
                 report["qualification"]["profile"] = "paired-qemu-linux"
                 confirm_wasi_file_receipts(report)

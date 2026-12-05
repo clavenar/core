@@ -115,6 +115,11 @@ zero-frame denials. [Native MCP resources](docs/qemu-walkthroughs.md#read-an-app
 Paired deployment qualification requires peer, response-limit, resource
 authorization and checkpoint checks on each Native profile. Offline
 verification uses the roster measured by the signed release.
+
+The paired TAP check reads the SDK fixture's approved resource on RV64
+TCG, AMD64 TCG and AMD64 KVM. Its signed receipt binds the reply and
+traffic to each release, and records missing-grant and offline denials.
+[Live resource qualification](docs/qemu-walkthroughs.md#read-an-approved-mcp-resource-over-native-https)
 [Native network fixture receipts](docs/qemu-walkthroughs.md#verify-native-network-fixture-receipts)
 
 A settled native MCP result can be backed up, restored, and inspected

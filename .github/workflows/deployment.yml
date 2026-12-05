@@ -377,6 +377,7 @@ jobs:
           ca_der = "ca.der"
           mcp_tool = "workspace.lookup"
           mcp_argument = { name = "query", value = "approved workspace" }
+          mcp_resource = { uri = "catalog://lab/approved-notes", max_bytes = 18 }
           EOF
       - name: Build and verify the paired release
         env:
@@ -723,6 +724,7 @@ jobs:
             "${releases[@]}" "${receipts[@]}" "${snapshots[@]}" "${sd_live[@]}" "${snapshot_live[@]}" "${firecracker_live[@]}" \
             --bubblewrap /usr/bin/bwrap --native-tap clvtest0 --uefi-code "$code" --uefi-vars "$vars" \
             --native-mcp-checkpoint secondary 'Hello from approved lookup' \
+            --native-mcp-resource secondary 'λλλλλλλλλ' \
             --rv64-opensbi-firmware "$opensbi" --rv64-uboot-firmware "$uboot" \
             --sign-qualification "$qualifier" > "$output/deployment-signed.json"
           network_calls=2
@@ -731,6 +733,7 @@ jobs:
           fi
           test "$(grep -c '^tools/call text.search$' "$output/https.log")" -eq "$network_calls"
           test "$(grep -c '^tools/call workspace.lookup$' "$output/https.log")" -eq 2
+          test "$(grep -c '^resources/read catalog://lab/approved-notes$' "$output/https.log")" -eq 3
           python3 -Bu tests/verify_deployment_release.py "${releases[@]}" "${snapshots[@]}" \
             --native-coverage-directory "$output/native-coverage" --require-native-coverage-host \
             --require-archive-digests \

@@ -1,9 +1,10 @@
-"""Verify paired native MCP checkpoints or reviewed publications and recover them offline."""
+"""Verify native MCP goals over TAP and their signed deployment evidence."""
 
 import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 from subprocess import run
 import sys
 from tempfile import TemporaryDirectory
@@ -13,8 +14,10 @@ PLATFORM = ROOT / "platforms" / "qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
 from boot_bundle import boot_bundle
 from machine_goal import NATIVE_FAILURE_REPLIES, NATIVE_ORGANIZER_GOAL
-from native_tap import tap_name
-from qemu_native import NETWORK_PEERS
+from native_tap import tap_descriptor, tap_name
+from qemu_native import NETWORK_PEERS, virtio
+from qemu_shell import QemuShell
+from release_qualification import NATIVE_RESOURCE_FRAME_LIMIT, native_mcp_resource_profiles
 
 
 def status(*options):
@@ -226,12 +229,7 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
     return report
 
 
-def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=None,
-                recover_backup=False, organizer=False, hosted=None, progress=True):
-    if organizer and failure:
-        raise ValueError("the organizer check expects a successful publication")
-    if hosted is not None and not organizer:
-        raise ValueError("Hosted measurement requires the native organizer check")
+def measured_pair(first, second, revision):
     first = boot_bundle(*first, verify_files=True)
     second = boot_bundle(*second, verify_files=True)
     left, right = first.identity, second.identity
@@ -241,6 +239,105 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
         raise ValueError("native TLS bundles differ from the requested commit")
     if not left.get("native_network") or left["native_network"] != right.get("native_network"):
         raise ValueError("both native bundles must contain the same measured network profile")
+    return first, second
+
+
+def verify_resource_bundle(bundle, tap, peer, expected, accel):
+    profile = bundle.identity["native_network"]
+    anchor = profile["trust_anchor_sha256"].get(NETWORK_PEERS[peer])
+    if anchor is None:
+        raise ValueError("the approved resource peer is absent from the native bundle")
+    arch = bundle.arch
+    expected_digest = sha256(expected).hexdigest()
+    limit = NATIVE_RESOURCE_FRAME_LIMIT
+    base = f"goal create --https-peer {peer} --reply-bytes {len(expected)}"
+    with tap_descriptor(tap) as descriptor:
+        args = (
+            "-netdev", f"tap,id=native,fd={descriptor}", "-device", virtio(arch, "net", "netdev=native"),
+            "-object", "rng-random,id=entropy,filename=/dev/urandom", "-device", virtio(arch, "rng", "rng=entropy"),
+        )
+        shell = QemuShell(arch=arch, accel=accel, boot_args=("-kernel", bundle.kernel, "-initrd", bundle.initrd),
+                          qemu_args=args, pass_fds=(descriptor,), owned=True)
+        try:
+            startup = shell.read_prompt("boot the resource check bundle")
+            if b"host bridge ready" in startup or f"v{bundle.identity['version']}".encode() not in startup:
+                raise ValueError("unexpected boot identity for the standalone resource check")
+
+            def require(command, *expected_lines):
+                lines = shell.command(command).splitlines()
+                if any(not any(line.startswith(prefix) for line in lines) for prefix in expected_lines):
+                    raise ValueError(f"{arch}/{accel} did not confirm {command!r}: {lines!r}")
+                return lines
+
+            denials = {}
+            for name, options, reply in (
+                ("missing-grant", "--allow-mcp-call", b"MCP read grant required"),
+                ("offline", "--allow-mcp-read --egress offline", b"MCP read denied by offline egress policy"),
+            ):
+                require(f"{base} {options}", b"goal created ")
+                require("agent run hello --mcp-read", b"agent=")
+                require("wait hello", b"hello exited 0x0000000000000001")
+                require("recv hello", reply)
+                lines = require("goal budget")
+                if (b"https_tx_sent=0 https_tx_remaining=unlimited" not in lines
+                        or b"https_rx_received=0 https_rx_remaining=unlimited" not in lines):
+                    raise ValueError("a denied resource read spent Ethernet bytes")
+                denials[name] = {"tx_bytes": 0, "rx_bytes": 0}
+                require("goal close", b"goal closed")
+
+            require(f"{base} --allow-mcp-read --https-tx-bytes {limit} --https-rx-bytes {limit}", b"goal created ")
+            lines = require("goal status --https", f"https_peer={peer} grants=mcp-read".encode())
+            policy, = [line.split(b"=", 1)[1].decode() for line in lines
+                       if re.fullmatch(rb"https_peer_policy_sha256=[0-9a-f]{64}", line)]
+            launched = require("agent run hello --mcp-read", b"agent=")
+            child, = [line.split(b" child=", 1)[1] for line in launched
+                      if re.fullmatch(rb"agent=0x[0-9a-f]{16} child=0x[0-9a-f]{16}", line)]
+            require("wait hello", b"hello exited 0x0000000000000000")
+            if expected not in require("recv hello"):
+                raise ValueError("the resource reply differs from the approved text")
+            require("goal status --https", f"https_peer={peer} grants=none".encode())
+            budget = require("goal budget", f"available=0 reserved=0 spent={len(expected)}".encode())
+            tx, = [int(line.split()[0].split(b"=")[1]) for line in budget if line.startswith(b"https_tx_sent=")]
+            rx, = [int(line.split()[0].split(b"=")[1]) for line in budget if line.startswith(b"https_rx_received=")]
+            if not all(1 <= count <= limit for count in (tx, rx)):
+                raise ValueError("the resource frame charges differ from the approved bounds")
+            for label, count in (("tx", tx), ("rx", rx)):
+                counter = "sent" if label == "tx" else "received"
+                if f"https_{label}_{counter}={count} https_{label}_remaining={limit - count}".encode() not in budget:
+                    raise ValueError("the resource frame charges differ from the remaining budget")
+            audit, = [line for line in require("goal audit --https-results") if line.startswith(b"request=")]
+            row = (f" child={child.decode()} operation=mcp-read peer={peer} status=complete tx_bytes={tx} rx_bytes={rx}").encode()
+            suffix = f" collected=yes result_bytes={len(expected)} result_sha256={expected_digest}".encode()
+            if not re.fullmatch(rb"request=0x[0-9a-f]{16}" + re.escape(row) + rb" elapsed_ms=\d+" + re.escape(suffix), audit):
+                raise ValueError("the resource audit differs from the collected result and frame charges")
+            require("goal close", b"goal closed")
+            if audit not in require("goal audit --https-results --last-closed"):
+                raise ValueError("closing the goal changed its resource audit")
+        finally:
+            shell.close()
+    return {
+        "architecture": arch, "accelerator": accel, "peer": peer,
+        "manifest_sha256": bundle.identity["manifest_sha256"], "kernel_sha256": bundle.kernel_sha256,
+        "initrd_sha256": bundle.initrd_sha256, "profile_sha256": profile["profile_sha256"],
+        "trust_anchor_sha256": anchor, "peer_policy_sha256": policy, "reply_sha256": expected_digest,
+        "reply_bytes": len(expected), "tx_bytes": tx, "rx_bytes": rx, "denials": denials, "audit_retained": True,
+    }
+
+
+def verify_resource_pair(first, second, *, tap, reply, peer, accel, revision):
+    bundles = {bundle.arch: bundle for bundle in measured_pair(first, second, revision)}
+    return [verify_resource_bundle(bundles[arch], tap, peer, reply, mode)
+            for arch, mode in sorted(native_mcp_resource_profiles(accel))]
+
+
+def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=None,
+                recover_backup=False, organizer=False, hosted=None, progress=True):
+    if organizer and failure:
+        raise ValueError("the organizer check expects a successful publication")
+    if hosted is not None and not organizer:
+        raise ValueError("Hosted measurement requires the native organizer check")
+    first, second = measured_pair(first, second, revision)
+    left, right = first.identity, second.identity
     if organizer:
         plans = [release.get("native_organizer", {}).get("plan_sha256") for release in (left, right)]
         if plans[0] != plans[1]:

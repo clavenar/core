@@ -2979,6 +2979,14 @@ records the length and SHA-256 of verified text. The peer must serve
 the exact URI from `mcp_resource` at its configured MCP endpoint.
 [Network profile](../README.md#configure-a-native-network-profile)
 
+For paired deployment qualification over Linux TAP, pass
+`--native-mcp-resource PEER REPLY` to `tests/verify_deployment_release.py`.
+Set `REPLY` to the approved UTF-8 line. The verifier checks the selected
+peer, the exact reply, finite Ethernet allowances and zero-frame denials
+for missing authority and offline goals. The signed report binds the
+results to the booted releases and peer policy.
+[Paired deployment verification](../README.md#verify-one-deployment-revision)
+
 #### Exercise MCP 2026-07-28
 
 With the same loopback fixture running, run the mixed-version QEMU case

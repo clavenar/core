@@ -44,6 +44,7 @@ COUNTERS = (
 BLOCK_TRANSPORT = {"rv64": "virtio-mmio", "amd64": "virtio-pci"}
 NATIVE_ABI_PROFILES = {"rv64": ("rv64", "tcg"), "amd64": ("amd64", "kvm"), "amd64_tcg": ("amd64", "tcg")}
 NATIVE_DEVICE_PROFILES = set(NATIVE_ABI_PROFILES.values())
+NATIVE_RESOURCE_FRAME_LIMIT = 32_768
 STORAGE_FILESYSTEM = re.compile(r"[A-Za-z0-9._+-]{1,48}")
 NATIVE_ABI_ALL_PROFILES_SINCE = (0, 10, 139)
 NATIVE_JOURNAL_RETIREMENT_SINCE = (0, 10, 331)
@@ -104,6 +105,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     confirm_hosted_outcome_retry(report)
     confirm_hosted_workspace_review(report)
     confirm_native_mcp_checkpoint(report)
+    confirm_native_mcp_resource(report)
     confirm_native_wasi_reuse(report)
     confirm_signed_native_device_io(report)
     confirm_rv64_vector_receipts(report)
@@ -195,6 +197,61 @@ def confirm_hosted_workspace_review(report):
             or measured["producer_audit_sha256"] == measured["consumer_audit_sha256"]
             or qualification_bytes(evidence) != qualification_bytes(expected)):
         raise ValueError("the signed report lacks the approved Hosted workspace review and handoff")
+
+
+def native_mcp_resource_profiles(accelerator):
+    if accelerator not in ("tcg", "kvm"):
+        raise ValueError("unknown accelerator for the Native resource check")
+    return {profile for profile in NATIVE_ABI_PROFILES.values() if accelerator == "kvm" or profile[1] == "tcg"}
+
+
+def confirm_native_mcp_resource(report):
+    field = "native_mcp_resource"
+    acceptance = report["acceptance"]
+    qualification = report["qualification"]
+    checks = qualification["checks"]
+    if field not in report and field not in acceptance and field not in checks:
+        return
+    requested = report_value(report, field)
+    peer = report_value(requested, "peer")
+    reply_bytes = report_value(requested, "reply_bytes")
+    reply_digest = measured_digest(requested, "Native MCP resource reply", "reply_sha256")
+    remaining = native_mcp_resource_profiles(qualification["amd64_accelerator"])
+    rows = acceptance.get(field)
+    if (set(requested) != {"peer", "reply_bytes", "reply_sha256"} or not isinstance(peer, str)
+            or peer not in NETWORK_PEERS or type(reply_bytes) is not int or not 1 <= reply_bytes <= 64
+            or field not in checks or not isinstance(rows, list) or len(rows) != len(remaining)):
+        raise ValueError("the signed report lacks the approved Native MCP resource checks")
+
+    policies = set()
+    denials = {name: {"tx_bytes": 0, "rx_bytes": 0} for name in ("missing-grant", "offline")}
+    for row in rows:
+        arch, accel = (report_value(row, name) for name in ("architecture", "accelerator"))
+        if not isinstance(arch, str) or not isinstance(accel, str) or (arch, accel) not in remaining:
+            raise ValueError("unexpected Native MCP resource profile")
+        remaining.remove((arch, accel))
+        release = report_value(report, "native", arch)
+        network = report_value(release, "network")
+        profile = measured_digest(network, "Native resource network profile", "profile_sha256")
+        anchor = measured_digest(network, "Native resource trust anchor", "trust_anchor_sha256", NETWORK_PEERS[peer])
+        policy = measured_digest(row, "Native resource peer policy", "peer_policy_sha256")
+        tx, rx = (report_value(row, name) for name in ("tx_bytes", "rx_bytes"))
+        if any(type(value) is not int or not 1 <= value <= NATIVE_RESOURCE_FRAME_LIMIT for value in (tx, rx)):
+            raise ValueError("invalid Native MCP resource frame charges")
+        expected = {
+            "architecture": arch, "accelerator": accel, "peer": peer,
+            "manifest_sha256": measured_digest(release, "Native resource manifest", "manifest_sha256"),
+            "kernel_sha256": measured_digest(release, "Native resource kernel", "kernel_sha256"),
+            "initrd_sha256": measured_digest(release, "Native resource boot archive", "initrd_sha256"),
+            "profile_sha256": profile, "trust_anchor_sha256": anchor, "peer_policy_sha256": policy,
+            "reply_bytes": reply_bytes, "reply_sha256": reply_digest, "tx_bytes": tx, "rx_bytes": rx,
+            "denials": denials, "audit_retained": True,
+        }
+        if qualification_bytes(row) != qualification_bytes(expected):
+            raise ValueError("Native MCP resource evidence differs from the signed bundle or reply")
+        policies.add((profile, anchor, policy))
+    if len(policies) != 1:
+        raise ValueError("Native MCP resource profiles do not share the approved peer policy")
 
 
 def confirm_native_mcp_checkpoint(report):
