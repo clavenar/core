@@ -8,9 +8,12 @@ use core::panic::PanicInfo;
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.entry")]
-extern "C" fn _start(_task: usize, handle: usize, grant: usize) -> ! {
+extern "C" fn _start(_task: usize, handle: usize, grant: usize, second: usize) -> ! {
     if !clv::supports_abi_version(ABI_COMPATIBILITY_BASELINE) {
         clv::exit(3);
+    }
+    if grant == GrantKind::ReadPair as usize {
+        reply_with_pair(handle, second);
     }
     if grant != GrantKind::Directory as usize {
         run_request();
@@ -31,6 +34,26 @@ extern "C" fn _start(_task: usize, handle: usize, grant: usize) -> ! {
         read_failed();
     };
     clv::exit(usize::from(!clv::send_reply(ReplyKind::FileData, bytes)));
+}
+
+fn reply_with_pair(first: usize, second: usize) -> ! {
+    // Reserve one byte to detect a pair that exceeds a single reply.
+    let mut buffer = [0; MESSAGE_MAX_BYTES + 1];
+    let Some(bytes) = clv::fs::read(first, &mut buffer) else {
+        read_failed();
+    };
+    let first_bytes = bytes.len();
+    let Some(bytes) = clv::fs::read(second, &mut buffer[first_bytes..]) else {
+        read_failed();
+    };
+    let length = first_bytes + bytes.len();
+    if length > MESSAGE_MAX_BYTES {
+        read_failed();
+    }
+    clv::exit(usize::from(!clv::send_reply(
+        ReplyKind::FileData,
+        &buffer[..length],
+    )));
 }
 
 fn run_request() {

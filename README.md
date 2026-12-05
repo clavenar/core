@@ -2174,10 +2174,11 @@ without a registry connection.
 It also compiles `userspace/portable/linear_score.rs` with the SDK's
 toolchain and compares the resulting Wasm bytes with the packaged model.
 The deployment verifier boots the measured executables. The read-grant
-check confirms that an ungranted run exits, then reads an approved file
-and charges 18 bytes to each of the read and reply budgets. The publication
-check runs the stager and reviewer as separate guest programs and verifies
-their decisions, publication and audit.
+check exercises an ungranted launch, a single approved file with 18
+bytes charged to each budget, and a file pair with 13 bytes charged to
+each budget in grant order. The publication check runs the stager and
+reviewer as separate guest programs and verifies their decisions,
+publication and audit.
 [Build a program with libclv](docs/qemu-walkthroughs.md#build-a-rust-program-with-libclv)
 
 The bundle includes `lookup.wasm`, `stdout.wasm`, `stream.wasm`,

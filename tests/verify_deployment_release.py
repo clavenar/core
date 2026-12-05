@@ -88,7 +88,7 @@ SNAPSHOT_RESTORE_FIELDS = ("arch", "accel", "uefi", "uboot", "release", "tree_jo
 UNLEASHED_MCP_GOAL = json.dumps({"schema": 1, "definition": "native-search", "peer": "primary",
                                 "reply": "Hello from MCP", "timeout_ms": 12000}).encode("ascii")
 ABI_REGISTER_SELECTORS = {
-    "lib.rs": (rb"PROBE_[A-Z0-9_]+|READ_CONSOLE_WAIT|SPAWN_STDIO|WAIT_SHOW_PROTECTED|"
+    "lib.rs": (rb"PROBE_[A-Z0-9_]+|READ_CONSOLE_WAIT|SPAWN_[A-Z0-9_]+|PIPE_SELF|WAIT_SHOW_PROTECTED|"
                rb"NO_CHILD_HANDLE|NO_RAMFS_HANDLE|SYSCALL_ERROR|OPEN_[A-Z0-9_]+|"
                rb"READ_SHOW_PROTECTED|READ_VERIFY_SHA256"),
     "agent.rs": rb"AGENT_STATUS_[A-Z0-9_]+",

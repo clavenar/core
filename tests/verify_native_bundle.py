@@ -426,6 +426,28 @@ def verify_external_file_grant(guest, *, allow_abi_refusal=False):
     return {"read_bytes": 18, "reply_bytes": 18}
 
 
+def verify_external_read_pair(guest):
+    guest.command("mkdir /pair")
+    guest.command("write /pair/left.txt left")
+    guest.command("write /pair/right.txt right")
+    created = guest.command("goal create --read-under /pair --read-bytes 13 --reply-bytes 13")
+    assert b"goal created 0x" in created, created
+    grant = guest.command("goal grant-file --read-pair /pair/left.txt /pair/right.txt")
+    assert b"file granted" in grant.splitlines(), grant
+    launch = guest.command("goal run external")
+    assert b"goal child=0x" in launch, launch
+    reply = guest.command("recv external").splitlines()
+    assert [line for line in reply if line in (b"left", b"right")] == [b"left", b"right"], reply
+    completion = guest.command("wait external").splitlines()
+    assert b"external exited 0x0000000000000000" in completion, completion
+    budget = guest.command("goal budget").splitlines()
+    assert b"read_bytes=13 read_limit_bytes=13 read_remaining_bytes=0" in budget, budget
+    assert b"available=0 reserved=0 spent=13" in budget, budget
+    closed = guest.command("goal close").splitlines()
+    assert b"goal closed" in closed, closed
+    return {"read_bytes": 13, "reply_bytes": 13}
+
+
 def verify_external_grants(kernel, program, program_digest):
     with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", str(program)))) as guest:
         boot = guest.read_prompt("external grant boot")

@@ -16,7 +16,7 @@ from time import monotonic_ns
 from typing import NamedTuple
 
 from test_qemu_guest_only import QemuShell
-from verify_native_bundle import verify_external_file_grant, verify_external_review
+from verify_native_bundle import verify_external_file_grant, verify_external_read_pair, verify_external_review
 from boot_bundle import (
     GOAL_CREATE_SUPPORT_FIELDS, NATIVE_READ_GRANT_ELF, PUBLICATION_PROGRAMS, WASI_IMPORT_DIGEST_PROBE_SHA256,
     WASM_LAUNCH_LIMIT_FIELDS, WASM_MODULE_LIMIT_FIELDS,
@@ -936,7 +936,7 @@ def verify_boot(bundle):
         require(guest, "cat /hello.txt", b"Hello from RamFS")
 
 
-def verify_sdk_programs(bundle, accel, sdk, programs, *, allow_abi_refusal=False):
+def verify_sdk_programs(bundle, accel, sdk, programs, *, allow_abi_refusal=False, check_read_pair=False):
     if sdk.arch != bundle.arch:
         raise ValueError("the packaged SDK programs require the kernel's architecture")
     evidence = {}
@@ -959,6 +959,8 @@ def verify_sdk_programs(bundle, accel, sdk, programs, *, allow_abi_refusal=False
                 if file == NATIVE_READ_GRANT_ELF:
                     observed = verify_external_file_grant(guest, allow_abi_refusal=allow_abi_refusal)
                     evidence["read_grant"] = {"sha256": executable.digest, **observed}
+                    if check_read_pair:
+                        evidence["read_pair"] = verify_external_read_pair(guest)
                 else:
                     started = guest.command("run external")
                     status = guest.command("wait external")
@@ -1040,7 +1042,8 @@ def verify_packaged_abi_probe(bundle, accel, *, sdk=None):
     reader = sdk.identity.get("native_read_grant")
     if reader is not None:
         programs.append(reader)
-    return verify_sdk_programs(bundle, accel, sdk, programs)
+    current_reader = sdk is bundle and tuple(map(int, bundle.identity["version"].split("."))) >= (0, 11, 262)
+    return verify_sdk_programs(bundle, accel, sdk, programs, check_read_pair=current_reader)
 
 
 def verify_retained_file_grant(bundle, accel, sdk):

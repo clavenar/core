@@ -1114,6 +1114,11 @@ Core 0.11.261 and ABI 0.0.265 accept confined directory handles in the
 same pair. Relative opens and reads remain confined to the granted
 directory and the goal's read scope. [Goal and agent ABI](docs/native-syscall-abi.md#goal-and-agent-calls)
 
+Core 0.11.262 runs the packaged SDK reader with a goal pair and records
+the exact read and reply charges for each Native profile. ABI continuity
+also checks the published spawn selectors and child pipe handle.
+[Packaged SDK probe](tests/verify_native_pair.py)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

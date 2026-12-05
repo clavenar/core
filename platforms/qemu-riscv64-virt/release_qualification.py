@@ -1282,6 +1282,10 @@ def confirm_native_abi_receipt(report, arch, accel, receipt):
         expected_reader = {"sha256": approved["native_read_grant_sha256"], "read_bytes": 18, "reply_bytes": 18}
         if not isinstance(reader, dict) or any(reader.get(field) != value for field, value in expected_reader.items()):
             raise ValueError(f"the {arch} {accel} file grant differs from the approved SDK and reply charges")
+    if tuple(map(int, report["core_version"].split("."))) >= (0, 11, 262):
+        if ("native_read_grant_sha256" not in approved
+                or receipt.get("read_pair") != {"read_bytes": 13, "reply_bytes": 13}):
+            raise ValueError(f"the {arch} {accel} ABI proof lacks the measured read pair")
     if "publication_programs" in approved:
         publication = receipt.get("publication")
         expected_publication = boot | {"programs": approved["publication_programs"], "sdk_abi_version": report["core_abi_version"]}
