@@ -9,7 +9,8 @@ from struct import pack
 
 from boot_bundle import (
     PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES, WASI_IMPORT_DIGEST_PROBE_SHA256,
-    confirm_classified_score_boot, confirm_hosted_outcome_retry, read_limited, validate_compatible_abi_versions,
+    confirm_classified_score_boot, confirm_hosted_outcome_retry, hosted_workspace_sample, read_limited,
+    validate_compatible_abi_versions,
     supports_confidential_goals, supports_model_token_ceiling, verify_wasi_command_imports, verify_wasm_module_limits,
 )
 from boot_images import snapshot
@@ -441,23 +442,6 @@ def confirm_native_checkpoint_classification(report):
                         (completed["checkpoint_completion"], terminal), (proof["claim"], claim))
             if any(qualification_bytes(actual) != qualification_bytes(approved) for actual, approved in receipts):
                 raise ValueError("the Confidential checkpoint outcome differs from the classified source and claim")
-
-
-def hosted_workspace_sample():
-    files = [(b"left.txt", b"Approved "), (b"nested/right.txt", b"workspace\n")]
-    candidate = newc_archive(files)
-    source_files = [(b"left.txt", candidate), (b"nested/right.txt", b"")]
-    base = newc_archive(source_files)
-
-    def measure(data):
-        return {"bytes": len(data), "sha256": sha256(data).hexdigest()}
-
-    changes = [
-        {"path": name.decode("ascii"), "path_hex": name.hex(), "kind": "replaced",
-         "before": measure(before), "after": measure(after)}
-        for (_, before), (name, after) in zip(source_files, files, strict=True)
-    ]
-    return base, candidate, b"".join(contents for _, contents in files), changes
 
 
 def confirm_hosted_workspace_review(report):

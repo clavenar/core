@@ -17,6 +17,7 @@ from time import monotonic, sleep
 import unittest
 
 from test_qemu_guest_only import HOST_SEARCH_TEXT, mcp_search_fixture
+from boot_bundle import HOSTED_CHILD_CPU_MS, HOSTED_SUPERVISOR_CPU_MS, hosted_workspace_sample
 from qemu_artifacts import newc_archive
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -2102,6 +2103,68 @@ def verify_worker_deadline_recovery(runtime, profile, *, daemon):
     }
 
 
+def verify_child_archive_recovery(runtime, profile, *, daemon):
+    state, restored = runtime / "state", runtime / "restored"
+    _, data, expected, _ = hosted_workspace_sample()
+    refusals = {}
+    with serve(runtime, "--sandbox", profile, "--state", state, daemon=daemon):
+        supervisor = require(runtime, "goal-create", "goal", name="Supervisor", egress="offline",
+                             child_cpu_ms=HOSTED_SUPERVISOR_CPU_MS)["goal"]
+        parent = supervisor["id"]
+        options = {"name": "Archive worker", "egress": "offline", "parent": parent, "cpu_ms": HOSTED_CHILD_CPU_MS}
+        refusals["missing_source"] = require(runtime, "goal-create", "error", **options)["code"]
+        assert refusals["missing_source"] == "invalid-request"
+        invalid = newc_archive([(b"left.txt", b"First"), (b"left.txt", b"Duplicate")])
+        refusals["duplicate_entry"] = require(runtime, "goal-grant-input", "error", id=parent, data_hex=invalid.hex())["code"]
+        assert refusals["duplicate_entry"] == "invalid-request"
+        large = newc_archive([(b"left.txt", b"x" * len(data))])
+        refusals["oversize_archive"] = require(runtime, "goal-grant-input", "error", id=parent, data_hex=large.hex())["code"]
+        assert refusals["oversize_archive"] == "forbidden"
+        assert require(runtime, "goal-status", "goal", id=parent)["goal"] == supervisor
+        grant = require(runtime, "goal-grant-input", "goal-input", id=parent, data_hex=data.hex())["input"]
+        options["parent_input"] = grant["grant_id"]
+        child = require(runtime, "goal-create", "goal", **options)["goal"]
+        child_id = child["id"]
+        overcommit = supervisor["cpu_ms"] - child["cpu_ms"] + 1
+        refusals["overcommit"] = require(runtime, "goal-create", "error", **(options | {"cpu_ms": overcommit}))["code"]
+        assert refusals["overcommit"] == "limit"
+        original = require(runtime, "goal-input-status", "goal-input", id=child_id)["input"]
+        assert original["sha256"] == grant["sha256"] == sha256(data).hexdigest()
+        assert original["grant_id"] != grant["grant_id"]
+        assert child["hierarchy"]["source_grant_id"] == grant["grant_id"]
+    backup = backup_and_restore(runtime, state, restored, daemon=daemon)
+    with serve(runtime, "--sandbox", profile, "--state", restored, daemon=daemon):
+        restored_parent = require(runtime, "goal-status", "goal", id=parent)["goal"]
+        reserved = restored_parent["hierarchy"]["reserved_cpu_ms"]
+        assert reserved == child["cpu_ms"]
+        refusals["launch_before_reissue"] = require(runtime, "goal-start", "error", id=child_id)["code"]
+        assert refusals["launch_before_reissue"] == "invalid-state"
+        reissued = require(runtime, "goal-grant-input", "goal-input", id=parent, data_hex=data.hex(),
+                           reissue_grant=grant["grant_id"])["input"]
+        assert reissued == grant
+        assert require(runtime, "goal-input-status", "goal-input", id=child_id)["input"] == original
+        require(runtime, "goal-start", "goal", id=child_id)
+        completed = await_outcome(runtime, child_id)
+        assert completed["state"] == "succeeded", completed
+        assert completed["sandbox_sha256"] == supervisor["sandbox_sha256"]
+        result = bytes.fromhex(require(runtime, "goal-result", "goal-result", id=child_id)["stdout_hex"])
+        assert result == expected, result
+        elapsed = require(runtime, "goal-usage", "goal-usage", id=child_id)["usage"]["cpu_usec"]
+        charge = completed["hierarchy"]["charged_cpu_ms"]
+        assert charge == min((elapsed + 999) // 1000, child["cpu_ms"])
+        settled_parent = require(runtime, "goal-status", "goal", id=parent)["goal"]
+        settled = settled_parent["hierarchy"]["reserved_cpu_ms"]
+        assert settled == charge and charge < reserved
+    return {
+        "backup_sha256": backup["manifest_sha256"], "backup_schema": backup["backup"]["schema"],
+        "fixture_sha256": json.loads(profile.read_text())["worker"]["sha256"],
+        "archive_sha256": original["sha256"], "result_sha256": sha256(result).hexdigest(),
+        "supervisor_cpu_ms": supervisor["cpu_ms"], "reserved_cpu_ms": reserved,
+        "measured_cpu_usec": elapsed, "settled_cpu_ms": settled,
+        "grant_ids_preserved": True, "refusals": refusals,
+    }
+
+
 @unittest.skipUnless(LAUNCHER, "set CLV_HOSTED_BWRAP to an absolute Bubblewrap executable path")
 class SandboxTest(unittest.TestCase):
     @classmethod
@@ -2598,39 +2661,7 @@ class SandboxTest(unittest.TestCase):
         config, _ = self.delegated_profile("input-archive")
         profile = Path(json.loads(config.read_text())["sandbox"])
         profile.write_text(json.dumps(json.loads(profile.read_text()) | {"input_format": "newc", "input_max_bytes": 512}))
-        state, restored = self.runtime / "state", self.runtime / "restored"
-        data = newc_archive([(b"left.txt", b"Approved "), (b"nested/right.txt", b"workspace\n")])
-        self.assertEqual(len(data), 512)
-        with serve(self.runtime, "--config", config, "--state", state):
-            supervisor = require(self.runtime, "goal-create", "goal", name="Supervisor", egress="offline",
-                                 child_cpu_ms=200)["goal"]
-            parent = supervisor["id"]
-            options = {"name": "Archive worker", "egress": "offline", "parent": parent, "cpu_ms": 100}
-            self.assertEqual(require(self.runtime, "goal-create", "error", **options)["code"], "invalid-request")
-            invalid = newc_archive([(b"left.txt", b"First"), (b"left.txt", b"Duplicate")])
-            self.assertEqual(require(self.runtime, "goal-grant-input", "error", id=parent, data_hex=invalid.hex())["code"],
-                             "invalid-request")
-            large = newc_archive([(b"left.txt", b"x" * 512)])
-            self.assertEqual(require(self.runtime, "goal-grant-input", "error", id=parent, data_hex=large.hex())["code"],
-                             "forbidden")
-            self.assertEqual(require(self.runtime, "goal-status", "goal", id=parent)["goal"], supervisor)
-            grant = require(self.runtime, "goal-grant-input", "goal-input", id=parent, data_hex=data.hex())["input"]
-            child = require(self.runtime, "goal-create", "goal", **options, parent_input=grant["grant_id"])["goal"]
-            child_id = child["id"]
-            original = require(self.runtime, "goal-input-status", "goal-input", id=child_id)["input"]
-            self.assertEqual(original["sha256"], sha256(data).hexdigest())
-        backup_and_restore(self.runtime, state, restored)
-        with serve(self.runtime, "--config", config, "--state", restored):
-            self.assertEqual(require(self.runtime, "goal-start", "error", id=child_id)["code"], "invalid-state")
-            require(self.runtime, "goal-grant-input", "goal-input", id=parent, data_hex=data.hex(),
-                    reissue_grant=grant["grant_id"])
-            self.assertEqual(require(self.runtime, "goal-input-status", "goal-input", id=child_id)["input"], original)
-            require(self.runtime, "goal-start", "goal", id=child_id)
-            completed = await_outcome(self.runtime, child_id)
-            self.assertEqual(completed["state"], "succeeded")
-            self.assertEqual(completed["sandbox_sha256"], supervisor["sandbox_sha256"])
-            self.assertEqual(require(self.runtime, "goal-result", "goal-result", id=child_id)["stdout_hex"],
-                             b"Approved workspace\n".hex())
+        verify_child_archive_recovery(self.runtime, profile, daemon=DAEMON)
 
     @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
     def test_select_approved_linux_profiles_and_preserve_their_checkpoint_binding(self):

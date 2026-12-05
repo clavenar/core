@@ -49,6 +49,8 @@ NATIVE_SDK_MAX_BYTES = 2 * 1024 * 1024
 NATIVE_RELEASE_MAX_FILE_BYTES = 64 * 1024 * 1024
 RV64_BOOT_VOLUME = "clavenar-riscv64-uboot.img"
 HOSTED_RETRY_EXPECTED_REPLY = pack("<Iiii", 0, 163, -5, 111)
+HOSTED_SUPERVISOR_CPU_MS = 200
+HOSTED_CHILD_CPU_MS = 100
 
 
 @dataclass(frozen=True)
@@ -256,9 +258,28 @@ def supports_internal_goals(release):
     return supports_goal_egress(release, 5)
 
 
+def hosted_workspace_sample():
+    files = [(b"left.txt", b"Approved "), (b"nested/right.txt", b"workspace\n")]
+    candidate = newc_archive(files)
+    source_files = [(b"left.txt", candidate), (b"nested/right.txt", b"")]
+    base = newc_archive(source_files)
+
+    def measure(data):
+        return {"bytes": len(data), "sha256": sha256(data).hexdigest()}
+
+    changes = [
+        {"path": name.decode("ascii"), "path_hex": name.hex(), "kind": "replaced",
+         "before": measure(before), "after": measure(after)}
+        for (_, before), (name, after) in zip(source_files, files, strict=True)
+    ]
+    return base, candidate, b"".join(contents for _, contents in files), changes
+
+
 def confirm_hosted_outcome_retry(report):
     field = "hosted_outcome_retry"
-    requires_deadline = tuple(map(int, report["core_version"].split("."))) >= (0, 11, 264)
+    core = tuple(map(int, report["core_version"].split(".")))
+    requires_deadline = core >= (0, 11, 264)
+    requires_archive = core >= (0, 11, 270)
     acceptance = report["acceptance"]
     checks = report["qualification"]["checks"]
     if not requires_deadline and field not in report and field not in acceptance and field not in checks:
@@ -270,11 +291,15 @@ def confirm_hosted_outcome_retry(report):
     owner_programs = backup_programs | {"owner_provider_ceilings"}
     sealed_programs = owner_programs | {"internal_checkpoint_seal"}
     deadline_programs = sealed_programs | {"worker_deadline_event"}
+    archive_programs = deadline_programs | {"supervised_archive_recovery"}
     if not isinstance(approved, dict) or set(approved) not in (
-            programs, provider_programs, backup_programs, owner_programs, sealed_programs, deadline_programs):
+            programs, provider_programs, backup_programs, owner_programs, sealed_programs, deadline_programs,
+            archive_programs):
         raise ValueError("the signed report lacks the approved Hosted outcome programs")
-    if requires_deadline and set(approved) != deadline_programs:
+    if requires_deadline and "worker_deadline_event" not in approved:
         raise ValueError("the signed report lacks the approved Hosted deadline event")
+    if requires_archive and "supervised_archive_recovery" not in approved:
+        raise ValueError("the signed report lacks the approved Hosted supervised archive recovery")
     for key in approved.keys() & provider_programs:
         measured_digest(report, "Hosted outcome program digest", field, key)
     expected = approved | {
@@ -319,8 +344,34 @@ def confirm_hosted_outcome_retry(report):
             "events_before_commit": 0, "event": {"sequence": 1, "category": "worker-deadline", "reason": "limit"},
             "events_after_commit": 1, "watch_after_commit": "triggered", "restart_preserved": True,
         }
+    if "supervised_archive_recovery" in approved:
+        schema = approved["worker_backup_schema"]
+        if approved["supervised_archive_recovery"] is not True or schema < 33:
+            raise ValueError("the approved Hosted ledger does not retain child archive grants")
+        archive = report_value(acceptance, field, "supervised_archive")
+        expected["supervised_archive"] = confirmed_child_archive(archive, schema)
+        if expected["supervised_archive"]["fixture_sha256"] != expected["worker_deadline"]["fixture_sha256"]:
+            raise ValueError("the Hosted supervised archive used a different worker fixture")
     if field not in checks or qualification_bytes(acceptance.get(field)) != qualification_bytes(expected):
         raise ValueError("the signed report lacks the approved Hosted outcome recovery evidence")
+
+
+def confirmed_child_archive(archive, schema):
+    elapsed = report_value(archive, "measured_cpu_usec")
+    if type(elapsed) is not int or not 1 <= elapsed <= (HOSTED_CHILD_CPU_MS - 1) * 1000:
+        raise ValueError("the signed report lacks a bounded child CPU measurement")
+    _, input_bytes, result, _ = hosted_workspace_sample()
+    return {
+        "backup_sha256": measured_digest(archive, "Hosted supervised backup digest", "backup_sha256"),
+        "backup_schema": schema,
+        "fixture_sha256": measured_digest(archive, "Hosted supervised fixture digest", "fixture_sha256"),
+        "archive_sha256": sha256(input_bytes).hexdigest(), "result_sha256": sha256(result).hexdigest(),
+        "supervisor_cpu_ms": HOSTED_SUPERVISOR_CPU_MS, "reserved_cpu_ms": HOSTED_CHILD_CPU_MS,
+        "measured_cpu_usec": elapsed, "settled_cpu_ms": (elapsed + 999) // 1000,
+        "grant_ids_preserved": True,
+        "refusals": {"missing_source": "invalid-request", "duplicate_entry": "invalid-request",
+                     "oversize_archive": "forbidden", "overcommit": "limit", "launch_before_reissue": "invalid-state"},
+    }
 
 
 def confirm_hosted_internal_checkpoint(evidence, approved):

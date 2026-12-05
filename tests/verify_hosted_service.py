@@ -16,13 +16,13 @@ from uuid import uuid4
 from test_clavenard import (
     ROOT, OllamaFixture, await_outcome, backup_and_restore, begin_ollama, build_worker, create,
     mcp_search_fixture, ollama_arguments, require, serve,
-    verify_mcp_outcome_retry, verify_model_outcome_retry, verify_worker_deadline_recovery, verify_worker_outcome_retry,
+    verify_child_archive_recovery, verify_mcp_outcome_retry, verify_model_outcome_retry,
+    verify_worker_deadline_recovery, verify_worker_outcome_retry,
 )
 
 sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import verify_bundle, wasm_profile
-from boot_bundle import HOSTED_RETRY_EXPECTED_REPLY, PORTABLE_SCORE_INPUTS, load_publisher_key
-from release_qualification import hosted_workspace_sample
+from boot_bundle import HOSTED_RETRY_EXPECTED_REPLY, PORTABLE_SCORE_INPUTS, hosted_workspace_sample, load_publisher_key
 
 
 def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
@@ -78,15 +78,25 @@ def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
         if version >= 6:
             deadline_runtime = root / "deadline"
             deadline_runtime.mkdir(mode=0o700)
-            sleeper = root / "sleeper"
-            pin = build_worker(sleeper)
+            fixture_worker = root / "worker-fixture"
+            pin = build_worker(fixture_worker)
+            fixture_profile = {"version": 1, "launcher": str(launcher),
+                               "worker": {"file": str(fixture_worker), "sha256": pin}}
             deadline_profile = root / "deadline.json"
-            deadline_profile.write_text(json.dumps({
-                "version": 1, "launcher": str(launcher), "arguments": ["child"],
-                "worker": {"file": str(sleeper), "sha256": pin},
-            }), encoding="ascii")
+            deadline_profile.write_text(json.dumps(fixture_profile | {"arguments": ["child"]}), encoding="ascii")
             result["worker_deadline_event"] = True
             result["worker_deadline"] = verify_worker_deadline_recovery(deadline_runtime, deadline_profile, daemon=daemon)
+            if version >= 7:
+                archive_runtime = root / "supervised"
+                archive_runtime.mkdir(mode=0o700)
+                archive_profile = root / "supervised.json"
+                _, approved_archive, _, _ = hosted_workspace_sample()
+                archive_profile.write_text(json.dumps(fixture_profile | {
+                    "arguments": ["input-archive"], "input_format": "newc", "input_max_bytes": len(approved_archive),
+                    "limits": {"tasks": 16, "memory_mib": 64, "cpu_percent": 100},
+                }), encoding="ascii")
+                result["supervised_archive_recovery"] = True
+                result["supervised_archive"] = verify_child_archive_recovery(archive_runtime, archive_profile, daemon=daemon)
         return result
 
 
