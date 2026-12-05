@@ -1318,7 +1318,9 @@ def run_command(parser, lease_options, args, boot_sources):
     if definition == MEASURE_INPUT_GOAL and (f"/work/{COUNTER_GUEST_FILE}".encode("ascii") in base.files
                                              or f"/work/{COUNTER_GUEST_FILE}".encode("ascii") in base.directories):
         parser.error("the approved tree contains the file counter's ephemeral path")
-    if args.tree_file and not file_update and definition not in ("inspect-tree", MEASURE_INPUT_GOAL):
+    searches_approved_file = goal is not None and "search_tree_sha256" in goal.receipt
+    if (args.tree_file and not file_update and not searches_approved_file
+            and definition not in ("inspect-tree", MEASURE_INPUT_GOAL)):
         parser.error("--tree-file requires an inspection or reviewed tree update")
     if definition in ("replace-input", "delete-input") and not args.tree_file:
         parser.error(f"{definition} requires --tree-file")

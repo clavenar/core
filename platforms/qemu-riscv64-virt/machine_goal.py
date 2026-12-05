@@ -383,19 +383,60 @@ LOCAL_SEARCH_AUDIT = (
     + HANDLE + rb") caller=agent caller_child=(?P<search_caller>" + HANDLE
     + rb") tool=text\.search@1 elf_sha256=(?P<search_elf_sha256>[0-9a-f]{64})\r?$"
 )
-RECOVERED_MODEL_SEARCH = (
-    ("goal create --egress offline --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 1042", CREATED),
-    ("goal status", rb"(?m)^egress=(?P<egress_policy>offline)\r?$"),
-    ("goal grant-file --delegate-to grep --argument Hello /hello.txt", b"file granted"),
-    ("agent run hello --mock find-greeting@4", LAUNCHED),
-    ("agent status", rb"(?m)^definition=find-greeting@4 sha256=(?P<definition_sha256>[0-9a-f]{64})\r?$"),
-    ("wait hello", b"hello exited 0x0000000000000000"),
-    ("recv hello", rb"(?m)^" + re.escape(GREETING_REPLY.rstrip(b"\r\n")) + rb"\r?$"),
-    ("goal budget", rb"(?ms)^available=580 reserved=0 spent=462\r?$"
-     rb".*^read_bytes=18 read_limit_bytes=18 read_remaining_bytes=0\r?$"),
-    ("goal audit", rb"(?m)^goal=" + HANDLE + rb" entries=1 overwritten=0\r?\n" + LOCAL_SEARCH_AUDIT),
-    ("goal close", b"goal closed"),
-)
+
+
+def recovered_model_search(spec, provenance, tree, data):
+    fields = {"schema", "definition", "apply_model_action"}
+    expectation = {"apply_model_action": "search"}
+    confirm_tree, read_scope = (), ""
+    if set(spec) == fields:
+        path, data, reply = "/hello.txt", GREETING_REPLY, GREETING_REPLY
+    elif set(spec) == fields | {"source", "input_sha256"} and provenance and tree and data is not None:
+        path = spec["source"]
+        if (not isinstance(path, str) or not re.fullmatch(r"/work(?:/[A-Za-z0-9][A-Za-z0-9_.-]{0,62})+", path)
+                or path != provenance["guest_path"] or spec["input_sha256"] != provenance["sha256"]
+                or provenance.get("tree_sha256") != tree["sha256"] or sha256(data).hexdigest() != provenance["sha256"]):
+            raise ValueError("the offline search source must match the selected file from the approved snapshot")
+        # Match the pinned grep worker's newline handling when measuring the expected reply.
+        lines = data.split(b"\n")
+        matches = [line + b"\n" for line in lines[:-1] if b"Hello" in line]
+        if b"Hello" in lines[-1]:
+            matches.append(lines[-1])
+        reply = b"".join(matches)
+        try:
+            display = reply.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ValueError("the approved search reply must use valid UTF-8") from error
+        if len(reply) > 64 or not re.fullmatch(r"(?:[^\x00-\x1f\x7f-\x9f\u2028\u2029]|\t|\r?\n)*", display):
+            raise ValueError("the approved search reply exceeds the 64-byte displayable text envelope")
+        confirm_tree = inspect_tree({"schema": 1, "definition": "inspect-tree"}, tree)[1:]
+        read_scope = " --read-under /work"
+        expectation["search_tree_sha256"] = tree["sha256"]
+    else:
+        raise ValueError("the offline search needs a file selection from the approved snapshot")
+    read_bytes = len(data)
+    reply_limit = 1024 + max(len(GREETING_REPLY), len(reply))
+    expectation.update(search_source_path=path, search_input_sha256=sha256(data).hexdigest(),
+                       search_read_bytes=read_bytes, search_reply_limit=reply_limit)
+    read_balance = f"read_bytes={read_bytes} read_limit_bytes={read_bytes} read_remaining_bytes=0".encode("ascii")
+    output = reply if not reply or reply.endswith(b"\n") else reply + b"\r\n"
+    exit_code = int(not reply)
+    steps = (
+        *confirm_tree,
+        ("goal create --egress offline --children 2 --allow-tool text.search@1 "
+         f"--read-bytes {read_bytes} --reply-bytes {reply_limit}{read_scope}", CREATED),
+        ("goal status", rb"(?m)^egress=(?P<egress_policy>offline)\r?$"),
+        (f"goal grant-file --delegate-to grep --argument Hello {path}", b"file granted"),
+        ("agent run hello --mock find-greeting@4", LAUNCHED),
+        ("agent status", rb"(?m)^definition=find-greeting@4 sha256=(?P<definition_sha256>[0-9a-f]{64})\r?$"),
+        ("wait hello", f"hello exited 0x{exit_code:016x}".encode("ascii")),
+        ("recv hello", rb"(?m)^recv hello\r?\n" + re.escape(output) + rb"\Z"),
+        ("goal budget", rb"(?ms)^available=(?P<search_reply_available>[0-9]{1,4}) reserved=0 "
+         rb"spent=(?P<search_reply_spent>[0-9]{1,4})\r?$.*^" + read_balance + rb"\r?$"),
+        ("goal audit", rb"(?m)^goal=" + HANDLE + rb" entries=1 overwritten=0\r?\n" + LOCAL_SEARCH_AUDIT),
+        ("goal close", b"goal closed"),
+    )
+    return steps, reply, expectation
 
 
 def native_steps(spec, release):
@@ -1159,9 +1200,11 @@ class MachineGoal:
         elif spec["definition"] == "reflex-revoke":
             self.steps = reflex_steps(spec)
         elif apply_model_action:
-            if (set(spec) != {"schema", "definition", "apply_model_action"} or spec["apply_model_action"] != "search"
-                    or not self.offline_policy_supported):
+            if spec["apply_model_action"] != "search" or not self.offline_policy_supported:
                 raise ValueError("applying a saved search decision requires an explicit search action and offline goal support")
+            self.checkpoint_search_steps, self.checkpoint_search_reply, search = recovered_model_search(
+                spec, provenance, tree, input_data,
+            )
             self.steps = SEARCHES[NATIVE_INSPECT_GOAL]
         elif set(spec) == {"schema", "definition"}:
             self.steps = SEARCHES[spec["definition"]]
@@ -1174,7 +1217,7 @@ class MachineGoal:
         self.receipt = {"definition": spec["definition"], "spec_sha256": sha256(source).hexdigest(),
                         "state": "running", "steps_completed": 0}
         if apply_model_action:
-            self.receipt["apply_model_action"] = "search"
+            self.receipt.update(search)
 
         if spec["definition"] in NATIVE_GOALS:
             operation = NATIVE_GOALS[spec["definition"]]
@@ -1235,7 +1278,7 @@ class MachineGoal:
             model_ceiling=model_ceiling,
         )
         if self.checkpoint_search_source is not None:
-            self.steps += RECOVERED_MODEL_SEARCH
+            self.steps += self.checkpoint_search_steps
         if status is not None:
             self.receipt["expected_failure"] = status
 
@@ -1516,8 +1559,14 @@ class MachineGoal:
             if command == "recv --checkpoint hello":
                 confirm_native_checkpoint_inspection(self.receipt | fields, self.checkpoint_search_source)
             elif command == "recv hello":
-                fields["search_reply_sha256"] = sha256(GREETING_REPLY).hexdigest()
-                fields["search_reply_bytes"] = len(GREETING_REPLY)
+                fields["search_reply_sha256"] = sha256(self.checkpoint_search_reply).hexdigest()
+                fields["search_reply_bytes"] = len(self.checkpoint_search_reply)
+            if "search_reply_spent" in fields:
+                available, spent = (int(fields[name]) for name in ("search_reply_available", "search_reply_spent"))
+                if (available + spent != self.receipt["search_reply_limit"]
+                        or spent < self.receipt["search_reply_bytes"]):
+                    raise ValueError("the offline search reply budget differs from its grant and collected result")
+                fields.update(search_reply_available=available, search_reply_spent=spent)
         self.receipt.update(fields)
         self.index += 1
         self.receipt["steps_completed"] = self.index

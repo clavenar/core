@@ -3258,6 +3258,14 @@ read-only journal before it creates a fresh offline goal with a local
 file and tool grant. The receipt contains the recovered model digest
 and the local search reply digest.
 
+To search an owner-approved file, also pass `--tree-from-machine`,
+`--tree-sha256` and `--tree-file` for the approved snapshot. Add `source`
+and `input_sha256` to the goal spec with the selected `/work` path and
+the file digest. The inspection checks both journals before granting the
+search. It records the selected file digest, bytes read and matching
+text digest, including an empty reply when the file contains no match.
+Matching text can occupy up to 64 UTF-8 bytes.
+
 Use the paired acceptance script with the same TAP to exercise both
 architectures. The service should observe one tool invocation per
 producer, for a total of two.
