@@ -74,10 +74,6 @@ impl Goal {
         Ok(())
     }
 
-    pub(super) fn has_live_child_work(&self) -> bool {
-        matches!(self.summary.state, GoalState::Ready | GoalState::Running)
-    }
-
     pub(super) fn delegated_input_source(&self) -> Option<&str> {
         match &self.summary.hierarchy {
             Some(GoalHierarchy::Child {
@@ -194,7 +190,7 @@ impl Goals {
         })?;
         if child_limit.is_some_and(|limit| {
             self.children(owner, &parent.summary.id)
-                .filter(|child| child.has_live_child_work())
+                .filter(|child| child.summary.state.is_ready_or_running())
                 .count()
                 >= usize::from(limit)
         }) {
@@ -424,12 +420,17 @@ pub(crate) fn measured_charge(usage: ResourceUsage, allowance: u32) -> u32 {
     usage.cpu_usec.div_ceil(1000).min(u64::from(allowance)) as u32
 }
 
+#[derive(Clone, Copy, Default)]
+struct SupervisorTotals {
+    reserved_cpu_ms: u32,
+    live_memory_mib: u32,
+    live_children: usize,
+}
+
 pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid Hosted goal hierarchy");
     let retained: BTreeMap<_, _> = goals.iter().map(|goal| (&goal.summary.id, goal)).collect();
-    let mut child_reservations = BTreeMap::<_, u32>::new();
-    let mut live_memory = BTreeMap::<_, u32>::new();
-    let mut live_children = BTreeMap::<_, usize>::new();
+    let mut child_reservations = BTreeMap::<_, SupervisorTotals>::new();
     for goal in goals {
         let summary = &goal.summary;
         let Some(hierarchy) = &summary.hierarchy else {
@@ -500,7 +501,7 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
                 else {
                     return Err(invalid());
                 };
-                let live = matches!(summary.state, GoalState::Ready | GoalState::Running);
+                let live = summary.state.is_ready_or_running();
                 let input_valid = match (source_grant_id, &goal.input) {
                     (None, None) => true,
                     (Some(source), Some(input)) => {
@@ -534,13 +535,14 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
                 {
                     return Err(invalid());
                 }
-                let total = child_reservations.entry(parent).or_default();
-                *total = total
+                let totals = child_reservations.entry(parent).or_default();
+                totals.reserved_cpu_ms = totals
+                    .reserved_cpu_ms
                     .checked_add(charged_cpu_ms.unwrap_or(cpu))
                     .filter(|total| total <= reserved_cpu_ms)
                     .ok_or_else(invalid)?;
                 if live {
-                    *live_children.entry(parent).or_default() += 1;
+                    totals.live_children += 1;
                 }
                 match (memory_mib, memory) {
                     (None, None) => {}
@@ -548,8 +550,8 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
                         if (1..=budget.limit_mib).contains(&u32::from(*mib)) =>
                     {
                         if live {
-                            let total = live_memory.entry(parent).or_default();
-                            *total = total
+                            totals.live_memory_mib = totals
+                                .live_memory_mib
                                 .checked_add(u32::from(*mib))
                                 .filter(|total| *total <= budget.reserved_mib)
                                 .ok_or_else(invalid)?;
@@ -562,18 +564,24 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
             }
         }
     }
-    // Count only children whose terminal outcome has yet to commit.
+    // The supervisor can retain CPU spent by forgotten children. Memory and slots track live work.
     for goal in goals {
-        if let Some(GoalHierarchy::Supervisor {
+        let Some(GoalHierarchy::Supervisor {
             memory,
             child_limit,
             ..
         }) = &goal.summary.hierarchy
-            && (memory.as_ref().is_some_and(|budget| {
-                budget.reserved_mib != live_memory.get(&goal.summary.id).copied().unwrap_or(0)
-            }) || child_limit.is_some_and(|limit| {
-                live_children.get(&goal.summary.id).copied().unwrap_or(0) > usize::from(limit)
-            }))
+        else {
+            continue;
+        };
+        let totals = child_reservations
+            .get(&goal.summary.id)
+            .copied()
+            .unwrap_or_default();
+        if memory
+            .as_ref()
+            .is_some_and(|budget| budget.reserved_mib != totals.live_memory_mib)
+            || child_limit.is_some_and(|limit| totals.live_children > usize::from(limit))
         {
             return Err(invalid());
         }

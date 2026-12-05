@@ -134,6 +134,14 @@ pub struct GoalSummary {
 }
 
 impl GoalSummary {
+    pub(crate) fn owner_model_limits(&self) -> ModelLimits {
+        ModelLimits {
+            tokens: self.model_token_ceiling,
+            requests: self.inference_request_ceiling,
+            cost: self.model_cost,
+        }
+    }
+
     pub(crate) fn hide_protected_completion(&mut self) {
         if self.egress.protects_result() {
             self.exit_code = None;
@@ -159,6 +167,12 @@ pub enum GoalState {
     Closed,
 }
 
+impl GoalState {
+    pub(crate) fn is_ready_or_running(self) -> bool {
+        matches!(self, Self::Ready | Self::Running)
+    }
+}
+
 struct Goal {
     owner: libc::uid_t,
     summary: GoalSummary,
@@ -172,11 +186,10 @@ struct Goal {
 
 impl Goal {
     fn model_limits(&self, definition_limit: Option<u32>) -> ModelLimits {
+        let owner = self.summary.owner_model_limits();
         ModelLimits {
-            tokens: definition_limit
-                .map(|limit| self.summary.model_token_ceiling.unwrap_or(limit).min(limit)),
-            requests: self.summary.inference_request_ceiling,
-            cost: self.summary.model_cost,
+            tokens: definition_limit.map(|limit| owner.tokens.unwrap_or(limit).min(limit)),
+            ..owner
         }
     }
 
@@ -194,8 +207,7 @@ impl Goal {
     }
 
     fn accepts_work(&self) -> bool {
-        self.pending_worker_outcome.is_none()
-            && matches!(self.summary.state, GoalState::Ready | GoalState::Running)
+        self.pending_worker_outcome.is_none() && self.summary.state.is_ready_or_running()
     }
 
     fn input_receipt(&self) -> Option<&InputReceipt> {
@@ -945,7 +957,8 @@ impl Goals {
             let children: Vec<_> = self
                 .children(owner, &id)
                 .filter(|child| {
-                    child.has_live_child_work() && child.delegated_input_source() == Some(source)
+                    child.summary.state.is_ready_or_running()
+                        && child.delegated_input_source() == Some(source)
                 })
                 .map(|child| child.summary.id.clone())
                 .collect();
@@ -1075,7 +1088,8 @@ impl Goals {
                     .input_receipt()
                     .is_some_and(|input| input.state != InputState::Issued)
                     && self.children(owner, &id).any(|child| {
-                        child.has_live_child_work() && child.delegated_input_source().is_some()
+                        child.summary.state.is_ready_or_running()
+                            && child.delegated_input_source().is_some()
                     })
                 {
                     return Reply::error(
@@ -1186,7 +1200,10 @@ impl Goals {
     }
 
     fn close(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
-        if self.children(owner, id).any(Goal::has_live_child_work) {
+        if self
+            .children(owner, id)
+            .any(|child| child.summary.state.is_ready_or_running())
+        {
             return Reply::error(
                 ErrorCode::InvalidState,
                 "the supervisor still has active children",

@@ -212,18 +212,10 @@ impl Store {
                     "invalid stored model cost policy",
                 ));
             }
-            if (summary.model_token_ceiling.is_some()
-                || summary.inference_request_ceiling.is_some()
-                || summary.model_cost.is_some())
+            let model_limits = summary.owner_model_limits();
+            if model_limits.has_ceiling()
                 && self
-                    .model_budget(
-                        &summary.id,
-                        ModelLimits {
-                            tokens: summary.model_token_ceiling,
-                            requests: summary.inference_request_ceiling,
-                            cost: summary.model_cost,
-                        },
-                    )?
+                    .model_budget(&summary.id, model_limits)?
                     .exceeds_limits()
             {
                 return Err(io::Error::new(
@@ -253,8 +245,7 @@ impl Store {
             if output
                 .as_ref()
                 .is_some_and(|bytes| bytes.len() > OUTPUT_LIMIT)
-                || matches!(summary.state, GoalState::Ready | GoalState::Running)
-                    && (output.is_some() || usage.is_some())
+                || summary.state.is_ready_or_running() && (output.is_some() || usage.is_some())
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -1130,7 +1121,7 @@ fn settle_child_reservations(
     };
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid child reservation");
     let prior = owned_summary(database, owner, &summary.id)?;
-    if !matches!(prior.state, GoalState::Ready | GoalState::Running) {
+    if !prior.state.is_ready_or_running() {
         return Ok(None);
     }
     let allowance = summary

@@ -108,6 +108,12 @@ pub struct ModelLimits {
     pub cost: Option<ModelCostPolicy>,
 }
 
+impl ModelLimits {
+    pub fn has_ceiling(&self) -> bool {
+        self.tokens.is_some() || self.requests.is_some() || self.cost.is_some()
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelBudget {
@@ -166,6 +172,7 @@ pub fn budget(
     goal: &GoalId,
     limits: ModelLimits,
 ) -> io::Result<ModelBudget> {
+    // Both the request ceiling and a fixed-price cost ceiling use these state counts.
     let (operations, charged_tokens, held_tokens, charged, held): (u32, u32, u32, u32, u32) =
         database
             .query_row(

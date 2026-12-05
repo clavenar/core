@@ -38,14 +38,12 @@ The shell displays a guest-only reply with `recv --show-protected hello`.
 Use `wait --show-protected hello` to collect an exit status or fault cause.
 [Guest-only walkthrough](docs/qemu-walkthroughs.md#use-a-guest-only-goal) · [Serial output](docs/qemu-walkthroughs.md#restrict-direct-serial-output) · [Rename publication](docs/qemu-walkthroughs.md#block-guest-only-rename-publication) · [Create a guest-only file](docs/qemu-walkthroughs.md#create-a-guest-only-ramfs-file)
 
-A checkpoint can save the result of the local `find-greeting@2` search with
-both CPU balances and the writable-page ceiling, then resume the reply step
-after reboot. A completed reply stays readable on the checkpoint image.
-The shell can cancel a recovered paused local checkpoint with
-`goal cancel --checkpoint` and use
-the same writable journal for a fresh search. With no open goal,
-`agent status` shows the saved local
-or host checkpoint state, write availability and the egress policy when stored.
+A local `find-greeting@2` checkpoint saves the result, both CPU balances
+and both writable-page ceilings. After reboot, the shell can resume the
+reply step or run `goal cancel --checkpoint` and reuse the writable journal
+for a fresh search. A completed reply stays readable on the checkpoint image.
+With no open goal, `agent status` shows the saved local or host checkpoint
+state, write availability and any recorded egress policy.
 The pinned host MCP search can recover its broker receipt using the same
 checkpoint image and SQLite journal across boots. The shell can cancel a
 recovered pending host checkpoint with `goal cancel --checkpoint`. Any
@@ -1281,12 +1279,22 @@ The profile sets the upper limit on CPU time. A goal can narrow it with
 `--cpu-ms`. The process can run for up to three seconds by default, and
 `--timeout-ms` can set a shorter deadline.
 
-`goal create --workspace-bytes 4096` gives a Hosted Linux worker one
-page of writable `/work` storage. Choose a multiple of 4096 up to the
-default 65536 bytes. Linux returns `ENOSPC` when `/work` runs out of space.
-The daemon pins the Linux sandbox at creation and keeps
-the quota in goal status and audit records through backup and restore.
-Each launch starts with a fresh workspace.
+The version 1 service configuration defaults to one active worker.
+Set `"worker_slots": 2` alongside the approved sandbox profile to run
+two workers concurrently. The daemon accepts up to four slots with
+delegated resource limits. Each slot runs in its goal's cgroup.
+`clavenard features RUNTIME` reports configured and active slots.
+
+#### Limit the Hosted workspace
+
+Use `goal create --workspace-bytes 4096` to give a Hosted Linux worker
+one page of writable `/work` storage. The quota uses 4 KiB increments up to
+the default 64 KiB. Linux returns `ENOSPC` when `/work` runs out of space.
+The daemon pins the Linux sandbox at creation. Ledger schema 38 retains
+the quota in status and audit records through backup and restore, and each
+launch starts with a fresh workspace.
+
+#### Set Hosted provider budgets
 
 For a goal with a pinned model definition, `goal create --model-tokens N`
 sets an owner token ceiling. `--tool-calls N` sets an independent ceiling
@@ -1311,12 +1319,6 @@ budget GOAL` or `clavenard tool RUNTIME budget GOAL`. Hosted keeps the
 owner ceilings in goal status, checkpoint and audit records through
 restart and backup restore. Schema 37 adds the pinned mock request cost
 and owner cost ceiling.
-
-The version 1 service configuration defaults to one active worker.
-Set `"worker_slots": 2` alongside the approved sandbox profile to run
-two workers concurrently. The daemon accepts up to four slots with
-delegated resource limits. Each slot runs in its goal's cgroup.
-`clavenard features RUNTIME` reports configured and active slots.
 
 #### Reserve CPU for Hosted child goals
 
@@ -1375,11 +1377,11 @@ when the child spent its full CPU allowance. Schema 36 retains the
 ceiling and verifies it against the live child records during recovery.
 
 Each child inherits the pinned Linux sandbox and can request up to the
-supervisor's wall-time limit for its worker. The initial offline authority
-covers pinned execution, private result collection, status and explicit
-delegation of a sealed input. Cancelling the supervisor drains active
-children before committing its cancellation. Close and forget retained
-children before forgetting the supervisor.
+supervisor's wall-time limit for its worker. It can narrow its own `/work`
+quota. Offline authority covers pinned execution, private result collection,
+status and explicit delegation of a sealed input. Cancelling the supervisor
+drains active children before committing its cancellation. Close and forget
+retained children before forgetting the supervisor. [Workspace quota](#limit-the-hosted-workspace)
 
 For a worker profile that reads `/input`, use a ready supervisor and
 select its current grant by ID when creating the child.

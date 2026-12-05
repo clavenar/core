@@ -308,21 +308,19 @@ impl GreetingCheckpoint {
             return None;
         };
         let count = |bytes: &[u8; 8]| usize::try_from(u64::from_le_bytes(*bytes)).ok();
-        let (suffix, helper_writable_page_limit) =
-            if suffix.len() == HELPER_CAPPED_BUDGET_SUFFIX_BYTES {
+        let (suffix, writable_page_limit, helper_writable_page_limit) = match suffix.len() {
+            CAPPED_BUDGET_SUFFIX_BYTES => {
                 let (suffix, limit) = suffix.split_last_chunk::<PAGE_LIMIT_BYTES>()?;
-                (suffix, Some(count(limit)?))
-            } else {
-                (suffix, None)
-            };
-        let (suffix, writable_page_limit) = if suffix.len() == CAPPED_BUDGET_SUFFIX_BYTES {
-            let (suffix, limit) = suffix.split_last_chunk::<PAGE_LIMIT_BYTES>()?;
-            let limit = count(limit)?;
-            // Only the two-ceiling layout permits an unlimited whole goal.
-            let unlimited = limit == 0 && helper_writable_page_limit.is_some();
-            (suffix, (!unlimited).then_some(limit))
-        } else {
-            (suffix, None)
+                (suffix, Some(count(limit)?), None)
+            }
+            HELPER_CAPPED_BUDGET_SUFFIX_BYTES => {
+                let (suffix, limits) = suffix.split_at(BUDGET_SUFFIX_BYTES);
+                let whole = count(limits.first_chunk()?)?;
+                let helpers = count(limits.last_chunk()?)?;
+                // Zero in the whole-goal field permits a helper-only ceiling in this layout.
+                (suffix, (whole != 0).then_some(whole), Some(helpers))
+            }
+            _ => (suffix, None, None),
         };
         let (cpu, helper_read_limit) = match suffix.len() {
             0 | CPU_BUDGET_BYTES => (suffix, None),

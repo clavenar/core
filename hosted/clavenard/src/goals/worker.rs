@@ -392,7 +392,7 @@ impl Goals {
     ) -> Reply {
         let children: Vec<_> = self
             .children(owner, id)
-            .filter(|child| child.has_live_child_work())
+            .filter(|child| child.summary.state.is_ready_or_running())
             .map(|child| child.summary.id.clone())
             .collect();
         let mut failure = None;
