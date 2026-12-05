@@ -293,7 +293,7 @@ def native_failure_reply(failure, operation):
 
 
 def native_checkpoint_status_step(failure, operation, *, require_failure_status=False,
-                                  writable=False, pending=False, usage=False):
+                                  writable=False, pending=False, usage=False, model_ceiling=None):
     state = b"native-pending" if pending else b"native-completed"
     terminal = b""
     operation_line = b""
@@ -310,6 +310,8 @@ def native_checkpoint_status_step(failure, operation, *, require_failure_status=
             state = rb"native-(?:failed|completed)"
             terminal = b"(?:" + terminal + b")?"
     writes = b"available" if writable else b"unavailable"
+    saved_ceiling = (rb".*^checkpoint_model_token_ceiling=(?P<checkpoint_model_token_ceiling>"
+                     + str(model_ceiling).encode("ascii") + rb")\r?$") if model_ceiling is not None else b""
     model_usage = (
         rb".*^checkpoint_model_prompt_tokens=(?P<model_prompt_tokens>[0-9]{1,4})"
         rb" generated_tokens=(?P<model_generated_tokens>[0-9]{1,2})\r?$"
@@ -325,12 +327,14 @@ def native_checkpoint_status_step(failure, operation, *, require_failure_status=
         rb"policy_sha256=(?P<checkpoint_policy>[0-9a-f]{64}) peer_policy_matches=yes\r?$"
         + operation_line
         + terminal
+        + saved_ceiling
         + model_usage
         + traffic,
     )
 
 
-def native_inspection_steps(failure=None, *, require_failure_status=False, operation="mcp-call", usage=False):
+def native_inspection_steps(failure=None, *, require_failure_status=False, operation="mcp-call", usage=False,
+                            model_ceiling=None):
     model = operation == MODEL_PLAN
     reply = rb"(?P<checkpoint_reply>[ -~]{1,63})"
     ending = rb"\r?\n"
@@ -347,7 +351,8 @@ def native_inspection_steps(failure=None, *, require_failure_status=False, opera
     service = b"model" if model else b"MCP"
     return (
         (None, b"agent native " + service + b" checkpoint completed"),
-        native_checkpoint_status_step(failure, operation, require_failure_status=require_failure_status, usage=usage),
+        native_checkpoint_status_step(failure, operation, require_failure_status=require_failure_status,
+                                      usage=usage, model_ceiling=model_ceiling),
         ("recv --checkpoint hello",
          rb"(?m)^" + reply + ending + rb"read_bytes=0 reply_bytes=" + reply_bytes + rb"\r?$"),
     )
@@ -519,8 +524,11 @@ def native_steps(spec, release):
         usage = failure == "checkpoint-reply-limit" and (
             model_limit is not None or release.get("native_model_checkpoint_usage") is True
         )
+        saved_ceiling = model_limit if release.get("native_model_checkpoint_ceiling") is True else None
+        if saved_ceiling is not None:
+            expectation["expected_checkpoint_model_ceiling"] = saved_ceiling
         steps += (native_checkpoint_status_step(
-            failure, operation, require_failure_status=True, writable=True, usage=usage,
+            failure, operation, require_failure_status=True, writable=True, usage=usage, model_ceiling=saved_ceiling,
         ),)
         if model_limit is not None:
             steps += ((
@@ -1120,11 +1128,12 @@ class MachineGoal:
     def expect_native_inspection(self, receipt, *, require_failure_status=False):
         status = receipt.get("terminal_status")
         operation = receipt.get("checkpoint_operation", "mcp-call")
+        model_ceiling = receipt.get("model_token_ceiling")
         if receipt["phase"] == "native-pending":
             service = b"model" if operation == MODEL_PLAN else b"MCP"
             self.steps = (
                 (None, re.escape(b"agent native " + service + b" checkpoint recovered (pending)")),
-                native_checkpoint_status_step(None, operation, pending=True),
+                native_checkpoint_status_step(None, operation, pending=True, model_ceiling=model_ceiling),
                 ("agent resume", b"native " + service + b" checkpoint outcome unknown"),
                 ("recv --checkpoint hello", b"no completed checkpoint reply"),
             )
@@ -1137,6 +1146,7 @@ class MachineGoal:
         self.steps = native_inspection_steps(
             status, require_failure_status=require_failure_status, operation=operation,
             usage=status == "checkpoint-reply-limit" and "model_prompt_tokens" in receipt,
+            model_ceiling=model_ceiling,
         )
         if status is not None:
             self.receipt["expected_failure"] = status
@@ -1354,7 +1364,7 @@ class MachineGoal:
             raise ValueError("native HTTPS result metadata differs from the admitted reply")
         for name in ("base_revision", "cpu_ns", "read_bytes", "reply_bytes", "suppressed", "wakeups",
                      "samples", "network_tx", "network_rx", "network_elapsed", "peer_timeout",
-                     "network_reply_bytes", "deadline_ns", "worker_exit_status"):
+                     "network_reply_bytes", "deadline_ns", "worker_exit_status", "checkpoint_model_token_ceiling"):
             if name in fields:
                 fields[name] = int(fields[name])
         if ("base_revision" in fields and self.expected_base_revision is not None

@@ -3233,6 +3233,7 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
     exchange = partial(check_model_exchange, credentials=credentials, profile=profile, case="complete")
     create = f"goal create --https-peer {profile.selection} --reply-bytes 5 --allow-native-model-plan"
     launch = "agent run --checkpoint hello --native-model-plan"
+    initial_ceiling = (1 << 64) - 1
 
     def save(host, guest, log):
         original = journal.read_bytes()
@@ -3250,14 +3251,15 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
                 or select([host], [], [], 0.1)[0] or journal.read_bytes() != original):
             raise RuntimeError("The insufficient model token allowance mutated the checkpoint or sent frames")
         guest_command(guest, "goal close")
-        exchange(host, guest, checkpoint=True)
+        exchange(host, guest, checkpoint=True, model_tokens=initial_ceiling)
 
-    def read_only(host, guest, log, *, state, generation, size, expected):
+    def read_only(host, guest, log, *, state, generation, ceiling, size, expected):
         status = guest_command(guest, "agent status").splitlines()
         markers = (
             f"checkpoint=native-{state} journal_writes=unavailable".encode(),
             f"checkpoint_generation={generation:#018x}".encode(),
             b"checkpoint_https_operation=native-model-plan",
+            f"checkpoint_model_token_ceiling={ceiling}".encode(),
         )
         if (not all(marker in status for marker in markers)
                 or not any(re.fullmatch(
@@ -3287,12 +3289,12 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
                 or select([host], [], [], 0.1)[0] or journal.read_bytes() != original):
             raise RuntimeError("An implicit or stale model checkpoint replacement changed state")
         guest_command(guest, "goal close")
-        exchange(host, guest, allowance=4, replace_checkpoint=2)
+        exchange(host, guest, allowance=4, replace_checkpoint=2, model_tokens=2081)
 
     boot(image, extra_args=writable, verify=save)
     original = journal.read_bytes()
     boot(image, extra_args=readonly, verify=partial(
-        read_only, state="completed", generation=2, size=5,
+        read_only, state="completed", generation=2, ceiling=initial_ceiling, size=5,
         expected=b"native model action=search prompt_tokens=55 generated_tokens=10",
     ))
     if journal.read_bytes() != original:
@@ -3300,7 +3302,7 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
     boot(image, extra_args=writable, verify=replace)
     failed = journal.read_bytes()
     boot(image, extra_args=readonly, verify=partial(
-        read_only, state="failed", generation=4, size=1,
+        read_only, state="failed", generation=4, ceiling=2081, size=1,
         expected=b"native model plan checkpoint reply allowance exceeded",
     ))
     if journal.read_bytes() != failed:
@@ -3322,10 +3324,10 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
             guest.kill()
             raise InterruptedPlan
 
-        exchange(host, guest, replace_checkpoint=4, hold_reply=stop_before_reply)
+        exchange(host, guest, replace_checkpoint=4, hold_reply=stop_before_reply, model_tokens=2082)
 
     def recover_pending(host, guest, log):
-        read_only(host, guest, log, state="pending", generation=5, size=0,
+        read_only(host, guest, log, state="pending", generation=5, ceiling=2082, size=0,
                   expected=b"no completed checkpoint reply")
         resumed = guest_command(guest, "agent resume").splitlines()
         if b"native model checkpoint outcome unknown" not in resumed or select([host], [], [], 0.1)[0]:
@@ -3343,6 +3345,8 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
         raise RuntimeError("Cold recovery changed the pending model checkpoint")
     verified("model_plan_checkpoint_does_not_repeat_unknown_request",
              "Host verified a pending model checkpoint survived interruption without replay")
+    verified("model_plan_checkpoint_recovers_token_ceiling",
+             "Host verified distinct saved token ceilings after complete, limited and interrupted model exchanges")
 
 
 def worker_archive(directory, worker):

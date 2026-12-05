@@ -1646,6 +1646,15 @@ fn print_checkpoint_status() {
             print_line(&[b"checkpoint_https_terminal=", failure.name()]);
         }
         if native.operation == HttpsRequest::ModelPlan
+            && let Some((ceiling, generation)) = agent::checkpoint_model_ceiling()
+            && generation == status.generation
+        {
+            print_line(&[
+                b"checkpoint_model_token_ceiling=",
+                decimal(ceiling, &mut [0; DIGITS]),
+            ]);
+        }
+        if native.operation == HttpsRequest::ModelPlan
             && let Some((usage, generation)) = agent::checkpoint_model_usage()
             && generation == status.generation
         {

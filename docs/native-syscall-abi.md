@@ -2256,6 +2256,15 @@ cancelled and reply limit records. Their peer policy digest also pins
 the Ollama paths and the fixed request template, including its response
 schema and token limits.
 
+Model records with an owner-supplied ceiling also set bit 7 and store the
+little-endian 64-bit ceiling after the peer policy and any external ELF
+identity. The pending and terminal records carry the same ceiling. A
+replacement starts with the new goal's ceiling. Uncapped records keep
+their earlier layout. Call 39 view 7 returns 0 in `a0`, the saved ceiling
+in `a1` and its generation in `a2` for a checkpoint with matching peer
+policy. Otherwise it returns -1 in `a0`. The shell prints that value as
+`checkpoint_model_token_ceiling=`.
+
 The native checkpoint view distinguishes pending, completed, failed and
 cancelled records. State 10 (`NativeFailed`) retains the original peer
 fingerprint and traffic totals. Bits 0 and 1 of the native metadata

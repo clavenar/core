@@ -940,7 +940,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             identity["publisher_key_sha256"] = release["publisher_key_sha256"]
         if stream is not None:
             identity["wasi_stream_input_sha256"] = release["wasi_stream"]["input"]["sha256"]
-        for field in ("goal_create_layouts", "goal_create_support", "microvm_virtio_block"):
+        for field in ("goal_create_layouts", "goal_create_support", "microvm_virtio_block",
+                      "native_model_checkpoint_ceiling"):
             if field in release:
                 identity[field] = release[field]
         if "native_abi_probe" in release:

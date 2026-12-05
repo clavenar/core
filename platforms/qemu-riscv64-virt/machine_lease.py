@@ -345,7 +345,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                                     *(source.get(key) for key in MODEL_PLAN_FIELDS))
                         pending = source["phase"] == "native-pending"
                         recovered_pending = recovered.get("checkpoint_phase") == "native-pending"
-                        if actual != expected or pending != recovered_pending:
+                        if (actual != expected or pending != recovered_pending
+                                or recovered.get("checkpoint_model_token_ceiling") != source.get("model_token_ceiling")):
                             raise ValueError("recovered native checkpoint differs from the admitted receipt")
                         disposition = {"state": "discarded", "phase": "read-only-inspection"}
                     except (OSError, ValueError):

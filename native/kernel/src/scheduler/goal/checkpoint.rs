@@ -1234,6 +1234,17 @@ impl Scheduler {
         Some((receipt.model_usage()?, status.generation))
     }
 
+    pub(crate) fn checkpoint_model_ceiling(&self) -> Option<(u64, u64)> {
+        let status = self.checkpoint_status()?;
+        let CheckpointRecord::Native(saved, _) = self.checkpoint_disk.as_ref()?.record.as_ref()?
+        else {
+            return None;
+        };
+        saved
+            .peer_matches()
+            .then_some((saved.model_token_ceiling?.get(), status.generation))
+    }
+
     pub(crate) fn checkpoint_reply(
         &self,
         program: Option<Program>,

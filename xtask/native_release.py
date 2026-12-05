@@ -200,6 +200,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         "native_resource_checkpoint": True,
         "native_model_checkpoint": True,
         "native_model_checkpoint_usage": True,
+        "native_model_checkpoint_ceiling": True,
         "protected_wasm_reply": 1,
         "offline_goal_policy": 1,
         "goal_create_layouts": 1,

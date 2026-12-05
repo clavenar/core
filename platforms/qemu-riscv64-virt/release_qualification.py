@@ -390,6 +390,9 @@ def confirm_native_checkpoint_recovery(report, rows, peer, reply, *, resource_po
             if (receipt.get("model_action") != model_action or receipt["phase"] != "native-completed"
                     or max(receipt["network_tx"], receipt["network_rx"]) > NATIVE_RESOURCE_FRAME_LIMIT):
                 raise ValueError("the Native model journal differs from the approved decision or traffic limits")
+            saved_ceiling = model_ceiling if release.get("native_model_checkpoint_ceiling") is True else None
+            if receipt.get("model_token_ceiling") != saved_ceiling:
+                raise ValueError("the Native model journal differs from the approved token ceiling")
             measured_plan = {key: receipt[key] for key in MODEL_PLAN_FIELDS}
             live = report_value(row, "producer_goal")
             expected_live = {
@@ -404,6 +407,9 @@ def confirm_native_checkpoint_recovery(report, rows, peer, reply, *, resource_po
             if model_ceiling is not None:
                 expected_live["model_token_ceiling"] = model_ceiling
                 expected_live["model_tokens_spent"] = receipt["model_prompt_tokens"] + receipt["model_generated_tokens"]
+            if saved_ceiling is not None:
+                expected_live["checkpoint_model_token_ceiling"] = saved_ceiling
+                expected_goal["checkpoint_model_token_ceiling"] = saved_ceiling
             if (not isinstance(live, dict)
                     or qualification_bytes({key: live.get(key) for key in expected_live}) != qualification_bytes(expected_live)
                     or qualification_bytes({key: goal.get(key) for key in measured_plan}) != qualification_bytes(measured_plan)):
@@ -1279,6 +1285,7 @@ def verify_native_qualification(bundle, report):
     if release.get("native_abi_probe", {}).get("measures_wasi_command_imports") is True:
         pins["measures_wasi_command_imports"] = True
     pins["measures_wasi_import_digest"] = release.get("native_abi_probe", {}).get("measures_wasi_import_digest")
+    pins["native_model_checkpoint_ceiling"] = release.get("native_model_checkpoint_ceiling")
     native = report.get("native")
     candidate = native.get(bundle.arch) if isinstance(native, dict) else None
     if (any(report.get(field) != value for field, value in expected.items())

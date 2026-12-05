@@ -70,6 +70,8 @@ pub const AGENT_STATUS_CHECKPOINT_HEALTH: usize = 4;
 pub const AGENT_STATUS_CHECKPOINT_FAILURE: usize = 5;
 /// Reads the reported token usage of a terminal native model checkpoint.
 pub const AGENT_STATUS_CHECKPOINT_MODEL_USAGE: usize = 6;
+/// Reads the owner-supplied token ceiling of a native model checkpoint.
+pub const AGENT_STATUS_CHECKPOINT_MODEL_CEILING: usize = 7;
 
 pub const NATIVE_CHECKPOINT_METADATA_BYTES: usize = SHA256_BYTES + 2 * size_of::<u64>();
 /// Wait for a host checkpoint receipt in SYS_AGENT_RESUME (a1). Zero polls once.

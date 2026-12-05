@@ -3186,6 +3186,11 @@ ends the goal with `model-token-budget-exhausted` before dispatch. If
 the scratch checkpoint is unchanged, its receipt reports
 `"state":"discarded","phase":"not-dispatched"`.
 
+Releases that measure saved model token ceilings carry the configured
+ceiling in the checkpoint journal and report it during read-only
+inspection. Use that support on both sides when retaining a capped
+checkpoint for recovery.
+
 For a known failure, use `expected_failure` in place of `reply`.
 `mcp-tool-failed` expects an authenticated tool failure on `mcp-call`.
 `mcp-rpc-error` expects a verified JSON-RPC error on `mcp-call` or `mcp-read`.

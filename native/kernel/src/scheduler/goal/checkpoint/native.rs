@@ -1,5 +1,8 @@
+use core::num::NonZeroU64;
+
 use clv_abi::agent::{NativeCheckpointFailure, NativeCheckpointStatus, SHA256_BYTES};
-use clv_abi::model::{ModelPlan, ModelUsage};
+use clv_abi::budget::MODEL_TOKEN_RESERVATION;
+use clv_abi::model::{ModelPlan, ModelUsage, PLAN_BYTES};
 use clv_abi::net::{HttpsPeer, HttpsRequest, HttpsStatus, valid_mcp_result_text};
 use clv_abi::{MESSAGE_MAX_BYTES, ReplyKind};
 
@@ -21,10 +24,13 @@ const NATIVE_RPC_ERROR: u8 = 19;
 const NATIVE_EXTERNAL_RPC_ERROR: u8 = 20;
 const RESOURCE_READ_TAG: u8 = 0x20;
 const MODEL_PLAN_TAG: u8 = 0x40;
+const MODEL_CEILING_TAG: u8 = 0x80;
 const OPERATION_TAG_MASK: u8 = RESOURCE_READ_TAG | MODEL_PLAN_TAG;
 const HEADER_BYTES: usize = 2 + SHA256_BYTES;
 const TRAFFIC_BYTES: usize = 2 * size_of::<u64>();
 const RECORD_BYTES: usize = HEADER_BYTES + EXECUTABLE_BYTES + TRAFFIC_BYTES + MESSAGE_MAX_BYTES;
+// The optional ceiling and typed model decision fit within the existing body capacity.
+const _: () = assert!(size_of::<u64>() + PLAN_BYTES <= MESSAGE_MAX_BYTES);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::scheduler) struct NativeCheckpoint {
@@ -32,6 +38,7 @@ pub(in crate::scheduler) struct NativeCheckpoint {
     fingerprint: [u8; SHA256_BYTES],
     pub(super) operation: HttpsRequest,
     pub(super) executable: Option<CheckpointExecutable>,
+    pub(super) model_token_ceiling: Option<NonZeroU64>,
 }
 
 #[derive(Clone, Copy)]
@@ -153,6 +160,12 @@ impl NativeCheckpoint {
             fingerprint: *checkpoint_fingerprint(goal.https_peer, operation)?,
             operation,
             executable,
+            model_token_ceiling: if operation == HttpsRequest::ModelPlan {
+                goal.model_token_limit
+                    .and_then(|limit| NonZeroU64::new(limit as u64))
+            } else {
+                None
+            },
         })
     }
 
@@ -220,13 +233,20 @@ impl NativeCheckpoint {
             HttpsRequest::ModelPlan => MODEL_PLAN_TAG,
             _ => 0,
         };
-        let tag = tags[usize::from(self.executable.is_some())] | operation;
+        let mut tag = tags[usize::from(self.executable.is_some())] | operation;
+        if self.model_token_ceiling.is_some() {
+            tag |= MODEL_CEILING_TAG;
+        }
         bytes[..2].copy_from_slice(&[tag, self.peer as u8]);
         bytes[2..HEADER_BYTES].copy_from_slice(&self.fingerprint);
         let mut length = HEADER_BYTES;
         if let Some(executable) = self.executable {
             bytes[length..length + EXECUTABLE_BYTES].copy_from_slice(&executable.encode());
             length += EXECUTABLE_BYTES;
+        }
+        if let Some(ceiling) = self.model_token_ceiling {
+            bytes[length..length + size_of::<u64>()].copy_from_slice(&ceiling.get().to_le_bytes());
+            length += size_of::<u64>();
         }
         if let NativeOutcome::Completed(receipt) = outcome {
             let (traffic, body) = bytes[length..].split_at_mut(TRAFFIC_BYTES);
@@ -248,7 +268,8 @@ impl NativeCheckpoint {
             MODEL_PLAN_TAG => HttpsRequest::ModelPlan,
             _ => return None,
         };
-        let tag = tag & !OPERATION_TAG_MASK;
+        let has_ceiling = tag & MODEL_CEILING_TAG != 0;
+        let tag = tag & !(OPERATION_TAG_MASK | MODEL_CEILING_TAG);
         let (executable, rest) = if matches!(
             tag,
             NATIVE_EXTERNAL_PENDING
@@ -260,6 +281,18 @@ impl NativeCheckpoint {
         ) {
             let (encoded, rest) = rest.split_first_chunk::<EXECUTABLE_BYTES>()?;
             (Some(CheckpointExecutable::decode(encoded)?), rest)
+        } else {
+            (None, rest)
+        };
+        let (model_token_ceiling, rest) = if has_ceiling {
+            let (encoded, rest) = rest.split_first_chunk::<{ size_of::<u64>() }>()?;
+            let ceiling = NonZeroU64::new(u64::from_le_bytes(*encoded))?;
+            if operation != HttpsRequest::ModelPlan
+                || ceiling.get() < MODEL_TOKEN_RESERVATION as u64
+            {
+                return None;
+            }
+            (Some(ceiling), rest)
         } else {
             (None, rest)
         };
@@ -286,6 +319,7 @@ impl NativeCheckpoint {
                 fingerprint: *fingerprint,
                 operation,
                 executable,
+                model_token_ceiling,
             },
             outcome,
         ))

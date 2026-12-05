@@ -29,7 +29,9 @@ NATIVE_REPLY_LIMIT = 17
 NATIVE_RPC_ERROR = 19
 NATIVE_RESOURCE_READ = 0x20
 NATIVE_MODEL_PLAN = 0x40
+NATIVE_MODEL_CEILING = 0x80
 NATIVE_OPERATION_MASK = NATIVE_RESOURCE_READ | NATIVE_MODEL_PLAN
+NATIVE_RECORD_FLAGS = NATIVE_OPERATION_MASK | NATIVE_MODEL_CEILING
 MODEL_PLAN = "native-model-plan"
 MODEL_PLAN_ACTIONS = {"search": 1, "skip": 3}
 MODEL_PLAN_RECORD = Struct("<BHH")
@@ -186,30 +188,39 @@ def native_checkpoint_receipt(data, *, allow_pending=False):
         raise ValueError("expected a bounded local native HTTPS journal")
     pending_slot, terminal_slot = data[SECTOR:2 * SECTOR], data[2 * SECTOR:]
     pending = _slot_payload(pending_slot, 1)
-    if (pending is None or len(pending) != NATIVE_HEADER_BYTES
-            or pending[0] & ~NATIVE_OPERATION_MASK != NATIVE_PENDING
+    if (pending is None or len(pending) < NATIVE_HEADER_BYTES
+            or pending[0] & ~NATIVE_RECORD_FLAGS != NATIVE_PENDING
             or pending[0] & NATIVE_OPERATION_MASK == NATIVE_OPERATION_MASK
             or pending[1] >= len(NATIVE_PEERS)):
         raise ValueError("native HTTPS journal has no valid pending record")
     operation = pending[0] & NATIVE_OPERATION_MASK
+    has_ceiling = bool(pending[0] & NATIVE_MODEL_CEILING)
+    header_bytes = NATIVE_HEADER_BYTES + (8 if has_ceiling else 0)
+    if len(pending) != header_bytes or has_ceiling and operation != NATIVE_MODEL_PLAN:
+        raise ValueError("invalid native HTTPS pending record length or operation")
     binding = {"bytes": len(data), "sha256": sha256(data).hexdigest(),
-               "peer": NATIVE_PEERS[pending[1]], "peer_policy_sha256": pending[2:].hex()}
+               "peer": NATIVE_PEERS[pending[1]], "peer_policy_sha256": pending[2:NATIVE_HEADER_BYTES].hex()}
     if operation == NATIVE_RESOURCE_READ:
         binding["checkpoint_operation"] = "mcp-read"
     elif operation == NATIVE_MODEL_PLAN:
         binding["checkpoint_operation"] = MODEL_PLAN
+    if has_ceiling:
+        ceiling = unpack_from("<Q", pending, NATIVE_HEADER_BYTES)[0]
+        if ceiling < MODEL_TOKEN_RESERVATION:
+            raise ValueError("the saved model ceiling cannot cover the required reservation")
+        binding["model_token_ceiling"] = ceiling
     if allow_pending and not any(terminal_slot):
         checksum = unpack_from("<I", pending_slot, SLOT_CHECKSUM_OFFSET)[0]
         return {**binding, "phase": "native-pending", "generation": 1, "checksum": f"{checksum:08x}"}
 
     terminal = _slot_payload(terminal_slot, 2)
-    if (terminal is None or len(terminal) < NATIVE_HEADER_BYTES + 16
-            or pending[1:] != terminal[1:NATIVE_HEADER_BYTES]
-            or (pending[0] ^ terminal[0]) & NATIVE_OPERATION_MASK):
+    if (terminal is None or len(terminal) < header_bytes + 16
+            or pending[1:] != terminal[1:header_bytes]
+            or (pending[0] ^ terminal[0]) & NATIVE_RECORD_FLAGS):
         raise ValueError("native HTTPS journal does not contain a matching pending and terminal pair")
-    tag = terminal[0] & ~NATIVE_OPERATION_MASK
-    tx, rx = unpack_from("<QQ", terminal, NATIVE_HEADER_BYTES)
-    reply = terminal[NATIVE_HEADER_BYTES + 16:]
+    tag = terminal[0] & ~NATIVE_RECORD_FLAGS
+    tx, rx = unpack_from("<QQ", terminal, header_bytes)
+    reply = terminal[header_bytes + 16:]
     outcome = NATIVE_FAILURES.get(tag)
     if not tx or not rx:
         raise ValueError("native HTTPS terminal checkpoint has no exchanged traffic")
@@ -243,13 +254,16 @@ def confirm_native_checkpoint(path, goal):
                 "checkpoint_operation", *MODEL_PLAN_FIELDS):
         if receipt.get(key) != goal.get(key):
             raise ValueError("native HTTPS journal differs from the completed guest audit")
+    if receipt.get("model_token_ceiling") != goal.get("checkpoint_model_token_ceiling"):
+        raise ValueError("the saved model ceiling differs from the completed guest audit")
     return receipt
 
 
 def confirm_pending_native_checkpoint(path, goal):
     receipt = native_checkpoint_receipt(checkpoint_image(path), allow_pending=True)
     if (receipt["phase"] != "native-pending" or receipt["peer"] != goal["peer"]
-            or receipt.get("checkpoint_operation") != goal.get("checkpoint_operation")):
+            or receipt.get("checkpoint_operation") != goal.get("checkpoint_operation")
+            or receipt.get("model_token_ceiling") != goal.get("expected_checkpoint_model_ceiling")):
         raise ValueError("the pending journal differs from the admitted HTTPS operation")
     # Model journals extend the active peer digest with the fixed inference request.
     if (receipt.get("checkpoint_operation") != MODEL_PLAN
