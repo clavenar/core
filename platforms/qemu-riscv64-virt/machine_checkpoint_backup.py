@@ -1,4 +1,4 @@
-"""Transfer a settled native HTTPS checkpoint for offline inspection."""
+"""Transfer a native HTTPS checkpoint for offline inspection."""
 
 from base64 import b64decode, b64encode
 from hashlib import sha256
@@ -59,7 +59,7 @@ def load_native_backup(path, pin):
     if body != b64encode(image).decode("ascii"):
         raise ValueError("noncanonical native checkpoint backup image")
     saved = document["checkpoint"]
-    measured = native_checkpoint_receipt(image)
+    measured = native_checkpoint_receipt(image, allow_pending=True)
     if document["kind"] != backup_kind(measured):
         raise ValueError("native checkpoint backup kind differs from the journal operation")
     if (not isinstance(saved, dict) or set(saved) != set(measured)
@@ -74,7 +74,7 @@ def verify_native_backup(path, pin):
 
 
 def native_backup_bytes(image, origin):
-    checkpoint = native_checkpoint_receipt(image)
+    checkpoint = native_checkpoint_receipt(image, allow_pending=True)
     document = {
         "schema": 1,
         "kind": backup_kind(checkpoint),

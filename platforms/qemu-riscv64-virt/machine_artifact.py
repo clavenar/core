@@ -475,13 +475,18 @@ def revoke_tree(directory, machine):
 
 def cancel_and_revoke(directory):
     machine = cancel_machine(directory)
-    if machine["state"] == "finished":
+    finished = machine["state"] == "finished"
+    expired_checkpoint = (machine["state"] == "expired"
+                          and machine.get("checkpoint", {}).get("phase") == "native-pending")
+    if finished or expired_checkpoint:
         with (directory / "lease.lock").open("rb") as lock:
             flock(lock, LOCK_EX)
             machine = load_state(directory)
-            discard_review(directory, machine, revoke=True)
+            if finished:
+                discard_review(directory, machine, revoke=True)
             revoke_checkpoint(directory, machine)
-            revoke_tree(directory, machine)
+            if finished:
+                revoke_tree(directory, machine)
     return machine
 
 

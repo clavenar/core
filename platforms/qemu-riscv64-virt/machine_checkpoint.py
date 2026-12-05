@@ -176,20 +176,32 @@ def reconcile_checkpoint(directory, digest, consumer_directory):
         return machine
 
 
-def native_checkpoint_receipt(data):
+def native_checkpoint_receipt(data, *, allow_pending=False):
     if len(data) != MIN_BYTES or data[:SECTOR] != HEADER:
         raise ValueError("expected a bounded local native HTTPS journal")
-    pending = _slot_payload(data[SECTOR:2 * SECTOR], 1)
-    terminal = _slot_payload(data[2 * SECTOR:], 2)
+    pending_slot, terminal_slot = data[SECTOR:2 * SECTOR], data[2 * SECTOR:]
+    pending = _slot_payload(pending_slot, 1)
     if (pending is None or len(pending) != NATIVE_HEADER_BYTES
             or pending[0] & ~NATIVE_OPERATION_MASK != NATIVE_PENDING
             or pending[0] & NATIVE_OPERATION_MASK == NATIVE_OPERATION_MASK
-            or pending[1] >= len(NATIVE_PEERS) or terminal is None
-            or len(terminal) < NATIVE_HEADER_BYTES + 16
+            or pending[1] >= len(NATIVE_PEERS)):
+        raise ValueError("native HTTPS journal has no valid pending record")
+    operation = pending[0] & NATIVE_OPERATION_MASK
+    binding = {"bytes": len(data), "sha256": sha256(data).hexdigest(),
+               "peer": NATIVE_PEERS[pending[1]], "peer_policy_sha256": pending[2:].hex()}
+    if operation == NATIVE_RESOURCE_READ:
+        binding["checkpoint_operation"] = "mcp-read"
+    elif operation == NATIVE_MODEL_PLAN:
+        binding["checkpoint_operation"] = MODEL_PLAN
+    if allow_pending and not any(terminal_slot):
+        checksum = unpack_from("<I", pending_slot, SLOT_CHECKSUM_OFFSET)[0]
+        return {**binding, "phase": "native-pending", "generation": 1, "checksum": f"{checksum:08x}"}
+
+    terminal = _slot_payload(terminal_slot, 2)
+    if (terminal is None or len(terminal) < NATIVE_HEADER_BYTES + 16
             or pending[1:] != terminal[1:NATIVE_HEADER_BYTES]
             or (pending[0] ^ terminal[0]) & NATIVE_OPERATION_MASK):
         raise ValueError("native HTTPS journal does not contain a matching pending and terminal pair")
-    operation = pending[0] & NATIVE_OPERATION_MASK
     tag = terminal[0] & ~NATIVE_OPERATION_MASK
     tx, rx = unpack_from("<QQ", terminal, NATIVE_HEADER_BYTES)
     reply = terminal[NATIVE_HEADER_BYTES + 16:]
@@ -211,14 +223,8 @@ def native_checkpoint_receipt(data):
         details = {"phase": "native-completed", "reply_sha256": sha256(reply).hexdigest()}
     else:
         raise ValueError("invalid native HTTPS terminal checkpoint payload")
-    if operation == NATIVE_RESOURCE_READ:
-        details["checkpoint_operation"] = "mcp-read"
-    elif operation == NATIVE_MODEL_PLAN:
-        details["checkpoint_operation"] = MODEL_PLAN
-    checksum = unpack_from("<I", data, len(data) - 4)[0]
-    return {**details, "generation": 2, "bytes": len(data),
-            "sha256": sha256(data).hexdigest(), "checksum": f"{checksum:08x}",
-            "peer": NATIVE_PEERS[pending[1]], "peer_policy_sha256": pending[2:].hex(),
+    checksum = unpack_from("<I", terminal_slot, SLOT_CHECKSUM_OFFSET)[0]
+    return {**binding, **details, "generation": 2, "checksum": f"{checksum:08x}",
             "network_tx": tx, "network_rx": rx}
 
 
@@ -228,6 +234,18 @@ def confirm_native_checkpoint(path, goal):
                 "checkpoint_operation", *MODEL_PLAN_FIELDS):
         if receipt.get(key) != goal.get(key):
             raise ValueError("native HTTPS journal differs from the completed guest audit")
+    return receipt
+
+
+def confirm_pending_native_checkpoint(path, goal):
+    receipt = native_checkpoint_receipt(checkpoint_image(path), allow_pending=True)
+    if (receipt["phase"] != "native-pending" or receipt["peer"] != goal["peer"]
+            or receipt.get("checkpoint_operation") != goal.get("checkpoint_operation")):
+        raise ValueError("the pending journal differs from the admitted HTTPS operation")
+    # Model journals extend the active peer digest with the fixed inference request.
+    if (receipt.get("checkpoint_operation") != MODEL_PLAN
+            and receipt["peer_policy_sha256"] != goal.get("peer_policy_sha256")):
+        raise ValueError("the pending journal differs from the admitted peer policy")
     return receipt
 
 
@@ -252,17 +270,21 @@ def valid_native_checkpoint_text(reply, resource):
 
 
 def native_checkpoint_seed(directory, expected):
-    if read_status(directory)["state"] != "finished":
-        raise ValueError("the native checkpoint producer must have finished")
+    stopped = ("finished", "expired")
+    if read_status(directory)["state"] not in stopped:
+        raise ValueError("the native checkpoint producer must have stopped")
     with (directory / "lease.lock").open("rb") as lock:
         flock(lock, LOCK_SH)
         machine = load_state(directory)
         retained = machine.get("checkpoint", {})
-        if (machine["state"] != "finished" or retained.get("state") != "retained-native"
+        if (machine["state"] not in stopped or retained.get("state") != "retained-native"
                 or retained.get("sha256") != expected):
             raise ValueError("expected a retained native checkpoint with the specified SHA-256")
         data = checkpoint_image(directory / "checkpoint.img")
-        receipt = native_checkpoint_receipt(data)
+        receipt = native_checkpoint_receipt(data, allow_pending=True)
+        offline_restore = machine.get("transport") == "offline-native-checkpoint-restore"
+        if (not offline_restore and (receipt["phase"] == "native-pending") != (machine["state"] == "expired")):
+            raise ValueError("the retained checkpoint phase differs from the producer outcome")
         if {"state": "retained-native", **receipt} != retained:
             raise ValueError("native checkpoint bytes differ from the producer receipt")
         peer = receipt["peer"]
@@ -272,7 +294,7 @@ def native_checkpoint_seed(directory, expected):
             raise ValueError("the retained checkpoint has no measured trust anchor")
         source = {"machine_id": machine["machine_id"], "architecture": machine["architecture"],
                   "trust_anchor_sha256": anchor, **receipt}
-        if machine.get("transport") == "offline-native-checkpoint-restore":
+        if offline_restore:
             restored = machine.get("restored_from")
             if (not isinstance(restored, dict) or set(restored) != {"machine_id", "architecture",
                                                                     "trust_anchor_sha256", "backup_sha256"}

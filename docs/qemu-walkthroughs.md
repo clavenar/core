@@ -3173,7 +3173,13 @@ For a known failure, use `expected_failure` in place of `reply`.
 `mcp-rpc-error` expects a verified JSON-RPC error on `mcp-call` or `mcp-read`.
 `checkpoint-reply-limit` reserves one byte and expects a longer verified
 result. The terminal checkpoint records the reason and traffic totals.
-A lost or unconfirmed exchange remains unavailable for inspection.
+
+If a producer lease expires after confirming the launch, `--retain-checkpoint`
+keeps a valid initial native checkpoint with an empty completion slot.
+The machine record reports `phase=native-pending`. Use the same backup,
+restore and `inspect-native-search` commands to check the saved peer policy
+and unknown outcome. The inspection runs without a network device and
+has no saved reply to collect.
 
 Use the paired acceptance script with the same TAP to exercise both
 architectures. The service should observe one tool invocation per

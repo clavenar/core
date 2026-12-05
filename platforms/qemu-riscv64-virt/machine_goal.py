@@ -290,8 +290,9 @@ def native_failure_reply(failure, operation):
     return NATIVE_FAILURE_REPLIES[failure].replace(b"MCP call", label, 1)
 
 
-def native_checkpoint_status_step(failure, operation, *, require_failure_status, writable=False):
-    state = b"native-completed"
+def native_checkpoint_status_step(failure, operation, *, require_failure_status=False,
+                                  writable=False, pending=False):
+    state = b"native-pending" if pending else b"native-completed"
     terminal = b""
     operation_line = b""
     if operation in ("mcp-read", MODEL_PLAN):
@@ -307,6 +308,9 @@ def native_checkpoint_status_step(failure, operation, *, require_failure_status,
             state = rb"native-(?:failed|completed)"
             terminal = b"(?:" + terminal + b")?"
     writes = b"available" if writable else b"unavailable"
+    traffic = b"" if pending else (
+        rb".*^checkpoint_https_tx_bytes=(?P<checkpoint_tx>[0-9]+) https_rx_bytes=(?P<checkpoint_rx>[0-9]+)\r?$"
+    )
     return (
         "agent status",
         rb"(?ms)^checkpoint=" + state + rb" journal_writes=" + writes + rb"\r?$"
@@ -315,7 +319,7 @@ def native_checkpoint_status_step(failure, operation, *, require_failure_status,
         rb"policy_sha256=(?P<checkpoint_policy>[0-9a-f]{64}) peer_policy_matches=yes\r?$"
         + operation_line
         + terminal
-        + rb".*^checkpoint_https_tx_bytes=(?P<checkpoint_tx>[0-9]+) https_rx_bytes=(?P<checkpoint_rx>[0-9]+)\r?$",
+        + traffic,
     )
 
 
@@ -1086,6 +1090,16 @@ class MachineGoal:
     def expect_native_inspection(self, receipt, *, require_failure_status=False):
         status = receipt.get("terminal_status")
         operation = receipt.get("checkpoint_operation", "mcp-call")
+        if receipt["phase"] == "native-pending":
+            service = b"model" if operation == MODEL_PLAN else b"MCP"
+            self.steps = (
+                (None, re.escape(b"agent native " + service + b" checkpoint recovered (pending)")),
+                native_checkpoint_status_step(None, operation, pending=True),
+                ("agent resume", b"native " + service + b" checkpoint outcome unknown"),
+                ("recv --checkpoint hello", b"no completed checkpoint reply"),
+            )
+            self.receipt["checkpoint_phase"] = "native-pending"
+            return
         if status is None and operation == "mcp-call":
             return
         if status is not None and status not in NATIVE_FAILURE_REPLIES:

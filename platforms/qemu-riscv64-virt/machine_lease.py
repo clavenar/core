@@ -14,7 +14,10 @@ import time
 
 from boot_images import BootFile, snapshot
 from machine_account import accounting
-from machine_checkpoint import MODEL_PLAN_FIELDS, checkpoint_image, confirm_native_checkpoint, confirm_terminal, retain_pause
+from machine_checkpoint import (
+    MODEL_PLAN_FIELDS, checkpoint_image, confirm_native_checkpoint, confirm_pending_native_checkpoint,
+    confirm_terminal, retain_pause,
+)
 from machine_artifact import EMPTY_TREE, inspect_scratch, retain_tree, review_deadline
 from machine_goal import NATIVE_CHECKPOINT_GOAL, NATIVE_INSPECT_GOAL
 from machine_record import cancellation_requested, control_endpoint, runtime_directory, retain_read_only
@@ -306,22 +309,35 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                         disposition = {"state": "retained-native" if retain_checkpoint else "discarded", **evidence}
                     except (OSError, ValueError):
                         code, result = 1, "failed"
+                elif (result == "expired" and retain_checkpoint and goal
+                      and goal.receipt["definition"] == NATIVE_CHECKPOINT_GOAL
+                      and "child_id" in goal.receipt):
+                    try:
+                        evidence = confirm_pending_native_checkpoint(checkpoint_disk, goal.receipt)
+                        retain_read_only(checkpoint_disk, record.directory / "checkpoint.img")
+                        disposition = {"state": "retained-native", **evidence}
+                    except (OSError, ValueError):
+                        # The lease already expired. Preserve the unconfirmed disposition.
+                        pass
                 elif result == "finished" and goal and goal.receipt["definition"] == NATIVE_INSPECT_GOAL:
                     try:
                         if checkpoint_image(checkpoint_disk) != checkpoint:
                             raise ValueError("read-only native checkpoint changed")
                         source = record.data["checkpoint_source"]
                         recovered = goal.receipt
+                        traffic = tuple(int(recovered[key]) if key in recovered else None
+                                        for key in ("checkpoint_tx", "checkpoint_rx"))
                         actual = (int(recovered["checkpoint_generation"], 16), recovered["checkpoint_peer"],
-                                  recovered["checkpoint_policy"], int(recovered["checkpoint_tx"]),
-                                  int(recovered["checkpoint_rx"]), recovered.get("reply_sha256"),
+                                  recovered["checkpoint_policy"], *traffic, recovered.get("reply_sha256"),
                                   recovered.get("terminal_status"), recovered.get("checkpoint_operation"),
                                   *(recovered.get(key) for key in MODEL_PLAN_FIELDS))
                         expected = (source["generation"], source["peer"], source["peer_policy_sha256"],
-                                    source["network_tx"], source["network_rx"], source.get("reply_sha256"),
+                                    source.get("network_tx"), source.get("network_rx"), source.get("reply_sha256"),
                                     source.get("terminal_status"), source.get("checkpoint_operation"),
                                     *(source.get(key) for key in MODEL_PLAN_FIELDS))
-                        if actual != expected:
+                        pending = source["phase"] == "native-pending"
+                        recovered_pending = recovered.get("checkpoint_phase") == "native-pending"
+                        if actual != expected or pending != recovered_pending:
                             raise ValueError("recovered native checkpoint differs from the admitted receipt")
                         disposition = {"state": "discarded", "phase": "read-only-inspection"}
                     except (OSError, ValueError):
