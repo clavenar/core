@@ -711,16 +711,18 @@ recorded disposition for inspection with `--machine-status`.
 
 ### Keep the original writable-page ceiling
 
-Core 0.11.274 can apply and retain a page ceiling with the `pause-search`
-goal specification. Both guest kernels need Core 0.11.273 or later. Run
-the following with pinned bundles and fresh machine directories.
+The `pause-search` specification accepts a whole-goal writable-page
+ceiling with kernel 0.11.273 or later. Core 0.11.280 also accepts a shared
+helper ceiling with kernel 0.11.279 or later at each end. Either ceiling
+can be selected independently. Run the following with pinned bundles
+and fresh machine directories.
 
 ```sh
 out=$(mktemp -d)
 host=platforms/qemu-riscv64-virt/host_bridge.py
 from_pin=$(sha256sum "$from_bundle/SHA256SUMS" | cut -d ' ' -f 1)
 to_pin=$(sha256sum "$to_bundle/SHA256SUMS" | cut -d ' ' -f 1)
-printf '%s\n' '{"schema":1,"definition":"pause-search","writable_page_limit":256}' >"$out/pause.json"
+printf '%s\n' '{"schema":1,"definition":"pause-search","writable_page_limit":512,"helper_writable_page_limit":256}' >"$out/pause.json"
 goal_pin=$(sha256sum "$out/pause.json" | cut -d ' ' -f 1)
 
 python3 -B "$host" --bundle "$from_bundle" --bundle-sha256 "$from_pin" \
@@ -734,9 +736,11 @@ python3 -B "$host" --bundle "$to_bundle" --bundle-sha256 "$to_pin" \
 ```
 
 The consumer's `goal` and `checkpoint_completion` report
-`writable_page_limit` as `256`. The launcher verifies it against the retained
-pause and the resumed guest's budget. A bundle without support for this
-record is refused before it takes the recovery claim.
+`writable_page_limit` as `512` and `helper_writable_page_limit` as `256`.
+The launcher verifies both against the retained pause and the resumed
+guest's budget. The paired Confidential recovery check requires the
+same values in the source, inspection and terminal receipts. A bundle
+must support the recorded ceilings before it can take the recovery claim.
 
 ## Back up and recover an approved native tree
 

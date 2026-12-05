@@ -28,7 +28,7 @@ from bridge_protocol import (
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
 from machine_checkpoint import (
-    EMPTY_CHECKPOINT, MODEL_PLAN, checkpoint_image, checkpoint_seed, claim_checkpoint,
+    EMPTY_CHECKPOINT, MODEL_PLAN, checkpoint_image, checkpoint_page_limits, checkpoint_seed, claim_checkpoint,
     local_checkpoint_policy, native_checkpoint_seed, reconcile_checkpoint,
 )
 from machine_artifact import (
@@ -1447,10 +1447,10 @@ def run_command(parser, lease_options, args, boot_sources):
                     if not args.bundle_sha256:
                         raise ValueError("classified recovery requires a pinned standalone bundle")
                     goal.expect_classified_checkpoint(release, checkpoint_classification, checkpoint_source.get("journal_tag"))
-                if limit := checkpoint_source.get("writable_page_limit"):
+                if limits := checkpoint_page_limits(checkpoint_source):
                     if not args.bundle_sha256:
                         raise ValueError("capped checkpoint recovery requires a pinned standalone bundle")
-                    goal.expect_checkpoint_page_limit(release, limit, https=native_inspection)
+                    goal.expect_checkpoint_page_limits(release, limits, https=native_inspection)
             except (OSError, ValueError) as error:
                 parser.error(str(error))
         elif publication_checkpoint is not None:

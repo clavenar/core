@@ -381,6 +381,12 @@ def confirm_unconfirmed_tree_recovery(proof, base_image, image, audit, prior_mac
         raise ValueError("the signed recovery differs from the unconfirmed lease and fresh owner approval")
 
 
+def qualified_checkpoint_page_limits(core_version):
+    if tuple(map(int, core_version.split("."))) >= (0, 11, 280):
+        return {"writable_page_limit": 512, "helper_writable_page_limit": 256}
+    return {}
+
+
 def confirm_native_checkpoint_classification(report):
     paired = report_value(report, "acceptance", "native_recovery")
     directions = report_value(paired, "directions")
@@ -395,7 +401,7 @@ def confirm_native_checkpoint_classification(report):
         raise ValueError("the signed report lacks the paired Confidential checkpoint evidence")
 
     identities = set()
-    label = {"classification": "confidential"}
+    label = {"classification": "confidential", **qualified_checkpoint_page_limits(report["core_version"])}
     for row in directions:
         if not all(supports_confidential_goals(report_value(report, "native", row[field]) or {})
                    for field in ("source", "target")):

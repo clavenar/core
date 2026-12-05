@@ -240,13 +240,6 @@ def supports_model_token_ceiling(release):
     return bool(release.get("goal_create_support", {}).get("layout_bitmap", 0) & (1 << 11))
 
 
-def supports_checkpoint_page_limit(release, *, https=False):
-    version = tuple(map(int, release.get("version", "0").split(".")))
-    bitmap = release.get("goal_create_support", {}).get("layout_bitmap", 0)
-    minimum_patch = 276 if https else 273
-    return version >= (0, 11, minimum_patch) and bool(bitmap & (1 << 12))
-
-
 def supports_goal_egress(release, bit):
     support = release.get("goal_create_support")
     bitmap = support.get("egress_bitmap") if isinstance(support, dict) else None

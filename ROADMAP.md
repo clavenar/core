@@ -1166,6 +1166,12 @@ pages. Delegation checks both ceilings before issuing startup grants, and
 the shell retains the selected helper ceiling for the closed goal.
 [Native helper memory ceiling](docs/native-syscall-abi.md#live-writable-pages)
 
+Core 0.11.279 restores both writable-page ceilings with the saved local
+search reply. Core 0.11.280 carries both through the Virtual V0.6 handoff.
+Paired Confidential recovery checks both ceilings from pause through
+inspection and settlement in each architecture direction.
+[Managed checkpoint ceilings](docs/qemu-walkthroughs.md#keep-the-original-writable-page-ceiling)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

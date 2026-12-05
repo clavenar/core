@@ -26,14 +26,14 @@ from boot_bundle import (
 )
 from boot_images import snapshot
 from machine_artifact import EMPTY_TREE, EXTENDED_TREE, SECTOR_BYTES, committed_tree_storage, latest_tree, tree_base, tree_slots
-from machine_checkpoint import EMPTY_CHECKPOINT
+from machine_checkpoint import EMPTY_CHECKPOINT, local_checkpoint_policy
 from machine_goal import (
     COMMIT_REVIEWED_BATCH, WASI_REPLY_LINE, inspect_tree, inspect_wasi_imports, publication_failure_cause,
     read_goal, unconfirmed_publication, wasi_command_steps, wasi_console_reply,
 )
 from qemu_artifacts import build_cargo_example, newc_archive
 from qemu_native import TARGETS, machine
-from release_qualification import qualification_bytes
+from release_qualification import qualification_bytes, qualified_checkpoint_page_limits
 
 
 class Release(NamedTuple):
@@ -441,17 +441,19 @@ def verify_managed_tree_backup(source, target, root):
 
 def checkpoint_observation(record, *fields):
     goal = record["goal"]
-    receipt = {key: goal[key] for key in ("definition", "classification", "spec_sha256", "state", "egress_policy")
+    receipt = {key: goal[key] for key in ("definition", "spec_sha256", "state", "egress_policy")
                if key in goal}
+    receipt.update(local_checkpoint_policy(goal))
     return {"machine_id": record["machine_id"], "manifest_sha256": record["release"]["manifest_sha256"],
             "goal": receipt, **{key: record[key] for key in fields}}
 
 
-def verify_managed_checkpoint(source, target, root, *, confidential=False):
+def verify_managed_checkpoint(source, target, root, *, confidential=False, page_limits=None):
     terminals = {}
     egress = "confidential" if confidential else "guest-only"
-    classification = {"classification": "confidential"} if confidential else {}
-    spec = {"schema": 1, "definition": "pause-search", **classification} if confidential else "pause-search"
+    admitted = {"classification": egress} if confidential else {}
+    admitted.update(page_limits or {})
+    spec = {"schema": 1, "definition": "pause-search", **admitted} if admitted else "pause-search"
     for action, phase in (("resume-search", "completed"), ("cancel-search", "cancelled")):
         producer = root / ("producer-" + phase)
         paused = managed(source, producer, spec, "--scratch-checkpoint", "--retain-checkpoint")
@@ -470,13 +472,15 @@ def verify_managed_checkpoint(source, target, root, *, confidential=False):
         terminal = managed(target, directory, action, *options)
         if action == "resume-search":
             policy.update(verify_egress_policy(target, terminal, egress))
-        assert terminal["checkpoint"] == {"state": "discarded", "phase": phase, "generation": 2, **classification}
+        assert terminal["checkpoint"] == {"state": "discarded", "phase": phase, "generation": 2, **admitted}
         assert not (directory / "checkpoint.img").exists() and sha256(image.read_bytes()).hexdigest() == digest
         claim = json.loads((producer / "machine.json").read_bytes())["checkpoint"]
         assert claim["state"] == "claimed" and claim["consumer_id"] == terminal["machine_id"]
         outcome = terminal["checkpoint_completion"]
         assert outcome["state"] == "confirmed" and outcome["phase"] == phase
         assert outcome["source_sha256"] == digest and len(outcome["checksum"]) == 8
+        for observed in (paused["checkpoint"], inspected["checkpoint_source"], terminal["checkpoint_source"], outcome):
+            assert local_checkpoint_policy(observed) == admitted
         settled = owner_action("--reconcile-checkpoint", producer, "--checkpoint-sha256", digest,
                                "--consumer-machine", directory)
         assert settled["checkpoint"]["completion"] == outcome
@@ -1297,7 +1301,10 @@ def verify_pair(first, second, revision=None):
             if all(supports_confidential_goals(bundle.metadata) for bundle in (source, target)):
                 protected = Path(directory) / "classified-checkpoint"
                 protected.mkdir()
-                direction["confidential_checkpoint"] = verify_managed_checkpoint(source, target, protected, confidential=True)
+                direction["confidential_checkpoint"] = verify_managed_checkpoint(
+                    source, target, protected, confidential=True,
+                    page_limits=qualified_checkpoint_page_limits(first.metadata["kernel_version"]),
+                )
             if updates is not None:
                 direction["reviewed_updates"] = updates
             if restore_files:

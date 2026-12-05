@@ -67,6 +67,43 @@ CANCELLED = b"\x04"
 REPLY_BALANCE_OFFSET = 1 + 34 + 3 * 8
 PAGE_LIMIT_OFFSET = 133
 CAPPED_PAUSE_BYTES = PAGE_LIMIT_OFFSET + 8
+HELPER_CAPPED_PAUSE_BYTES = CAPPED_PAUSE_BYTES + 8
+CHECKPOINT_PAGE_OPTIONS = {
+    "writable_page_limit": "--writable-pages",
+    "helper_writable_page_limit": "--helper-writable-pages",
+}
+
+
+def checkpoint_page_limits(record):
+    limits = {field: record[field] for field in CHECKPOINT_PAGE_OPTIONS if field in record}
+    for field, limit in limits.items():
+        if type(limit) is not int or not 1 <= limit < 1 << 64:
+            raise ValueError(f"{field} requires a positive 64-bit integer")
+    return limits
+
+
+def supports_checkpoint_page_limits(release, limits, *, https=False):
+    if not limits:
+        return True
+    version = tuple(map(int, release.get("version", "0").split(".")))
+    layouts = release.get("goal_create_support", {}).get("layout_bitmap", 0)
+    if "helper_writable_page_limit" in limits:
+        return not https and version >= (0, 11, 279) and bool(layouts & (1 << 13))
+    minimum_patch = 276 if https else 273
+    return version >= (0, 11, minimum_patch) and bool(layouts & (1 << 12))
+
+
+def checkpoint_page_limit_steps(limits):
+    return tuple(("goal budget", rb"(?m)^" + f"{field}={limit}".encode("ascii") + rb"\r?$")
+                 for field, limit in limits.items())
+
+
+def cap_checkpoint_pause(steps, limits):
+    if not limits:
+        return steps
+    boot, (create, expected), *rest = steps
+    options = " ".join(f"{CHECKPOINT_PAGE_OPTIONS[field]} {limit}" for field, limit in limits.items())
+    return (boot, (f"{create} {options}", expected), *rest, *checkpoint_page_limit_steps(limits))
 
 
 def checkpoint_image(path):
@@ -97,45 +134,45 @@ def _paused_payload(data):
     if len(data) != MIN_BYTES or data[:SECTOR] != HEADER or any(data[2 * SECTOR:]):
         raise ValueError("expected an initial local checkpoint")
     paused = _slot_payload(data[SECTOR:2 * SECTOR], 1)
-    # Older records omit the page limit, helper read limit or CPU balances.
-    if (not paused or len(paused) not in (93, 125, 133, CAPPED_PAUSE_BYTES) or paused[0] not in LOCAL_CHECKPOINT_TAGS
+    # Older records omit one or both page limits, the helper read limit or CPU balances.
+    if (not paused or len(paused) not in (93, 125, 133, CAPPED_PAUSE_BYTES, HELPER_CAPPED_PAUSE_BYTES)
+            or paused[0] not in LOCAL_CHECKPOINT_TAGS
             or paused[0] == LEGACY_INTERNAL_PAUSED and len(paused) != 133):
         raise ValueError("expected a verified protected pause in generation one")
-    limit = unpack_from("<Q", paused, PAGE_LIMIT_OFFSET)[0] if len(paused) == CAPPED_PAUSE_BYTES else None
-    if limit == 0:
-        raise ValueError("invalid local checkpoint writable-page limit")
-    return paused, limit
+    limits = {}
+    if len(paused) == HELPER_CAPPED_PAUSE_BYTES:
+        whole, helper = unpack_from("<QQ", paused, PAGE_LIMIT_OFFSET)
+        if whole:
+            limits["writable_page_limit"] = whole
+        limits["helper_writable_page_limit"] = helper
+    elif len(paused) == CAPPED_PAUSE_BYTES:
+        limits["writable_page_limit"] = unpack_from("<Q", paused, PAGE_LIMIT_OFFSET)[0]
+    return paused, checkpoint_page_limits(limits)
 
 
 def local_checkpoint_policy(receipt):
-    policy = {field: receipt[field] for field in ("classification", "writable_page_limit") if field in receipt}
-    if "writable_page_limit" in policy:
-        limit = policy["writable_page_limit"]
-        if type(limit) is not int or not 1 <= limit < 1 << 64:
-            raise ValueError("invalid local checkpoint writable-page limit")
+    policy = checkpoint_page_limits(receipt)
+    if "classification" in receipt:
+        policy["classification"] = receipt["classification"]
     return policy
 
 
 def pause_receipt(data):
-    paused, limit = _paused_payload(data)
+    paused, limits = _paused_payload(data)
     classification, _ = LOCAL_CHECKPOINT_TAGS[paused[0]]
     receipt = {"state": "retained", "phase": "paused", "generation": 1,
-               "bytes": len(data), "sha256": sha256(data).hexdigest()}
+               "bytes": len(data), "sha256": sha256(data).hexdigest(), **limits}
     if classification is not None:
         receipt["classification"] = classification
     if classification == "internal":
         receipt["journal_tag"] = paused[0]
-    if limit is not None:
-        receipt["writable_page_limit"] = limit
     return receipt
 
 
-def retain_pause(path, directory, *, classification=None, writable_page_limit=None):
+def retain_pause(path, directory, goal):
     receipt = pause_receipt(checkpoint_image(path))
-    if receipt.get("classification") != classification:
-        raise ValueError("the checkpoint classification differs from the admitted goal")
-    if receipt.get("writable_page_limit") != writable_page_limit:
-        raise ValueError("the checkpoint writable-page limit differs from the admitted goal")
+    if local_checkpoint_policy(receipt) != local_checkpoint_policy(goal):
+        raise ValueError("the checkpoint policy differs from the admitted goal")
     retain_read_only(path, directory / "checkpoint.img")
     return receipt
 
@@ -179,7 +216,7 @@ def confirm_terminal(image, original, phase):
     # The second slot must settle the identical paused definition, reply and budgets.
     if len(image) != MIN_BYTES or image[:2 * SECTOR] != original[:2 * SECTOR]:
         raise ValueError("the checkpoint lost its original pause")
-    paused, limit = _paused_payload(original)
+    paused, limits = _paused_payload(original)
     classification, completion_tags = LOCAL_CHECKPOINT_TAGS[paused[0]]
     terminal = _slot_payload(image[2 * SECTOR:], 2)
     if phase == "cancelled":
@@ -190,14 +227,12 @@ def confirm_terminal(image, original, phase):
         valid = bool(terminal) and terminal[0] in completion_tags and terminal[1:] == expected[1:]
     if not valid:
         raise ValueError("unconfirmed local checkpoint transition")
-    disposition = {"state": "discarded", "phase": phase, "generation": 2}
+    disposition = {"state": "discarded", "phase": phase, "generation": 2, **limits}
     checksum = unpack_from("<I", image, len(image) - 4)[0]
     receipt = {"state": "confirmed", "phase": phase, "generation": 2,
-               "source_sha256": sha256(original).hexdigest(), "checksum": f"{checksum:08x}"}
+               "source_sha256": sha256(original).hexdigest(), "checksum": f"{checksum:08x}", **limits}
     if classification is not None:
         disposition["classification"] = receipt["classification"] = classification
-    if limit is not None:
-        disposition["writable_page_limit"] = receipt["writable_page_limit"] = limit
     return disposition, receipt
 
 

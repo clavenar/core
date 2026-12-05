@@ -367,10 +367,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                         code, result = 1, "failed"
                 elif retain_checkpoint and result == "finished":
                     try:
-                        disposition = retain_pause(
-                            checkpoint_disk, record.directory, classification=goal.receipt.get("classification"),
-                            writable_page_limit=goal.receipt.get("writable_page_limit"),
-                        )
+                        disposition = retain_pause(checkpoint_disk, record.directory, goal.receipt)
                     except (OSError, ValueError):
                         code, result = 1, "failed"
                 elif result == "finished" and goal and goal.receipt["definition"] in ("resume-search", "cancel-search"):
