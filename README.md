@@ -1301,6 +1301,36 @@ two workers concurrently. The daemon accepts up to four slots with
 delegated resource limits. Each slot runs in its goal's cgroup.
 `clavenard features RUNTIME` reports configured and active slots.
 
+#### Reserve CPU for Hosted child goals
+
+Start the delegated Linux service above with `--state "$runtime/state"`
+and leave it running for this example. The profile's 150 ms ceiling can
+cover two offline children. Run these commands in the same shell.
+
+```sh
+supervisor=$("$daemon_bin" goal "$runtime" create "Supervisor" --egress offline --child-cpu-ms 150 |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["goal"]["id"])')
+child=$("$daemon_bin" goal "$runtime" create "Static child" --egress offline --parent "$supervisor" --cpu-ms 50 |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["goal"]["id"])')
+"$daemon_bin" goal "$runtime" status "$supervisor"
+"$daemon_bin" goal "$runtime" start "$child"
+"$daemon_bin" goal "$runtime" cancel "$supervisor"
+```
+
+The supervisor reports `cpu_ms` of 150 and `hierarchy.reserved_cpu_ms` of
+50. Child admission and the reservation commit together. The allowance
+remains reserved for the supervisor's lifetime, including after child
+completion. Each child inherits the pinned Linux sandbox and can request
+up to the supervisor's wall-time limit for its worker. This profile grants
+one level of offline delegation with private worker output and status.
+It gives children authority to run the pinned worker without external input
+or publication. Cancelling the supervisor drains active children before
+committing the supervisor's cancellation. Close and forget retained children
+before forgetting the supervisor. Ledger schema 31 preserves reservations
+and lineage in backups and audits.
+
+#### Recover a Hosted worker outcome
+
 With a durable ledger, the daemon exposes a captured worker result after
 the terminal outcome commits. It retries a failed completion write.
 Model and MCP receipt settlement also retries a failed ledger write

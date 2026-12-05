@@ -194,6 +194,12 @@ impl Goals {
             .get(id)
             .filter(|goal| goal.owner == owner)
             .ok_or_else(|| Reply::error(ErrorCode::NotFound, "goal does not exist"))?;
+        if goal.summary.hierarchy.is_some() {
+            return Err(Reply::error(
+                ErrorCode::Forbidden,
+                "goal delegation has no publication authority",
+            ));
+        }
         if goal.summary.egress.protects_result() {
             return Err(Reply::error(
                 ErrorCode::Forbidden,

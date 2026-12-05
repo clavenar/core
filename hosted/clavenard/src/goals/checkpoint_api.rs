@@ -233,6 +233,12 @@ impl Goals {
         let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
+        if goal.summary.hierarchy.is_some() {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "goal delegation has no logical checkpoint authority",
+            );
+        }
         if goal.summary.egress.requires_volatile_state() {
             return Reply::error(ErrorCode::Forbidden, "checkpoint denied by Secret policy");
         }

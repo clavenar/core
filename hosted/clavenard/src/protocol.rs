@@ -214,6 +214,10 @@ pub struct CreateGoal {
     pub name: String,
     pub timeout_ms: Option<u32>,
     pub cpu_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_cpu_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<GoalId>,
     pub definition: Option<DefinitionPin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_tokens: Option<u32>,

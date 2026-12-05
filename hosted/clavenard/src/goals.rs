@@ -2,6 +2,7 @@
 
 mod checkpoint_api;
 mod effects;
+mod hierarchy;
 mod publication_api;
 mod reflex_api;
 mod worker;
@@ -19,6 +20,8 @@ use crate::protocol::{CreateGoal, ErrorCode, Operation, Reply, valid_id, valid_s
 use crate::publication::PublicationRoot;
 use crate::sandbox::{InputGrant, InputOrigin, InputReceipt, InputState, MAX_INPUT_BYTES};
 use crate::store::Store;
+use hierarchy::GoalHierarchy;
+pub(crate) use hierarchy::validate_inventory;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
@@ -116,6 +119,8 @@ pub struct GoalSummary {
     pub machine: Option<MachineReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hierarchy: Option<GoalHierarchy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<GoalState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -604,11 +609,17 @@ impl Goals {
         }
     }
 
-    fn create(&mut self, owner: libc::uid_t, request: CreateGoal) -> Reply {
+    fn create(&mut self, owner: libc::uid_t, mut request: CreateGoal) -> Reply {
+        let parent_update = match self.prepare_hierarchy(owner, &mut request) {
+            Ok(reservation) => reservation,
+            Err(reply) => return reply,
+        };
         let CreateGoal {
             name,
             timeout_ms,
             cpu_ms,
+            child_cpu_ms,
+            parent,
             definition,
             model_tokens,
             inference_requests,
@@ -655,6 +666,18 @@ impl Goals {
             Ok(sandbox) => sandbox,
             Err(reply) => return reply,
         };
+        let hierarchy = child_cpu_ms.map_or_else(
+            || parent.map(|parent| GoalHierarchy::Child { parent }),
+            |_| Some(GoalHierarchy::Supervisor { reserved_cpu_ms: 0 }),
+        );
+        if hierarchy.is_some()
+            && !matches!(sandbox, Some(backend @ Backend::Linux(_)) if backend.limits().is_some() && !backend.requires_input())
+        {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "goal delegation needs a delegated Linux sandbox without required input",
+            );
+        }
         if !sandbox.map_or(
             !egress.protects_result() || egress == EgressPolicy::Internal,
             |backend| backend.permits_egress(egress),
@@ -713,6 +736,7 @@ impl Goals {
                 sandbox
                     .filter(|backend| {
                         egress.protects_result()
+                            || hierarchy.is_some()
                             || self.backends.has_alternatives()
                             || matches!(backend, Backend::Kvm(_))
                     })
@@ -721,11 +745,12 @@ impl Goals {
             module_sha256: None,
             machine: None,
             cpu_ms,
+            hierarchy,
             outcome: None,
             exit_code: None,
         };
         if let Some(store) = &self.store
-            && let Err(error) = store.insert(owner, &summary)
+            && let Err(error) = store.insert(owner, &summary, parent_update.as_ref())
         {
             return persistence_error(error);
         }
@@ -741,6 +766,13 @@ impl Goals {
                 .requires_volatile_state()
                 .then(events::VolatileEvents::default),
         });
+        if let Some(parent) = parent_update {
+            let supervisor = self
+                .goals
+                .get_mut(&parent.id)
+                .expect("an admitted child has a supervisor");
+            supervisor.summary = parent;
+        }
         Reply::Goal { goal: summary }
     }
 
@@ -858,6 +890,12 @@ impl Goals {
         let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
+        if goal.summary.hierarchy.is_some() {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "goal delegation cannot add input grants",
+            );
+        }
         let checkpoint = match goal.current_checkpoint(self.store.as_ref()) {
             Ok(checkpoint) => checkpoint,
             Err(error) => return persistence_error(error),
@@ -955,6 +993,12 @@ impl Goals {
     }
 
     fn close(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
+        if self.children(owner, id).any(Goal::has_live_child_work) {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the supervisor still has active children",
+            );
+        }
         match self.goals.get_mut(id).filter(|goal| goal.owner == owner) {
             Some(goal) => {
                 if goal.pending_worker_outcome.is_some() {
@@ -989,6 +1033,12 @@ impl Goals {
     }
 
     fn forget(&mut self, owner: libc::uid_t, id: GoalId, audit_sha256: Option<&str>) -> Reply {
+        if self.children(owner, &id).next().is_some() {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "forget the retained children first",
+            );
+        }
         let std::collections::btree_map::Entry::Occupied(slot) = self.goals.entry(id.clone())
         else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");

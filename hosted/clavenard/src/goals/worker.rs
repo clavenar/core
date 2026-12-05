@@ -1,8 +1,8 @@
 //! Admit, supervise and settle the worker for a Hosted goal.
 
 use super::{
-    Goal, GoalId, GoalState, Goals, OUTCOME_RETRY_DELAY, cpu_allowance, persist_outcome,
-    persist_summary, persistence_error,
+    Goal, GoalHierarchy, GoalId, GoalState, Goals, OUTCOME_RETRY_DELAY, cpu_allowance,
+    persist_outcome, persist_summary, persistence_error,
 };
 use crate::backend::Backend;
 use crate::cgroup::Domain;
@@ -90,6 +90,19 @@ impl Goal {
         self.usage = outcome.usage;
     }
 
+    fn settle_worker_outcome(
+        &mut self,
+        store: Option<&Store>,
+        result: StoredWorkerOutcome,
+    ) -> io::Result<()> {
+        self.pending_worker_outcome = Some(WorkerOutcome {
+            result,
+            staged: false,
+            retry_at: Instant::now(),
+        });
+        self.commit_worker_outcome(store)
+    }
+
     fn commit_worker_outcome(&mut self, store: Option<&Store>) -> io::Result<()> {
         let Some(outcome) = self.pending_worker_outcome.as_mut() else {
             return Ok(());
@@ -152,6 +165,15 @@ impl Goals {
         };
         if goal.summary.state != GoalState::Ready {
             return Reply::error(ErrorCode::InvalidState, "only a ready goal can start");
+        }
+        if matches!(
+            goal.summary.hierarchy,
+            Some(GoalHierarchy::Supervisor { .. })
+        ) {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "a supervisor reserves CPU for its children",
+            );
         }
         if goal
             .input_receipt()
@@ -325,13 +347,29 @@ impl Goals {
     }
 
     pub(super) fn cancel(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
+        let children: Vec<_> = self
+            .children(owner, id)
+            .filter(|child| child.has_live_child_work())
+            .map(|child| child.summary.id.clone())
+            .collect();
+        for child in children {
+            let reply = self.cancel_one(owner, &child);
+            if matches!(reply, Reply::Error { .. }) {
+                return reply;
+            }
+        }
+        self.cancel_one(owner, id)
+    }
+
+    fn cancel_one(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
         let Some(goal) = self.goals.get_mut(id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
         if goal.pending_worker_outcome.is_some() {
             return outcome_pending();
         }
-        match goal.summary.state {
+        let previous = goal.summary.state;
+        match previous {
             GoalState::Running => {
                 let run = goal.run.as_mut().expect("running goal has a worker");
                 let backend = self.backends.lookup(goal.summary.sandbox_sha256.as_deref());
@@ -343,8 +381,22 @@ impl Goals {
             GoalState::Ready | GoalState::Paused | GoalState::Cancelled => {}
             _ => return Reply::error(ErrorCode::InvalidState, "the goal already has an outcome"),
         }
-        goal.finish(GoalState::Cancelled, None, None);
-        if let Err(error) = persist_outcome(self.store.as_ref(), goal) {
+        let store = self.store.as_ref();
+        let settled = if goal.summary.hierarchy.is_some() {
+            let outcome = goal.collect_worker_outcome(GoalState::Cancelled, None, None);
+            if previous == GoalState::Running {
+                goal.settle_worker_outcome(store, outcome)
+            } else {
+                let store = store.expect("goal delegation requires durable state");
+                store
+                    .finish(owner, &outcome.summary, None, outcome.usage, None)
+                    .map(|()| goal.apply_worker_outcome(outcome))
+            }
+        } else {
+            goal.finish(GoalState::Cancelled, None, None);
+            persist_outcome(store, goal)
+        };
+        if let Err(error) = settled {
             return persistence_error(error);
         }
         let reply = Reply::Goal {
@@ -449,12 +501,7 @@ impl Goals {
             if let Some(receipt) = machine_receipt {
                 outcome.summary.machine = Some(receipt);
             }
-            goal.pending_worker_outcome = Some(WorkerOutcome {
-                result: outcome,
-                staged: false,
-                retry_at: Instant::now(),
-            });
-            if let Err(error) = goal.commit_worker_outcome(self.store.as_ref()) {
+            if let Err(error) = goal.settle_worker_outcome(self.store.as_ref(), outcome) {
                 let _ = persistence_error(error);
             }
         }

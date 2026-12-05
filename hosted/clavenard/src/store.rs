@@ -25,7 +25,7 @@ use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
 // Version 30 admits worker limit categories in goal events and reflex records.
-pub const SCHEMA_VERSION: u32 = 30;
+pub const SCHEMA_VERSION: u32 = 31;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -55,7 +55,8 @@ impl StoredWorkerOutcome {
             GoalState::CpuLimit
             | GoalState::MemoryLimit
             | GoalState::TimedOut
-            | GoalState::OutputLimit => expected.exit_code.is_none() && self.output.is_none(),
+            | GoalState::OutputLimit
+            | GoalState::Cancelled => expected.exit_code.is_none() && self.output.is_none(),
             _ => false,
         };
         let valid_machine = self.summary.machine.as_ref().is_none_or(|machine| {
@@ -266,6 +267,7 @@ impl Store {
                 usage,
             });
         }
+        crate::goals::validate_inventory(&goals)?;
         Ok(goals)
     }
 
@@ -308,12 +310,28 @@ impl Store {
         tx.commit().map_err(io::Error::other)
     }
 
-    pub fn insert(&self, owner: libc::uid_t, summary: &GoalSummary) -> io::Result<()> {
-        self.write(
-            "INSERT INTO goals(id,owner,summary) VALUES (?1,?2,?3)",
-            owner,
-            summary,
-        )
+    pub fn insert(
+        &self,
+        owner: libc::uid_t,
+        summary: &GoalSummary,
+        supervisor: Option<&GoalSummary>,
+    ) -> io::Result<()> {
+        let text = serde_json::to_string(summary)?;
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(io::Error::other)?;
+        if let Some(supervisor) = supervisor {
+            update_summary(&tx, owner, supervisor, None)?;
+        }
+        let changed = tx
+            .execute(
+                "INSERT INTO goals(id,owner,summary) VALUES (?1,?2,?3)",
+                params![summary.id.as_str(), owner, text],
+            )
+            .map_err(io::Error::other)?;
+        verify_change(changed)?;
+        tx.commit().map_err(io::Error::other)
     }
 
     pub fn update(
@@ -917,15 +935,6 @@ impl Store {
                 "DELETE FROM goals WHERE id=?1 AND owner=?2",
                 params![id.as_str(), owner],
             )
-            .map_err(io::Error::other)?;
-        verify_change(changed)
-    }
-
-    fn write(&self, sql: &str, owner: libc::uid_t, summary: &GoalSummary) -> io::Result<()> {
-        let text = serde_json::to_string(summary)?;
-        let changed = self
-            .connection
-            .execute(sql, params![summary.id.as_str(), owner, text])
             .map_err(io::Error::other)?;
         verify_change(changed)
     }

@@ -1,0 +1,189 @@
+//! Reserve CPU for one level of offline Linux child goals.
+
+use super::{EgressPolicy, Goal, GoalId, GoalState, GoalSummary, Goals, valid_sha256};
+use crate::protocol::{CreateGoal, ErrorCode, Reply};
+use crate::store::StoredGoal;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "role", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum GoalHierarchy {
+    Supervisor { reserved_cpu_ms: u32 },
+    Child { parent: GoalId },
+}
+
+impl Goal {
+    pub(super) fn has_live_child_work(&self) -> bool {
+        matches!(self.summary.state, GoalState::Ready | GoalState::Running)
+    }
+}
+
+impl Goals {
+    pub(super) fn prepare_hierarchy(
+        &self,
+        owner: libc::uid_t,
+        request: &mut CreateGoal,
+    ) -> Result<Option<GoalSummary>, Reply> {
+        if request.child_cpu_ms.is_none() && request.parent.is_none() {
+            return Ok(None);
+        }
+        if request.egress != EgressPolicy::Offline
+            || request.definition.is_some()
+            || request.model_tokens.is_some()
+            || request.inference_requests.is_some()
+            || request.tool_calls.is_some()
+        {
+            return Err(Reply::error(
+                ErrorCode::Forbidden,
+                "goal delegation requires offline worker authority",
+            ));
+        }
+        if self.store.is_none() {
+            return Err(Reply::error(
+                ErrorCode::Unavailable,
+                "goal delegation requires durable state",
+            ));
+        }
+        if let Some(budget) = request.child_cpu_ms {
+            if request.parent.is_some() || request.cpu_ms.is_some() {
+                return Err(Reply::error(
+                    ErrorCode::InvalidRequest,
+                    "choose a supervisor CPU budget or a child goal",
+                ));
+            }
+            request.cpu_ms = Some(budget);
+            return Ok(None);
+        }
+        let parent = self
+            .goals
+            .get(
+                request
+                    .parent
+                    .as_ref()
+                    .expect("a child names its supervisor"),
+            )
+            .filter(|goal| goal.owner == owner)
+            .ok_or_else(|| Reply::error(ErrorCode::NotFound, "the supervisor does not exist"))?;
+        let mut updated = parent.summary.clone();
+        let Some(GoalHierarchy::Supervisor { reserved_cpu_ms }) = &mut updated.hierarchy else {
+            return Err(Reply::error(
+                ErrorCode::Forbidden,
+                "the parent has no delegable CPU budget",
+            ));
+        };
+        if updated.state != GoalState::Ready {
+            return Err(Reply::error(
+                ErrorCode::InvalidState,
+                "the supervisor is inactive",
+            ));
+        }
+        let cpu = request.cpu_ms.filter(|cpu| *cpu > 0).ok_or_else(|| {
+            Reply::error(
+                ErrorCode::InvalidRequest,
+                "supply a positive CPU budget for the child",
+            )
+        })?;
+        *reserved_cpu_ms = reserved_cpu_ms
+            .checked_add(cpu)
+            .filter(|total| updated.cpu_ms.is_some_and(|budget| *total <= budget))
+            .ok_or_else(|| {
+                Reply::error(ErrorCode::Limit, "the supervisor CPU budget is exhausted")
+            })?;
+        let timeout = request.timeout_ms.unwrap_or(updated.timeout_ms);
+        if timeout > updated.timeout_ms {
+            return Err(Reply::error(
+                ErrorCode::Limit,
+                "the child wall time exceeds its supervisor's allowance",
+            ));
+        }
+        if request.sandbox_sha256.is_some() && request.sandbox_sha256 != updated.sandbox_sha256 {
+            return Err(Reply::error(
+                ErrorCode::Forbidden,
+                "the child must use its supervisor's sandbox",
+            ));
+        }
+        request.sandbox_sha256.clone_from(&updated.sandbox_sha256);
+        request.timeout_ms = Some(timeout);
+        Ok(Some(updated))
+    }
+
+    pub(super) fn children<'a>(
+        &'a self,
+        owner: libc::uid_t,
+        id: &'a GoalId,
+    ) -> impl Iterator<Item = &'a Goal> {
+        self.goals.values().filter(move |goal| {
+            goal.owner == owner
+                && matches!(&goal.summary.hierarchy, Some(GoalHierarchy::Child { parent }) if parent == id)
+        })
+    }
+}
+
+pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid Hosted goal hierarchy");
+    let summaries: BTreeMap<_, _> = goals
+        .iter()
+        .map(|goal| (&goal.summary.id, &goal.summary))
+        .collect();
+    let mut child_reservations = BTreeMap::<_, u32>::new();
+    for goal in goals {
+        let summary = &goal.summary;
+        let Some(hierarchy) = &summary.hierarchy else {
+            continue;
+        };
+        let cpu = summary
+            .cpu_ms
+            .filter(|budget| *budget > 0)
+            .ok_or_else(invalid)?;
+        if summary.egress != EgressPolicy::Offline
+            || !summary.sandbox_sha256.as_deref().is_some_and(valid_sha256)
+            || summary.definition.is_some()
+            || summary.model_token_ceiling.is_some()
+            || summary.inference_request_ceiling.is_some()
+            || summary.tool_call_ceiling.is_some()
+            || summary.checkpoint_generation.is_some()
+            || goal.input.is_some()
+        {
+            return Err(invalid());
+        }
+        match hierarchy {
+            GoalHierarchy::Supervisor { reserved_cpu_ms } => {
+                if *reserved_cpu_ms > cpu
+                    || !matches!(
+                        summary.state,
+                        GoalState::Ready | GoalState::Cancelled | GoalState::Closed
+                    )
+                    || summary.worker_sha256.is_some()
+                    || goal.output.is_some()
+                    || goal.usage.is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+            GoalHierarchy::Child { parent } => {
+                let supervisor = summaries.get(parent).ok_or_else(invalid)?;
+                let Some(GoalHierarchy::Supervisor { reserved_cpu_ms }) =
+                    supervisor.hierarchy.as_ref()
+                else {
+                    return Err(invalid());
+                };
+                if summary.sandbox_sha256 != supervisor.sandbox_sha256
+                    || summary.timeout_ms > supervisor.timeout_ms
+                    || summary.state == GoalState::Paused
+                    || matches!(summary.state, GoalState::Ready | GoalState::Running)
+                        && supervisor.state != GoalState::Ready
+                {
+                    return Err(invalid());
+                }
+                let total = child_reservations.entry(parent).or_default();
+                *total = total
+                    .checked_add(cpu)
+                    .filter(|total| total <= reserved_cpu_ms)
+                    .ok_or_else(invalid)?;
+            }
+        }
+    }
+    Ok(())
+}
