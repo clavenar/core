@@ -16,7 +16,7 @@ from boot_bundle import (
 from host_json import decode_json
 from machine_checkpoint import (
     MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_RECORD, MODEL_TOKEN_BUDGET_EXHAUSTED, MODEL_TOKEN_RESERVATION,
-    confirm_native_checkpoint_inspection, native_model_plan_receipt, native_model_usage,
+    confirm_native_checkpoint_inspection, model_search_reply, native_model_plan_receipt, native_model_usage,
     valid_native_checkpoint_text,
 )
 from qemu_native import NETWORK_PEERS
@@ -432,12 +432,7 @@ def recovered_model_search(spec, provenance, tree, data, *, before_replacement=F
                 or path != provenance["guest_path"] or spec["input_sha256"] != provenance["sha256"]
                 or provenance.get("tree_sha256") != tree["sha256"] or sha256(data).hexdigest() != provenance["sha256"]):
             raise ValueError("the offline search source must match the selected file from the approved snapshot")
-        # Match the pinned grep worker's newline handling when measuring the expected reply.
-        lines = data.split(b"\n")
-        matches = [line + b"\n" for line in lines[:-1] if b"Hello" in line]
-        if b"Hello" in lines[-1]:
-            matches.append(lines[-1])
-        reply = b"".join(matches)
+        reply = model_search_reply(data)
         try:
             display = reply.decode("utf-8")
         except UnicodeDecodeError as error:

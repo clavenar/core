@@ -3289,7 +3289,13 @@ retained file. Publication proof schema 2 also records the Native
 architecture, release manifest and search worker SHA-256. A restored
 snapshot carries this record into its new owner review.
 
-After approving the restored tree, use an `inspect-native-search` spec
+The replacement publication record keeps the original file and matching
+result digests alongside the new file and reviewed batch. When the journal
+retains the previous generation, backup verification checks the search
+against those original bytes and verifies the exact replacement. A pruned
+copy retains the digests. Both forms carry the saved model checkpoint.
+
+After approving a restored rename, use an `inspect-native-search` spec
 with `"apply_model_action":"search"`, the renamed file as `source` and
 its SHA-256 as `input_sha256`. Pass the restored tree as
 `--tree-from-machine` with `--tree-sha256` and select that same file with

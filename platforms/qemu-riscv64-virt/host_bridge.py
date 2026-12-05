@@ -1015,7 +1015,7 @@ def run_command(parser, lease_options, args, boot_sources):
                                             args.output, args.artifact_sha256)
             else:
                 exported = export_tree(args.export_tree, args.tree_sha256, args.output)
-            print(json.dumps(exported, sort_keys=True))
+            print(json.dumps(exported, sort_keys=True, separators=(",", ":")))
         except (OSError, ValueError) as error:
             parser.error(str(error))
         return 0

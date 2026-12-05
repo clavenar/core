@@ -360,7 +360,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                             contents = confirm_tree_write(sd_copy.path, sd_copy.digest, base.image,
                                                           scratch=sd_media.get("scratch", False))
                             disk.write_bytes(contents)
-                        if (goal and goal.receipt["definition"] == "rename-input"
+                        if (goal and goal.receipt["definition"] in ("rename-input", "replace-input")
                                 and goal.receipt.get("apply_model_action") == "search"):
                             model_publication = capture_model_publication(
                                 tree_image(disk), checkpoint_image(checkpoint_disk), record.data, goal.receipt,

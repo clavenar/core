@@ -304,6 +304,15 @@ def native_model_plan_receipt(action, prompt, generated):
     return {**usage, "model_action": action, "reply_sha256": sha256(reply).hexdigest()}
 
 
+def model_search_reply(data):
+    # The guest grep worker preserves line feeds in matching lines.
+    lines = data.split(b"\n")
+    matches = [line + b"\n" for line in lines[:-1] if b"Hello" in line]
+    if b"Hello" in lines[-1]:
+        matches.append(lines[-1])
+    return b"".join(matches)
+
+
 def valid_native_checkpoint_text(reply, resource):
     if not resource:
         return 1 <= len(reply) <= 63 and all(0x20 <= byte <= 0x7e for byte in reply)
