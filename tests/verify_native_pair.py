@@ -22,7 +22,7 @@ from boot_bundle import (
     verify_wasi_command_imports, verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from boot_images import snapshot
-from machine_artifact import EMPTY_TREE
+from machine_artifact import EMPTY_TREE, latest_tree
 from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_goal import WASI_REPLY_LINE, inspect_wasi_imports, wasi_command_steps, wasi_console_reply
 from qemu_artifacts import build_cargo_example, newc_archive
@@ -456,6 +456,60 @@ def verify_managed_checkpoint(source, target, root):
     return terminals
 
 
+def verify_earlier_tree(target, root, deleted, inventory, replacement_image):
+    final = inventory["tree"]["sha256"]
+    archive = root / "update-backup.json"
+    backup = owner_action("--backup-tree", deleted, "--tree-sha256", final, "--output", archive)
+    backup_pin = backup["backup_sha256"]
+    checked = owner_action("--verify-tree-backup", archive, "--backup-sha256", backup_pin)
+    assert checked["source_machine_id"] == inventory["machine_id"] and checked["tree"]["sha256"] == final
+    previous = inventory["previous"]
+    assert previous["generation"] == 2 and previous["directories"] == inventory["directories"]
+    path = "/work/note.txt"
+    path_hex = path.encode().hex()
+    contents = b"updated"
+    measurement = {"bytes": len(contents), "sha256": sha256(contents).hexdigest()}
+    assert previous["files"] == [{"path_hex": path_hex, **measurement}]
+    changes = {"files": [{"path_hex": path_hex, "operation": "delete",
+                          "before": measurement, "after": None}], "directories": []}
+    assert inventory["changes"] == checked["changes"] == changes
+    assert checked["previous"] == previous and checked["files"] == []
+
+    restored = root / "earlier-tree"
+    receipt = owner_action("--restore-tree-backup", archive, "--backup-sha256", backup_pin,
+                           "--tree-generation", str(previous["generation"]), "--machine-dir", restored)
+    provenance = {"backup_sha256": backup_pin, "source_machine_id": checked["source_machine_id"],
+                  "source_tree_sha256": final, "generation": previous["generation"]}
+    assert receipt["restored_from"] == provenance
+    tree = receipt["tree"]
+    assert tree["state"] == "pending" and tree["sha256"] not in (final, sha256(replacement_image).hexdigest())
+    assert receipt["machine_id"] != provenance["source_machine_id"]
+    assert all(tree[field] == previous[field] for field in ("generation", "revision", "checksum", "batch_sha256"))
+    restored_image = (restored / "tree.img").read_bytes()
+    assert latest_tree(restored_image) == latest_tree(replacement_image)
+    options = ("--tree-from-machine", restored, "--tree-sha256", tree["sha256"])
+    managed(target, root / "earlier-unapproved", "inspect-tree", *options, succeeds=False)
+    assert review_tree(restored, tree["sha256"])["state"] == "approved"
+    inspected = managed(target, root / "earlier-inspected", "inspect-tree", *options)
+    assert inspected["storage"]["state"] == "unchanged"
+    assert inspected["storage"]["generation"] == previous["generation"]
+    assert inspected["input_tree"]["machine_id"] == receipt["machine_id"]
+    assert inspected["input_tree"]["sha256"] == tree["sha256"]
+    restored_inventory = owner_action("--tree-inventory", restored, "--tree-sha256", tree["sha256"])
+    assert restored_inventory["previous"] is None and "changes" not in restored_inventory
+    assert restored_inventory["directories"] == previous["directories"]
+    assert restored_inventory["files"] == previous["files"]
+    exported = root / "earlier-note.txt"
+    transfer = owner_action("--export-tree", restored, "--tree-sha256", tree["sha256"], "--tree-file", path,
+                            "--artifact-sha256", measurement["sha256"], "--output", exported)
+    assert transfer["native_tree"]["backup_sha256"] == backup_pin and exported.read_bytes() == contents
+    assert (restored / "tree.img").read_bytes() == restored_image
+    assert sha256(archive.read_bytes()).hexdigest() == backup_pin
+    return {"restored_from": provenance, "tree_sha256": tree["sha256"], "checksum": tree["checksum"],
+            "batch_sha256": tree["batch_sha256"], "approval": receipt["machine_id"],
+            "consumer": inspected["machine_id"], "changes": changes}
+
+
 def verify_reviewed_tree_updates(source, target, root):
     if source.metadata.get("extended_tree_template") is None:
         return
@@ -488,11 +542,15 @@ def verify_reviewed_tree_updates(source, target, root):
     assert review_tree(deleted, final)["state"] == "approved"
     verified = managed(target, root / "update-returned", "inspect-tree", "--tree-from-machine", deleted, "--tree-sha256", final)
     assert verified["storage"]["state"] == "unchanged" and verified["storage"]["generation"] == 3
+    replacement_image = (replaced / "tree.img").read_bytes()
+    recovery = verify_earlier_tree(target, root, deleted, inventory, replacement_image)
     assert (original / "tree.img").read_bytes() == initial
-    assert sha256((replaced / "tree.img").read_bytes()).hexdigest() == receipt["sha256"]
+    assert (replaced / "tree.img").read_bytes() == replacement_image
+    assert sha256(replacement_image).hexdigest() == receipt["sha256"]
     assert sha256((deleted / "tree.img").read_bytes()).hexdigest() == final
     return {"initial_sha256": pin, "replacement_sha256": receipt["sha256"], "deletion_sha256": final,
-            "generations": [first["tree"]["generation"], receipt["generation"], third["tree"]["generation"]]}
+            "generations": [first["tree"]["generation"], receipt["generation"], third["tree"]["generation"]],
+            "earlier_generation": recovery}
 
 
 def verify_pruned_tree(source, target, root):
@@ -930,13 +988,15 @@ def verify_pair(first, second, revision=None):
             verify_checkpoint_cancel(source, target, Path(directory))
             verify_checkpoint(source, target, Path(directory))
             verify_pruned_tree(source, target, Path(directory))
-            verify_reviewed_tree_updates(source, target, Path(directory))
+            updates = verify_reviewed_tree_updates(source, target, Path(directory))
             verify_upgraded_tree(source, target, Path(directory))
             verify_extended_tree(source, target, Path(directory))
             verify_tree(source, target, Path(directory))
-            directions.append({"source": source.arch, "target": target.arch, "backup": backup,
-                               "checkpoint": checkpoint, "interrupted": interrupted,
-                               "publication_policy": publication})
+            direction = {"source": source.arch, "target": target.arch, "backup": backup,
+                         "checkpoint": checkpoint, "interrupted": interrupted, "publication_policy": publication}
+            if updates is not None:
+                direction["reviewed_updates"] = updates
+            directions.append(direction)
     result = {"revision": first.metadata["git_revision"], "core_version": first.metadata["kernel_version"],
               "amd64_accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg"), "directions": directions,
               "manifests": {bundle.arch: bundle.manifest_sha256 for bundle in (first, second)}}
