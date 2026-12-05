@@ -1,5 +1,6 @@
 """Host representation of the bounded native full-tree journal image."""
 
+from base64 import b64decode, b64encode
 from fcntl import LOCK_EX, LOCK_SH, flock
 from hashlib import sha256
 import os
@@ -13,7 +14,7 @@ from struct import pack, pack_into, unpack_from
 from typing import NamedTuple
 from zlib import crc32
 
-from machine_checkpoint import NATIVE_PEERS, revoke_checkpoint
+from machine_checkpoint import MIN_BYTES as NATIVE_CHECKPOINT_BYTES, MODEL_PLAN, NATIVE_PEERS, native_checkpoint_receipt, revoke_checkpoint
 from machine_record import cancel_machine, load_state, read_status, retain_read_only, sync_directory, write_state
 
 SECTOR_BYTES = 512
@@ -714,6 +715,71 @@ def organizer_publication(image, machine):
     return verified_organizer_publication(image, publication)
 
 
+def verified_model_publication(image, publication):
+    fields = {"schema", "machine_id", "source_path", "path", "sha256", "source_tree_sha256",
+              "batch_sha256", "revision", "launch", "checkpoint"}
+    if (not isinstance(publication, dict) or set(publication) != fields
+            or type(publication["schema"]) is not int or publication["schema"] != 1
+            or not text_matches(publication["machine_id"], r"[a-f0-9]{32}")
+            or not text_matches(publication["source_tree_sha256"], r"[a-f0-9]{64}")):
+        raise ValueError("unrecognized reviewed model publication")
+    source, path = publication["source_path"], publication["path"]
+    if not isinstance(source, str) or not isinstance(path, str) or source.rpartition("/")[0] != path.rpartition("/")[0]:
+        raise ValueError("invalid reviewed model rename paths")
+    source, path = artifact_path(source).encode("utf-8"), artifact_path(path).encode("utf-8")
+    latest = latest_tree(image)
+    if latest is None:
+        raise ValueError("a reviewed model publication requires a committed tree")
+    data = latest.contents.files.get(path)
+    if (data is None or source in latest.contents.files or sha256(data).hexdigest() != publication["sha256"]
+            or latest.contents.batch_digest != publication["batch_sha256"]
+            or type(publication["revision"]) is not int or latest.contents.revision != publication["revision"]):
+        raise ValueError("the reviewed model rename differs from its committed tree")
+    launch = publication["launch"]
+    roles = {"goal_id", "child_id", "search_helper", "reviewer_id"}
+    if (not isinstance(launch, dict) or set(launch) != roles
+            or not all(text_matches(handle, r"0x[0-9a-f]{16}") for handle in launch.values())
+            or len(set(launch.values())) != len(roles)):
+        raise ValueError("the reviewed model rename requires distinct guest roles")
+    checkpoint = publication["checkpoint"]
+    if (not isinstance(checkpoint, dict)
+            or set(checkpoint) != {"source_machine_id", "trust_anchor_sha256", "sha256", "image_base64"}
+            or not text_matches(checkpoint["source_machine_id"], r"[a-f0-9]{32}")
+            or checkpoint["source_machine_id"] == publication["machine_id"]
+            or not text_matches(checkpoint["trust_anchor_sha256"], r"[a-f0-9]{64}")
+            or not isinstance(checkpoint["image_base64"], str)
+            or len(checkpoint["image_base64"]) != 4 * ((NATIVE_CHECKPOINT_BYTES + 2) // 3)):
+        raise ValueError("invalid reviewed model checkpoint source")
+    journal = b64decode(checkpoint["image_base64"], validate=True)
+    receipt = native_checkpoint_receipt(journal)
+    if (b64encode(journal).decode("ascii") != checkpoint["image_base64"] or receipt["sha256"] != checkpoint["sha256"]
+            or receipt.get("checkpoint_operation") != MODEL_PLAN or receipt.get("model_action") != "search"):
+        raise ValueError("the published rename requires the verified model search decision")
+    return publication
+
+
+def capture_model_publication(image, checkpoint, machine, goal):
+    update = goal["file_update"]
+    source = machine["checkpoint_source"]
+    origin = source.get("restored_from", source)
+    proof = {
+        "schema": 1, "machine_id": machine["machine_id"], "source_path": update["source"],
+        "path": update["destination"], "sha256": update["output_sha256"],
+        "source_tree_sha256": machine["input_tree"]["sha256"],
+        "batch_sha256": goal["batch_sha256"], "revision": goal["publication_revision"],
+        "launch": {key: goal[key] for key in ("goal_id", "child_id", "search_helper", "reviewer_id")},
+        "checkpoint": {"source_machine_id": origin["machine_id"], "trust_anchor_sha256": source["trust_anchor_sha256"],
+                       "sha256": source["sha256"], "image_base64": b64encode(checkpoint).decode("ascii")},
+    }
+    return verified_model_publication(image, proof)
+
+
+def model_publication(image, machine):
+    if "model_publication" in machine:
+        return verified_model_publication(image, machine["model_publication"])
+    return None
+
+
 def tree_inventory(directory, digest):
     image, machine = checked_tree(directory, digest, ("pending", "approved"),
                                   "tree inventory requires a retained snapshot with the requested digest")
@@ -721,6 +787,8 @@ def tree_inventory(directory, digest):
     publication = organizer_publication(image, machine)
     if publication is not None:
         inventory["publication"] = publication
+    if (model := model_publication(image, machine)) is not None:
+        inventory["model_publication"] = model
     return inventory
 
 
@@ -739,6 +807,8 @@ def approved_tree_seed(directory, digest):
     publication = organizer_publication(image, machine)
     if publication is not None:
         provenance["publication"] = publication
+    if (model := model_publication(image, machine)) is not None:
+        provenance["model_publication"] = model
     return base, provenance
 
 

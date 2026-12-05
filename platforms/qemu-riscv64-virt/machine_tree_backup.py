@@ -9,14 +9,16 @@ from boot_bundle import read_limited
 from host_json import decode_json
 
 from machine_artifact import (
-    TREE_MAX_BYTES, approved_tree, image_inventory, install_verified, latest_tree, pruned_tree_image, retain_tree,
-    organizer_publication, tree_origin_machine, tree_receipt, upgraded_tree_image, verified_organizer_publication,
+    TREE_MAX_BYTES, approved_tree, image_inventory, install_verified, latest_tree, model_publication,
+    organizer_publication, pruned_tree_image, retain_tree, tree_origin_machine, tree_receipt, upgraded_tree_image,
+    verified_model_publication, verified_organizer_publication,
 )
+from machine_checkpoint import MIN_BYTES as NATIVE_CHECKPOINT_BYTES
 from machine_record import MachineRecord, runtime_directory
 
 
 STORAGE_RECEIPT = ("state", "generation", "checksum", "revision", "batch_sha256")
-MAX_BACKUP_BYTES = 4 * ((TREE_MAX_BYTES + 2) // 3) + 4096
+MAX_BACKUP_BYTES = 4 * ((TREE_MAX_BYTES + 2) // 3 + (NATIVE_CHECKPOINT_BYTES + 2) // 3) + 4096
 TREE_RECEIPT = ("generation", "checksum", "revision", "batch_sha256", "bytes", "sha256", "files")
 
 
@@ -31,7 +33,9 @@ def load_tree_backup(path, pin):
         fields.add("publication")
     if schema == 3:
         fields.add("origin_machine_id")
-    if (type(schema) is not int or schema not in (1, 2, 3) or set(document) != fields
+    if schema == 4:
+        fields.add("model_publication")
+    if (type(schema) is not int or schema not in (1, 2, 3, 4) or set(document) != fields
             or not isinstance(document["source_machine_id"], str)
             or not re.fullmatch(r"[a-f0-9]{32}", document["source_machine_id"])):
         raise ValueError("unrecognized native tree backup")
@@ -55,6 +59,8 @@ def load_tree_backup(path, pin):
         raise ValueError("native tree backup receipt differs from the journal")
     if schema == 2:
         verified_organizer_publication(image, document["publication"])
+    if schema == 4:
+        verified_model_publication(image, document["model_publication"])
     return image, document
 
 
@@ -66,6 +72,8 @@ def verify_tree_backup(path, pin):
         result["publication"] = document["publication"]
     if document["schema"] == 3:
         result["origin_machine_id"] = document["origin_machine_id"]
+    if document["schema"] == 4:
+        result["model_publication"] = document["model_publication"]
     return result
 
 
@@ -90,6 +98,9 @@ def restore_tree_backup(path, pin, directory, review_ms=None):
     restored_from = {"source_machine_id": document["source_machine_id"], "backup_sha256": pin}
     if document["schema"] == 3:
         restored_from["origin_machine_id"] = document["origin_machine_id"]
+    if document["schema"] == 4:
+        provenance["model_publication"] = document["model_publication"]
+        restored_from["origin_machine_id"] = document["model_publication"]["machine_id"]
     return retain_offline_tree(directory, image, document["storage"], "offline-restore", review_ms,
                                restored_from=restored_from, **provenance)
 
@@ -103,6 +114,8 @@ def upgrade_tree(directory, digest, target, review_ms=None):
     provenance = {}
     if publication is not None:
         provenance["publication"] = verified_organizer_publication(image, publication)
+    if (model := model_publication(original, machine)) is not None:
+        provenance["model_publication"] = verified_model_publication(image, model)
     lineage = {"source_machine_id": machine["machine_id"], "tree_sha256": digest,
                "origin_machine_id": tree_origin_machine(machine)}
     return retain_offline_tree(target, image, storage, "offline-format-upgrade", review_ms,
@@ -114,8 +127,11 @@ def prune_tree_history(directory, digest, target, review_ms=None):
     image = pruned_tree_image(original)
     lineage = {"source_machine_id": machine["machine_id"], "tree_sha256": digest,
                "origin_machine_id": tree_origin_machine(machine)}
+    provenance = {}
+    if (model := model_publication(original, machine)) is not None:
+        provenance["model_publication"] = verified_model_publication(image, model)
     return retain_offline_tree(target, image, machine["storage"], "offline-history-prune", review_ms,
-                               pruned_from=lineage)
+                               pruned_from=lineage, **provenance)
 
 
 def backup_tree(directory, digest, output):
@@ -130,6 +146,8 @@ def backup_tree(directory, digest, output):
     publication = organizer_publication(image, machine)
     if publication is not None:
         document.update(schema=2, publication=publication)
+    elif (model := model_publication(image, machine)) is not None:
+        document.update(schema=4, model_publication=model)
     elif (origin := tree_origin_machine(machine)) != machine["machine_id"]:
         document.update(schema=3, origin_machine_id=origin)
     encoded = (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")

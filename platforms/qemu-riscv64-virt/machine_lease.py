@@ -19,7 +19,7 @@ from machine_checkpoint import (
     confirm_native_checkpoint_inspection, confirm_pending_native_checkpoint,
     confirm_terminal, retain_pause,
 )
-from machine_artifact import EMPTY_TREE, inspect_scratch, retain_tree, review_deadline
+from machine_artifact import EMPTY_TREE, capture_model_publication, inspect_scratch, retain_tree, review_deadline, tree_image
 from machine_goal import NATIVE_CHECKPOINT_GOAL
 from machine_record import cancellation_requested, control_endpoint, runtime_directory, retain_read_only
 from machine_resources import Limits, counters, cpu_exhausted, drain, worker_group
@@ -350,6 +350,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 record.data["checkpoint"] = disposition
             if scratch and record:
                 artifact = None
+                model_publication = None
                 storage = {"state": "discarded"}
                 if result != "finished" and goal and goal.publication_attempt is not None:
                     storage = {"state": "unconfirmed", "attempt": goal.publication_attempt}
@@ -359,6 +360,11 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                             contents = confirm_tree_write(sd_copy.path, sd_copy.digest, base.image,
                                                           scratch=sd_media.get("scratch", False))
                             disk.write_bytes(contents)
+                        if (goal and goal.receipt["definition"] == "rename-input"
+                                and goal.receipt.get("apply_model_action") == "search"):
+                            model_publication = capture_model_publication(
+                                tree_image(disk), checkpoint_image(checkpoint_disk), record.data, goal.receipt,
+                            )
                         base_revision = goal.receipt.get("base_revision") if goal else None
                         storage, artifact = inspect_scratch(disk, record.directory, artifact_path,
                                                             goal.output_sha256 if goal else None, base,
@@ -388,6 +394,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                     except (OSError, ValueError):
                         code, result = 1, "failed"
                 record.data["storage"] = storage
+                if result == "finished" and model_publication is not None:
+                    record.data["model_publication"] = model_publication
                 if artifact and review_ms is not None:
                     artifact.update(review_deadline(review_ms))
                 if artifact_path:

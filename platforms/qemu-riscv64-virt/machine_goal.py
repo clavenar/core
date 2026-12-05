@@ -41,6 +41,18 @@ REVIEW = (rb"(?ms)^reviewed by supervisor=(?P<reviewer_id>" + HANDLE + rb") goal
 COMMIT_REVIEWED_BATCH = "goal commit --digest {batch_sha256}"
 
 
+def publication_audit_step(source, destination):
+    return (
+        "goal audit --publication-digest --last-closed",
+        rb'(?m)^source="' + re.escape(source.encode("ascii"))
+        + rb'" new_name="' + re.escape(destination.encode("ascii"))
+        + rb'" base=(?P<published_base>[0-9]+)'
+        rb" revision=(?P<publication_revision>[0-9]+) outcome=published goal=(?P<published_goal>" + HANDLE + rb")"
+        rb" reviewer=(?P<published_reviewer>" + HANDLE + rb") staged_by=(?P<published_child>" + HANDLE
+        + rb") batch_sha256=(?P<published_batch>[0-9a-f]{64})\r?$",
+    )
+
+
 def unleashed_gem_loopback(response):
     rows = [line for line in response.splitlines() if line.startswith(b"gem loopback ")]
     if len(rows) == 1:
@@ -169,6 +181,8 @@ def rename_input(spec, provenance, *, search_bytes=None):
         (COMMIT_REVIEWED_BATCH, b"rename committed"),
         ("goal close", b"goal closed"),
     )
+    if search_bytes is not None:
+        steps += (publication_audit_step(source, dest),)
     return steps, directory.rstrip("/") + "/" + dest, provenance["sha256"]
 
 
@@ -703,13 +717,7 @@ def native_organizer_steps(network, policy_status, audit, source_name, destinati
          rb"(?m)^publication goal=(?P<observed_goal>" + HANDLE
          + rb") outcome=published renames=1 reviewer=(?P<observed_reviewer>" + HANDLE + rb")\r?$"),
         ("goal close", b"goal closed"),
-        ("goal audit --publication-digest --last-closed",
-         rb'(?m)^source="' + re.escape(source.encode("ascii"))
-         + rb'" new_name="' + re.escape(destination.encode("ascii"))
-         + rb'" base=(?P<published_base>[0-9]+)'
-         rb" revision=(?P<publication_revision>[0-9]+) outcome=published goal=(?P<published_goal>" + HANDLE
-         + rb") reviewer=(?P<published_reviewer>" + HANDLE + rb") staged_by=(?P<published_child>" + HANDLE
-         + rb") batch_sha256=(?P<published_batch>[0-9a-f]{64})\r?$"),
+        publication_audit_step(source, destination),
     )
 
 

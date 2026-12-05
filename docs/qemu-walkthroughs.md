@@ -3274,6 +3274,12 @@ granted file. A match stages the rename for independent review and
 commit in the private tree. The retained successor is available for
 the owner's tree approval.
 
+Backing up the approved successor preserves the read-only model journal
+and reviewed rename in `model_publication`. Tree backup verification
+checks the saved search decision and the reviewed batch against the
+retained file. A restored snapshot carries the same publication record
+into its new owner review.
+
 Use the paired acceptance script with the same TAP to exercise both
 architectures. The service should observe one tool invocation per
 producer, for a total of two.
