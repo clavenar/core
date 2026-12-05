@@ -837,9 +837,13 @@ def export_tree_file(directory, digest, path, destination, expected=None):
     publication = organizer_publication(image, machine)
     if publication is not None and publication["path"] == path:
         receipt["publication"] = publication
+    model = model_publication(image, machine)
+    if model is not None and model["path"] == path:
+        receipt["model_publication"] = model
     if re.fullmatch(r"/work/[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", path):
         restored = machine.get("restored_from", {})
-        source = receipt.get("publication", {}).get("machine_id", tree_origin_machine(machine))
+        selected_publication = receipt.get("publication") or receipt.get("model_publication")
+        source = selected_publication["machine_id"] if selected_publication else tree_origin_machine(machine)
         native_tree = {"source_machine_id": source, "approved_machine_id": machine["machine_id"],
                        "tree_sha256": digest, "guest_path": path, "file_sha256": receipt["sha256"]}
         if restored:
@@ -854,9 +858,12 @@ def export_tree(directory, digest, destination):
     image, machine = approved_tree(directory, digest)
     tree = machine["tree"]
     publication = organizer_publication(image, machine)
+    model = model_publication(image, machine)
     install_verified(destination, image, lambda path: verified_tree(path, tree, machine["storage"]), 0o600)
     exported = {"machine_id": machine["machine_id"], "sha256": digest, "bytes": len(image),
                 "generation": tree["generation"], "batch_sha256": tree["batch_sha256"]}
     if publication is not None:
         exported["publication"] = publication
+    if model is not None:
+        exported["model_publication"] = model
     return exported

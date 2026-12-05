@@ -3280,6 +3280,14 @@ checks the saved search decision and the reviewed batch against the
 retained file. A restored snapshot carries the same publication record
 into its new owner review.
 
+After approving the restored tree, export its reviewed file with
+`--export-tree`, `--tree-sha256`, `--tree-file`, `--artifact-sha256` and
+`--output`. The receipt includes the model publication record and the
+Native tree identity. Pass the exported file and saved receipt to Hosted
+`grant-input` with `--native-tree-receipt`. The Hosted input receipt
+records the exact file, tree, backup and approval used by the worker.
+[Hosted input handoff](#run-and-recover-a-native-organizer-publication)
+
 Use the paired acceptance script with the same TAP to exercise both
 architectures. The service should observe one tool invocation per
 producer, for a total of two.
