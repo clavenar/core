@@ -117,7 +117,7 @@ entries! {
     GrantFile {
         "goal grant-file [mode] <path>" => "Grant a read-only file. Choose at most one mode",
         "  --directory" => "Grant read-only access confined to this directory",
-        "  --read-pair <first> <second>" => "Grant two read-only files under the goal's read budget",
+        "  --read-pair <first> <second>" => "Grant two read-only files or confined directories",
         "  --stage-rename" => "Grant staging access (repeat for a two-rename goal)",
         "  --stage-rename --destination <basename>" => "Limit staging to one exact basename",
         "  --stage-write <literal> <path> [--hex]" => "Grant exact replacement bytes. --hex decodes the literal",

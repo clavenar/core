@@ -236,7 +236,7 @@ pub fn grant_directory(goal: usize, fd: usize) -> bool {
     ) == 0
 }
 
-/// Attaches two files to a ready goal in the supplied order.
+/// Attaches two read-only files or confined directories to a ready goal.
 pub fn grant_read_pair(goal: usize, first: usize, second: usize) -> bool {
     ecall(
         SYS_GOAL_GRANT_FILE,

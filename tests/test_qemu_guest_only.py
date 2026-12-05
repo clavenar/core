@@ -581,6 +581,29 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal budget", b"read_bytes=0 read_limit_bytes=13 read_remaining_bytes=13")
                 self.expect_line("goal close", b"goal closed")
 
+    def test_goal_read_pair_confines_directories(self):
+        with TemporaryDirectory(prefix="clavenar-goal-pair-directories-") as directory:
+            path = Path(directory) / "external.elf"
+            build_external_probe(path, source="tests/fixtures/goal_read_pair.rs")
+            with self.boot_shell(qemu_args=("-initrd", shell_program_archive(path))):
+                for folder in ("/inputs", "/inputs/left", "/inputs/right", "/outside"):
+                    self.shell.command(f"mkdir {folder}")
+                self.shell.command("write /inputs/left/left.txt left")
+                self.shell.command("write /inputs/left.txt left")
+                self.shell.command("write /inputs/right/right.txt right")
+                self.shell.command("write --secret /inputs/right/secret.txt hidden")
+                for first in ("/inputs/left", "/inputs/left.txt"):
+                    self.create_goal("--read-under /inputs --read-bytes 13")
+                    grant = f"goal grant-file --read-pair {first}"
+                    self.expect_line(f"{grant} /outside", b"cannot grant file")
+                    self.expect_line(f"{grant} /inputs/right", b"file granted")
+                    self.expect_line("goal audit --file-grants", b"mode=read-pair denied=outside-policy caller=shell")
+                    self.expect_line("agent run hello --wasm-file left.txt", b"cannot start agent")
+                    self.shell.command("goal run external")
+                    self.expect_line("wait external", b"external exited 0x0000000000000000")
+                    self.expect_line("goal budget", b"read_bytes=13 read_limit_bytes=13 read_remaining_bytes=0")
+                    self.expect_line("goal close", b"goal closed")
+
     def test_external_elf_evaluates_a_wasm_constant(self):
         with TemporaryDirectory(prefix="clavenar-wasm-") as directory:
             worker = build_cargo_example(Path(directory), "wasm_const")

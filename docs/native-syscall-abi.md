@@ -931,7 +931,7 @@ agent's reply-byte allowance.
 | 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time, 3 for RamFS reads, 4 for HTTPS receive, 5 for staged replacement bytes, 6 for model tokens), `a2` scope (0 for open, 1 for most recently closed), `a3` read allowance (0 for the whole goal, 1 for helpers) in view 3 | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. Each HTTPS view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent or received bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. The [read view](#ramfs-read-balances) returns 0 for unlimited or 1 for finite, with the limit in `a1` (zero for unlimited) and spent bytes in `a2`. The [replacement view](#staged-replacement-balance) uses the same limit flag and returns staged bytes in `a2`. The [model view](#native-model-token-balance) reports the reservation state and measured usage. |
 | 44 `goal_run_with_reply_budget` | `a0` goal handle, `a1` program selector, `a2` requested reply bytes | Fresh ordinary child launch handle |
 | 45 `agent_run_with_reply_budget` | Same as call 44, plus `a3` start mode (0 runnable, 1 suspended) | Fresh agent handle, with the child launch handle in `a1` |
-| 46 `goal_grant_file` | `a0` goal handle, `a1` open RamFS handle owned by the shell, `a2=0` for a file, `a2=1` for a read-only directory, or `a2=2` for a read-only file pair with the second source in `a3` | 0 when attached, -1 on rejection |
+| 46 `goal_grant_file` | `a0` goal handle, `a1` open RamFS handle owned by the shell, `a2=0` for a file, `a2=1` for a read-only directory, or `a2=2` for two read-only files or directories with the second source in `a3` | 0 when attached, -1 on rejection |
 | 47 `agent_delegate` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle, or -1 on rejection |
 | 48 `goal_grant_delegable_file` | `a0` goal handle, `a1` shell file handle | 0 when attached with permission for the goal's agent to delegate read access, or -1 on rejection |
 | 49 `agent_delegate_with_file` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle with read access to the agent's file, or -1 on rejection |
@@ -963,13 +963,15 @@ agent's reply-byte allowance.
 | 75 `goal_review_batch_granted` | `a2` review mode. Modes 0 (combined) and 1 (preview) take the reviewer's output address and capacity in `a0` and `a1`. Modes 2 (approval) and 3 (rejection) take a SHA-256 digest address and length of 32 in `a0` and `a1`. Mode 4 (read original) takes the zero-based entry in `a0`, output address in `a1` and capacity in `a3`. | Mode 1 returns bytes copied, entry count and base revision in `a0`–`a2`. After queuing a receipt, mode 2 returns zero in `a0` and verdict 1–4 in `a2`. Mode 3 returns zero in `a0` and rejection verdict 6 in `a2`. Mode 0 returns bytes copied, entry count and verdict. Mode 4 returns the original length in `a0` and base revision in `a1`. Invalid inputs or failed delivery return -1 in `a0`. |
 | 76 `host_bridge` | `a0` operations 0 submit plan, 1 collect reply, or 2 submit tool. Submit takes zeros in `a1` and `a2`. Collect takes a writable user address in `a1`, capacity 32 in `a2` and mode in `a3` (0 poll, 1 wait). | Submit returns the request ID. Collect returns the length copied. A pending poll returns zero. An error returns -1 in `a0` with a reason in `a1`. |
 
-The file pair mode requires a ready goal with empty file grant slots.
+The read pair mode requires a ready goal with empty file grant slots.
 The kernel checks both sources against the goal's read scope and
 classification before retaining either. Use
 `goal grant-file --read-pair /inputs/first.txt /inputs/second.txt`, then
 `goal run external` with an ELF that expects grant kind 5. The child
 receives its local read-only handles in `a1` and `a3`. Both reads charge
-the same goal budget. Revoking the grant closes both child handles.
+the same goal budget. For a directory source, `open_at` confines each
+lookup to that directory. Derived descriptors inherit the goal grant and
+its read budget. Revoking the grant closes both handles and their descendants.
 
 The shell-only journal health views use selector 6 of `goal_status` with
 `a0=0` for RamFS and selector 4 of `agent_status` with `a0=0` for a checkpoint
@@ -2475,7 +2477,7 @@ Call 50 view 5, with `a4=0`, returns up to four file grant decisions from
 the open or most recently closed goal. Each decision contains two
 little-endian RV64 words for the grant mode and decision. Modes 0–8 select
 read, delegation, rename, rename and delegation, exact replacement,
-bounded replacement proposal, deletion, directory, and a read-only file
+bounded replacement proposal, deletion, directory, and a read-only
 pair. Decision 0 means granted.
 Codes 1–7 report goal not ready, outside policy, no grant slot, invalid
 source, protected source, invalid destination, and duplicate source.

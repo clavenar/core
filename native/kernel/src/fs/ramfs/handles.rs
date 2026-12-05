@@ -458,7 +458,15 @@ impl TaskFs {
         mode: FileGrantMode,
         allowed_protection: FileProtection,
     ) -> Result<FileGrant, FileGrantDenial> {
-        let node = self.file_grant_source(fs, fd, mode, allowed_protection)?;
+        let kind = if mode == FileGrantMode::Directory {
+            GrantKind::Directory
+        } else {
+            GrantKind::File
+        };
+        let node = self
+            .grant_node(fd, kind)
+            .ok_or(FileGrantDenial::InvalidSource)?;
+        Self::validate_file_grant(fs, node, mode, allowed_protection)?;
         fs.retain(node);
         Ok(FileGrant { node, goal, mode })
     }
@@ -473,11 +481,19 @@ impl TaskFs {
     ) -> Result<[FileGrant; 2], FileGrantDenial> {
         let mode = FileGrantMode::Read;
         let source = |fd| {
-            let node = self.file_grant_source(fs, fd, mode, allowed_protection)?;
-            let (_, parent) = fs
-                .readable_file(node)
+            let node = self
+                .node_for_handle(fd)
                 .ok_or(FileGrantDenial::InvalidSource)?;
-            if !permits_read(fs, parent) {
+            Self::validate_file_grant(fs, node, mode, allowed_protection)?;
+            let directory = match node {
+                Node::Directory(directory) => Some(directory),
+                _ => {
+                    fs.readable_file(node)
+                        .ok_or(FileGrantDenial::InvalidSource)?
+                        .1
+                }
+            };
+            if !permits_read(fs, directory) {
                 return Err(FileGrantDenial::OutsidePolicy);
             }
             Ok(node)
@@ -489,21 +505,12 @@ impl TaskFs {
         }))
     }
 
-    fn file_grant_source(
-        &self,
+    fn validate_file_grant(
         fs: &RamFs,
-        fd: usize,
+        node: Node,
         mode: FileGrantMode,
         allowed_protection: FileProtection,
-    ) -> Result<Node, FileGrantDenial> {
-        let kind = if mode == FileGrantMode::Directory {
-            GrantKind::Directory
-        } else {
-            GrantKind::File
-        };
-        let node = self
-            .grant_node(fd, kind)
-            .ok_or(FileGrantDenial::InvalidSource)?;
+    ) -> Result<(), FileGrantDenial> {
         if fs.file_protection(node) > allowed_protection {
             return Err(FileGrantDenial::ProtectedSource);
         }
@@ -516,7 +523,7 @@ impl TaskFs {
             fs.rename_source(node)
                 .ok_or(FileGrantDenial::InvalidSource)?;
         }
-        Ok(node)
+        Ok(())
     }
 
     fn grant_node(&self, fd: usize, kind: GrantKind) -> Option<Node> {

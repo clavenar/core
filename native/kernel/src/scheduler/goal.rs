@@ -400,9 +400,10 @@ impl Goal {
                         | RequestKind::WasmFileMetered
                 )
             )
-        }) && self.file_grants[0]
-            .as_ref()
-            .is_none_or(|grant| !grant.is_directory())
+        }) && (self.file_grants[1].is_some()
+            || self.file_grants[0]
+                .as_ref()
+                .is_none_or(|grant| !grant.is_directory()))
         {
             return None;
         }

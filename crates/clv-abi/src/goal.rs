@@ -14,7 +14,7 @@ pub const MAX_CHILDREN: usize = 3;
 
 /// Selects a read-only directory grant in a2 of SYS_GOAL_GRANT_FILE.
 pub const GRANT_DIRECTORY: usize = 1;
-/// Atomically grants the files in `a1` and `a3` for read-only access.
+/// Atomically grants the files or confined directories in `a1` and `a3`.
 pub const GRANT_READ_PAIR: usize = 2;
 
 /// Select the guest-only policy in SYS_GOAL_STATUS.

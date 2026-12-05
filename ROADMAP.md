@@ -1110,6 +1110,10 @@ read-only files. Both sources must pass the goal's scope and
 classification checks. The child's two handles share the read budget
 and revoke together. [Goal and agent ABI](docs/native-syscall-abi.md#goal-and-agent-calls)
 
+Core 0.11.261 and ABI 0.0.265 accept confined directory handles in the
+same pair. Relative opens and reads remain confined to the granted
+directory and the goal's read scope. [Goal and agent ABI](docs/native-syscall-abi.md#goal-and-agent-calls)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per
