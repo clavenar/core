@@ -116,6 +116,15 @@ relative path inside the approved publication directory. The grant binds
 the resolved parent, basename, bytes and current RamFS revision.
 [Scoped creation calls](docs/native-syscall-abi.md#rename-review-and-publication)
 
+Core 0.11.215 can recreate deleted files during a two-file rollback.
+The guest shell stages the exact historical bytes within the approved
+directory scope. A separate review covers the whole durable batch.
+[Roll back a reviewed pair](docs/qemu-walkthroughs.md#roll-back-a-reviewed-pair)
+
+Hosted packaging checks the same launcher limits as the daemon before
+publishing an archive. The combined allowance is 1 MiB. Individual
+modules retain their 128 KiB limit.
+
 Hosted ledger schema 22 accepts the approved Native file receipt for a
 retained subdirectory of `/work`. The Hosted grant records the file,
 journal and backup digests with the selected path and approving machine.

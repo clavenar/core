@@ -928,15 +928,18 @@ file. For example, save the following as `pair.json` with those digests.
 
 Use `--standalone --goal-spec pair.json` with the pinned release,
 `--tree-from-machine`, `--tree-sha256`, `--retain-tree` and a new
-`--machine-dir`. Each operation selects a distinct current file under
-`/work`. A replacement supplies `text` or `text_hex`. A rename supplies
-an unused basename in the same directory. A deletion supplies the
-source and its digest.
+`--machine-dir`. Each operation selects a distinct path under `/work`.
+A replacement supplies `text` or `text_hex`. A rename supplies an
+unused basename in the same directory. A deletion supplies the source
+and its digest. Core 0.11.215 also accepts a `create` operation with an
+unused absolute `destination` in a retained directory and `text` or
+`text_hex`. Each creation needs a free RamFS slot during staging.
 
-The guest stages both grants in one agent launch. A separate reviewer
-checks the batch digest before the guest commits. The machine receipt
-records both changes under `goal.file_updates`. Approve the resulting
-tree digest before using it as another machine's input.
+An agent stages pairs of changes to existing files using exact grants.
+The trusted guest shell stages a pair that includes a creation. A
+separate reviewer checks the batch digest before the guest commits.
+The machine receipt records both changes under `goal.file_updates`.
+Approve the resulting tree digest before using it as another machine's input.
 
 ## Roll back a reviewed pair
 
@@ -951,8 +954,10 @@ place of `changes`. The verified inventory exposes this value as
 The earlier and current slots must have the same directory inventory.
 The launcher derives two exact file changes from the earlier bytes.
 A same-directory rename can return an unchanged file to its earlier
-basename. The guest stages the pair, obtains a separate review and
-commits the previous contents as a new generation. `goal.tree_restore`
+basename. Core 0.11.215 recreates deleted files with their earlier
+bytes when their directories are retained. The guest stages the pair,
+obtains a separate review and commits the previous contents as a new
+generation. `goal.tree_restore`
 records the earlier slot, and `goal.file_updates` records both effects.
 
 ## Transfer only the latest committed tree

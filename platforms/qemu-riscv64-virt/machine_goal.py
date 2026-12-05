@@ -29,6 +29,7 @@ TREE_TEXT = r"[A-Za-z0-9_.-]{1,32}"
 HANDLE = rb"0x[0-9a-f]{16}"
 CREATED = rb"(?m)^goal created (?P<goal_id>" + HANDLE + rb")\r?$"
 LAUNCHED = rb"(?m)^agent=" + HANDLE + rb" child=(?P<child_id>" + HANDLE + rb")\r?$"
+CHILD_LAUNCHED = rb"(?m)^goal child=(?P<child_id>" + HANDLE + rb")\r?$"
 
 # ConsoleLine::quoted uses Rust byte escaping, including non-UTF-8 stdout.
 WASI_MAX_REPLY_BYTES = 64
@@ -178,18 +179,23 @@ def historical_tree_spec(spec, approved_base):
         source = next((candidate for candidate in sorted(introduced)
                        if candidate.rpartition(b"/")[0] == parent and current[candidate] == earlier[path]), None)
         if source is None:
-            raise ValueError("the earlier tree requires recreating a missing file")
-        introduced.remove(source)
-        operations.append(("rename", source, {"destination": name.decode("ascii")}))
+            operations.append(("create", path, historical_payload(earlier[path])))
+        else:
+            introduced.remove(source)
+            operations.append(("rename", source, {"destination": name.decode("ascii")}))
     for path in sorted(current.keys() & earlier.keys()):
         if current[path] != earlier[path]:
             operations.append(("replace", path, historical_payload(earlier[path])))
     operations.extend(("delete", path, {}) for path in sorted(introduced))
     if len(operations) != 2:
         raise ValueError("use a retained generation requiring exactly two file changes")
-    changes = [{"operation": operation, "source": path.decode("ascii"),
-                "input_sha256": sha256(current[path]).hexdigest(), **arguments}
-               for operation, path, arguments in operations]
+    changes = []
+    for operation, path, arguments in operations:
+        if operation == "create":
+            selected = {"destination": path.decode("ascii")}
+        else:
+            selected = {"source": path.decode("ascii"), "input_sha256": sha256(current[path]).hexdigest()}
+        changes.append({"operation": operation, **selected, **arguments})
     resolved = {"schema": spec["schema"], "definition": spec["definition"], "changes": changes}
     return resolved, history, earlier
 
@@ -1314,18 +1320,43 @@ def file_update(definition, provenance, output, digest):
     return update
 
 
-def update_tree_steps(spec, base, hex_supported):
+def update_tree_steps(spec, base, release):
     changes = spec.get("changes")
     if (base is None or spec.keys() != {"schema", "definition", "changes"}
             or not isinstance(changes, list) or len(changes) != 2 or not all(isinstance(item, dict) for item in changes)):
         raise ValueError("update-tree requires an approved tree and two exact file changes")
+    owner_stages = any(change.get("operation") == "create" for change in changes)
+    if owner_stages and release.get("relative_file_creation") is not True:
+        raise ValueError("the pinned release lacks scoped creation in reviewed pairs")
+    hex_supported = release.get("hex_file_grants") is True
     expected = base.files.copy()
     sources = set()
-    updates, grants, actions = [], [], []
+    updates, commands, actions = [], [], []
     replacement_bytes = 0
     for change in changes:
-        source = change.get("source")
         operation = change.get("operation")
+        if operation == "create":
+            if change.keys() - {"text", "text_hex"} != {"operation", "destination"}:
+                raise ValueError("creation requires a destination and exact file bytes")
+            destination = change["destination"]
+            if not isinstance(destination, str) or not re.fullmatch(WORK_FILE_PATH, destination):
+                raise ValueError("a creation requires a shell-safe destination under /work")
+            relative = destination.removeprefix("/work/")
+            if len(relative) > 64:
+                raise ValueError("a creation requires a relative path within 64 bytes")
+            encoded = destination.encode("ascii")
+            if encoded.rpartition(b"/")[0] not in base.directories:
+                raise ValueError("the creation directory is absent from the approved tree")
+            if encoded in base.files or encoded in base.directories or encoded in expected:
+                raise ValueError("the creation destination must be unused in the approved tree and requested batch")
+            data, literal, option = reviewed_file_bytes(change, hex_supported)
+            expected[encoded] = data
+            replacement_bytes += len(data)
+            commands.append((f"goal stage-create {relative} {literal}{option}", b"creation staged"))
+            actions.append("create")
+            updates.append(file_update("publish-note", None, destination, sha256(data).hexdigest()))
+            continue
+        source = change.get("source")
         if not isinstance(source, str) or not re.fullmatch(WORK_FILE_PATH, source) or len(source) > 64:
             raise ValueError("a tree update requires a shell-safe file path under /work within 64 bytes")
         path = source.encode("ascii")
@@ -1341,12 +1372,18 @@ def update_tree_steps(spec, base, hex_supported):
                 raise ValueError("replacement bytes match the existing approved file")
             expected[path] = data
             replacement_bytes += len(data)
-            grants.append((f"goal grant-file --stage-write {literal} {source}{option}", b"file granted"))
+            if owner_stages:
+                commands.append((f"goal stage-write {source} {literal}{option}", b"replacement staged"))
+            else:
+                commands.append((f"goal grant-file --stage-write {literal} {source}{option}", b"file granted"))
             actions.append("write")
             updates.append(file_update("replace-input", provenance, source, sha256(data).hexdigest()))
         elif operation == "delete" and change.keys() == required:
             del expected[path]
-            grants.append((f"goal grant-file --stage-delete {source}", b"file granted"))
+            if owner_stages:
+                commands.append((f"goal stage-delete {source}", b"deletion staged"))
+            else:
+                commands.append((f"goal grant-file --stage-delete {source}", b"file granted"))
             actions.append("delete")
             updates.append(file_update("delete-input", provenance, None, None))
         elif operation == "rename" and change.keys() == required | {"destination"}:
@@ -1358,19 +1395,26 @@ def update_tree_steps(spec, base, hex_supported):
             if encoded in base.files or encoded in base.directories or encoded in expected:
                 raise ValueError("the rename destination must be unused in the approved tree and requested batch")
             expected[encoded] = expected.pop(path)
-            grants.append((f"goal grant-file --stage-rename --destination {name} {source}", b"file granted"))
+            if owner_stages:
+                commands.append((f"goal stage-rename {source} {name}", b"rename staged"))
+            else:
+                commands.append((f"goal grant-file --stage-rename --destination {name} {source}", b"file granted"))
             actions.append("rename")
             updates.append(file_update("rename-input", provenance, destination, provenance["sha256"]))
         else:
             raise ValueError("a tree update must specify an exact replacement, deletion or rename")
+    if len(expected) > base.format.max_files:
+        raise ValueError("both changes must fit the approved tree format")
     create = (f"goal create --durable --publish-under /work --publish-limit 2 --replacement-bytes {replacement_bytes} "
               "--require-rename-review echo")
     committed = b"rename committed" if actions == ["rename", "rename"] else b"file changes committed"
+    launch = (("goal run hello", CHILD_LAUNCHED) if owner_stages
+              else ("agent run hello --stage-file-pair " + " ".join(actions), LAUNCHED))
     steps = (
         (None, b"durable rename journal ready"),
         (create, CREATED),
-        *grants,
-        ("agent run hello --stage-file-pair " + " ".join(actions), LAUNCHED),
+        *commands,
+        launch,
         ("wait hello", b"hello exited 0x0000000000000000"),
         ("goal diff --digest", FILE_BATCH % 2),
         ("goal diff --via echo", REVIEW),
@@ -1449,7 +1493,7 @@ class MachineGoal:
                 tree = sd_tree | {"format": "extended-tree"}
             self.steps = inspect_tree(spec, tree, from_sd=from_sd)
         elif spec["definition"] == UPDATE_TREE_GOAL:
-            self.steps, self.expected_tree_files, file_updates = update_tree_steps(spec, approved_base, hex_supported)
+            self.steps, self.expected_tree_files, file_updates = update_tree_steps(spec, approved_base, release or {})
         elif spec["definition"] == MEASURE_INPUT_GOAL:
             self.steps, measurement = measure_input_steps(spec, provenance, tree, release, bundle, input_data,
                                                           from_sd=sd_tree is not None)

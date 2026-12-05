@@ -15,7 +15,7 @@ const QUALIFICATION_KEY: &str = "qualification.pub";
 const WITHDRAWALS_RECORD: &str = "release-withdrawals.json";
 const WITHDRAWALS_KEY: &str = "release-withdrawals.pub";
 const MAX_FILE_BYTES: u64 = 128 * 1024;
-const MAX_LAUNCHER_BYTES: usize = 640 * 1024;
+const MAX_LAUNCHER_BYTES: usize = 1024 * 1024;
 const MAX_FILES: usize = 32;
 
 pub(super) struct LauncherFiles(Vec<(String, Vec<u8>)>);
@@ -58,10 +58,11 @@ impl LauncherFiles {
             }
             let bytes = read_regular(&directory.join(name), MAX_FILE_BYTES)?;
             total += bytes.len();
-            if total > MAX_LAUNCHER_BYTES || sha256(&bytes) != pin {
-                return Err(invalid(
-                    "native launcher file differs from its manifest or size limit",
-                ));
+            if total > MAX_LAUNCHER_BYTES {
+                return Err(invalid("native launcher exceeds its combined size limit"));
+            }
+            if sha256(&bytes) != pin {
+                return Err(invalid("native launcher file differs from its manifest"));
             }
             files.push((name.to_owned(), bytes));
         }

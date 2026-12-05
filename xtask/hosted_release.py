@@ -61,6 +61,11 @@ BROKER_FILES = (
 )
 LAUNCHER_DIRECTORY = "platforms/qemu-riscv64-virt"
 LAUNCHER_MANIFEST = f"{LAUNCHER_DIRECTORY}/LAUNCHER-SHA256SUMS"
+# Keep the package checks aligned with clavenard's launcher reader.
+MAX_LAUNCHER_FILES = 32
+MAX_LAUNCHER_FILE_BYTES = 128 * 1024
+MAX_LAUNCHER_BYTES = 1024 * 1024
+LEGACY_LAUNCHER_BYTES = 640 * 1024
 NATIVE_BRIDGE_FILES = tuple(f"platforms/qemu-riscv64-virt/{name}.py" for name in (
     "boot_bundle", "boot_images", "bundle_archive", "firecracker_native", "host_bridge", "machine_account",
     "machine_artifact", "machine_checkpoint", "machine_goal", "machine_lease", "machine_record",
@@ -115,6 +120,15 @@ def launcher_measurements(checksums):
     return "".join(f"{pin}  {Path(name).name}\n"
                    for name, pin in sorted(checksums.items())
                    if str(Path(name).parent) == LAUNCHER_DIRECTORY and name.endswith(".py")).encode("ascii")
+
+
+def check_launcher_size(files, limit):
+    sizes = [path.stat().st_size for name, path in files.items()
+             if str(Path(name).parent) == LAUNCHER_DIRECTORY and name.endswith(".py")]
+    if len(sizes) > MAX_LAUNCHER_FILES or any(size > MAX_LAUNCHER_FILE_BYTES for size in sizes):
+        raise ValueError("the packaged Goal Machine launcher exceeds its file limits")
+    if sum(sizes) > limit:
+        raise ValueError("the packaged Goal Machine launcher exceeds its combined size limit")
 
 
 def verify_interpreter_limits(limits):
@@ -252,6 +266,12 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
                 or f"{LAUNCHER_DIRECTORY}/host_bridge.py" not in admitted
                 or read_limited(entry, 16384) != launcher_measurements(admitted)):
             raise ValueError("the packaged Goal Machine launcher differs from its manifest")
+        limit = metadata.get("launcher_max_bytes", LEGACY_LAUNCHER_BYTES)
+        if "launcher_max_bytes" in metadata and (type(limit) is not int or limit != MAX_LAUNCHER_BYTES):
+            raise ValueError("unrecognized Hosted launcher size limit")
+        check_launcher_size(files, limit)
+    elif "launcher_max_bytes" in metadata:
+        raise ValueError("a Hosted launcher size limit requires a measured launcher manifest")
     if "native_publisher_key" in metadata and (
             type(metadata["native_publisher_key"]) is not int or metadata["native_publisher_key"] != 1
             or "launcher_manifest_sha256" not in metadata):
@@ -492,10 +512,12 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
         package_sources(directory, ("Cargo.lock", *BROKER_FILES, *NATIVE_BRIDGE_FILES,
                                     "hosted/systemd/clavenard.service", "hosted/systemd/service.json"))
         launcher_files = package_files(directory)
+        check_launcher_size(launcher_files, MAX_LAUNCHER_BYTES)
         launcher_catalogue = launcher_measurements({name: digest(path) for name, path in launcher_files.items()
                                                   if name.startswith(LAUNCHER_DIRECTORY + "/")})
         (directory / LAUNCHER_MANIFEST).write_bytes(launcher_catalogue)
         metadata["launcher_manifest_sha256"] = sha256(launcher_catalogue).hexdigest()
+        metadata["launcher_max_bytes"] = MAX_LAUNCHER_BYTES
         bridge = directory / "platforms/qemu-riscv64-virt/host_bridge.py"
         run([sys.executable, "-EB", bridge, "--help"], cwd=directory, check=True, stdout=DEVNULL)
         run([sys.executable, "-EB", bridge, "snapshot", "--help"], cwd=directory, check=True, stdout=DEVNULL)
