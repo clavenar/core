@@ -719,24 +719,27 @@ def organizer_publication(image, machine):
 
 
 def verified_model_publication(image, publication):
-    fields = {"schema", "machine_id", "source_path", "path", "sha256", "source_tree_sha256",
+    fields = {"schema", "machine_id", "source_path", "source_tree_sha256",
               "batch_sha256", "revision", "launch", "checkpoint"}
     schema = publication.get("schema") if isinstance(publication, dict) else None
-    if schema in (2, 3):
+    if schema != 4:
+        fields.update(("path", "sha256"))
+    if schema in (2, 3, 4):
         fields.add("release")
-    if schema == 3:
+    if schema in (3, 4):
         fields.update(("operation", "input_sha256", "search_reply_sha256"))
-    if (type(schema) is not int or schema not in (1, 2, 3) or set(publication) != fields
+    if (type(schema) is not int or schema not in (1, 2, 3, 4) or set(publication) != fields
             or not text_matches(publication["machine_id"], r"[a-f0-9]{32}")
             or not text_matches(publication["source_tree_sha256"], r"[a-f0-9]{64}")):
         raise ValueError("unrecognized reviewed model publication")
-    if schema in (2, 3):
+    if schema in (2, 3, 4):
         release = publication["release"]
         if (not isinstance(release, dict) or set(release) != {"architecture", "manifest_sha256", "search_elf_sha256"}
                 or release["architecture"] not in ("rv64", "amd64")
                 or not all(text_matches(release[key], r"[a-f0-9]{64}") for key in ("manifest_sha256", "search_elf_sha256"))):
             raise ValueError("invalid reviewed model publication release provenance")
-    source, path = publication["source_path"], publication["path"]
+    source = publication["source_path"]
+    path = publication.get("path", source)
     if not isinstance(source, str) or not isinstance(path, str) or source.rpartition("/")[0] != path.rpartition("/")[0]:
         raise ValueError("invalid reviewed model publication paths")
     source, path = artifact_path(source).encode("utf-8"), artifact_path(path).encode("utf-8")
@@ -745,30 +748,40 @@ def verified_model_publication(image, publication):
         raise ValueError("a reviewed model publication requires a committed tree")
     latest = slots[-1]
     data = latest.contents.files.get(path)
-    if (data is None or sha256(data).hexdigest() != publication["sha256"]
-            or latest.contents.batch_digest != publication["batch_sha256"]
+    if (latest.contents.batch_digest != publication["batch_sha256"]
             or type(publication["revision"]) is not int or latest.contents.revision != publication["revision"]):
         raise ValueError("the reviewed model publication differs from its committed tree")
-    if schema == 3:
-        if (publication["operation"] != "replace" or source != path
+    if schema == 4:
+        if data is not None:
+            raise ValueError("the reviewed deletion still contains its source path")
+    elif data is None or sha256(data).hexdigest() != publication["sha256"]:
+        raise ValueError("the reviewed model publication differs from its committed file")
+    if schema in (3, 4):
+        operation = "delete" if schema == 4 else "replace"
+        if (publication["operation"] != operation or source != path
                 or not text_matches(publication["input_sha256"], r"[a-f0-9]{64}")
                 or not text_matches(publication["search_reply_sha256"], r"[a-f0-9]{64}")
                 or publication["search_reply_sha256"] == sha256(b"").hexdigest()):
-            raise ValueError("invalid reviewed model replacement evidence")
+            raise ValueError("invalid reviewed model file update evidence")
         if len(slots) == 2:
             previous = slots[0].contents
             original = previous.files.get(path)
+            expected = previous.files.copy()
+            if operation == "delete":
+                expected.pop(path, None)
+            else:
+                expected[path] = data
             if (original is None or sha256(original).hexdigest() != publication["input_sha256"]
                     or sha256(model_search_reply(original)).hexdigest() != publication["search_reply_sha256"]
-                    or (previous.files | {path: data}) != latest.contents.files
+                    or expected != latest.contents.files
                     or previous.revision + 1 != latest.contents.revision
                     or previous.directories != latest.contents.directories):
-                raise ValueError("the reviewed replacement differs from its previous tree or search result")
+                raise ValueError("the reviewed file update differs from its previous tree or search result")
     elif source in latest.contents.files:
         raise ValueError("the reviewed model rename still contains its source path")
     launch = publication["launch"]
     roles = {"goal_id", "child_id", "search_helper", "reviewer_id"}
-    if schema == 3:
+    if schema in (3, 4):
         roles.update(("search_goal_id", "search_child_id"))
     if (not isinstance(launch, dict) or set(launch) != roles
             or not all(text_matches(handle, r"0x[0-9a-f]{16}") for handle in launch.values())
@@ -805,7 +818,6 @@ def capture_model_publication(image, checkpoint, machine, goal):
     origin = source.get("restored_from", source)
     proof = {
         "schema": 2, "machine_id": machine["machine_id"], "source_path": update["source"],
-        "path": update["destination"], "sha256": update["output_sha256"],
         "source_tree_sha256": machine["input_tree"]["sha256"],
         "batch_sha256": goal["batch_sha256"], "revision": goal["base_revision"] + 1,
         "launch": {key: goal[key] for key in ("goal_id", "child_id", "search_helper", "reviewer_id")},
@@ -813,8 +825,11 @@ def capture_model_publication(image, checkpoint, machine, goal):
         "checkpoint": {"source_machine_id": origin["machine_id"], "trust_anchor_sha256": source["trust_anchor_sha256"],
                        "sha256": source["sha256"], "image_base64": b64encode(checkpoint).decode("ascii")},
     }
-    if update["operation"] == "replace":
-        proof.update(schema=3, operation="replace", input_sha256=update["input_sha256"],
+    operation = update["operation"]
+    if operation != "delete":
+        proof.update(path=update["destination"], sha256=update["output_sha256"])
+    if operation in ("replace", "delete"):
+        proof.update(schema=4 if operation == "delete" else 3, operation=operation, input_sha256=update["input_sha256"],
                      search_reply_sha256=goal["search_reply_sha256"])
         proof["launch"].update(search_goal_id=goal["search_goal_id"], search_child_id=goal["search_child_id"])
     return verified_model_publication(image, proof)
@@ -824,7 +839,7 @@ def model_publication(image, machine):
     if "model_publication" not in machine:
         return None
     proof = verified_model_publication(image, machine["model_publication"])
-    if (proof["schema"] in (2, 3) and proof["machine_id"] == machine["machine_id"]
+    if (proof["schema"] in (2, 3, 4) and proof["machine_id"] == machine["machine_id"]
             and proof["release"] != model_publication_release(machine, machine.get("goal"))):
         raise ValueError("the publication release differs from the original measured machine")
     return proof
@@ -901,7 +916,7 @@ def export_tree_file(directory, digest, path, destination, expected=None):
     if publication is not None and publication["path"] == path:
         receipt["publication"] = publication
     model = model_publication(image, machine)
-    if model is not None and model["path"] == path:
+    if model is not None and model.get("path") == path:
         receipt["model_publication"] = model
     if re.fullmatch(r"/work/[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", path):
         restored = machine.get("restored_from", {})

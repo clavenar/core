@@ -3274,13 +3274,13 @@ granted file. A match stages the rename for independent review and
 commit in the private tree. The retained successor is available for
 the owner's tree approval.
 
-A `replace-input` spec also accepts `"apply_model_action":"search"`.
-Supply the selected source, its `input_sha256` and the owner-approved
-replacement `text`. The same pinned checkpoint and approved tree are
-required. A scoped read-only search must match before the guest opens a
-separate offline replacement goal. An independent reviewer approves the
-exact replacement batch. An empty search result ends the lease before
-the replacement is staged.
+`replace-input` and `delete-input` specs accept `"apply_model_action":"search"`.
+Supply the selected source and its `input_sha256`. For a replacement,
+supply the owner-approved `text`. The same pinned checkpoint and approved
+tree are required. A scoped read-only search must match before the guest
+opens a separate offline goal for the reviewed update. An independent
+reviewer approves the exact batch. An empty result ends the lease before
+any update is staged.
 
 Backing up an approved model-guided rename preserves the read-only model
 journal and review in `model_publication`. Tree backup verification
@@ -3289,11 +3289,12 @@ retained file. Publication proof schema 2 also records the Native
 architecture, release manifest and search worker SHA-256. A restored
 snapshot carries this record into its new owner review.
 
-The replacement publication record keeps the original file and matching
-result digests alongside the new file and reviewed batch. When the journal
-retains the previous generation, backup verification checks the search
-against those original bytes and verifies the exact replacement. A pruned
-copy retains the digests. Both forms carry the saved model checkpoint.
+Replacement and deletion backups keep the original file and matching
+result digests alongside the reviewed batch. When the journal retains the
+previous generation, backup verification checks the search against those
+original bytes and verifies the exact change. A deletion record identifies
+the removed path in the tree inventory. A pruned copy retains the saved
+model checkpoint and digests for either update.
 
 After approving a restored rename, use an `inspect-native-search` spec
 with `"apply_model_action":"search"`, the renamed file as `source` and
