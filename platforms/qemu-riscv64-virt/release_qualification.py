@@ -133,8 +133,9 @@ def confirm_hosted_outcome_retry(report):
     approved = report.get(field)
     programs = {"daemon_sha256", "worker_sha256"}
     provider_programs = programs | {"broker_sha256"}
+    backup_programs = provider_programs | {"worker_backup_schema"}
     if not isinstance(approved, dict) or set(approved) not in (
-            programs, provider_programs, provider_programs | {"worker_backup_schema"}):
+            programs, provider_programs, backup_programs, backup_programs | {"owner_provider_ceilings"}):
         raise ValueError("the signed report lacks the approved Hosted outcome programs")
     for key in approved.keys() & provider_programs:
         measured_digest(report, "Hosted outcome program digest", field, key)
@@ -157,6 +158,13 @@ def confirm_hosted_outcome_retry(report):
             raise ValueError("the signed report lacks the approved Hosted worker backup schema")
         backup = measured_digest(acceptance, "Hosted pending worker backup digest", field, "worker", "backup_manifest_sha256")
         expected["worker"].update(state_at_restart="running", backup_manifest_sha256=backup, backup_schema=schema)
+    if "owner_provider_ceilings" in approved:
+        if approved["owner_provider_ceilings"] is not True or approved["worker_backup_schema"] < 21:
+            raise ValueError("the signed report lacks the approved Hosted owner ceilings")
+        expected["model"]["owner_ceilings"] = {"model_tokens": 2080, "inference_requests": 1,
+                                                "held_at_restart": 1, "charged_requests": 1,
+                                                "refused_token_reservation": 2081, "refused_second_request": True}
+        expected["mcp"]["owner_ceilings"] = {"tool_calls": 1, "held_at_restart": 1, "refused_second_call": True}
     if field not in checks or qualification_bytes(acceptance.get(field)) != qualification_bytes(expected):
         raise ValueError("the signed report lacks the approved Hosted outcome recovery evidence")
 

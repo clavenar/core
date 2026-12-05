@@ -1248,10 +1248,10 @@ class OllamaFixture:
                 runner.join(timeout=3)
 
 
-def ollama_arguments(runtime, port, broker=ROOT / "hosted/broker_effect.py"):
+def ollama_arguments(runtime, port, broker=ROOT / "hosted/broker_effect.py", *, tokens=2080):
     agents = runtime / "agents.json"
     agents.write_text(json.dumps({"version": 1, "agents": [{
-        "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 2080,
+        "name": "greeting", "workflow": "find-greeting@2", "model_tokens": tokens,
         "provider": {"kind": "ollama-local", "model": "approved-local", "port": port},
     }]}))
     return "--state", runtime / "state", "--agents", agents, "--broker", broker
@@ -1260,13 +1260,19 @@ def ollama_arguments(runtime, port, broker=ROOT / "hosted/broker_effect.py"):
 def begin_ollama(runtime, request_id, **goal_fields):
     definition, = require(runtime, "definitions", "definitions")["agents"]
     goal = create(runtime, definition=definition["pin"], **goal_fields)
-    require(runtime, "model-reserve", "model-operation", id=goal, request_id=request_id, tokens=2080)
-    started = require(runtime, "model-dispatch", "model-operation", id=goal, request_id=request_id)
-    assert started["operation"]["state"] == "dispatched", started
+    dispatch_ollama(runtime, goal, request_id)
     return goal
 
 
-def verify_model_outcome_retry(runtime, arguments, fixture, request_id, *, daemon, restart_before_commit=False):
+def dispatch_ollama(runtime, goal, request_id):
+    require(runtime, "model-reserve", "model-operation", id=goal, request_id=request_id, tokens=2080)
+    started = require(runtime, "model-dispatch", "model-operation", id=goal, request_id=request_id)
+    assert started["operation"]["state"] == "dispatched", started
+
+
+def verify_model_outcome_retry(runtime, arguments, fixture, request_id, *, daemon, restart_before_commit=False,
+                               owner_ceilings=False):
+    restart_before_commit = restart_before_commit or owner_ceilings
     state = runtime / "state" / "goals.sqlite3"
 
     def finish(goal):
@@ -1286,7 +1292,16 @@ def verify_model_outcome_retry(runtime, arguments, fixture, request_id, *, daemo
         return charged
 
     with serve(runtime, *arguments, daemon=daemon) as process:
-        goal = begin_ollama(runtime, request_id)
+        if owner_ceilings:
+            definition, = require(runtime, "definitions", "definitions")["agents"]
+            assert definition["model_tokens"] > 2080
+            goal = create(runtime, definition=definition["pin"], model_tokens=2080, inference_requests=1)
+            alternate = {"id": goal, "request_id": "3" * 32}
+            refused = require(runtime, "model-reserve", "error", tokens=2081, **alternate)
+            assert refused["code"] == "limit" and not fixture.chat_calls, refused
+            dispatch_ollama(runtime, goal, request_id)
+        else:
+            goal = begin_ollama(runtime, request_id)
         assert fixture.called.wait(timeout=4), "the provider did not receive the call"
         with ledger_connection(state) as database:
             database.execute("""
@@ -1314,15 +1329,30 @@ def verify_model_outcome_retry(runtime, arguments, fixture, request_id, *, daemo
         if restart_before_commit:
             recovered = require(runtime, "model-status", "model-operation", id=goal, request_id=request_id)
             assert recovered["operation"] == held, recovered
+            if owner_ceilings:
+                held_budget = require(runtime, "model-budget", "model-budget", id=goal)["budget"]
+                assert held_budget["limit_tokens"] == held_budget["held_tokens"] == 2080, held_budget
+                assert held_budget["requests"] == {"limit": 1, "charged": 0, "held": 1, "available": 0}, held_budget
             charged = finish(goal)
         result = require(runtime, "model-dispatch", "model-operation", id=goal, request_id=request_id)["operation"]
         assert (result["state"], result["charged_tokens"]) == ("completed", charged), result
         assert result["result"] == {"action": "search", "prompt_tokens": 8, "generation_tokens": 4}, result
+        if owner_ceilings:
+            budget = require(runtime, "model-budget", "model-budget", id=goal)["budget"]
+            assert budget["limit_tokens"] == 2080 and budget["available_tokens"] == 2068, budget
+            assert budget["requests"] == {"limit": 1, "charged": 1, "held": 0, "available": 0}, budget
+            refused = require(runtime, "model-reserve", "error", tokens=1, **alternate)
+            assert refused["code"] == "limit", refused
     assert len(fixture.chat_calls) == 1, "a model call was replayed after its receipt was committed"
     receipt = {"state_before_commit": held["state"], "state_after_restart": result["state"],
                "charged_tokens": charged, "http_calls": len(fixture.chat_calls), "action": result["result"]["action"]}
     if restart_before_commit:
         receipt["state_at_restart"] = recovered["operation"]["state"]
+    if owner_ceilings:
+        receipt["owner_ceilings"] = {"model_tokens": budget["limit_tokens"], "inference_requests": 1,
+                                     "held_at_restart": held_budget["requests"]["held"],
+                                     "charged_requests": budget["requests"]["charged"],
+                                     "refused_token_reservation": 2081, "refused_second_request": True}
     return receipt
 
 
@@ -1448,11 +1478,15 @@ def mcp_arguments(runtime, port, broker=ROOT / "hosted/broker_effect.py", *, cal
     return "--state", runtime / "state", "--agents", agents, "--broker", broker
 
 
+def settle_search_plan(runtime, goal, plan):
+    require(runtime, "model-reserve", "model-operation", id=goal, request_id=plan, tokens=12)
+    require(runtime, "model-dispatch", "model-operation", id=goal, request_id=plan)
+
+
 def begin_mcp(runtime, plan, request_id):
     definition, = require(runtime, "definitions", "definitions")["agents"]
     goal = create(runtime, definition=definition["pin"])
-    require(runtime, "model-reserve", "model-operation", id=goal, request_id=plan, tokens=12)
-    require(runtime, "model-dispatch", "model-operation", id=goal, request_id=plan)
+    settle_search_plan(runtime, goal, plan)
     require(runtime, "tool-reserve", "tool-operation", id=goal, request_id=request_id, plan_id=plan)
     dispatched = require(runtime, "tool-dispatch", "tool-operation", id=goal, request_id=request_id)
     assert dispatched["operation"]["state"] == "dispatched", dispatched
@@ -1469,7 +1503,7 @@ def wait_for_tool_outcome(runtime, goal, request_id):
         sleep(0.02)
 
 
-def verify_mcp_outcome_retry(runtime, *, daemon, broker=ROOT / "hosted/broker_effect.py"):
+def verify_mcp_outcome_retry(runtime, *, daemon, broker=ROOT / "hosted/broker_effect.py", owner_ceilings=False):
     called, release = Event(), Event()
 
     def hold_tool_reply():
@@ -1479,9 +1513,21 @@ def verify_mcp_outcome_retry(runtime, *, daemon, broker=ROOT / "hosted/broker_ef
     state = runtime / "state" / "goals.sqlite3"
     request_id = "2" * 32
     with mcp_search_fixture(before_tool_reply=hold_tool_reply) as (port, calls):
-        arguments = mcp_arguments(runtime, port, broker)
+        arguments = mcp_arguments(runtime, port, broker, calls=2 if owner_ceilings else 1)
         with serve(runtime, *arguments, daemon=daemon) as process:
-            goal = begin_mcp(runtime, "1" * 32, request_id)
+            if owner_ceilings:
+                definition, = require(runtime, "definitions", "definitions")["agents"]
+                goal = create(runtime, definition=definition["pin"], tool_calls=1)
+                first, second = "1" * 32, "3" * 32
+                settle_search_plan(runtime, goal, first)
+                settle_search_plan(runtime, goal, second)
+                require(runtime, "tool-reserve", "tool-operation", id=goal, request_id=request_id, plan_id=first)
+                alternate = {"id": goal, "request_id": "4" * 32, "plan_id": second}
+                refused = require(runtime, "tool-reserve", "error", **alternate)
+                assert refused["code"] == "limit" and calls == [], refused
+                require(runtime, "tool-dispatch", "tool-operation", id=goal, request_id=request_id)
+            else:
+                goal = begin_mcp(runtime, "1" * 32, request_id)
             assert called.wait(timeout=4), "the MCP fixture did not receive the call"
             with ledger_connection(state) as database:
                 database.execute("""
@@ -1499,6 +1545,9 @@ def verify_mcp_outcome_retry(runtime, *, daemon, broker=ROOT / "hosted/broker_ef
         with serve(runtime, *arguments, daemon=daemon):
             recovered = require(runtime, "tool-status", "tool-operation", id=goal, request_id=request_id)["operation"]
             assert recovered == held, recovered
+            if owner_ceilings:
+                held_budget = require(runtime, "tool-budget", "tool-budget", id=goal)["budget"]
+                assert held_budget["limit_calls"] == held_budget["held_calls"] == 1, held_budget
             with ledger_connection(state) as database:
                 database.execute("DROP TRIGGER hold_tool_outcome")
             settled = wait_for_tool_outcome(runtime, goal, request_id)
@@ -1507,10 +1556,19 @@ def verify_mcp_outcome_retry(runtime, *, daemon, broker=ROOT / "hosted/broker_ef
             assert (receipt["state"], receipt["charged_calls"]) == ("completed", 1), receipt
             text = receipt["result"]["text"].encode("ascii")
             assert receipt["result"]["used_calls"] == 1 and text == HOST_SEARCH_TEXT, receipt
+            if owner_ceilings:
+                refused = require(runtime, "tool-reserve", "error", **alternate)
+                assert refused["code"] == "limit", refused
+                budget = require(runtime, "tool-budget", "tool-budget", id=goal)["budget"]
+                assert budget["limit_calls"] == budget["charged_calls"] == 1 and budget["available_calls"] == 0, budget
         assert calls == [(f"{goal}/{request_id}", {"name": "text.search", "arguments": {"pattern": "Hello"}})], calls
-    return {"state_before_commit": held["state"], "state_at_restart": recovered["state"],
-            "state_after_restart": receipt["state"], "charged_calls": receipt["charged_calls"],
-            "tool_calls": len(calls), "result_sha256": sha256(text).hexdigest()}
+    observed = {"state_before_commit": held["state"], "state_at_restart": recovered["state"],
+                "state_after_restart": receipt["state"], "charged_calls": receipt["charged_calls"],
+                "tool_calls": len(calls), "result_sha256": sha256(text).hexdigest()}
+    if owner_ceilings:
+        observed["owner_ceilings"] = {"tool_calls": budget["limit_calls"],
+                                      "held_at_restart": held_budget["held_calls"], "refused_second_call": True}
+    return observed
 
 
 class McpTest(unittest.TestCase):

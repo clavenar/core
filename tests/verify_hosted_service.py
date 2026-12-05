@@ -27,8 +27,9 @@ def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
     publisher = load_publisher_key(publisher_key) if publisher_key is not None else None
     installed = verify_bundle(bundle, manifest, publisher_key=publisher)
     version = installed["build"].get("outcome_retry")
-    restart_before_commit = version in (2, 3)
-    restore_pending_backup = version == 3
+    restart_before_commit = version in (2, 3, 4)
+    restore_pending_backup = version in (3, 4)
+    owner_ceilings = version == 4
     daemon = bundle / "bin/clavenard"
     worker = bundle / "bin/clavenar-wasm-worker"
     broker = bundle / "hosted/broker_effect.py"
@@ -51,19 +52,22 @@ def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
         model_runtime.mkdir(mode=0o700)
         fixture = OllamaFixture()
         with fixture.serve() as port:
-            arguments = ollama_arguments(model_runtime, port, broker)
+            arguments = ollama_arguments(model_runtime, port, broker, tokens=4096 if owner_ceilings else 2080)
             completed_model = verify_model_outcome_retry(model_runtime, arguments, fixture, "1" * 32,
-                                                        daemon=daemon, restart_before_commit=restart_before_commit)
+                                                        daemon=daemon, restart_before_commit=restart_before_commit,
+                                                        owner_ceilings=owner_ceilings)
         result = {"manifest_sha256": manifest, "daemon_sha256": sha256(daemon.read_bytes()).hexdigest(),
                   "worker_sha256": sha256(worker.read_bytes()).hexdigest(),
                   "worker": completed_worker, "model": completed_model}
         if restart_before_commit:
             tool_runtime = root / "mcp"
             tool_runtime.mkdir(mode=0o700)
-            result["mcp"] = verify_mcp_outcome_retry(tool_runtime, daemon=daemon, broker=broker)
+            result["mcp"] = verify_mcp_outcome_retry(tool_runtime, daemon=daemon, broker=broker, owner_ceilings=owner_ceilings)
             result["broker_sha256"] = sha256(broker.read_bytes()).hexdigest()
         if restore_pending_backup:
             result["worker_backup_schema"] = installed["build"]["ledger_schema"]
+        if owner_ceilings:
+            result["owner_provider_ceilings"] = True
         return result
 
 

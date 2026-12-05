@@ -1220,6 +1220,8 @@ With a durable ledger, the daemon exposes a captured worker result after
 the terminal outcome commits. It retries a failed completion write.
 Model and MCP receipt settlement also retries a failed ledger write
 against the original request, without dispatching the provider again.
+Paired qualification checks the owner token, inference request and MCP call
+ceilings on the packaged daemon while the provider results recover.
 [Hosted recovery qualification](ROADMAP.md#hosted)
 
 Run the local control tests with the built-in Python unittest runner. On
