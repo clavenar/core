@@ -4,8 +4,8 @@ use clv_abi::goal::{FILE_REPLACEMENT_MAX_BYTES, FileChange, FileRecipient};
 use clv_abi::{FileReadError, GrantKind, LaunchParent, MESSAGE_MAX_BYTES, Program};
 
 use super::{
-    CWD_PATH_CAPACITY, DirectoryId, Name, Node, OpenMode, PathBase, RamFs, RenamePolicy,
-    StagedFileChange, StagedFileChanges,
+    CWD_PATH_CAPACITY, DirectoryId, FileProtection, Name, Node, OpenMode, PathBase, RamFs,
+    RenamePolicy, StagedFileChange, StagedFileChanges,
 };
 
 const HANDLE_COUNT: usize = 4;
@@ -414,7 +414,7 @@ impl TaskFs {
 
     pub(crate) fn grant(&self, fs: &mut RamFs, fd: usize, kind: GrantKind) -> Option<Self> {
         let node = self.grant_node(fd, kind)?;
-        if fs.requires_guest_only(node) {
+        if fs.file_protection(node).is_protected() {
             return None;
         }
         Self::from_grant(fs, node, Access::ReadOnly)
@@ -426,7 +426,7 @@ impl TaskFs {
         goal: usize,
         fd: usize,
         mode: FileGrantMode,
-        guest_only: bool,
+        allowed_protection: FileProtection,
     ) -> Result<FileGrant, FileGrantDenial> {
         let kind = if mode == FileGrantMode::Directory {
             GrantKind::Directory
@@ -436,7 +436,7 @@ impl TaskFs {
         let node = self
             .grant_node(fd, kind)
             .ok_or(FileGrantDenial::InvalidSource)?;
-        if fs.requires_guest_only(node) && !guest_only {
+        if fs.file_protection(node) > allowed_protection {
             return Err(FileGrantDenial::ProtectedSource);
         }
         if let Ok(destination) = mode.rename_destination() {
@@ -698,14 +698,16 @@ impl TaskFs {
         fs: &mut RamFs,
         path: &[u8],
         mode: OpenMode,
-        allow_protected: bool,
+        allowed_protection: FileProtection,
     ) -> Option<usize> {
         let base = PathBase::WorkingDirectory(self.cwd?);
         let access = match mode {
             OpenMode::Read => Access::ReadOnly,
-            OpenMode::WriteTruncate { .. } => Access::ReadWrite,
+            OpenMode::WriteTruncate(_) => Access::ReadWrite,
         };
-        self.open_with_access(fs, access, |fs| fs.open(base, path, mode, allow_protected))
+        self.open_with_access(fs, access, |fs| {
+            fs.open(base, path, mode, allowed_protection)
+        })
     }
 
     pub(crate) fn open_at(
@@ -713,7 +715,7 @@ impl TaskFs {
         fs: &mut RamFs,
         directory_fd: usize,
         path: &[u8],
-        allow_protected: bool,
+        allowed_protection: FileProtection,
     ) -> Option<usize> {
         let root = self.handle(directory_fd)?;
         let Node::Directory(directory) = root.node else {
@@ -728,7 +730,7 @@ impl TaskFs {
         };
         let base = PathBase::Confined(directory);
         self.open_with_access(fs, access, |fs| {
-            fs.open(base, path, OpenMode::Read, allow_protected)
+            fs.open(base, path, OpenMode::Read, allowed_protection)
         })
     }
 
@@ -813,7 +815,7 @@ impl TaskFs {
         fd: usize,
         length: usize,
         whole: bool,
-        deliver: impl FnOnce(Option<DirectoryId>, bool, &[u8]) -> Result<(), FileReadError>,
+        deliver: impl FnOnce(Option<DirectoryId>, FileProtection, &[u8]) -> Result<(), FileReadError>,
     ) -> Result<usize, FileReadError> {
         let handle = self.handle_mut(fd).ok_or(FileReadError::Unavailable)?;
         if matches!(
@@ -834,7 +836,7 @@ impl TaskFs {
             return Err(FileReadError::Unavailable);
         }
         let bytes = &remaining[..remaining.len().min(length)];
-        deliver(parent, fs.requires_guest_only(handle.node), bytes)?;
+        deliver(parent, fs.file_protection(handle.node), bytes)?;
         handle.cursor += bytes.len();
         Ok(bytes.len())
     }
@@ -853,17 +855,17 @@ impl TaskFs {
         &mut self,
         fs: &RamFs,
         fd: usize,
-        show_protected: bool,
-        deliver: impl FnOnce(Option<DirectoryId>, bool, &[u8]) -> Result<(), FileReadError>,
+        allowed_protection: FileProtection,
+        deliver: impl FnOnce(Option<DirectoryId>, FileProtection, &[u8]) -> Result<(), FileReadError>,
     ) -> Result<usize, FileReadError> {
         let handle = self.handle_mut(fd).ok_or(FileReadError::Unavailable)?;
         let Node::Directory(directory) = handle.node else {
             return Err(FileReadError::Unavailable);
         };
         let (next, name) = fs
-            .next_entry(directory, handle.cursor, show_protected)
+            .next_entry(directory, handle.cursor, allowed_protection)
             .unwrap_or((handle.cursor, &[]));
-        deliver(Some(directory), false, name)?;
+        deliver(Some(directory), FileProtection::Ordinary, name)?;
         handle.cursor = next;
         Ok(name.len())
     }

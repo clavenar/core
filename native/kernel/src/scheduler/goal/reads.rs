@@ -7,7 +7,7 @@ use clv_abi::budget::ReadBudget;
 use clv_abi::goal::{GoalMonitorKind, ReadLimits};
 
 use super::audit::AuditHistory;
-use crate::fs::ramfs::{DirectoryId, RamFs, ReadSource};
+use crate::fs::ramfs::{DirectoryId, FileProtection, RamFs, ReadSource};
 use crate::scheduler::Scheduler;
 
 #[derive(Default)]
@@ -186,18 +186,21 @@ impl Scheduler {
         copy: impl FnOnce(&[u8]) -> Result<(), FileReadError>,
     ) -> Result<usize, FileReadError> {
         let trusted_shell = self.is_shell();
-        let show_directory_names = source == ReadSource::Directory
-            && (show_protected || self.current_guest_only_launch().is_some());
+        let directory_protection = if trusted_shell && !show_protected {
+            FileProtection::Ordinary
+        } else {
+            self.ramfs_protection()
+        };
         let task = &mut self.tasks[self.current];
         let mut denial = None;
         // RamFS advances either kind of cursor only after the delivery succeeds.
-        let deliver = |parent, requires_guest_only, bytes: &[u8]| {
+        let deliver = |parent, protection: FileProtection, bytes: &[u8]| {
             if let Some(launch) = &task.launch
                 && let Some(goal) = &mut self.goal
                 && let Some(member) = goal.live_member_mut(launch.handle)
             {
                 let is_helper = member.role.is_helper();
-                if requires_guest_only && !goal.guest_only() {
+                if protection > FileProtection::for_goal(goal.egress) {
                     return Err(FileReadError::Unavailable);
                 }
                 let reason = if !goal.reads.permits(fs, parent, launch.handle, requested) {
@@ -225,7 +228,7 @@ impl Scheduler {
                 });
                 return Err(FileReadError::Unavailable);
             }
-            if requires_guest_only && !(trusted_shell && show_protected) {
+            if protection.is_protected() && !(trusted_shell && show_protected) {
                 return Err(if trusted_shell {
                     FileReadError::Protected
                 } else {
@@ -242,7 +245,7 @@ impl Scheduler {
                 source == ReadSource::VerifiedFile,
                 deliver,
             ),
-            ReadSource::Directory => task.fs.readdir(fs, fd, show_directory_names, deliver),
+            ReadSource::Directory => task.fs.readdir(fs, fd, directory_protection, deliver),
         };
         if let Some(event) = denial {
             self.record_denial(event);

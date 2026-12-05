@@ -1,6 +1,7 @@
 ordinary_reads_and_wait
 guest_only_file_display
 guest_only_directory_reads
+confidential_file_requires_classified_goal
 guest_only_file_grant_revocation
 agent_reads_under_a_directory_grant
 delegation_audit_after_goal_close

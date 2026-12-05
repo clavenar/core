@@ -49,8 +49,8 @@ use super::{
 };
 use crate::arch::monotonic_nanos;
 use crate::fs::ramfs::{
-    DirectoryId, DurableRename, FileCreationGrant, FileGrant, FileGrantMode, RamFs, RenamePolicy,
-    RenameSourceVersion, TaskFs,
+    DirectoryId, DurableRename, FileCreationGrant, FileGrant, FileGrantMode, FileProtection, RamFs,
+    RenamePolicy, RenameSourceVersion, TaskFs,
 };
 use crate::ipc::{Message, MessageKind};
 use crate::programs::GOAL_MONITOR_TASK_INDEX;
@@ -521,7 +521,13 @@ impl Goal {
             }
             _ => return Err(FileGrantDenial::NoSlot),
         };
-        let grant = files.retain_file(fs, self.handle, fd, mode, self.guest_only())?;
+        let grant = files.retain_file(
+            fs,
+            self.handle,
+            fd,
+            mode,
+            FileProtection::for_goal(self.egress),
+        )?;
         if self.file_grants[0]
             .as_ref()
             .is_some_and(|first| first.same_file(&grant))
@@ -703,8 +709,16 @@ impl Scheduler {
         self.guest_only_member(child).then_some(child)
     }
 
-    pub(crate) fn can_access_protected_names(&self) -> bool {
-        self.is_shell() || self.current_guest_only_launch().is_some()
+    pub(crate) fn ramfs_protection(&self) -> FileProtection {
+        if self.is_shell() {
+            return FileProtection::Confidential;
+        }
+        match (&self.tasks[self.current].launch, &self.goal) {
+            (Some(launch), Some(goal)) if goal.live_member(launch.handle).is_some() => {
+                FileProtection::for_goal(goal.egress)
+            }
+            _ => FileProtection::Ordinary,
+        }
     }
 
     pub(super) fn guest_only_member(&self, handle: usize) -> bool {

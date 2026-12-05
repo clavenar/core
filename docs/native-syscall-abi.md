@@ -244,13 +244,15 @@ handle closes or the task stops.
 | 14 `rmdir` | `a0` path address, `a1` path length up to 64 bytes | 0 |
 | 17 `open_at` | `a0` directory handle, `a1` path address, `a2` path length up to 64 bytes | Read-only handle |
 
-Open mode 0 opens a path for reading. Modes 1 and 2 return read/write
+Open mode 0 opens a path for reading. Modes 1 through 3 return read/write
 handles, creating a file if absent and truncating it otherwise. Mode 1
-selects an ordinary file. Mode 2 selects a guest-only file and is restricted
-to the boot shell. A write mode that differs from an existing file's policy
-returns -1 before truncating it. `write --guest-only <path> <text>` uses
-mode 2. The shell echoes the command and path and accepts the text silently.
-[Create a guest-only file](qemu-walkthroughs.md#create-a-guest-only-ramfs-file)
+selects an ordinary file. Modes 2 and 3 select guest-only and Confidential
+files respectively and require the boot shell. Mode 3 was introduced in
+ABI 0.0.258. A write mode that differs from an existing file's policy
+returns -1 before truncating it. For `write --guest-only` and
+`write --confidential`, the shell echoes the command and path and accepts
+the payload silently.
+[Create a guest-only file](qemu-walkthroughs.md#create-a-guest-only-ramfs-file) · [Classify a Native goal as Confidential](qemu-walkthroughs.md#classify-a-native-goal-as-confidential)
 
 Call 6 with bit 1 set compares the expected digest with all remaining
 bytes at the file cursor before copying. The whole range must fit the
@@ -261,12 +263,12 @@ Bit 2 of `a3` classifies a verified read as sealed WASI input. It requires
 bit 1 and an expected hash matching the current launch's input pin. The
 successful read updates the launch audit with the delivered byte count.
 
-Call 7 includes protected filenames for live guest-only goal members.
-Use `a3=0` for the standard listing. The boot shell can use `a3=1` to
-include protected filenames, as in `ls --show-protected`. Ordinary
-directory grants expose ordinary entries. Calls 5 and 17 also check the
-policy before allocating a handle for a protected name. A refused lookup
-returns the same error as an absent path.
+Call 7 includes guest-only names for live guest-only and Confidential
+goal members. Confidential names require a live Confidential goal. Use
+`a3=0` for the standard listing. The boot shell can use `a3=1` to include
+all protected filenames, as in `ls --show-protected`. Calls 5 and 17
+check the same policy before allocating a handle for a protected name.
+A refused lookup returns the same error as an absent path.
 
 Directory entries delivered to live goal members count towards their RamFS
 read allowances. The goal's read scope also applies to the enumerated
@@ -283,12 +285,13 @@ NUL.
 and opens an existing file or directory for reading. It rejects absolute
 paths and any `..` step above the starting directory.
 
-The guest-only requirement belongs to the file. Rewrites and retained
-handles after unlink preserve its policy. Granting a protected file requires
-a guest-only goal, including grants for delegation to a helper. Live members
-of a guest-only goal use the default read and are subject to the goal's read
-scope and budget. An unauthorized workload read returns -1, including when
-`open_at` supplied the handle.
+The protection label belongs to the file. Rewrites and retained handles
+after unlink preserve it. File grants, including delegation to a helper,
+require a goal with the policy that can read the file. Authorized members
+use the default read and are subject to the goal's read scope and budget.
+An unauthorized workload read returns -1, including when `open_at`
+supplied the handle. Protected files are volatile and ineligible for
+reviewed rename publication or the durable RamFS tree.
 
 On a protected file, a default boot-shell read returns -2. The boot shell
 uses `a3 = 1` to opt in, as `cat --show-protected <path>` does. Unknown

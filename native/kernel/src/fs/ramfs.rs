@@ -81,25 +81,25 @@ impl InitrdAssets {
 struct BootFile {
     name: &'static [u8],
     contents: &'static [u8],
-    requires_guest_only: bool,
+    protection: FileProtection,
 }
 
 const BOOT_FILES: [BootFile; 3] = [
     BootFile {
         name: b"hello.txt",
         contents: HELLO_FILE_CONTENTS,
-        requires_guest_only: false,
+        protection: FileProtection::Ordinary,
     },
     BootFile {
         name: b"about.txt",
         contents:
             b"Clavenar is a Rust operating system for bounded, capability-based autonomy.\r\n",
-        requires_guest_only: false,
+        protection: FileProtection::Ordinary,
     },
     BootFile {
         name: GUEST_ONLY_FILE_NAME,
         contents: b"Hello from guest-only RamFS\r\n",
-        requires_guest_only: true,
+        protection: FileProtection::GuestOnly,
     },
 ];
 
@@ -139,7 +139,29 @@ enum PathBase {
 #[derive(Clone, Copy)]
 pub(crate) enum OpenMode {
     Read,
-    WriteTruncate { guest_only: bool },
+    WriteTruncate(FileProtection),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum FileProtection {
+    Ordinary,
+    GuestOnly,
+    Confidential,
+}
+
+impl FileProtection {
+    pub(crate) const fn for_goal(egress: clv_abi::goal::EgressPolicy) -> Self {
+        use clv_abi::goal::EgressPolicy;
+        match egress {
+            EgressPolicy::Scoped | EgressPolicy::Offline => Self::Ordinary,
+            EgressPolicy::GuestOnly => Self::GuestOnly,
+            EgressPolicy::Confidential => Self::Confidential,
+        }
+    }
+
+    pub(crate) const fn is_protected(self) -> bool {
+        !matches!(self, Self::Ordinary)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,21 +219,21 @@ struct WritableFile {
     contents: [u8; WRITABLE_FILE_CAPACITY],
     length: usize,
     linked: bool,
-    requires_guest_only: bool,
+    protection: FileProtection,
     last_modified: Revision,
     // Handles, goal transactions and the journal binding retain this file's identity.
     references: usize,
 }
 
 impl WritableFile {
-    fn new(parent: DirectoryId, name: &[u8], requires_guest_only: bool) -> Option<Self> {
+    fn new(parent: DirectoryId, name: &[u8], protection: FileProtection) -> Option<Self> {
         Some(Self {
             parent,
             name: Name::new(name)?,
             contents: [0; WRITABLE_FILE_CAPACITY],
             length: 0,
             linked: true,
-            requires_guest_only,
+            protection,
             last_modified: Revision(0),
             references: 0,
         })
@@ -286,13 +308,13 @@ impl RamFs {
         true
     }
 
-    fn requires_guest_only(&self, node: Node) -> bool {
+    fn file_protection(&self, node: Node) -> FileProtection {
         match node {
-            Node::Directory(_) | Node::InitrdFile(_) => false,
-            Node::BootFile(index) => BOOT_FILES[index].requires_guest_only,
+            Node::Directory(_) | Node::InitrdFile(_) => FileProtection::Ordinary,
+            Node::BootFile(index) => BOOT_FILES[index].protection,
             Node::WritableFile(index) => self.writable[index]
                 .as_ref()
-                .is_some_and(|file| file.requires_guest_only),
+                .map_or(FileProtection::Ordinary, |file| file.protection),
         }
     }
 
@@ -302,7 +324,7 @@ impl RamFs {
         };
         let file = self.writable[index]
             .as_ref()
-            .filter(|file| file.linked && !file.requires_guest_only)?;
+            .filter(|file| file.linked && !file.protection.is_protected())?;
         Some((index, file))
     }
 
@@ -319,11 +341,11 @@ impl RamFs {
         base: PathBase,
         path: &[u8],
         mode: OpenMode,
-        allow_protected: bool,
+        allowed_protection: FileProtection,
     ) -> Option<Node> {
         let write_policy = match mode {
             OpenMode::Read => None,
-            OpenMode::WriteTruncate { guest_only } => Some(guest_only),
+            OpenMode::WriteTruncate(protection) => Some(protection),
         };
         let (parent, name) = match self.resolve_path(base, path)? {
             ResolvedPath::Directory(directory) => {
@@ -333,7 +355,7 @@ impl RamFs {
         };
         let requires_directory = path.ends_with(b"/");
         if let Some(node) = self.lookup(parent, name) {
-            if !allow_protected && self.requires_guest_only(node) {
+            if self.file_protection(node) > allowed_protection {
                 return None;
             }
             return match node {
@@ -345,8 +367,8 @@ impl RamFs {
                 }
                 Node::WritableFile(index) if !requires_directory => {
                     let file = self.writable[index].as_mut()?;
-                    if let Some(guest_only) = write_policy {
-                        if file.requires_guest_only != guest_only {
+                    if let Some(protection) = write_policy {
+                        if file.protection != protection {
                             return None;
                         }
                         self.revision.advance()?;
@@ -363,9 +385,8 @@ impl RamFs {
             return None;
         }
 
-        let guest_only = write_policy?;
         let index = self.vacant_writable_file()?;
-        let mut file = WritableFile::new(parent, name, guest_only)?;
+        let mut file = WritableFile::new(parent, name, write_policy?)?;
         self.revision.advance()?;
         file.last_modified = self.revision;
         self.writable[index] = Some(file);
@@ -412,7 +433,9 @@ impl RamFs {
         else {
             return None;
         };
-        if self.next_entry(directory, 0, true).is_some()
+        if self
+            .next_entry(directory, 0, FileProtection::Confidential)
+            .is_some()
             || self.durable_directory_in_use(directory)
             || in_use(directory)
         {
@@ -640,11 +663,11 @@ impl RamFs {
         &self,
         parent: DirectoryId,
         cursor: usize,
-        show_protected: bool,
+        allowed_protection: FileProtection,
     ) -> Option<(usize, &[u8])> {
         let boot_names = BOOT_FILES.iter().map(|file| {
             (parent == DirectoryId::Root
-                && (show_protected || !file.requires_guest_only)
+                && file.protection <= allowed_protection
                 && self.boot_file_visible(file))
             .then_some(file.name)
         });
@@ -652,9 +675,7 @@ impl RamFs {
             .iter()
             .map(|slot| {
                 let file = slot.as_ref().filter(|file| {
-                    file.linked
-                        && file.parent == parent
-                        && (show_protected || !file.requires_guest_only)
+                    file.linked && file.parent == parent && file.protection <= allowed_protection
                 })?;
                 Some(file.name.as_bytes())
             });

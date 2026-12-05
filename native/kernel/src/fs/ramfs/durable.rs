@@ -78,7 +78,7 @@ impl SavedFile {
             contents: self.contents,
             length: self.length,
             linked: true,
-            requires_guest_only: false,
+            protection: super::FileProtection::Ordinary,
             last_modified: revision,
             references: 0,
         }

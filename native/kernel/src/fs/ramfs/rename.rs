@@ -677,8 +677,8 @@ impl RamFs {
         caller: LaunchParent,
     ) -> Result<StagedFileChange, RenameDenial> {
         let index = self.creation_slot(parent, basename, contents.len(), policy)?;
-        let mut file =
-            WritableFile::new(parent, basename, false).expect("validated creation basename");
+        let mut file = WritableFile::new(parent, basename, super::FileProtection::Ordinary)
+            .expect("validated creation basename");
         let staged =
             StagedFileChange::new(self, index, &file, FileChange::Create(contents), caller)
                 .ok_or(RenameDenial::InvalidBasename)?;

@@ -1,5 +1,7 @@
 use clv::{fs, print};
-use clv_abi::{FileReadError, OPEN_READ, OPEN_WRITE_GUEST_ONLY, OPEN_WRITE_TRUNCATE};
+use clv_abi::{
+    FileReadError, OPEN_READ, OPEN_WRITE_CONFIDENTIAL, OPEN_WRITE_GUEST_ONLY, OPEN_WRITE_TRUNCATE,
+};
 
 use super::{
     LINE_LIMIT, command::Command, decode_hex, help::Entry, split_show_protected, split_word,
@@ -128,7 +130,7 @@ pub(super) fn has_protected_write_text(line: &[u8]) -> bool {
         return false;
     }
     let (mode, _, _, text) = write_arguments(arguments);
-    mode == OPEN_WRITE_GUEST_ONLY && !text.is_empty()
+    mode != OPEN_WRITE_TRUNCATE && !text.is_empty()
 }
 
 fn write_arguments(mut arguments: &[u8]) -> (usize, bool, &[u8], &[u8]) {
@@ -138,6 +140,7 @@ fn write_arguments(mut arguments: &[u8]) -> (usize, bool, &[u8], &[u8]) {
         let (word, rest) = split_word(arguments);
         match word {
             b"--guest-only" if mode == OPEN_WRITE_TRUNCATE => mode = OPEN_WRITE_GUEST_ONLY,
+            b"--confidential" if mode == OPEN_WRITE_TRUNCATE => mode = OPEN_WRITE_CONFIDENTIAL,
             b"--hex" if !hexadecimal => hexadecimal = true,
             _ => return (mode, hexadecimal, word, rest),
         }
@@ -166,7 +169,7 @@ pub(super) fn write_file(arguments: &[u8]) {
         }
         Ok(())
     })();
-    if mode == OPEN_WRITE_GUEST_ONLY {
+    if mode != OPEN_WRITE_TRUNCATE {
         clv::net::erase_secret(&mut buffer);
     }
     if let Err(message) = result {

@@ -6677,15 +6677,20 @@ and recover a checkpoint with the same policy.
 ### Classify a Native goal as Confidential
 
 Select `--classification confidential` when opening a goal that will read
-protected data. The label applies to the agent and its helpers for the
+Confidential data. The label applies to the agent and its helpers for the
 life of the goal. The guest blocks external requests and holds the reply
-for explicit collection by the trusted shell.
+for explicit collection by the trusted shell. Use `write --confidential`
+in the boot shell to label a volatile RamFS file and enter the payload
+silently. The label restricts grants and directory lookups to
+Confidential goals. The boot shell can display the contents with
+`cat --show-protected` and list the name with `ls --show-protected`.
 
 ```text
-goal create --classification confidential --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 36
-goal grant-file --delegate-to grep --argument Hello /hello.txt
-agent run hello --mock find-greeting@2
-wait hello
+write --confidential /notes.txt Hello from Clavenar
+goal create --classification confidential --children 2 --allow-tool text.search@1 --read-bytes 21 --reply-bytes 1045
+goal grant-file --delegate-to grep --argument Hello /notes.txt
+agent run hello --mock find-greeting@4
+wait --show-protected hello
 recv --show-protected hello
 goal status
 goal close

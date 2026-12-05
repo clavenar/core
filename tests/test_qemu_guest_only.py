@@ -1659,6 +1659,44 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("askat hello / hello.txt", HELLO_TEXT)
             self.expect_line("wait hello", b"hello exited 0x0000000000000000")
 
+    def test_confidential_file_requires_classified_goal(self):
+        with TemporaryDirectory(prefix="clv-confidential-file-") as directory:
+            program = Path(directory) / "external.elf"
+            build_external_probe(program, source="tests/fixtures/confidential_file_probe.rs")
+            archive = shell_program_archive(program)
+            with self.boot_shell(qemu_args=("-initrd", archive)):
+                path, contents = "/work/sealed.txt", b"classified file payload"
+                self.shell.command("mkdir /work")
+                write = f"write --confidential {path} "
+                echoed = self.expect_line(write + contents.decode("ascii"), write.encode("ascii"))
+                self.assertNotIn(contents, echoed)
+                self.expect_line(f"cat {path}", b"protected file. Use cat --show-protected.")
+                self.assertNotIn(b"sealed.txt", self.shell.command("ls /work").splitlines())
+                self.expect_line("ls --show-protected /work", b"sealed.txt")
+                for flags in ("", "--guest-only "):
+                    self.expect_line(f"write {flags}{path} replacement", b"cannot open path")
+                self.expect_line(f"cat --show-protected {path}", contents)
+
+                for options in ("", "--egress guest-only", "--classification confidential"):
+                    with self.subTest(options=options):
+                        confidential = options.endswith("confidential")
+                        self.create_goal(options)
+                        if confidential:
+                            self.expect_line(f"goal grant-file {path}", b"file granted")
+                        else:
+                            self.expect_line(f"goal grant-file {path}", b"cannot grant file")
+                            self.expect_line("goal audit --file-grants", b"mode=read denied=protected-source caller=shell")
+                        self.expect_line("goal close", b"goal closed")
+
+                        self.create_goal(options)
+                        self.expect_line("goal grant-file --directory /work", b"file granted")
+                        self.agent_child_handle(self.shell.command("agent run external"))
+                        wait = "wait --show-protected external" if options else "wait external"
+                        self.expect_line(wait, f"external exited {int(confidential):#018x}".encode("ascii"))
+                        read_bytes = len(contents) + 2 + len("sealed.txt") if confidential else 0
+                        self.expect_line("goal audit --reads", f"read_bytes={read_bytes}".encode("ascii"))
+                        self.expect_line("goal close", b"goal closed")
+
     def test_guest_only_names_are_hidden_in_granted_directory(self):
         with TemporaryDirectory(prefix="clavenar-protected-directory-") as directory:
             program = Path(directory) / "external.elf"

@@ -221,8 +221,8 @@ pub(crate) fn dispatch(
         }
         SYS_OPEN => open_file(scheduler, fs, memory, a0, a1, a2).unwrap_or(SYSCALL_ERROR),
         SYS_OPEN_AT => with_user_path(memory, a1, a2, |path| {
-            let allow_protected = scheduler.can_access_protected_names();
-            scheduler.task_fs().open_at(fs, a0, path, allow_protected)
+            let protection = scheduler.ramfs_protection();
+            scheduler.task_fs().open_at(fs, a0, path, protection)
         })
         .unwrap_or(SYSCALL_ERROR),
         SYS_READ | SYS_READDIR
@@ -1294,8 +1294,8 @@ fn open_file(
 ) -> Option<usize> {
     let mode = open_mode(mode, scheduler.is_shell())?;
     with_user_path(memory, address, length, |path| {
-        let allow_protected = scheduler.can_access_protected_names();
-        scheduler.task_fs().open(fs, path, mode, allow_protected)
+        let protection = scheduler.ramfs_protection();
+        scheduler.task_fs().open(fs, path, mode, protection)
     })
 }
 
