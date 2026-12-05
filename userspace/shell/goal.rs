@@ -18,7 +18,8 @@ use clv_abi::audit::{
 };
 use clv_abi::budget::{MODEL_TOKEN_RESERVATION, ModelTokenBudget};
 use clv_abi::goal::{
-    DISCARDED_CREATION, DISCARDED_DELETION, DISCARDED_REPLACEMENT, FileChangeCounts,
+    DISCARDED_CREATION, DISCARDED_DELETION, DISCARDED_REPLACEMENT, FILE_REPLACEMENT_MAX_BYTES,
+    FileChangeCounts,
 };
 use clv_abi::net::HttpsRequest;
 use clv_abi::{CompletionKind, OPEN_READ, Program};
@@ -180,7 +181,19 @@ enum FileTarget<'a> {
     RenameAndDelegate(Program, goal::RenameDelegation<'a>),
 }
 
-fn grant_options(arguments: &[u8]) -> Option<(FileTarget<'_>, &[u8])> {
+fn grant_bytes<'a>(literal: &'a [u8], options: &[u8], buffer: &'a mut [u8]) -> Option<&'a [u8]> {
+    match (options, literal) {
+        (b"", _) => Some(literal),
+        (b"--hex", b"") => Some(b""),
+        (b"--hex", _) => super::decode_hex(literal, buffer),
+        _ => None,
+    }
+}
+
+fn grant_options<'a>(
+    arguments: &'a [u8],
+    buffer: &'a mut [u8],
+) -> Option<(FileTarget<'a>, &'a [u8])> {
     let (word, rest) = split_word(arguments);
     let (target, path) = match GoalFlag::parse(word) {
         GoalFlag::Directory => {
@@ -222,10 +235,9 @@ fn grant_options(arguments: &[u8]) -> Option<(FileTarget<'_>, &[u8])> {
             (target, path)
         }
         GoalFlag::StageWrite => {
-            let (contents, rest) = split_literal(rest)?;
-            let (path, b"") = split_literal(rest)? else {
-                return None;
-            };
+            let (literal, rest) = split_literal(rest)?;
+            let (path, options) = split_literal(rest)?;
+            let contents = grant_bytes(literal, options, buffer)?;
             (FileTarget::StageReplacement(contents), path)
         }
         GoalFlag::StageDelete => {
@@ -263,7 +275,8 @@ fn grant_options(arguments: &[u8]) -> Option<(FileTarget<'_>, &[u8])> {
 }
 
 fn grant_file(goal: Option<usize>, arguments: &[u8]) {
-    let Some((target, path)) = grant_options(arguments) else {
+    let mut buffer = [0; FILE_REPLACEMENT_MAX_BYTES];
+    let Some((target, path)) = grant_options(arguments, &mut buffer) else {
         return Entry::GrantFile.usage();
     };
     let granted = with_goal_file(goal, path, |goal, fd| match target {
@@ -391,7 +404,13 @@ fn stage_delete(current: &mut CurrentGoal, arguments: &[u8]) {
 }
 
 fn grant_creation(goal: usize, arguments: &[u8]) {
-    let Some((basename, contents)) = file_and_contents(arguments) else {
+    let Some((basename, rest)) = split_literal(arguments) else {
+        return Entry::GrantCreate.usage();
+    };
+    let mut buffer = [0; FILE_REPLACEMENT_MAX_BYTES];
+    let Some(contents) = split_literal(rest)
+        .and_then(|(literal, options)| grant_bytes(literal, options, &mut buffer))
+    else {
         return Entry::GrantCreate.usage();
     };
     print(if goal::grant_file_creation(goal, basename, contents) {

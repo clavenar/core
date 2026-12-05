@@ -196,6 +196,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         "portable_command_files": 1,
         "wasi_hex_arguments": 1,
         "ramfs_journal_template": "ramfs-tree.img",
+        "hex_file_grants": True,
         "native_checkpoint_status": 1,
         "native_resource_checkpoint": True,
         "native_model_checkpoint": True,

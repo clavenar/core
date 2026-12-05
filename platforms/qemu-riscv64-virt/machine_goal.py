@@ -14,7 +14,7 @@ from boot_bundle import (
     supports_wasi_import_inspection,
 )
 from host_json import decode_json
-from machine_artifact import tree_slots
+from machine_artifact import TREE_FILE_MAX_BYTES, tree_slots
 from machine_checkpoint import (
     MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_RECORD, MODEL_TOKEN_BUDGET_EXHAUSTED, MODEL_TOKEN_RESERVATION,
     confirm_native_checkpoint_inspection, model_search_reply, native_model_plan_receipt, native_model_usage,
@@ -25,6 +25,7 @@ from uboot_media import SD_GUEST_INPUT_NAME
 from unleashed_sd import confirm_scratch_write, valid_gem_loopback
 
 PROMPT = b"\x1b[32mclsh> \x1b[0m"
+TREE_TEXT = r"[A-Za-z0-9_.-]{1,32}"
 HANDLE = rb"0x[0-9a-f]{16}"
 CREATED = rb"(?m)^goal created (?P<goal_id>" + HANDLE + rb")\r?$"
 LAUNCHED = rb"(?m)^agent=" + HANDLE + rb" child=(?P<child_id>" + HANDLE + rb")\r?$"
@@ -107,7 +108,8 @@ def publication_failure_cause(response, attempt):
 
 def historical_file_spec(spec, approved_base):
     definition = spec.get("definition")
-    if definition not in ("publish-note", "replace-input") or "text" in spec or "apply_model_action" in spec:
+    if (definition not in ("publish-note", "replace-input")
+            or spec.keys() & {"text", "text_hex", "apply_model_action"}):
         raise ValueError("a historical file supplies the bytes for a reviewed creation or replacement")
     generation = spec["restore_generation"]
     if approved_base is None or type(generation) is not int or not 1 <= generation < 2**64:
@@ -124,11 +126,11 @@ def historical_file_spec(spec, approved_base):
     contents = previous.contents.files.get(path.encode("utf-8"))
     if contents is None:
         raise ValueError("the requested file is absent from the earlier generation")
-    try:
-        text = contents.decode("ascii")
-    except UnicodeDecodeError as error:
-        raise ValueError("the historical file does not fit the reviewed text grant") from error
-    resolved = {key: value for key, value in spec.items() if key != "restore_generation"} | {"text": text}
+    resolved = {key: value for key, value in spec.items() if key != "restore_generation"}
+    if re.fullmatch(TREE_TEXT.encode("ascii"), contents):
+        resolved["text"] = contents.decode("ascii")
+    else:
+        resolved["text_hex"] = contents.hex()
     return resolved, {"tree_sha256": approved_base.digest, "generation": generation, "path": path,
                       "checksum": f"{previous.checksum:08x}", "batch_sha256": previous.contents.batch_digest,
                       "bytes": len(contents), "sha256": sha256(contents).hexdigest()}
@@ -153,22 +155,38 @@ def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, in
     return goal
 
 
-def publication(spec, existing_tree=False):
-    if set(spec) != {"schema", "definition", "name", "text"}:
-        raise ValueError("publication requires a filename and text")
-    name, text = spec["name"], spec["text"]
+def reviewed_file_bytes(spec, hex_supported):
+    if "text" in spec and "text_hex" not in spec:
+        text = spec["text"]
+        if isinstance(text, str) and re.fullmatch(TREE_TEXT, text):
+            return text.encode("ascii"), text, ""
+        raise ValueError("expected 1 to 32 ASCII word characters in the file grant")
+    if "text_hex" not in spec or "text" in spec:
+        raise ValueError("choose exactly one file grant payload")
+    if not hex_supported:
+        raise ValueError("the pinned release does not provide hexadecimal file grants")
+    encoded = spec["text_hex"]
+    if (not isinstance(encoded, str) or len(encoded) > 2 * TREE_FILE_MAX_BYTES or len(encoded) % 2
+            or not re.fullmatch(r"[0-9a-fA-F]*", encoded)):
+        raise ValueError(f"expected at most {TREE_FILE_MAX_BYTES} hexadecimal byte pairs")
+    return bytes.fromhex(encoded), encoded or '""', " --hex"
+
+
+def publication(spec, existing_tree=False, *, hex_supported=False):
+    if spec.keys() - {"text", "text_hex"} != {"schema", "definition", "name"}:
+        raise ValueError("publication requires a filename and file bytes")
+    name = spec["name"]
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", name):
         raise ValueError("expected a single ASCII filename under /work")
-    if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", text):
-        raise ValueError("expected 1 to 32 ASCII word characters in the publication")
+    data, literal, option = reviewed_file_bytes(spec, hex_supported)
     # The boot shell owns the scope, hello stages the granted bytes, and
     # echo independently reviews the change before the durable commit.
     setup = () if existing_tree else (("mkdir /work", rb"(?m)^mkdir /work\r?$"),)
     steps = (
         (None, b"durable rename journal ready"),
         *setup,
-        (f"goal create --durable --publish-under /work --replacement-bytes {len(text)} --require-rename-review echo", CREATED),
-        (f"goal grant-create {name} {text}", b"creation granted"),
+        (f"goal create --durable --publish-under /work --replacement-bytes {len(data)} --require-rename-review echo", CREATED),
+        (f"goal grant-create {name} {literal}{option}", b"creation granted"),
         ("agent run hello --stage-create", LAUNCHED),
         ("wait hello", b"hello exited 0x0000000000000000"),
         ("goal diff --digest", BATCH),
@@ -176,7 +194,7 @@ def publication(spec, existing_tree=False):
         (COMMIT_REVIEWED_BATCH, b"creation committed"),
         ("goal close", b"goal closed"),
     )
-    return steps, f"/work/{name}", sha256(text.encode("ascii")).hexdigest()
+    return steps, f"/work/{name}", data
 
 
 def rename_input(spec, provenance, *, search_bytes=None):
@@ -225,31 +243,33 @@ def rename_input(spec, provenance, *, search_bytes=None):
     return steps, directory.rstrip("/") + "/" + dest, provenance["sha256"]
 
 
-def replace_input(spec, provenance, *, offline=False):
-    if set(spec) != {"schema", "definition", "source", "input_sha256", "text"} or not provenance:
-        raise ValueError("replace-input requires a pinned approved file and replacement text")
-    path, text = spec["source"], spec["text"]
+def replace_input(spec, provenance, *, offline=False, hex_supported=False):
+    if spec.keys() - {"text", "text_hex"} != {"schema", "definition", "source", "input_sha256"} or not provenance:
+        raise ValueError("replace-input requires a pinned approved file and replacement bytes")
+    path = spec["source"]
     if path != provenance["guest_path"] or spec["input_sha256"] != provenance["sha256"]:
         raise ValueError("replacement source differs from the declared file")
     parts = path.split("/")[1:]
     if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", part) for part in parts):
         raise ValueError("replacement requires shell-safe path components")
-    if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", text):
-        raise ValueError("expected 1 to 32 ASCII word characters in the replacement")
+    data, literal, option = reviewed_file_bytes(spec, hex_supported)
     directory = path.rsplit("/", 1)[0] or "/"
     create = (f"goal create --durable --publish-under {directory} "
-              f"--replacement-bytes {len(text)} --require-rename-review echo")
+              f"--replacement-bytes {len(data)} --require-rename-review echo")
     policy = ()
     if offline:
         create += " --egress offline"
         policy = (OFFLINE_GOAL_STATUS,)
     if len(create) > 511:
         raise ValueError("replacement scope exceeds the shell command limit")
+    grant = f"goal grant-file --stage-write {literal} {path}{option}"
+    if len(grant) > 768:
+        raise ValueError("replacement grant exceeds the shell command limit")
     steps = (
         (None, b"durable rename journal ready"),
         (create, CREATED),
         *policy,
-        (f"goal grant-file --stage-write {text} {path}", b"file granted"),
+        (grant, b"file granted"),
         ("agent run hello --stage-write", LAUNCHED),
         ("wait hello", b"hello exited 0x0000000000000000"),
         ("goal diff --digest", BATCH),
@@ -257,7 +277,7 @@ def replace_input(spec, provenance, *, offline=False):
         (COMMIT_REVIEWED_BATCH, b"replacement committed"),
         ("goal close", b"goal closed"),
     )
-    return steps, path, text.encode("ascii")
+    return steps, path, data
 
 
 def delete_input(spec, provenance, *, offline=False):
@@ -1229,6 +1249,7 @@ class MachineGoal:
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
         self.offline_policy_supported = (release or {}).get("offline_goal_policy") == 1
+        hex_supported = (release or {}).get("hex_file_grants") is True
         separate_publication = spec["definition"] in ("replace-input", "delete-input")
         apply_model_action = ((separate_publication or spec["definition"] in (NATIVE_INSPECT_GOAL, "rename-input"))
                               and "apply_model_action" in spec)
@@ -1247,8 +1268,9 @@ class MachineGoal:
         self.publication_attempt = None
         self.publication_status_requested = False
         if spec["definition"] == "publish-note":
-            self.steps, self.output_path, self.output_sha256 = publication(spec, existing_tree=tree is not None)
-            self.output_data = spec["text"].encode("ascii")
+            self.steps, self.output_path, self.output_data = publication(spec, existing_tree=tree is not None,
+                                                                        hex_supported=hex_supported)
+            self.output_sha256 = sha256(self.output_data).hexdigest()
         elif spec["definition"] == "rename-input":
             rename_spec = spec
             search_bytes = None
@@ -1269,7 +1291,9 @@ class MachineGoal:
             if apply_model_action:
                 publication_spec = {key: value for key, value in spec.items() if key != "apply_model_action"}
             if spec["definition"] == "replace-input":
-                self.steps, self.output_path, self.output_data = replace_input(publication_spec, provenance, offline=apply_model_action)
+                self.steps, self.output_path, self.output_data = replace_input(
+                    publication_spec, provenance, offline=apply_model_action, hex_supported=hex_supported,
+                )
                 self.output_sha256 = sha256(self.output_data).hexdigest()
             else:
                 self.steps = delete_input(publication_spec, provenance, offline=apply_model_action)

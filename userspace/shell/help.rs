@@ -109,7 +109,7 @@ entries! {
         "  --directory" => "Grant read-only access confined to this directory",
         "  --stage-rename" => "Grant staging access (repeat for a two-rename goal)",
         "  --stage-rename --destination <basename>" => "Limit staging to one exact basename",
-        "  --stage-write <literal>" => "Grant staging of these exact replacement bytes",
+        "  --stage-write <literal> <path> [--hex]" => "Grant exact replacement bytes. --hex decodes the literal",
         "  --stage-delete" => "Grant one file deletion at the current revision",
         "  --stage-write-limit N" => "Allow a proposal of up to N bytes on the current revision (max 256)",
         "  --stage-rename --destination <basename> --delegate-to <program> --argument <literal>" =>
@@ -165,7 +165,10 @@ entries! {
     StageWrite { "goal stage-write <path> <literal>" => "Stage exact replacement contents for an existing file" },
     StageCreate { "goal stage-create <basename> <literal>" => "Stage a new file in the approved publication directory" },
     StageDelete { "goal stage-delete <path>" => "Stage a file deletion that requires supervisor review" },
-    GrantCreate { "goal grant-create <basename> <literal>" => "Give the agent one exact new file to stage" },
+    GrantCreate {
+        "goal grant-create <basename> <literal> [--hex]" => "Give the agent one exact new file to stage",
+        "  --hex" => "Decode the literal as hexadecimal bytes",
+    },
     GoalDiff {
         "goal diff [--via echo|external]" => "Review staged file changes directly or through the configured supervisor",
         "goal diff --digest" => "Show the SHA-256 digest and base revision of the staged batch",

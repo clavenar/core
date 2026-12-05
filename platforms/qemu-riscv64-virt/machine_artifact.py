@@ -21,6 +21,7 @@ from machine_checkpoint import (
 from machine_record import cancel_machine, load_state, read_status, retain_read_only, sync_directory, write_state
 
 SECTOR_BYTES = 512
+TREE_FILE_MAX_BYTES = 256
 
 
 class TreeFormat(NamedTuple):
@@ -239,7 +240,7 @@ def published_tree(payload, format):
     for _ in range(count):
         parent, namesize, size = reader.number(1), reader.number(2), reader.number(2)
         path = absolute(parent, reader.take(namesize))
-        if path in occupied or path in files or size > 256:
+        if path in occupied or path in files or size > TREE_FILE_MAX_BYTES:
             raise ValueError("invalid durable file")
         files[path] = reader.take(size)
     if reader.rest:
@@ -392,8 +393,9 @@ def verified_bytes(path, artifact):
     with os.fdopen(fd, "rb") as source:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("expected a regular artifact file")
-        data = source.read(257)
-    if len(data) > 256 or len(data) != artifact["bytes"] or sha256(data).hexdigest() != artifact["sha256"]:
+        data = source.read(TREE_FILE_MAX_BYTES + 1)
+    if (len(data) > TREE_FILE_MAX_BYTES or len(data) != artifact["bytes"]
+            or sha256(data).hexdigest() != artifact["sha256"]):
         raise ValueError("artifact contents differ from the recorded candidate")
     return data
 

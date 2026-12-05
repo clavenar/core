@@ -886,12 +886,16 @@ earlier slot is generation 2. Use `--add-to-tree` in place of `--tree-file`.
 {"schema":1,"definition":"publish-note","name":"note.txt","restore_generation":2}
 ```
 
-Both forms use the existing text grant for 1 to 32 ASCII letters,
-digits, underscores, dots or hyphens. The guest independently reviews
-the batch before committing a new generation against the current base.
-The machine receipt records the selected slot and file digest under
-`goal.file_restore`. Approve the new tree digest before a later machine
-uses the result.
+From Core 0.11.206, both forms restore up to 256 exact bytes, including
+empty files. The launcher uses the text grant for short shell-safe text
+and hexadecimal grants for other contents. Creation and replacement
+goal specs can also give explicit `text_hex` bytes such as `"00ff0a"`.
+In the guest shell, append `--hex` to `goal grant-create` or
+`goal grant-file --stage-write` to decode the literal. Use `""` for an
+empty value. The guest independently reviews the batch before committing
+a new generation against the current base. The machine receipt records
+the selected slot and file digest under `goal.file_restore`. Approve the
+new tree digest before a later machine uses the result.
 
 ## Transfer only the latest committed tree
 

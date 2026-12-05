@@ -617,6 +617,10 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if type(policy) is not int or policy != 1:
             raise ValueError("unrecognized native offline goal policy version")
         release["offline_goal_policy"] = policy
+    if "hex_file_grants" in metadata:
+        if metadata["hex_file_grants"] is not True:
+            raise ValueError("unrecognized native hexadecimal file grants")
+        release["hex_file_grants"] = True
     if "reflex_recipe" in metadata:
         if type(metadata["reflex_recipe"]) is not int or metadata["reflex_recipe"] != 1:
             raise ValueError("unrecognized native reflex recipe version")
