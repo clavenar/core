@@ -1196,6 +1196,23 @@ def requires_internal_wasi(report):
     return tuple(map(int, report["core_version"].split("."))) >= INTERNAL_WASI_QUALIFICATION_SINCE
 
 
+def classified_wasi_qemu_pins(workload):
+    native = report_value(workload, "native")
+    if not isinstance(native, list):
+        raise ValueError("the approved WASI workload lacks its Native QEMU profiles")
+    pins = {}
+    for row in native:
+        arch = report_value(row, "architecture")
+        if arch not in ("rv64", "amd64"):
+            raise ValueError("invalid Native WASI architecture")
+        pin = measured_digest(row, "Native QEMU digest", "qemu_sha256") if "qemu_sha256" in row else None
+        if pins.setdefault(arch, pin) != pin:
+            raise ValueError("the approved WASI workload used different QEMU executables on one architecture")
+    if pins.keys() != {"rv64", "amd64"}:
+        raise ValueError("the approved WASI workload lacks a Native QEMU architecture")
+    return pins
+
+
 def confirm_classified_wasi(report, classification, native_profiles):
     workload = report_value(report, "acceptance", "linear_score")
     proof = report_value(workload, classification)
@@ -1247,6 +1264,7 @@ def confirm_classified_wasi(report, classification, native_profiles):
         raise ValueError(f"the signed {classification.title()} WASI qualification lacks the Native profiles")
     profiles, identities = set(), {goal_id}
     archives = {}
+    qemu = classified_wasi_qemu_pins(workload) if internal else {}
     for record in records:
         arch, accelerator = (report_value(record, key) for key in ("architecture", "accelerator"))
         identity = report_value(record, "machine_id")
@@ -1267,10 +1285,8 @@ def confirm_classified_wasi(report, classification, native_profiles):
         expected = expected_goal | {"machine_id": identity, "architecture": arch, "accelerator": accelerator,
                                     "manifest_sha256": boot["manifest_sha256"], "kernel_sha256": boot["kernel_sha256"],
                                     "initrd_sha256": initrd}
-        if internal:
-            for ordinary in workload["native"]:
-                if (ordinary.get("architecture"), ordinary.get("accelerator")) == (arch, accelerator) and "qemu_sha256" in ordinary:
-                    expected["qemu_sha256"] = ordinary["qemu_sha256"]
+        if qemu.get(arch) is not None:
+            expected["qemu_sha256"] = qemu[arch]
         supports_label = supports_internal_goals(boot) if internal else supports_confidential_goals(boot)
         if not supports_label or qualification_bytes(record) != qualification_bytes(expected):
             raise ValueError(f"the {classification.title()} WASI result differs from the approved Native deployment")

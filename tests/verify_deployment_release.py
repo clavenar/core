@@ -43,7 +43,7 @@ from machine_goal import (
     classified_machine_wasi_limits, classified_wasi_spec, confirm_classified_wasi, packaged_wasi_command,
     requires_classified_machines, requires_confidential_boot_wasi, requires_internal_wasi,
 )
-from machine_record import sync_directory
+from machine_record import SECRET_MACHINE_FIELDS, sync_directory
 from native_policy import verification_host
 from qemu_native import NETWORK_PEERS, RV64_VECTOR_WIDTHS, machine
 from ssh_signatures import sign as sign_ssh
@@ -57,7 +57,7 @@ from native_release import release_signer
 from machine_checkpoint import MODEL_PLAN_ACTIONS
 from release_qualification import (
     FIRECRACKER_CHECKPOINT_HANDOFFS, FIRECRACKER_SNAPSHOT_PROFILE, NATIVE_ABI_PROFILES, NATIVE_WASI_REUSE_ROUNDS,
-    QUALIFICATION_NAMESPACE,
+    QUALIFICATION_NAMESPACE, SECRET_WASI_RECEIPT_FIELDS,
     RETAINED_WASI_RESULT_SHA256, STORAGE_FILESYSTEM,
     archive_approval, compare_native_device_io,
     confirm_firecracker_checkpoint, confirm_firecracker_publication, confirm_firecracker_snapshot,
@@ -68,11 +68,12 @@ from release_qualification import (
     confirm_native_mcp_resource, confirm_native_model_checkpoint, confirm_native_tree_rollbacks,
     confirm_retained_sdk_result, confirm_retained_wasi_results,
     confirm_rv64_vector_receipts,
+    confirm_secret_wasi,
     confirm_wasi_command_import_receipts, confirm_wasi_file_receipts,
     measured_digest, native_model_checkpoint_request, qualified_unleashed_qemu_digest,
     qualification_bytes, qualification_digest, read_signed_qualification, report_value, require_native_journal_filesystems,
     require_native_journal_retirement, require_native_publication_retirement, require_wasi_command_imports,
-    retained_worker_import_receipt, verify_native_qualification, verify_snapshot_qboot_receipts,
+    requires_secret_wasi, retained_worker_import_receipt, verify_native_qualification, verify_snapshot_qboot_receipts,
     verify_wasi_command_import_observation,
 )
 from release_withdrawals import add_withdrawal_options, load_withdrawals
@@ -953,6 +954,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
                 identity[field] = release[field]
         if requires_internal_wasi({"core_version": version}) and "internal_boot_input" in release:
             identity["internal_boot_input"] = release["internal_boot_input"]
+        if requires_secret_wasi(version) and "secret_boot_input" in release:
+            identity["secret_boot_input"] = release["secret_boot_input"]
         if "native_abi_probe" in release:
             probe = release["native_abi_probe"]
             identity["native_abi_probe_sha256"] = probe["sha256"]
@@ -2228,6 +2231,54 @@ def qualify_classified_machines(runtime, report, options, profile, data, baselin
     return result
 
 
+def qualify_secret_wasi(runtime, report, options, baseline, qemu_pins):
+    module, input_pin = baseline["module_sha256"], baseline["input_sha256"]
+    key = options.native_publisher_key
+    publisher = load_publisher_key(key) if key is not None else None
+    targets = [(arch, accel, "qemu") for arch, accel in native_qemu_profiles(options.kvm)]
+    if "amd64_firecracker" in baseline:
+        targets.append(("amd64", "kvm", "firecracker"))
+    spec = classified_wasi_spec(baseline, "secret", boot_input=True)
+    result = []
+    specifications = {}
+    for decision, permitted in (("matched", True), ("mismatched", False)):
+        requested = spec if permitted else spec | {"expected_result_sha256": "0" * 64}
+        encoded = qualification_bytes(requested)
+        path = runtime / f"secret-{decision}.json"
+        path.write_bytes(encoded)
+        specifications[decision] = path, sha256(encoded).hexdigest(), 0 if permitted else 1
+    bundles = {"rv64": options.rv64_bundle.resolve(), "amd64": options.amd64_bundle.resolve()}
+    for arch, accel, vmm in targets:
+        approved = report["native"][arch]
+        bundle = boot_bundle(bundles[arch], approved["manifest_sha256"], verify_files=True, publisher_key=publisher)
+        (code, stdin), initrd, _ = classified_score_boot(bundle, module, input_pin, "secret")
+        pins = ["--bundle-publisher-key", key.resolve()] if key is not None else []
+        if vmm == "firecracker":
+            pins.extend(("--firecracker-executable", options.firecracker_executable,
+                         "--firecracker-sha256", options.firecracker_sha256))
+        elif qemu_pins[arch] is not None:
+            pins.extend(("--qemu-sha256", qemu_pins[arch]))
+        outcomes = {}
+        for decision, (path, spec_pin, status) in specifications.items():
+            directory = runtime / f"secret-{arch}-{accel}-{vmm}-{decision}"
+            command = ["--arch", arch, "--accel", accel, "--bundle", bundle.directory, "--bundle-sha256",
+                       approved["manifest_sha256"], "--standalone", "--lease-ms", "12000", "--machine-dir", directory,
+                       "--goal-spec", path, "--goal-sha256", spec_pin, "--wasi-command", code, "--module-sha256", module,
+                       "--wasi-stdin-file", stdin, "--stdin-sha256", input_pin, *pins]
+            launch = managed_bridge_command("Secret WASI command", command, 16, machine=directory, expected_status=status)
+            raw = read_limited(directory / "machine.json", 64 * 1024)
+            record = decode_json(raw)
+            if (launch.stdout or b"Wasm stdout" in launch.stderr or record.get("broker_session") is not None
+                    or record.keys() - SECRET_MACHINE_FIELDS - {"goal", "release"}
+                    or {entry.name for entry in directory.iterdir()} != {"lease.lock", "machine.json"}
+                    or any(pin.encode("ascii") in raw for pin in (module, input_pin, spec_pin, initrd, baseline["result_sha256"]))):
+                raise ValueError("the Secret WASI launch retained a protected measurement or runtime file")
+            fields = (*SECRET_WASI_RECEIPT_FIELDS, "vmm", "qemu_sha256", "firecracker_sha256")
+            outcomes[decision] = {field: record[field] for field in fields if field in record}
+        result.append(outcomes)
+    return result
+
+
 def inspect_wasi_command(runtime, daemon, profile, report):
     module_pin = profile["module"]["sha256"]
     summary, output = run_hosted_wasi(runtime, daemon, "--sandbox", profile, module_pin, None, None,
@@ -2640,6 +2691,10 @@ def verify_wasi_command(report, options, *, packaged_sample=None, stock_command=
                 if options.kvm:
                     confirm_classified_wasi(report | {"acceptance": {"linear_score": result}},
                                             classification, set(NATIVE_ABI_PROFILES.values()))
+            if requires_secret_wasi(report["core_version"]):
+                result["secret"] = qualify_secret_wasi(runtime, report, options, result, qemu_pins)
+                if options.kvm:
+                    confirm_secret_wasi(report | {"acceptance": {"linear_score": result}})
         return result
 
 

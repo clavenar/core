@@ -15,7 +15,9 @@ from boot_bundle import (
 from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json, measured_digest, qualification_bytes, report_value
-from machine_goal import confirm_classified_wasi, requires_confidential_boot_wasi, requires_internal_wasi
+from machine_goal import (
+    classified_wasi_qemu_pins, confirm_classified_wasi, requires_confidential_boot_wasi, requires_internal_wasi,
+)
 from machine_artifact import (
     EMPTY_EXTENDED_TREE, EMPTY_TREE, EXTENDED_TREE, SECTOR_BYTES, committed_tree_storage,
     latest_tree, parse_tree_format, tree_receipt, tree_slots,
@@ -62,7 +64,12 @@ NATIVE_JOURNAL_RETIREMENT_SINCE = (0, 10, 331)
 NATIVE_INTERRUPTED_TREE_ROLLBACK_SINCE = (0, 11, 217)
 NATIVE_UNCONFIRMED_TREE_RECOVERY_SINCE = (0, 11, 220)
 NATIVE_CONFIDENTIAL_CHECKPOINT_SINCE = (0, 11, 223)
+SECRET_WASI_QUALIFICATION_SINCE = (0, 11, 253)
 RETAINED_WASI_RESULT_SHA256 = sha256(pack("<Ii", 0, 159)).hexdigest()
+SECRET_WASI_RECEIPT_FIELDS = (
+    "machine_id", "architecture", "accelerator", "classification", "exit_status", "state",
+    "readiness", "transport", "kernel_sha256", "derived_initrd_storage", "release", "goal",
+)
 
 
 def qualification_digest(report):
@@ -121,6 +128,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     confirm_native_checkpoint_classification(report)
     for classification in ("confidential", "internal"):
         confirm_classified_wasi(report, classification, NATIVE_DEVICE_PROFILES)
+    confirm_secret_wasi(report)
     confirm_native_wasi_reuse(report)
     confirm_signed_native_device_io(report)
     confirm_rv64_vector_receipts(report)
@@ -131,6 +139,66 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
                                    qualification.get("qboot_sha256"))
     confirm_firecracker_snapshot(report)
     return report
+
+
+def requires_secret_wasi(version):
+    return tuple(map(int, version.split("."))) >= SECRET_WASI_QUALIFICATION_SINCE
+
+
+def confirm_secret_wasi(report):
+    workload = report_value(report, "acceptance", "linear_score")
+    proof = report_value(workload, "secret")
+    if proof is None and not requires_secret_wasi(report["core_version"]):
+        return
+    if not isinstance(proof, list):
+        raise ValueError("the signed report lacks the Secret WASI qualification")
+    qemu = classified_wasi_qemu_pins(workload)
+    approved_pins = {(arch, accel, "qemu"): qemu[arch] for arch, accel in NATIVE_DEVICE_PROFILES}
+    if isinstance(workload.get("amd64_firecracker"), dict):
+        approved_pins["amd64", "kvm", "firecracker"] = measured_digest(
+            workload, "Native Firecracker digest", "amd64_firecracker", "firecracker_sha256")
+    if len(proof) != len(approved_pins):
+        raise ValueError("the Secret WASI qualification lacks its approved Native profiles")
+
+    profiles, identities = set(), set()
+    for pair in proof:
+        if not isinstance(pair, dict) or set(pair) != {"matched", "mismatched"}:
+            raise ValueError("the Secret WASI qualification lacks both result decisions")
+        matched = pair["matched"]
+        arch, accel = (report_value(matched, field) for field in ("architecture", "accelerator"))
+        vmm = report_value(matched, "vmm") or "qemu"
+        if not all(isinstance(value, str) for value in (arch, accel, vmm)):
+            raise ValueError("invalid Secret WASI profile identity")
+        profile = (arch, accel, vmm)
+        if profile in profiles or profile not in approved_pins:
+            raise ValueError("unexpected or repeated Secret WASI profile")
+        profiles.add(profile)
+        boot = report["native"][arch]
+        if type(boot.get("secret_boot_input")) is not int or boot["secret_boot_input"] != 1:
+            raise ValueError("the approved Native release lacks Secret boot input")
+        release = {"manifest_sha256": boot["manifest_sha256"], "version": report["core_version"],
+                   "revision": report["revision"]}
+        common = {"architecture": arch, "accelerator": accel, "classification": "secret", "transport": "standalone",
+                  "derived_initrd_storage": "sealed-memory", "release": release,
+                  "readiness": "guest-shell", "kernel_sha256": boot["kernel_sha256"]}
+        pin_field = "firecracker_sha256" if vmm == "firecracker" else "qemu_sha256"
+        if approved_pins[profile] is not None:
+            common[pin_field] = approved_pins[profile]
+        if vmm == "firecracker":
+            common["vmm"] = vmm
+        goal = {"definition": "wasi-command", "classification": "secret", "egress_policy": "secret",
+                "input_classification": "secret"}
+        for field, status, state in (("matched", 0, "finished"), ("mismatched", 1, "failed")):
+            receipt = pair[field]
+            identifier = report_value(receipt, "machine_id")
+            if not isinstance(identifier, str) or re.fullmatch(r"[a-f0-9]{32}", identifier) is None or identifier in identities:
+                raise ValueError("Secret WASI decisions require distinct machine identities")
+            identities.add(identifier)
+            observed_goal = (goal | {"state": "completed"} if status == 0 else
+                             goal | {"state": "failed", "failure": "wasi-result-mismatch"})
+            expected = common | {"machine_id": identifier, "exit_status": status, "state": state, "goal": observed_goal}
+            if qualification_bytes(receipt) != qualification_bytes(expected):
+                raise ValueError("the Secret WASI lifecycle receipt differs from the approved boot or decision")
 
 
 def confirm_native_tree_rollbacks(report):
@@ -1681,6 +1749,8 @@ def verify_native_qualification(bundle, report):
         boot_labels.append("confidential")
     if requires_internal_wasi(report):
         boot_labels.append("internal")
+    if requires_secret_wasi(report["core_version"]):
+        pins["secret_boot_input"] = release.get("secret_boot_input")
     for classification in boot_labels:
         key = f"{classification}_boot_input"
         pins[key] = release.get(key)
