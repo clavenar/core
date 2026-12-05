@@ -97,6 +97,7 @@ class HttpsFixture(NamedTuple):
     mcp_tool: str = "text.search"
     mcp_argument: str = "pattern"
     mcp_pattern: str | int | bool = "Hello"
+    mcp_arguments: tuple[tuple[str, str | int | bool], ...] | None = None
     mcp_catalog_pages: int | None = None
     mcp_result_max_bytes: int | None = None
     mcp_resource: tuple[str, int] | None = None
@@ -104,6 +105,10 @@ class HttpsFixture(NamedTuple):
     https_timeout_ms: int | None = None
     https_body: str = DEFAULT_HTTPS_BODY
     https_response_max_bytes: int | None = None
+
+    @property
+    def approved_arguments(self):
+        return dict(self.mcp_arguments or ((self.mcp_argument, self.mcp_pattern),))
 
 
 default_https = HttpsFixture(guest_ip, host_ip, https_ip, "probe.clavenar.test", 8443)
@@ -142,6 +147,10 @@ extended_https_peers = tuple(
         mcp_argument={5: "query", 6: "term", 7: "filter"}.get(slot, "pattern"),
         mcp_version="2026-07-28" if slot in (6, 7) else "2025-11-25",
         mcp_pattern={6: 'Znajdź "Łódź" \\ 📚', 7: "=?base64?SGVsbG8=?="}.get(slot, "Hello"),
+        mcp_arguments={
+            5: (("query", "Hello"), ("exact", True)),
+            7: (("filter", "=?base64?SGVsbG8=?="), ("limit", -7)),
+        }.get(slot),
         mcp_resource={
             5: ("catalog://lab/approved-notes", 18),
             6: ("catalog://lab/" + "x" * 114, 12),
@@ -1661,10 +1670,20 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
                                or case == "session-expired-call")
     expected_session = [session] if stateful and method != "initialize" else []
     pattern_header = MCP_PATTERN_HEADERS.get(case)
-    expected_params = (
-        [(f"mcp-param-{pattern_header.lower()}", mcp_header_value(profile.mcp_pattern))]
-        if modern and pattern_header is not None and method == "tools/call" else []
-    )
+    arguments = profile.approved_arguments
+    argument_headers = {}
+    if modern and pattern_header is not None:
+        argument_headers[profile.mcp_argument] = pattern_header
+    if modern and profile.mcp_arguments is not None and case in ("configured-pattern", "duplicate-argument-header"):
+        second = next(name for name in arguments if name != profile.mcp_argument)
+        if case == "duplicate-argument-header":
+            argument_headers = {profile.mcp_argument: "Search-Pattern", second: "search-pattern"}
+        else:
+            argument_headers[second] = "Limit"
+    expected_params = [
+        (f"mcp-param-{header.lower()}", mcp_header_value(arguments[name]))
+        for name, header in sorted(argument_headers.items())
+    ] if method == "tools/call" else []
     expected_name = []
     if modern and method == "tools/call":
         expected_name = [profile.mcp_tool]
@@ -1704,8 +1723,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         params = {"cursor": MCP_CURSORS[page - 2]} if page > 1 else {}
         message.update(id=MCP_PAGE_IDS[page - 1], params=params)
     elif method == "tools/call":
-        message.update(id=3, params={"name": profile.mcp_tool,
-                                    "arguments": {profile.mcp_argument: profile.mcp_pattern}})
+        message.update(id=3, params={"name": profile.mcp_tool, "arguments": arguments})
     elif method == "resources/read":
         message.update(id=2, params={"uri": profile.mcp_resource[0]})
     if modern:
@@ -1716,7 +1734,8 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         }
     actual = json.loads(body)
     if (actual != message or method == "tools/call"
-            and type(actual["params"]["arguments"][profile.mcp_argument]) is not type(profile.mcp_pattern)):
+            and any(type(actual["params"]["arguments"][name]) is not type(value)
+                    for name, value in arguments.items())):
         raise RuntimeError(f"Unexpected MCP message {body!r}")
 
     if method == MCP_NOT_FOUND.get(case) or (attempt == 1 and method == MCP_SESSION_RESTARTS.get(case)):
@@ -1750,7 +1769,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         return True
 
     notification = method == "notifications/initialized"
-    custom_tool = (profile.mcp_tool, profile.mcp_argument) != ("text.search", "pattern")
+    custom_tool = (profile.mcp_tool, profile.mcp_argument) != ("text.search", "pattern") or profile.mcp_arguments is not None
     # Forward the accepted handshake read to the SDK. Construct peer errors and per-request replies locally.
     sdk_resource = method == "resources/read" and not modern and case == "at-result-limit"
     if method == "resources/read" and not sdk_resource:
@@ -1786,10 +1805,16 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         tools = result["result"]["tools"]
         descriptor = tools[0]
         schema = descriptor["inputSchema"]
-        value_type = {str: "string", int: "integer", bool: "boolean"}[type(profile.mcp_pattern)]
-        properties = {profile.mcp_argument: {**schema["properties"]["pattern"], "type": value_type}}
+        properties = {}
+        for name, value in arguments.items():
+            value_type = {str: "string", int: "integer", bool: "boolean"}[type(value)]
+            field = {**schema["properties"]["pattern"], "type": value_type}
+            field.pop("x-mcp-header", None)
+            if name in argument_headers:
+                field["x-mcp-header"] = argument_headers[name]
+            properties[name] = field
         approved = {**descriptor, "name": profile.mcp_tool,
-                    "inputSchema": {**schema, "properties": properties, "required": [profile.mcp_argument]}}
+                    "inputSchema": {**schema, "properties": properties, "required": sorted(arguments, reverse=True)}}
         if profile.mcp_tool == descriptor["name"]:
             tools[0] = approved
         else:
@@ -1811,23 +1836,28 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
     elif notification and case == "nonempty-accepted":
         reply = b"{}"
     elif method == "tools/list" and case in (
-        "list-wrong-id", "wrong-schema", "wrong-argument", "wide-catalog", "duplicate-search", "missing-search",
+        "list-wrong-id", "wrong-schema", "wrong-argument", "optional-argument", "extra-argument", "wide-catalog",
+        "duplicate-search", "missing-search",
         "paginated", "cross-page-duplicate", "page-limit", "invalid-cursor", "oversized-cursor",
         "annotated-pattern", "catalog-budget",
     ):
         result = json.loads(reply)
         if case == "list-wrong-id":
             result["id"] = 1
-        elif case in ("wrong-schema", "wrong-argument"):
+        elif case in ("wrong-schema", "wrong-argument", "optional-argument", "extra-argument"):
             tool = next(tool for tool in result["result"]["tools"] if tool["name"] == profile.mcp_tool)
             schema = tool["inputSchema"]
             if case == "wrong-schema":
                 schema["properties"][profile.mcp_argument]["type"] = (
                     "integer" if isinstance(profile.mcp_pattern, str) else "string"
                 )
-            else:
+            elif case == "wrong-argument":
                 schema["properties"] = {"other": {"type": "string"}}
                 schema["required"] = ["other"]
+            elif case == "optional-argument":
+                schema["required"].pop()
+            else:
+                schema["properties"]["other"] = {"type": "string"}
         elif case in MCP_PAGE_COUNTS:
             if (case == "page-limit" or (case == "paginated" and page == 1) or
                     (case == "annotated-pattern" and page > 1)):
@@ -1987,6 +2017,9 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             "nonempty-accepted": "notifications/initialized",
             "wrong-schema": "tools/list",
             "wrong-argument": "tools/list",
+            "optional-argument": "tools/list",
+            "extra-argument": "tools/list",
+            "duplicate-argument-header": "tools/list",
             "duplicate-search": "tools/list",
             "unapproved-tool": "tools/list",
             "cross-page-duplicate": "tools/list",
@@ -2897,7 +2930,11 @@ def profile_endpoint(section, profile, ca):
     pin = "" if profile.leaf_sha256 is None else f"leaf_sha256 = {json.dumps(profile.leaf_sha256)}\n"
     tool = "" if profile.mcp_tool == "text.search" else f"mcp_tool = {json.dumps(profile.mcp_tool)}\n"
     value = json.dumps(profile.mcp_pattern, ensure_ascii=False)
-    if profile.mcp_argument != "pattern" or not isinstance(profile.mcp_pattern, str):
+    if profile.mcp_arguments is not None:
+        fields = ", ".join(f"{json.dumps(name)} = {json.dumps(value, ensure_ascii=False)}"
+                           for name, value in profile.mcp_arguments)
+        argument = f"mcp_arguments = {{ {fields} }}\n"
+    elif profile.mcp_argument != "pattern" or not isinstance(profile.mcp_pattern, str):
         argument = f"mcp_argument = {{ name = {json.dumps(profile.mcp_argument)}, value = {value} }}\n"
     else:
         argument = "" if profile.mcp_pattern == "Hello" else f"mcp_pattern = {value}\n"
@@ -3834,7 +3871,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                             "mcp_catalog_page_limit_blocks_invocation",
                             "Host verified the peer's catalog page limit stopped discovery before invocation",
                         )
-                    case = "complete" if peer.mcp_pattern == "Hello" else "configured-pattern"
+                    configured = peer.mcp_pattern != "Hello" or peer.mcp_arguments is not None
+                    case = "configured-pattern" if configured else "complete"
                     check_mcp_peer(host, guest, bytearray(), credentials=credentials,
                                    profile=peer, operation="mcp-call", case=case, cached=True)
                     if peer.mcp_tool != "text.search":
@@ -3853,6 +3891,17 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                                 f"mcp_{peer.selection}_requires_{kind}",
                                 f"Host verified the exact pinned MCP {kind} and refused a different schema",
                             )
+                    if peer.mcp_arguments is not None:
+                        for rejected in ("optional-argument", "extra-argument"):
+                            check_mcp_peer(host, guest, bytearray(), credentials=credentials, profile=peer,
+                                           operation="mcp-call", case=rejected, cached=True)
+                        if peer.mcp_version == "2026-07-28":
+                            check_mcp_peer(host, guest, bytearray(), credentials=credentials, profile=peer,
+                                           operation="mcp-call", case="duplicate-argument-header", cached=True)
+                        verified(
+                            f"mcp_{peer.selection}_requires_both_arguments",
+                            "Host verified both pinned MCP arguments and rejected a different contract",
+                        )
                     if peer.mcp_result_max_bytes is not None:
                         check_mcp_result_limit(host, guest, credentials=credentials, profile=peer)
                     if peer.mcp_resource is not None:

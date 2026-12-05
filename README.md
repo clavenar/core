@@ -2446,6 +2446,10 @@ the Base64 marker. Integer headers use decimal notation. Boolean
 headers use `true` or `false`. Each header represents the same value as
 the JSON argument.
 [MCP header encoding](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#value-encoding)
+Use `mcp_arguments = { query = "Hello", exact = true }` to pin two
+required arguments. The tool must declare exactly those names and types,
+and any annotated headers must have distinct names. Configure the pair
+without `mcp_argument` or `mcp_pattern`.
 Use `mcp_catalog_pages` to set the peer's discovery limit from one to
 three pages. The default is three. A cursor on the last allowed page
 ends the operation with a catalog page limit result.

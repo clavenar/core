@@ -2886,6 +2886,10 @@ JSON types and values, the fourth peer's matching
 `Mcp-Param-Search-Pattern` header and refusal before invocation when
 either peer lists a different type. Peer six checks an encoded UTF-8
 argument with quotes and a backslash.
+Peers five and seven each declare two required arguments. The fixture
+checks the exact values, accepts either order of the required names and
+rejects an added or optional argument. The per-request peer also rejects
+two annotations that resolve to the same header name.
 That peer also sets `mcp_catalog_pages = 1`. When its first catalog page
 carries a cursor, the call reports `MCP call catalog page limit reached`.
 A fresh goal succeeds when the same peer returns a complete first page.

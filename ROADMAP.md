@@ -103,10 +103,11 @@ eight peers. The original four selectors remain stable. The QEMU check
 calls all eight peers, verifies the eighth peer's DNS and CA pins, and
 recovers its completed checkpoint with no network traffic.
 
-Each peer can name one approved remote MCP tool and pin its required
-argument's name, type and value. The argument can be a string, integer
-or boolean. QEMU verifies the exact invocation on both wire revisions
-and rejects missing, duplicate and mismatched descriptors before a call.
+Each peer can name one approved remote MCP tool and pin one or two
+required arguments by name, type and value. Each argument can be a
+string, integer or boolean. QEMU verifies the exact invocation on both
+wire revisions and rejects missing, duplicate and mismatched descriptors
+before a call.
 
 A peer can also pin one MCP resource URI and grant a bounded text read to
 a goal. QEMU checks both wire revisions, the exact reply fingerprint and

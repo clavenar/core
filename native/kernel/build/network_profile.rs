@@ -8,6 +8,7 @@ use clv_abi::net::{
 use rustls_pki_types::{CertificateDer, DnsName};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::net::Ipv4Addr;
@@ -94,6 +95,7 @@ struct Peer {
     mcp_tool: Option<String>,
     mcp_pattern: Option<String>,
     mcp_argument: Option<McpArgument>,
+    mcp_arguments: Option<BTreeMap<String, McpArgumentValue>>,
     mcp_resource: Option<McpResource>,
     mcp_catalog_pages: Option<usize>,
     mcp_result_max_bytes: Option<usize>,
@@ -116,6 +118,31 @@ enum McpArgumentValue {
     Text(String),
     Integer(i32),
     Boolean(bool),
+}
+
+impl McpArgumentValue {
+    fn source(&self) -> String {
+        match self {
+            Self::Text(value) => format!("ToolArgument::Text({value:?})"),
+            Self::Integer(value) => format!("ToolArgument::Integer({value})"),
+            Self::Boolean(value) => format!("ToolArgument::Boolean({value})"),
+        }
+    }
+}
+
+fn valid_mcp_argument_name(name: &str) -> bool {
+    (1..=MCP_ARGUMENT_NAME_MAX_BYTES).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+fn valid_mcp_argument_text(value: &str) -> bool {
+    (1..=MCP_ARGUMENT_VALUE_MAX_BYTES).contains(&value.len())
+        && !value
+            .chars()
+            .any(|character| character.is_control() || matches!(character, '\u{2028}' | '\u{2029}'))
+        && value.trim() == value
 }
 
 #[derive(Deserialize)]
@@ -280,23 +307,31 @@ impl Peer {
                 "network profile {field} cannot set both mcp_argument and mcp_pattern"
             );
             assert!(
-                (1..=MCP_ARGUMENT_NAME_MAX_BYTES).contains(&argument.name.len())
-                    && argument
-                        .name
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)),
+                valid_mcp_argument_name(&argument.name),
                 "network profile {field}.mcp_argument.name must be 1–{MCP_ARGUMENT_NAME_MAX_BYTES} ASCII letters, digits, periods, underscores or hyphens"
             );
         }
         if let Some(value) = self.mcp_argument_text() {
             assert!(
-                (1..=MCP_ARGUMENT_VALUE_MAX_BYTES).contains(&value.len())
-                    && !value.chars().any(|character| {
-                        character.is_control() || matches!(character, '\u{2028}' | '\u{2029}')
-                    })
-                    && value.trim() == value,
+                valid_mcp_argument_text(value),
                 "network profile {field} MCP argument must be one UTF-8 line within {MCP_ARGUMENT_VALUE_MAX_BYTES} bytes with no leading or trailing whitespace"
             );
+        }
+        if let Some(arguments) = &self.mcp_arguments {
+            assert!(
+                arguments.len() == 2 && self.mcp_argument.is_none() && self.mcp_pattern.is_none(),
+                "network profile {field}.mcp_arguments requires two entries and no mcp_argument or mcp_pattern"
+            );
+            for (name, value) in arguments {
+                assert!(
+                    valid_mcp_argument_name(name),
+                    "network profile {field}.mcp_arguments contains an invalid argument name"
+                );
+                assert!(
+                    !matches!(value, McpArgumentValue::Text(text) if !valid_mcp_argument_text(text)),
+                    "network profile {field}.mcp_arguments strings must be one UTF-8 line within {MCP_ARGUMENT_VALUE_MAX_BYTES} bytes with no leading or trailing whitespace"
+                );
+            }
         }
         if let Some(resource) = &self.mcp_resource {
             let uri = &resource.uri;
@@ -375,6 +410,17 @@ impl Peer {
             Some(McpArgumentValue::Boolean(value)) => format!("; scalar(Boolean({value}))"),
             _ => String::new(),
         };
+        let argument_pair = self
+            .mcp_arguments
+            .as_ref()
+            .map_or_else(String::new, |arguments| {
+                let arguments = arguments
+                    .iter()
+                    .map(|(name, value)| format!("({name:?}, {})", value.source()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("; arguments([{arguments}])")
+            });
         let mcp_resource = self
             .mcp_resource
             .as_ref()
@@ -417,7 +463,7 @@ impl Peer {
             "network profile {field}.leaf_sha256 fingerprints must differ"
         );
         format!(
-            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_response}), {mcp_path:?}, {argument_value:?}, {pages}, {:?}, &{pins:?}{mcp_result}{mcp_tool}{mcp_resource}{argument_type})",
+            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_response}), {mcp_path:?}, {argument_value:?}, {pages}, {:?}, &{pins:?}{mcp_result}{mcp_tool}{mcp_resource}{argument_type}{argument_pair})",
             self.hostname, self.port, self.mcp_version,
         )
     }

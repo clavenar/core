@@ -122,12 +122,14 @@ mcp-peers https_with_both_journals
 mcp-peers mcp_catalog_page_limit_blocks_invocation
 mcp-peers mcp_eighth_peer_rejects_primary_address_and_ca
 mcp-peers mcp_fourth_peer_rejects_primary_address_and_ca
+mcp-peers mcp_peer5_requires_both_arguments
 mcp-peers mcp_peer5_requires_pinned_tool
 mcp-peers mcp_peer5_resource_result_limit
 mcp-peers mcp_peer5_resource_scope
 mcp-peers mcp_peer6_requires_pinned_tool
 mcp-peers mcp_peer6_resource_result_limit
 mcp-peers mcp_peer6_resource_scope
+mcp-peers mcp_peer7_requires_both_arguments
 mcp-peers mcp_quaternary_requires_integer
 mcp-peers mcp_quaternary_result_limit
 mcp-peers mcp_secondary_rejects_primary_address

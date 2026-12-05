@@ -15,8 +15,10 @@ use crate::profile::McpVersion;
 const PER_REQUEST_VERSION: &str = "2026-07-28";
 const ARGUMENT_HEADER_BYTES: usize = 64;
 const ENCODED_ARGUMENT_BYTES: usize = MCP_ARGUMENT_VALUE_MAX_BYTES.div_ceil(3) * 4;
-// The request may include a maximum-size path, tool name, argument header and bearer token.
+// The request may include a maximum-size path, tool name, two argument headers and bearer token.
 const REQUEST_HEADER_BYTES: usize = 1024;
+// Two 64-byte strings can each double in size when escaped in the JSON call.
+const TOOL_CALL_BYTES: usize = 768;
 // Invocation keeps ID 3 on both the single-page and paginated paths.
 const PAGE_IDS: [(u8, &str); MAX_MCP_CATALOG_PAGES] = [(2, "2"), (4, "4"), (5, "5")];
 // Two setup attempts may each use two initialization requests and all discovery pages.
@@ -28,7 +30,7 @@ enum Method<'a> {
     Initialized,
     Discover,
     List,
-    Search(Option<&'a str>),
+    Search([Option<&'a str>; 2]),
     ReadResource(&'a str),
 }
 
@@ -52,7 +54,7 @@ impl Method<'_> {
         }
     }
 
-    fn per_request(self, buffer: &mut [u8; FRAME_BYTES], id: u8) -> Result<Frame<'_>, Failure> {
+    fn per_request(self, buffer: &mut [u8], id: u8) -> Result<Frame<'_>, Failure> {
         let mut frame = Frame::new(buffer);
         write!(
             frame,
@@ -109,7 +111,7 @@ impl ArgumentHeader {
 
 struct PreparedSearch {
     session: Option<SessionId>,
-    argument_header: Option<ArgumentHeader>,
+    argument_headers: [Option<ArgumentHeader>; 2],
 }
 
 impl SessionId {
@@ -258,6 +260,14 @@ fn find_search(
     let version = https.endpoint.mcp_version;
     let per_request = version == McpVersion::PerRequest;
     let pages = &PAGE_IDS[..https.endpoint.mcp_catalog_pages];
+    let arguments = https.endpoint.mcp_arguments;
+    let mut field_types = [("", &[][..]); 2];
+    let types = field_types
+        .get_mut(..arguments.len())
+        .ok_or(Failure::InvalidResponse)?;
+    for (field, &(name, value)) in types.iter_mut().zip(arguments) {
+        *field = (name, value.schema_type());
+    }
     let mut buffer = [0; FRAME_BYTES];
     let mut request = if per_request {
         list_per_request(&mut buffer, PAGE_IDS[0].0, None)?
@@ -265,33 +275,34 @@ fn find_search(
         mcp::LIST_TOOLS_REQUEST.as_bytes()
     };
     let mut found = false;
-    let mut argument_header = None;
+    let mut argument_headers = [None, None];
     for (index, &(_, response_id)) in pages.iter().enumerate() {
         let result = https.post(Method::List, request, session.as_ref(), response)?;
         let list = result.result(response_id, version, Method::List)?;
-        let page = mcp::validate_typed_tool_page(
-            list,
-            https.endpoint.mcp_tool,
-            https.endpoint.mcp_argument_name,
-            https.endpoint.mcp_argument_value.schema_type(),
-            per_request,
-        )
-        .ok_or(Failure::InvalidResponse)?;
-        if page.contains_search {
+        let page =
+            mcp::validate_pinned_tool_page(list, https.endpoint.mcp_tool, types, per_request)
+                .ok_or(Failure::InvalidResponse)?;
+        if page.contains_tool {
             if found {
                 return Err(Failure::InvalidResponse);
             }
             found = true;
-            argument_header = page
-                .pattern_header
-                .map(ArgumentHeader::decode)
-                .transpose()?;
+            let [first, second] = page.argument_headers;
+            argument_headers = [
+                first.map(ArgumentHeader::decode).transpose()?,
+                second.map(ArgumentHeader::decode).transpose()?,
+            ];
+            if let [Some(first), Some(second)] = &argument_headers
+                && first.as_str().eq_ignore_ascii_case(second.as_str())
+            {
+                return Err(Failure::InvalidResponse);
+            }
         }
         let Some(cursor) = page.next_cursor else {
             return found
                 .then_some(PreparedSearch {
                     session,
-                    argument_header,
+                    argument_headers,
                 })
                 .ok_or(Failure::InvalidResponse);
         };
@@ -329,19 +340,22 @@ pub(super) fn call_search(
     let search = prepare_search(https, response)?;
     let version = https.endpoint.mcp_version;
     let tool = https.endpoint.mcp_tool;
-    let argument = https.endpoint.mcp_argument_name;
-    let value = https.endpoint.mcp_argument_value;
-    let method = Method::Search(search.argument_header.as_ref().map(ArgumentHeader::as_str));
-    let mut buffer = [0; FRAME_BYTES];
+    let arguments = https.endpoint.mcp_arguments;
+    let headers = search
+        .argument_headers
+        .each_ref()
+        .map(|header| header.as_ref().map(ArgumentHeader::as_str));
+    let method = Method::Search(headers);
+    let mut buffer = [0; TOOL_CALL_BYTES];
     let request = if version == McpVersion::PerRequest {
         let mut frame = method.per_request(&mut buffer, 3)?;
         frame.write_char(',')?;
-        frame.typed_tool_arguments(tool, argument, value)?;
+        frame.tool_call_parameters(tool, arguments)?;
         frame.write_str("}}")?;
         frame
     } else {
         let mut frame = Frame::new(&mut buffer);
-        frame.typed_tool_request(tool, argument, value)?;
+        frame.tool_request_with_arguments(tool, arguments)?;
         frame
     };
     let result = https.post(
@@ -445,14 +459,15 @@ impl HttpsConnection<'_, '_> {
                     method.name()
                 )?;
                 match method {
-                    Method::Search(argument_header) => {
+                    Method::Search(argument_headers) => {
                         write!(header, "Mcp-Name: {}\r\n", self.endpoint.mcp_tool)?;
-                        if let Some(name) = argument_header {
-                            write_argument_header(
-                                &mut header,
-                                name,
-                                self.endpoint.mcp_argument_value,
-                            )?;
+                        for (name, &(_, value)) in argument_headers
+                            .into_iter()
+                            .zip(self.endpoint.mcp_arguments)
+                        {
+                            if let Some(name) = name {
+                                write_argument_header(&mut header, name, value)?;
+                            }
                         }
                     }
                     Method::ReadResource(uri) => write!(header, "Mcp-Name: {uri}\r\n")?,

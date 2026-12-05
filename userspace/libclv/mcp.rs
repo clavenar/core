@@ -178,8 +178,16 @@ impl<'a> Frame<'a> {
         argument: &str,
         value: ToolArgument<'_>,
     ) -> fmt::Result {
+        self.tool_request_with_arguments(name, &[(argument, value)])
+    }
+
+    pub fn tool_request_with_arguments(
+        &mut self,
+        name: &str,
+        arguments: &[(&str, ToolArgument<'_>)],
+    ) -> fmt::Result {
         self.write_str(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"#)?;
-        self.typed_tool_arguments(name, argument, value)?;
+        self.tool_call_parameters(name, arguments)?;
         self.write_str("}}")
     }
 
@@ -193,15 +201,28 @@ impl<'a> Frame<'a> {
         argument: &str,
         value: ToolArgument<'_>,
     ) -> fmt::Result {
+        self.tool_call_parameters(name, &[(argument, value)])
+    }
+
+    pub fn tool_call_parameters(
+        &mut self,
+        name: &str,
+        arguments: &[(&str, ToolArgument<'_>)],
+    ) -> fmt::Result {
         self.write_str(r#""name":"#)?;
         self.string(name)?;
         self.write_str(r#","arguments":{"#)?;
-        self.string(argument)?;
-        self.write_char(':')?;
-        if let ToolArgument::Text(text) = value {
-            self.string(text)?;
-        } else {
-            write!(self, "{value}")?;
+        for (index, &(argument, value)) in arguments.iter().enumerate() {
+            if index != 0 {
+                self.write_char(',')?;
+            }
+            self.string(argument)?;
+            self.write_char(':')?;
+            if let ToolArgument::Text(text) = value {
+                self.string(text)?;
+            } else {
+                write!(self, "{value}")?;
+            }
         }
         self.write_char('}')
     }
@@ -423,6 +444,12 @@ pub struct SearchPage<'a> {
     pub next_cursor: Option<Value<'a>>,
 }
 
+pub struct ToolPage<'a> {
+    pub contains_tool: bool,
+    pub argument_headers: [Option<Value<'a>>; 2],
+    pub next_cursor: Option<Value<'a>>,
+}
+
 /// Checks a page for the pinned HTTPS tool and preserves its opaque continuation.
 pub fn validate_search_page(list: Value<'_>, allow_pattern_header: bool) -> Option<SearchPage<'_>> {
     validate_named_search_page(list, SEARCH_TOOL, allow_pattern_header)
@@ -461,6 +488,26 @@ pub fn validate_typed_tool_page<'a>(
     argument_type: &[u8],
     allow_argument_header: bool,
 ) -> Option<SearchPage<'a>> {
+    let page = validate_pinned_tool_page(
+        list,
+        pinned_name,
+        &[(argument, argument_type)],
+        allow_argument_header,
+    )?;
+    Some(SearchPage {
+        contains_search: page.contains_tool,
+        pattern_header: page.argument_headers[0],
+        next_cursor: page.next_cursor,
+    })
+}
+
+/// Checks the complete input schema of a tool with one or two approved scalar arguments.
+pub fn validate_pinned_tool_page<'a>(
+    list: Value<'a>,
+    pinned_name: &str,
+    arguments: &[(&str, &[u8])],
+    allow_argument_header: bool,
+) -> Option<ToolPage<'a>> {
     let [tools, next_cursor] = list.fields([b"tools", b"nextCursor"])?;
     if next_cursor.is_some_and(|cursor| !cursor.is_string()) {
         return None;
@@ -475,28 +522,29 @@ pub fn validate_typed_tool_page<'a>(
         }
         Some(())
     })?;
-    let pattern_header = match selected {
-        Some(schema) => validate_tool_schema(
-            schema,
-            argument.as_bytes(),
-            argument_type,
-            allow_argument_header,
-        )?,
-        None => None,
+    let argument_headers = match (selected, arguments) {
+        (None, [_] | [_, _]) => [None, None],
+        (Some(schema), [argument]) => {
+            let [header] = validate_tool_schema(schema, [*argument], allow_argument_header)?;
+            [header, None]
+        }
+        (Some(schema), [first, second]) => {
+            validate_tool_schema(schema, [*first, *second], allow_argument_header)?
+        }
+        _ => return None,
     };
-    Some(SearchPage {
-        contains_search: selected.is_some(),
-        pattern_header,
+    Some(ToolPage {
+        contains_tool: selected.is_some(),
+        argument_headers,
         next_cursor,
     })
 }
 
-fn validate_tool_schema<'a>(
+fn validate_tool_schema<'a, const N: usize>(
     schema: Value<'a>,
-    argument: &[u8],
-    argument_type: &[u8],
+    arguments: [(&str, &[u8]); N],
     allow_argument_header: bool,
-) -> Option<Option<Value<'a>>> {
+) -> Option<[Option<Value<'a>>; N]> {
     let [kind, properties, required, additional, _] = schema.fields_only([
         b"type",
         b"properties",
@@ -504,16 +552,35 @@ fn validate_tool_schema<'a>(
         b"additionalProperties",
         b"title",
     ])?;
-    let [value_type, _, header] =
-        properties?
-            .sole_field(argument)?
-            .fields_only([b"type", b"title", b"x-mcp-header"])?;
-    (kind?.string_is(b"object")
-        && value_type?.string_is(argument_type)
-        && required?.sole_item()?.string_is(argument)
-        && additional.is_none_or(|value| value.boolean() == Some(false))
-        && header.is_none_or(|value| allow_argument_header && value.is_string()))
-    .then_some(header)
+    if !kind?.string_is(b"object") || additional.is_some_and(|value| value.boolean() != Some(false))
+    {
+        return None;
+    }
+    let names = arguments.map(|(name, _)| name.as_bytes());
+    let properties = properties?.fields_only(names)?;
+    let mut remaining = names.map(Some);
+    required?.try_for_each_item(|name| {
+        let matched = remaining
+            .iter_mut()
+            .find(|field| field.is_some_and(|field| name.string_is(field)))?;
+        *matched = None;
+        Some(())
+    })?;
+    if remaining.iter().any(Option::is_some) {
+        return None;
+    }
+    let mut headers = [None; N];
+    for (index, (_, argument_type)) in arguments.into_iter().enumerate() {
+        let [value_type, _, header] =
+            properties[index]?.fields_only([b"type", b"title", b"x-mcp-header"])?;
+        if !value_type?.string_is(argument_type)
+            || header.is_some_and(|value| !allow_argument_header || !value.is_string())
+        {
+            return None;
+        }
+        headers[index] = header;
+    }
+    Some(headers)
 }
 
 pub enum SearchResult {
