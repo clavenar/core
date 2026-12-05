@@ -11,7 +11,8 @@ import stat
 from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES,
     portable_fuel_limit, read_limited, resolve_wasi_import_approval, supports_confidential_goals,
-    supports_internal_goals, supports_model_token_ceiling, supports_secret_goals, supports_wasi_import_inspection,
+    supports_internal_goals, supports_local_checkpoint_page_limit, supports_model_token_ceiling,
+    supports_secret_goals, supports_wasi_import_inspection,
 )
 from host_json import decode_json, measured_digest, qualification_bytes, report_value
 from machine_artifact import SHELL_PATH_COMPONENT, TREE_FILE_MAX_BYTES, WORK_FILE_PATH, tree_slots
@@ -408,6 +409,10 @@ PAUSE_SEARCH = (
     ("goal audit --reads", b"read_bytes=18"),
     ("goal budget", b"available=0 reserved=18 spent=18"),
 )
+
+
+def checkpoint_page_limit_step(limit):
+    return "goal budget", rb"(?m)^writable_page_limit=" + str(limit).encode("ascii") + rb"\r?$"
 
 
 HOST_SEARCH = (
@@ -1670,6 +1675,12 @@ class MachineGoal:
         if (not isinstance(spec, dict) or type(spec.get("schema")) is not int or spec["schema"] != 1
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
+        page_limit = spec.get("writable_page_limit")
+        if "writable_page_limit" in spec:
+            if spec["definition"] != "pause-search" or type(page_limit) is not int or not 1 <= page_limit < 1 << 64:
+                raise ValueError("writable_page_limit requires pause-search and a positive 64-bit integer")
+            if not supports_local_checkpoint_page_limit(release or {}):
+                raise ValueError("the pinned release lacks local checkpoint writable-page limits")
         classification = spec.get("classification")
         if "classification" in spec:
             if classification == "secret":
@@ -1773,8 +1784,12 @@ class MachineGoal:
                 spec, provenance, tree, input_data,
             )
             self.steps = SEARCHES[NATIVE_INSPECT_GOAL]
-        elif spec.keys() - {"classification"} == {"schema", "definition"}:
+        elif spec.keys() - {"classification", "writable_page_limit"} == {"schema", "definition"}:
             self.steps = SEARCHES[spec["definition"]]
+            if page_limit is not None:
+                boot, (create, expected), *steps = self.steps
+                self.steps = (boot, (f"{create} --writable-pages {page_limit}", expected),
+                              *steps, checkpoint_page_limit_step(page_limit))
         else:
             raise ValueError("unexpected fields for a search goal")
         self.index = 0
@@ -1785,6 +1800,8 @@ class MachineGoal:
                         "state": "running", "steps_completed": 0}
         if "classification" in spec:
             self.receipt["classification"] = spec["classification"]
+        if page_limit is not None:
+            self.receipt["writable_page_limit"] = page_limit
         if apply_model_action:
             self.receipt.update(search)
 
@@ -1892,6 +1909,13 @@ class MachineGoal:
             status = f"checkpoint=paused egress={classification} journal_writes=available".encode("ascii")
             self.steps = (boot, ("agent status", status), *steps)
             self.enforce_local_egress()
+
+    def expect_checkpoint_page_limit(self, release, limit):
+        if not supports_local_checkpoint_page_limit(release or {}):
+            raise ValueError("the pinned release lacks local checkpoint writable-page limits")
+        self.receipt["writable_page_limit"] = limit
+        if self.receipt["definition"] == "resume-search":
+            self.steps = (*self.steps[:-1], checkpoint_page_limit_step(limit), self.steps[-1])
 
     def enforce_local_egress(self):
         steps = []

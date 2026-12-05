@@ -27,7 +27,10 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
-from machine_checkpoint import EMPTY_CHECKPOINT, MODEL_PLAN, checkpoint_image, checkpoint_seed, claim_checkpoint, native_checkpoint_seed, reconcile_checkpoint
+from machine_checkpoint import (
+    EMPTY_CHECKPOINT, MODEL_PLAN, checkpoint_image, checkpoint_seed, claim_checkpoint,
+    local_checkpoint_policy, native_checkpoint_seed, reconcile_checkpoint,
+)
 from machine_artifact import (
     EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path,
     cancel_and_revoke, decide_artifact, decide_tree, deleted_file, export_artifact, export_tree,
@@ -1304,6 +1307,8 @@ def run_command(parser, lease_options, args, boot_sources):
             parser.error("pause-search requires --scratch-checkpoint")
         if "classification" in goal.receipt and (not args.standalone or not args.bundle_sha256 or args.native_tap):
             parser.error("a classified local goal requires a pinned standalone bundle without a network attachment")
+        if "writable_page_limit" in goal.receipt and (not args.standalone or not args.bundle_sha256 or args.native_tap):
+            parser.error("a capped local checkpoint requires a pinned standalone bundle without a network attachment")
         if args.standalone:
             try:
                 goal.use_standalone()
@@ -1441,6 +1446,10 @@ def run_command(parser, lease_options, args, boot_sources):
                     if not args.bundle_sha256:
                         raise ValueError("classified recovery requires a pinned standalone bundle")
                     goal.expect_classified_checkpoint(release, checkpoint_classification, checkpoint_source.get("journal_tag"))
+                if limit := checkpoint_source.get("writable_page_limit"):
+                    if not args.bundle_sha256:
+                        raise ValueError("capped local checkpoint recovery requires a pinned standalone bundle")
+                    goal.expect_checkpoint_page_limit(release, limit)
             except (OSError, ValueError) as error:
                 parser.error(str(error))
         elif publication_checkpoint is not None:
@@ -1543,8 +1552,7 @@ def run_command(parser, lease_options, args, boot_sources):
                 "state": "unconfirmed", "source_sha256": checkpoint_source["sha256"],
                 "phase": "completed" if definition == "resume-search" else "cancelled",
             }
-            if "classification" in checkpoint_source:
-                completion["classification"] = checkpoint_source["classification"]
+            completion.update(local_checkpoint_policy(checkpoint_source))
             record.update("starting", checkpoint_completion=completion)
         if record and provenance:
             record.update("starting", input_artifact=provenance)

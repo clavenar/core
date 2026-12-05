@@ -64,6 +64,8 @@ NATIVE_PEERS = tuple(NETWORK_PEERS)
 CANCELLED = b"\x04"
 # Tag and 34-byte definition pin, then three u64 fields before spent and reserved.
 REPLY_BALANCE_OFFSET = 1 + 34 + 3 * 8
+PAGE_LIMIT_OFFSET = 133
+CAPPED_PAUSE_BYTES = PAGE_LIMIT_OFFSET + 8
 
 
 def checkpoint_image(path):
@@ -94,15 +96,27 @@ def _paused_payload(data):
     if len(data) != MIN_BYTES or data[:SECTOR] != HEADER or any(data[2 * SECTOR:]):
         raise ValueError("expected an initial local checkpoint")
     paused = _slot_payload(data[SECTOR:2 * SECTOR], 1)
-    # Older records omit the helper read limit or both budget extensions.
-    if (not paused or len(paused) not in (93, 125, 133) or paused[0] not in LOCAL_CHECKPOINT_TAGS
+    # Older records omit the page limit, helper read limit or CPU balances.
+    if (not paused or len(paused) not in (93, 125, 133, CAPPED_PAUSE_BYTES) or paused[0] not in LOCAL_CHECKPOINT_TAGS
             or paused[0] == LEGACY_INTERNAL_PAUSED and len(paused) != 133):
         raise ValueError("expected a verified protected pause in generation one")
-    return paused
+    limit = unpack_from("<Q", paused, PAGE_LIMIT_OFFSET)[0] if len(paused) == CAPPED_PAUSE_BYTES else None
+    if limit == 0:
+        raise ValueError("invalid local checkpoint writable-page limit")
+    return paused, limit
+
+
+def local_checkpoint_policy(receipt):
+    policy = {field: receipt[field] for field in ("classification", "writable_page_limit") if field in receipt}
+    if "writable_page_limit" in policy:
+        limit = policy["writable_page_limit"]
+        if type(limit) is not int or not 1 <= limit < 1 << 64:
+            raise ValueError("invalid local checkpoint writable-page limit")
+    return policy
 
 
 def pause_receipt(data):
-    paused = _paused_payload(data)
+    paused, limit = _paused_payload(data)
     classification, _ = LOCAL_CHECKPOINT_TAGS[paused[0]]
     receipt = {"state": "retained", "phase": "paused", "generation": 1,
                "bytes": len(data), "sha256": sha256(data).hexdigest()}
@@ -110,13 +124,17 @@ def pause_receipt(data):
         receipt["classification"] = classification
     if classification == "internal":
         receipt["journal_tag"] = paused[0]
+    if limit is not None:
+        receipt["writable_page_limit"] = limit
     return receipt
 
 
-def retain_pause(path, directory, *, classification=None):
+def retain_pause(path, directory, *, classification=None, writable_page_limit=None):
     receipt = pause_receipt(checkpoint_image(path))
     if receipt.get("classification") != classification:
         raise ValueError("the checkpoint classification differs from the admitted goal")
+    if receipt.get("writable_page_limit") != writable_page_limit:
+        raise ValueError("the checkpoint writable-page limit differs from the admitted goal")
     retain_read_only(path, directory / "checkpoint.img")
     return receipt
 
@@ -136,8 +154,7 @@ def checkpoint_seed(directory, expected):
             raise ValueError("checkpoint bytes differ from the producer receipt")
         source = {"machine_id": machine["machine_id"], "architecture": machine["architecture"],
                   "sha256": expected, "generation": receipt["generation"]}
-        if "classification" in receipt:
-            source["classification"] = receipt["classification"]
+        source.update(local_checkpoint_policy(receipt))
         if "journal_tag" in receipt:
             source["journal_tag"] = receipt["journal_tag"]
         return data, source
@@ -151,7 +168,7 @@ def claim_checkpoint(directory, source, consumer, definition):
         receipt = machine.get("checkpoint", {})
         if (machine["machine_id"] != source["machine_id"] or machine["state"] != "finished"
                 or receipt.get("state") != "retained" or receipt.get("sha256") != source["sha256"]
-                or receipt.get("classification") != source.get("classification")):
+                or local_checkpoint_policy(receipt) != local_checkpoint_policy(source)):
             raise ValueError("the source checkpoint is no longer available")
         receipt.update(state="claimed", consumer_id=consumer, operation=definition)
         write_state(directory, machine)
@@ -161,7 +178,7 @@ def confirm_terminal(image, original, phase):
     # The second slot must settle the identical paused definition, reply and budgets.
     if len(image) != MIN_BYTES or image[:2 * SECTOR] != original[:2 * SECTOR]:
         raise ValueError("the checkpoint lost its original pause")
-    paused = _paused_payload(original)
+    paused, limit = _paused_payload(original)
     classification, completion_tags = LOCAL_CHECKPOINT_TAGS[paused[0]]
     terminal = _slot_payload(image[2 * SECTOR:], 2)
     if phase == "cancelled":
@@ -178,6 +195,8 @@ def confirm_terminal(image, original, phase):
                "source_sha256": sha256(original).hexdigest(), "checksum": f"{checksum:08x}"}
     if classification is not None:
         disposition["classification"] = receipt["classification"] = classification
+    if limit is not None:
+        disposition["writable_page_limit"] = receipt["writable_page_limit"] = limit
     return disposition, receipt
 
 
@@ -194,12 +213,13 @@ def reconcile_checkpoint(directory, digest, consumer_directory):
         admitted = consumer.get("checkpoint_source", {})
         completion = consumer.get("checkpoint_completion", {})
         phase = {"resume-search": "completed", "cancel-search": "cancelled"}.get(claim.get("operation"))
+        policy = local_checkpoint_policy(claim)
         if (claim.get("state") not in ("claimed", "revoked") or claim.get("sha256") != digest
                 or claim.get("consumer_id") != consumer["machine_id"]
                 or admitted.get("machine_id") != machine["machine_id"] or admitted.get("sha256") != digest
                 or completion.get("source_sha256") != digest or phase is None or completion.get("phase") != phase
-                or admitted.get("classification") != claim.get("classification")
-                or completion.get("classification") != claim.get("classification")):
+                or local_checkpoint_policy(admitted) != policy
+                or local_checkpoint_policy(completion) != policy):
             raise ValueError("the consumer does not match the recorded checkpoint claim")
         state = completion.get("state")
         if state == "confirmed":

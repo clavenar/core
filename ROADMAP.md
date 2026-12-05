@@ -1142,6 +1142,11 @@ Recovery checks the receiving task's writable pages before advancing the
 journal. Earlier local records retain their unlimited allowance.
 [Native checkpoint budgets](docs/native-syscall-abi.md#local-search-checkpoint)
 
+Core 0.11.274 carries that ceiling through the Virtual V0.6 checkpoint
+handoff. The launcher binds it to the retained pause and confirms the
+resumed guest's limit before settling the recovery receipt.
+[Managed checkpoint ceiling](docs/qemu-walkthroughs.md#keep-the-original-writable-page-ceiling)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

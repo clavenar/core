@@ -12,6 +12,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Measure an approved file across native machines](#measure-an-approved-file-across-native-machines)
 - [Inspect a native checkpoint without a broker](#inspect-a-native-checkpoint-without-a-broker)
 - [Hand a paused search to another native machine](#hand-a-paused-search-to-another-native-machine)
+  - [Keep the original writable-page ceiling](#keep-the-original-writable-page-ceiling)
 - [Exchange journals between native releases](#exchange-journals-between-native-releases)
 - [Run a disposable goal from a release](#run-a-disposable-goal-from-a-release)
 - [Verify an offline VM snapshot](#verify-an-offline-vm-snapshot)
@@ -707,6 +708,35 @@ generation and CRC-32. A consumer that loses its lease before confirmation
 records an unconfirmed outcome. The producer's claim remains spent in
 either case. Revoking the retained disk preserves the claim and its
 recorded disposition for inspection with `--machine-status`.
+
+### Keep the original writable-page ceiling
+
+Core 0.11.274 can apply and retain a page ceiling with the `pause-search`
+goal specification. Both guest kernels need Core 0.11.273 or later. Run
+the following with pinned bundles and fresh machine directories.
+
+```sh
+out=$(mktemp -d)
+host=platforms/qemu-riscv64-virt/host_bridge.py
+from_pin=$(sha256sum "$from_bundle/SHA256SUMS" | cut -d ' ' -f 1)
+to_pin=$(sha256sum "$to_bundle/SHA256SUMS" | cut -d ' ' -f 1)
+printf '%s\n' '{"schema":1,"definition":"pause-search","writable_page_limit":256}' >"$out/pause.json"
+goal_pin=$(sha256sum "$out/pause.json" | cut -d ' ' -f 1)
+
+python3 -B "$host" --bundle "$from_bundle" --bundle-sha256 "$from_pin" \
+  --standalone --lease-ms 15000 --machine-dir "$out/producer" \
+  --scratch-checkpoint --retain-checkpoint --goal-spec "$out/pause.json" --goal-sha256 "$goal_pin"
+digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["checkpoint"]["sha256"])' "$out/producer/machine.json")
+
+python3 -B "$host" --bundle "$to_bundle" --bundle-sha256 "$to_pin" \
+  --standalone --lease-ms 15000 --machine-dir "$out/consumer" \
+  --checkpoint-from-machine "$out/producer" --checkpoint-sha256 "$digest" --run-goal resume-search
+```
+
+The consumer's `goal` and `checkpoint_completion` report
+`writable_page_limit` as `256`. The launcher verifies it against the retained
+pause and the resumed guest's budget. A bundle without support for this
+record is refused before it takes the recovery claim.
 
 ## Back up and recover an approved native tree
 
