@@ -13,11 +13,15 @@ import stat
 from subprocess import DEVNULL, PIPE, Popen, TimeoutExpired, run
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
-from time import monotonic, sleep
+from time import CLOCK_BOOTTIME, clock_gettime_ns, monotonic, sleep
 import unittest
 
 from test_qemu_guest_only import HOST_SEARCH_TEXT, mcp_search_fixture
-from boot_bundle import HOSTED_CHILD_CPU_MS, HOSTED_CHILD_MEMORY_MIB, HOSTED_SUPERVISOR_CPU_MS, hosted_workspace_sample
+from boot_bundle import (
+    HOSTED_CHILD_CPU_MS, HOSTED_CHILD_MEMORY_MIB, HOSTED_SUPERVISOR_CPU_MS,
+    HOSTED_SUPERVISOR_DEADLINE_MS, hosted_workspace_sample,
+)
+from host_json import qualification_bytes
 from qemu_artifacts import newc_archive
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -2103,7 +2107,7 @@ def verify_worker_deadline_recovery(runtime, profile, *, daemon):
     }
 
 
-def verify_child_archive_recovery(runtime, profile, *, daemon, verify_memory=False):
+def verify_child_archive_recovery(runtime, profile, *, daemon, verify_memory=False, verify_deadline=False):
     state, restored = runtime / "state", runtime / "restored"
     _, data, expected, _ = hosted_workspace_sample()
     refusals = {}
@@ -2111,10 +2115,13 @@ def verify_child_archive_recovery(runtime, profile, *, daemon, verify_memory=Fal
     allowances = {"child_cpu_ms": HOSTED_SUPERVISOR_CPU_MS}
     if verify_memory:
         allowances["child_memory_mib"] = HOSTED_CHILD_MEMORY_MIB
+    if verify_deadline:
+        allowances["child_deadline_ms"] = HOSTED_SUPERVISOR_DEADLINE_MS
     with serve(runtime, "--sandbox", profile, "--state", state, daemon=daemon):
         supervisor = require(runtime, "goal-create", "goal", name="Supervisor", egress="offline",
                              **allowances)["goal"]
         parent = supervisor["id"]
+        deadline = supervisor["hierarchy"].get("deadline")
         options = {"name": "Archive worker", "egress": "offline", "parent": parent, "cpu_ms": HOSTED_CHILD_CPU_MS}
         refusals["missing_source"] = require(runtime, "goal-create", "error", **options)["code"]
         assert refusals["missing_source"] == "invalid-request"
@@ -2151,6 +2158,9 @@ def verify_child_archive_recovery(runtime, profile, *, daemon, verify_memory=Fal
         restored_parent = require(runtime, "goal-status", "goal", id=parent)["goal"]
         reserved = restored_parent["hierarchy"]["reserved_cpu_ms"]
         assert reserved == child["cpu_ms"]
+        if verify_deadline:
+            assert deadline and restored_parent["state"] == "ready"
+            assert restored_parent["hierarchy"]["deadline"] == deadline
         if memory is not None:
             restored_memory = restored_parent["hierarchy"]["memory"]
             assert restored_memory == held
@@ -2192,6 +2202,37 @@ def verify_child_archive_recovery(runtime, profile, *, daemon, verify_memory=Fal
             assert restarted == settled_parent
             memory["reserved_after_restart_mib"] = restarted["hierarchy"]["memory"]["reserved_mib"]
         proof["memory"] = memory
+    if verify_deadline:
+        while (remaining := deadline["expires_ms"] - clock_gettime_ns(CLOCK_BOOTTIME) // 1_000_000) > 0:
+            sleep(remaining / 1000)
+        expired_state = runtime / "expired"
+        recovered = run([daemon, "restore", runtime / "backup", expired_state, "--sha256", backup["manifest_sha256"]],
+                        capture_output=True, check=True, timeout=3)
+        assert json.loads(recovered.stdout) == backup
+        with serve(runtime, "--sandbox", profile, "--state", expired_state, daemon=daemon):
+            expired = await_outcome(runtime, parent, waiting=("ready",))
+            dropped = require(runtime, "goal-status", "goal", id=child_id)["goal"]
+            assert expired["hierarchy"]["deadline"] == deadline
+            assert (expired["state"], dropped["state"]) == ("timed-out", "timed-out")
+            assert expired["hierarchy"]["reserved_cpu_ms"] == dropped["hierarchy"]["charged_cpu_ms"] == 0
+            assert expired["hierarchy"]["memory"]["reserved_mib"] == 0
+            retained = require(runtime, "goal-input-status", "goal-input", id=child_id)["input"]
+            assert retained == original | {"state": "discarded"}
+            refused_start = require(runtime, "goal-start", "error", id=child_id)["code"]
+            refused_input = require(runtime, "goal-grant-input", "error", id=parent, data_hex=data.hex(),
+                                    reissue_grant=grant["grant_id"])["code"]
+            assert refused_start == refused_input == "invalid-state"
+        proof["deadline"] = {
+            "lifetime_ms": allowances["child_deadline_ms"],
+            "sha256": sha256(qualification_bytes(deadline)).hexdigest(),
+            "restored_before_deadline": True,
+            "expired_restore": {
+                "supervisor_state": expired["state"], "child_state": dropped["state"],
+                "charged_cpu_ms": dropped["hierarchy"]["charged_cpu_ms"],
+                "reserved_memory_mib": expired["hierarchy"]["memory"]["reserved_mib"],
+                "input_state": retained["state"], "start_refusal": refused_start, "reissue_refusal": refused_input,
+            },
+        }
     return proof
 
 

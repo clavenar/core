@@ -100,10 +100,12 @@ def verify_outcome_retry(bundle, manifest, launcher, *, publisher_key=None):
                 }), encoding="ascii")
                 result["supervised_archive_recovery"] = True
                 result["supervised_archive"] = verify_child_archive_recovery(
-                    archive_runtime, archive_profile, daemon=daemon, verify_memory=version >= 8,
+                    archive_runtime, archive_profile, daemon=daemon, verify_memory=version >= 8, verify_deadline=version >= 9,
                 )
                 if version >= 8:
                     result["supervised_memory_recovery"] = True
+                if version >= 9:
+                    result["supervisor_deadline_recovery"] = True
         return result
 
 

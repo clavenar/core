@@ -1347,6 +1347,11 @@ own worker timeout. Schema 35 retains the original supervisor deadline
 across restart and backup. A deadline from another boot expires during
 recovery.
 
+The signed Hosted recovery check restores the same archive backup before
+and after its supervisor deadline. The unexpired copy can reissue its
+original grant and finish. The expired copy settles the queued child,
+returns its memory reservation and refuses grant reissue and launch.
+
 Each child inherits the pinned Linux sandbox and can request up to the
 supervisor's wall-time limit for its worker. The initial offline authority
 covers pinned execution, private result collection, status and explicit
