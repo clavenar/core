@@ -3274,8 +3274,16 @@ granted file. A match stages the rename for independent review and
 commit in the private tree. The retained successor is available for
 the owner's tree approval.
 
-Backing up the approved successor preserves the read-only model journal
-and reviewed rename in `model_publication`. Tree backup verification
+A `replace-input` spec also accepts `"apply_model_action":"search"`.
+Supply the selected source, its `input_sha256` and the owner-approved
+replacement `text`. The same pinned checkpoint and approved tree are
+required. A scoped read-only search must match before the guest opens a
+separate offline replacement goal. An independent reviewer approves the
+exact replacement batch. An empty search result ends the lease before
+the replacement is staged.
+
+Backing up an approved model-guided rename preserves the read-only model
+journal and review in `model_publication`. Tree backup verification
 checks the saved search decision and the reviewed batch against the
 retained file. Publication proof schema 2 also records the Native
 architecture, release manifest and search worker SHA-256. A restored

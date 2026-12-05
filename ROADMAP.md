@@ -159,6 +159,8 @@ An operator can replay the saved search against the renamed file from
 that backup. The recorded decision and tree are inspected read-only.
 Hosted can seal the exact exported file as input and retain its backup
 and approval provenance across restart.
+The recorded search can also require a match before opening a separate
+reviewed replacement goal. The owner specifies the exact new bytes.
 [Managed model recovery](docs/qemu-walkthroughs.md#run-and-recover-a-managed-native-mcp-call)
 
 The managed standalone organizer uses a scoped local search and a native

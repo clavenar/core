@@ -186,7 +186,7 @@ def rename_input(spec, provenance, *, search_bytes=None):
     return steps, directory.rstrip("/") + "/" + dest, provenance["sha256"]
 
 
-def replace_input(spec, provenance):
+def replace_input(spec, provenance, *, offline=False):
     if set(spec) != {"schema", "definition", "source", "input_sha256", "text"} or not provenance:
         raise ValueError("replace-input requires a pinned approved file and replacement text")
     path, text = spec["source"], spec["text"]
@@ -200,11 +200,16 @@ def replace_input(spec, provenance):
     directory = path.rsplit("/", 1)[0] or "/"
     create = (f"goal create --durable --publish-under {directory} "
               f"--replacement-bytes {len(text)} --require-rename-review echo")
+    policy = ()
+    if offline:
+        create += " --egress offline"
+        policy = (("goal status", rb"(?m)^egress=(?P<egress_policy>offline)\r?$"),)
     if len(create) > 511:
         raise ValueError("replacement scope exceeds the shell command limit")
     steps = (
         (None, b"durable rename journal ready"),
         (create, CREATED),
+        *policy,
         (f"goal grant-file --stage-write {text} {path}", b"file granted"),
         ("agent run hello --stage-write", LAUNCHED),
         ("wait hello", b"hello exited 0x0000000000000000"),
@@ -415,7 +420,7 @@ LOCAL_SEARCH_AUDIT = (
 )
 
 
-def recovered_model_search(spec, provenance, tree, data):
+def recovered_model_search(spec, provenance, tree, data, *, before_replacement=False):
     fields = {"schema", "definition", "apply_model_action"}
     expectation = {"apply_model_action": "search"}
     confirm_tree, read_scope = (), ""
@@ -439,7 +444,7 @@ def recovered_model_search(spec, provenance, tree, data):
             raise ValueError("the approved search reply must use valid UTF-8") from error
         if len(reply) > 64 or not re.fullmatch(r"(?:[^\x00-\x1f\x7f-\x9f\u2028\u2029]|\t|\r?\n)*", display):
             raise ValueError("the approved search reply exceeds the 64-byte displayable text envelope")
-        confirm_tree = inspect_tree({"schema": 1, "definition": "inspect-tree"}, tree)[1:]
+        confirm_tree = inspect_tree({"schema": 1, "definition": "inspect-tree"}, tree, writable=before_replacement)[1:]
         read_scope = " --read-under /work"
         expectation["search_tree_sha256"] = tree["sha256"]
     else:
@@ -451,13 +456,17 @@ def recovered_model_search(spec, provenance, tree, data):
     read_balance = f"read_bytes={read_bytes} read_limit_bytes={read_bytes} read_remaining_bytes=0".encode("ascii")
     output = reply if not reply or reply.endswith(b"\n") else reply + b"\r\n"
     exit_code = int(not reply)
+    created, launched = CREATED, LAUNCHED
+    if before_replacement:
+        created = created.replace(b"(?P<goal_id>", b"(?P<search_goal_id>")
+        launched = launched.replace(b"(?P<child_id>", b"(?P<search_child_id>")
     steps = (
         *confirm_tree,
         ("goal create --egress offline --children 2 --allow-tool text.search@1 "
-         f"--read-bytes {read_bytes} --reply-bytes {reply_limit}{read_scope}", CREATED),
+         f"--read-bytes {read_bytes} --reply-bytes {reply_limit}{read_scope}", created),
         ("goal status", rb"(?m)^egress=(?P<egress_policy>offline)\r?$"),
         (f"goal grant-file --delegate-to grep --argument Hello {path}", b"file granted"),
-        ("agent run hello --mock find-greeting@4", LAUNCHED),
+        ("agent run hello --mock find-greeting@4", launched),
         ("agent status", rb"(?m)^definition=find-greeting@4 sha256=(?P<definition_sha256>[0-9a-f]{64})\r?$"),
         ("wait hello", f"hello exited 0x{exit_code:016x}".encode("ascii")),
         ("recv hello", rb"(?m)^recv hello\r?\n" + re.escape(output) + rb"\Z"),
@@ -1181,7 +1190,8 @@ class MachineGoal:
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
         self.offline_policy_supported = (release or {}).get("offline_goal_policy") == 1
-        apply_model_action = spec["definition"] in (NATIVE_INSPECT_GOAL, "rename-input") and "apply_model_action" in spec
+        apply_model_action = (spec["definition"] in (NATIVE_INSPECT_GOAL, "rename-input", "replace-input")
+                              and "apply_model_action" in spec)
         if apply_model_action and (spec["apply_model_action"] != "search" or not self.offline_policy_supported):
             raise ValueError("applying a saved search decision requires an explicit search action and offline goal support")
         self.checkpoint_search_source = None
@@ -1215,8 +1225,18 @@ class MachineGoal:
                 checked_tree = inspect_tree({"schema": 1, "definition": "inspect-tree"}, tree, writable=True)[1:]
                 self.checkpoint_search_steps = (*checked_tree, *self.steps[1:])
         elif spec["definition"] == "replace-input":
-            self.steps, self.output_path, self.output_data = replace_input(spec, provenance)
+            replacement = spec
+            if apply_model_action:
+                replacement = {key: value for key, value in spec.items() if key != "apply_model_action"}
+            self.steps, self.output_path, self.output_data = replace_input(replacement, provenance, offline=apply_model_action)
             self.output_sha256 = sha256(self.output_data).hexdigest()
+            if apply_model_action:
+                search_spec = {"schema": 1, "definition": NATIVE_INSPECT_GOAL, "apply_model_action": "search",
+                               "source": spec["source"], "input_sha256": spec["input_sha256"]}
+                checked, self.checkpoint_search_reply, search = recovered_model_search(
+                    search_spec, provenance, tree, input_data, before_replacement=True,
+                )
+                self.checkpoint_search_steps = checked + (self.steps[1:] if self.checkpoint_search_reply else ())
         elif spec["definition"] == "delete-input":
             self.steps = delete_input(spec, provenance)
         elif spec["definition"] == "inspect-tree":
@@ -1516,9 +1536,10 @@ class MachineGoal:
         if ("definition_sha256" in fields and expected_definition
                 and fields["definition_sha256"] != expected_definition):
             raise ValueError("the guest organizer definition differs from its measured release")
-        if "search_caller" in fields and (fields.pop("search_caller") != self.receipt["child_id"]
-                                          or fields["search_helper"] == self.receipt["child_id"]):
-            raise ValueError("local search did not come from a scoped helper of this organizer")
+        if "search_caller" in fields:
+            caller = self.receipt.get("search_child_id", self.receipt.get("child_id"))
+            if fields.pop("search_caller") != caller or fields["search_helper"] == caller:
+                raise ValueError("local search did not come from the scoped helper of this launch")
         if "observed_goal" in fields and (fields.pop("observed_goal") != self.receipt["goal_id"]
                                           or fields.pop("observed_reviewer") != self.receipt["reviewer_id"]
                                           or self.receipt["monitor_id"] in
@@ -1617,6 +1638,10 @@ class MachineGoal:
         self.receipt["steps_completed"] = self.index
         self.buffer = remainder
         if self.index == len(self.steps):
+            if (self.receipt["definition"] == "replace-input" and self.checkpoint_search_source is not None
+                    and not self.checkpoint_search_reply):
+                self.receipt["failure"] = "local-search-no-match"
+                raise ValueError("the saved search returned no match for the reviewed replacement")
             if "expected_reply_sha256" in self.receipt:
                 self.receipt["reply_sha256"] = self.receipt["expected_reply_sha256"]
             if "expected_failure" in self.receipt:
