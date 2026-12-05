@@ -234,6 +234,8 @@ pub struct CreateGoal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inference_requests: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_cost_usd_micros: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<u8>,
     #[serde(default, skip_serializing_if = "EgressPolicy::is_grant_controlled")]
     pub egress: EgressPolicy,

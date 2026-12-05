@@ -69,6 +69,8 @@ pub enum Provider {
         action: PlanAction,
         prompt_tokens: u32,
         generation_tokens: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_cost_usd_micros: Option<u64>,
     },
     OllamaLocal {
         model: String,
@@ -83,6 +85,7 @@ impl Provider {
                 action,
                 prompt_tokens,
                 generation_tokens,
+                ..
             } => Some(ModelResult {
                 action: Some(action),
                 prompt_tokens,
@@ -99,6 +102,16 @@ impl Provider {
                 if *port > 0 && !model.is_empty() && model.len() <= 128
                     && model.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_' | b':' | b'-')) =>
                 Some(OLLAMA_PROMPT_TOKENS + OLLAMA_GENERATION_TOKENS),
+            Self::OllamaLocal { .. } => None,
+        }
+    }
+
+    pub fn request_cost_usd_micros(&self) -> Option<u64> {
+        match self {
+            Self::Mock {
+                request_cost_usd_micros,
+                ..
+            } => *request_cost_usd_micros,
             Self::OllamaLocal { .. } => None,
         }
     }

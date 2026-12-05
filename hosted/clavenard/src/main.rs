@@ -47,7 +47,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard verify-audit FILE [--sha256 HASH]
        clavenard verify-audit FILE --sha256 HASH --source-audit FILE --source-sha256 HASH [--backup DIRECTORY [--backup-sha256 HASH]]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
-       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--model-tokens N] [--inference-requests N] [--tool-calls N] [--egress offline | --classification LABEL] [--sandbox-sha256 HASH] [--definition NAME --definition-sha256 HASH]
+       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--model-tokens N] [--inference-requests N] [--model-cost-usd-micros N] [--tool-calls N] [--egress offline | --classification LABEL] [--sandbox-sha256 HASH] [--definition NAME --definition-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME --egress offline (--child-cpu-ms N [--child-memory-mib N] [--child-deadline-ms N] [--child-limit N] | --parent GOAL_ID --cpu-ms N [--parent-input GRANT_ID]) [--timeout-ms N] [--sandbox-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|start|pause|cancel|usage|input-status|audit> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR result ID [--show-protected]
@@ -293,6 +293,7 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
     let mut parent_input = None;
     let mut model_tokens = None;
     let mut inference_requests = None;
+    let mut model_cost_usd_micros = None;
     let mut tool_calls = None;
     let mut def_name = None;
     let mut def_pin = None;
@@ -332,6 +333,9 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
             "--inference-requests" if inference_requests.is_none() => {
                 inference_requests = Some(value.parse().map_err(|_| bad_options())?)
             }
+            "--model-cost-usd-micros" if model_cost_usd_micros.is_none() => {
+                model_cost_usd_micros = Some(value.parse().map_err(|_| bad_options())?)
+            }
             "--tool-calls" if tool_calls.is_none() => {
                 tool_calls = Some(value.parse().map_err(|_| bad_options())?)
             }
@@ -370,6 +374,7 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
         definition,
         model_tokens,
         inference_requests,
+        model_cost_usd_micros,
         tool_calls,
         egress: egress.unwrap_or_default(),
         sandbox_sha256,

@@ -9,7 +9,7 @@ use crate::events::{self, EventCategory, EventLog, EventQuery};
 use crate::goals::{
     EgressPolicy, GoalHierarchy, GoalId, GoalState, GoalSummary, MAX_GOALS, measured_charge,
 };
-use crate::ledger::{self, Dispatch, ModelBudget, Reservation, ReserveError};
+use crate::ledger::{self, Dispatch, ModelBudget, ModelLimits, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
 use crate::process::OUTPUT_LIMIT;
 use crate::protocol::ErrorCode;
@@ -26,8 +26,8 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-// Version 33 records the source grant for delegated child input.
-pub const SCHEMA_VERSION: u32 = 36;
+// Version 37 retains the fixed request charge and the owner's model cost ceiling.
+pub const SCHEMA_VERSION: u32 = 37;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -192,13 +192,26 @@ impl Store {
                     ));
                 }
             }
+            if summary.model_cost.is_some()
+                && (summary.definition.is_none()
+                    || !summary.egress.permits_effect(EffectKind::Model))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid stored model cost policy",
+                ));
+            }
             if (summary.model_token_ceiling.is_some()
-                || summary.inference_request_ceiling.is_some())
+                || summary.inference_request_ceiling.is_some()
+                || summary.model_cost.is_some())
                 && self
                     .model_budget(
                         &summary.id,
-                        summary.model_token_ceiling,
-                        summary.inference_request_ceiling,
+                        ModelLimits {
+                            tokens: summary.model_token_ceiling,
+                            requests: summary.inference_request_ceiling,
+                            cost: summary.model_cost,
+                        },
                     )?
                     .exceeds_limits()
             {
@@ -613,27 +626,13 @@ impl Store {
         request_id: String,
         pin: &str,
         tokens: u32,
-        limit: u32,
-        request_limit: Option<u32>,
+        limits: ModelLimits,
     ) -> Result<Reservation, ReserveError> {
-        ledger::reserve(
-            &mut self.connection,
-            goal,
-            request_id,
-            pin,
-            tokens,
-            limit,
-            request_limit,
-        )
+        ledger::reserve(&mut self.connection, goal, request_id, pin, tokens, limits)
     }
 
-    pub fn model_budget(
-        &self,
-        goal: &GoalId,
-        limit: Option<u32>,
-        request_limit: Option<u32>,
-    ) -> io::Result<ModelBudget> {
-        ledger::budget(&self.connection, goal, limit, request_limit)
+    pub fn model_budget(&self, goal: &GoalId, limits: ModelLimits) -> io::Result<ModelBudget> {
+        ledger::budget(&self.connection, goal, limits)
     }
 
     pub fn dispatch_model(

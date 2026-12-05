@@ -12,8 +12,9 @@ use crate::backend::{Backend, Backends};
 use crate::broker::{ActiveEffect, Broker, EffectKind};
 use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::checkpoint::Checkpoint;
-use crate::definitions::{DefinitionPin, Definitions};
+use crate::definitions::{DefinitionPin, Definitions, Provider};
 use crate::events::{self, EventQuery};
+use crate::ledger::{ModelCostPolicy, ModelLimits};
 use crate::machine::MachineReceipt;
 use crate::process::{Run, WorkerWait};
 use crate::protocol::{CreateGoal, ErrorCode, Operation, Reply, valid_id, valid_sha256};
@@ -107,6 +108,8 @@ pub struct GoalSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inference_request_ceiling: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_cost: Option<ModelCostPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_ceiling: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_sha256: Option<String>,
@@ -164,11 +167,19 @@ struct Goal {
 }
 
 impl Goal {
-    fn model_token_limit(&self, definition_limit: u32) -> u32 {
+    fn model_limits(&self, definition_limit: Option<u32>) -> ModelLimits {
+        ModelLimits {
+            tokens: definition_limit
+                .map(|limit| self.summary.model_token_ceiling.unwrap_or(limit).min(limit)),
+            requests: self.summary.inference_request_ceiling,
+            cost: self.summary.model_cost,
+        }
+    }
+
+    fn model_cost_matches(&self, fee: Option<u64>) -> bool {
         self.summary
-            .model_token_ceiling
-            .unwrap_or(definition_limit)
-            .min(definition_limit)
+            .model_cost
+            .is_none_or(|cost| fee == Some(cost.request_usd_micros))
     }
 
     fn tool_call_limit(&self, definition_limit: u8) -> u8 {
@@ -644,6 +655,7 @@ impl Goals {
             definition,
             model_tokens,
             inference_requests,
+            model_cost_usd_micros,
             tool_calls,
             egress,
             sandbox_sha256,
@@ -660,6 +672,27 @@ impl Goals {
                 "the requested definition digest is unavailable",
             );
         }
+        let model_cost = if let Some(limit_usd_micros) = model_cost_usd_micros {
+            if !egress.permits_effect(EffectKind::Model) {
+                return Reply::error(ErrorCode::Forbidden, "the goal cannot use a model provider");
+            }
+            let Some(request_usd_micros) = registered
+                .and_then(|definition| definition.provider.as_ref())
+                .and_then(Provider::request_cost_usd_micros)
+                .filter(|_| self.store.is_some())
+            else {
+                return Reply::error(
+                    ErrorCode::Unavailable,
+                    "a cost ceiling needs durable state and a pinned provider with a fixed request charge",
+                );
+            };
+            Some(ModelCostPolicy {
+                request_usd_micros,
+                limit_usd_micros,
+            })
+        } else {
+            None
+        };
         if egress == EgressPolicy::Internal
             && (self.store.is_none()
                 || registered.is_none_or(|definition| definition.provider.is_none()))
@@ -799,6 +832,7 @@ impl Goals {
             definition,
             model_token_ceiling: model_tokens,
             inference_request_ceiling: inference_requests,
+            model_cost,
             tool_call_ceiling: tool_calls,
             worker_sha256: None,
             sandbox_sha256: sandbox_sha256.or_else(|| {

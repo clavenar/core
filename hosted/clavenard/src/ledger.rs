@@ -72,6 +72,42 @@ impl From<rusqlite::Error> for ReserveError {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelCostPolicy {
+    pub request_usd_micros: u64,
+    pub limit_usd_micros: u64,
+}
+
+impl ModelCostPolicy {
+    fn budget(self, charged: u32, held: u32) -> io::Result<ModelCostBudget> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "stored model cost overflows");
+        let amount = |requests| {
+            self.request_usd_micros
+                .checked_mul(u64::from(requests))
+                .ok_or_else(invalid)
+        };
+        let charged_usd_micros = amount(charged)?;
+        let held_usd_micros = amount(held)?;
+        let committed = charged_usd_micros
+            .checked_add(held_usd_micros)
+            .ok_or_else(invalid)?;
+        Ok(ModelCostBudget {
+            request_usd_micros: self.request_usd_micros,
+            limit_usd_micros: self.limit_usd_micros,
+            charged_usd_micros,
+            held_usd_micros,
+            available_usd_micros: self.limit_usd_micros.saturating_sub(committed),
+        })
+    }
+}
+
+pub struct ModelLimits {
+    pub tokens: Option<u32>,
+    pub requests: Option<u32>,
+    pub cost: Option<ModelCostPolicy>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelBudget {
@@ -83,6 +119,18 @@ pub struct ModelBudget {
     pub available_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requests: Option<RequestBudget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<ModelCostBudget>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelCostBudget {
+    pub request_usd_micros: u64,
+    pub limit_usd_micros: u64,
+    pub charged_usd_micros: u64,
+    pub held_usd_micros: u64,
+    pub available_usd_micros: u64,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -104,14 +152,19 @@ impl ModelBudget {
             .requests
             .as_ref()
             .is_some_and(|budget| budget.charged + budget.held > budget.limit)
+            || self.cost.as_ref().is_some_and(|budget| {
+                budget
+                    .charged_usd_micros
+                    .checked_add(budget.held_usd_micros)
+                    .is_none_or(|used| used > budget.limit_usd_micros)
+            })
     }
 }
 
 pub fn budget(
     database: &Connection,
     goal: &GoalId,
-    limit: Option<u32>,
-    request_limit: Option<u32>,
+    limits: ModelLimits,
 ) -> io::Result<ModelBudget> {
     let (operations, charged_tokens, held_tokens, charged, held): (u32, u32, u32, u32, u32) =
         database
@@ -138,15 +191,20 @@ pub fn budget(
         held_tokens,
         operations,
         maximum_operations: MAX_OPERATIONS,
-        limit_tokens: limit,
-        available_tokens: limit
+        limit_tokens: limits.tokens,
+        available_tokens: limits
+            .tokens
             .map(|limit| limit.saturating_sub(charged_tokens.saturating_add(held_tokens))),
-        requests: request_limit.map(|limit| RequestBudget {
+        requests: limits.requests.map(|limit| RequestBudget {
             charged,
             held,
             limit,
             available: limit.saturating_sub(charged + held),
         }),
+        cost: limits
+            .cost
+            .map(|policy| policy.budget(charged, held))
+            .transpose()?,
     })
 }
 
@@ -156,8 +214,7 @@ pub fn reserve(
     request_id: String,
     pin: &str,
     tokens: u32,
-    limit: u32,
-    request_limit: Option<u32>,
+    limits: ModelLimits,
 ) -> Result<Reservation, ReserveError> {
     let tx = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(prior) = get(&tx, goal, &request_id)? {
@@ -168,9 +225,12 @@ pub fn reserve(
         };
     }
 
-    let budget = budget(&tx, goal, Some(limit), request_limit).map_err(ReserveError::Storage)?;
+    let budget = budget(&tx, goal, limits).map_err(ReserveError::Storage)?;
     if budget.operations >= budget.maximum_operations
         || budget.requests.is_some_and(|budget| budget.available == 0)
+        || budget
+            .cost
+            .is_some_and(|budget| budget.request_usd_micros > budget.available_usd_micros)
         || budget
             .available_tokens
             .is_none_or(|available| tokens > available)

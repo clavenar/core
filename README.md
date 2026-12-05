@@ -1291,10 +1291,19 @@ request through dispatch and through an unknown result. Confirmed outcomes
 charge one request, and cancellation before dispatch releases it. The
 ledger can retain up to eight model operations per goal.
 
+An approved mock provider can declare `"request_cost_usd_micros": 7` in
+its definition. Create a durable goal with that definition pin and
+`--model-cost-usd-micros 13` to cap its simulated charges at 13 millionths
+of a US dollar. The model reservation holds 7 before dispatch. A confirmed
+completion or failure charges 7, an unknown outcome keeps 7 held, and
+cancellation before dispatch releases the hold. The cost ceiling applies
+alongside the token and request ceilings.
+
 Inspect charged, held and available units with `clavenard model RUNTIME
-budget GOAL` or `clavenard tool RUNTIME budget GOAL`. Hosted ledger schema
-21 preserves the owner ceilings in goal status, checkpoint and audit
-records through restart and backup restore.
+budget GOAL` or `clavenard tool RUNTIME budget GOAL`. Hosted keeps the
+owner ceilings in goal status, checkpoint and audit records through
+restart and backup restore. Schema 37 adds the pinned mock request cost
+and owner cost ceiling.
 
 The version 1 service configuration defaults to one active worker.
 Set `"worker_slots": 2` alongside the approved sandbox profile to run

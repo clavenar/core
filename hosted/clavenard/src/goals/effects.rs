@@ -249,6 +249,17 @@ impl Goals {
                 "this goal has no available model definition",
             );
         };
+        if !goal.model_cost_matches(
+            definition
+                .provider
+                .as_ref()
+                .and_then(Provider::request_cost_usd_micros),
+        ) {
+            return Reply::error(
+                ErrorCode::Conflict,
+                "the admitted model request charge differs from the definition",
+            );
+        }
         let Some(store) = self.store.as_mut() else {
             return Reply::error(
                 ErrorCode::Unavailable,
@@ -266,8 +277,7 @@ impl Goals {
             request_id,
             &definition.pin.sha256,
             tokens,
-            goal.model_token_limit(definition.model_tokens),
-            goal.summary.inference_request_ceiling,
+            goal.model_limits(Some(definition.model_tokens)),
         ) {
             Ok(operation) => Reply::ModelOperation { id, operation },
             Err(error) => reservation_error(error),
@@ -306,6 +316,12 @@ impl Goals {
                 "the agent definition has no provider",
             );
         };
+        if !goal.model_cost_matches(provider.request_cost_usd_micros()) {
+            return Reply::error(
+                ErrorCode::Conflict,
+                "the admitted model request charge differs from the definition",
+            );
+        }
         if !goal.accepts_work() {
             return Reply::error(
                 ErrorCode::InvalidState,
@@ -489,8 +505,7 @@ impl Goals {
             EffectKind::Model => store
                 .model_budget(
                     &id,
-                    definition.map(|definition| goal.model_token_limit(definition.model_tokens)),
-                    goal.summary.inference_request_ceiling,
+                    goal.model_limits(definition.map(|definition| definition.model_tokens)),
                 )
                 .map(|budget| Reply::ModelBudget { id, budget }),
             EffectKind::Tool => {

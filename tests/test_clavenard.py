@@ -437,16 +437,84 @@ class ControlPlaneTest(unittest.TestCase):
             self.assertEqual(require(self.runtime, "model-status", "model-operation", id=goal,
                                      request_id=allowed), receipt)
 
+    def test_owner_model_cost_ceiling_survives_recovery_and_settles_once(self):
+        state = self.runtime / "state"
+        agents = self.runtime / "agents.json"
+        model = {"kind": "mock", "action": "search", "prompt_tokens": 8, "generation_tokens": 4}
+        definition = {"workflow": "find-greeting@2", "model_tokens": 64}
+        agents.write_text(json.dumps({"version": 1, "agents": [
+            definition | {"name": "unpriced", "provider": model},
+            definition | {"name": "priced", "provider": model | {"request_cost_usd_micros": 7}},
+        ]}))
+        args = "--state", state, "--agents", agents
+        cancelled, accepted, extra = (str(index) * 32 for index in range(1, 4))
+
+        def assert_cost(charged, held, available):
+            budget = require(self.runtime, "model-budget", "model-budget", id=goal_id)["budget"]
+            self.assertEqual(budget["cost"], {
+                "request_usd_micros": 7, "limit_usd_micros": 13,
+                "charged_usd_micros": charged, "held_usd_micros": held, "available_usd_micros": available,
+            })
+
+        with serve(self.runtime, *args):
+            pins = {row["pin"]["name"]: row["pin"] for row in
+                    require(self.runtime, "definitions", "definitions")["agents"]}
+            denied = require(self.runtime, "goal-create", "error", name="Unpriced request",
+                             definition=pins["unpriced"], model_cost_usd_micros=13)
+            self.assertEqual(denied["code"], "unavailable")
+            pin = pins["priced"]
+            created = run([DAEMON, "goal", self.runtime, "create", "One priced request", "--definition", pin["name"],
+                           "--definition-sha256", pin["sha256"], "--model-cost-usd-micros", "13"],
+                          capture_output=True, check=True, timeout=3)
+            goal = json.loads(created.stdout)["result"]["goal"]
+            goal_id = goal["id"]
+            self.assertEqual(goal["model_cost"], {"request_usd_micros": 7, "limit_usd_micros": 13})
+            assert_cost(0, 0, 13)
+            reserve = {"id": goal_id, "request_id": cancelled, "tokens": 12}
+            first = require(self.runtime, "model-reserve", "model-operation", **reserve)
+            self.assertEqual(require(self.runtime, "model-reserve", "model-operation", **reserve), first)
+            assert_cost(0, 7, 6)
+            refused = require(self.runtime, "model-reserve", "error", id=goal_id, request_id=extra, tokens=12)
+            self.assertEqual(refused["code"], "limit")
+            require(self.runtime, "model-cancel", "model-operation", id=goal_id, request_id=cancelled)
+            assert_cost(0, 0, 13)
+            saved = require(self.runtime, "model-reserve", "model-operation", id=goal_id,
+                            request_id=accepted, tokens=12)
+            require(self.runtime, "goal-pause", "goal", id=goal_id)
+            checkpoint = require(self.runtime, "checkpoint-inspect", "checkpoint", id=goal_id)["checkpoint"]
+            self.assertEqual(checkpoint["manifest"]["goal"]["model_cost"], goal["model_cost"])
+            recovery = {"id": goal_id, "generation": 1, "checkpoint_sha256": checkpoint["sha256"]}
+            claim = require(self.runtime, "checkpoint-claim", "checkpoint", **recovery)["checkpoint"]["claim"]["id"]
+
+        restored = self.runtime / "restored"
+        backup_and_restore(self.runtime, state, restored)
+        with serve(self.runtime, "--state", restored, "--agents", agents):
+            require(self.runtime, "goal-resume", "goal", **recovery, claim_id=claim)
+            self.assertEqual(require(self.runtime, "model-status", "model-operation", id=goal_id,
+                                     request_id=accepted), saved)
+            assert_cost(0, 7, 6)
+            receipt = require(self.runtime, "model-dispatch", "model-operation", id=goal_id, request_id=accepted)
+            self.assertEqual(receipt["operation"]["state"], "completed")
+            self.assertEqual(require(self.runtime, "model-dispatch", "model-operation", id=goal_id,
+                                     request_id=accepted), receipt)
+            assert_cost(7, 0, 6)
+            refused = require(self.runtime, "model-reserve", "error", id=goal_id, request_id=extra, tokens=12)
+            self.assertEqual(refused["code"], "limit")
+            require(self.runtime, "goal-close", "goal", id=goal_id)
+            audit = require(self.runtime, "goal-audit", "goal-audit", id=goal_id)["packet"]["record"]
+            self.assertEqual(audit["goal"]["model_cost"], goal["model_cost"])
+
     def test_dispatched_reservation_recovers_as_unknown(self):
         agents = self.runtime / "agents.json"
         state = self.runtime / "state"
         agents.write_text(json.dumps({"version": 1, "agents": [{
             "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64,
-            "provider": {"kind": "mock", "action": "skip", "prompt_tokens": 8, "generation_tokens": 4},
+            "provider": {"kind": "mock", "action": "skip", "prompt_tokens": 8, "generation_tokens": 4,
+                         "request_cost_usd_micros": 7},
         }]}))
         with serve(self.runtime, "--state", state, "--agents", agents):
             definition, = require(self.runtime, "definitions", "definitions")["agents"]
-            goal = create(self.runtime, definition=definition["pin"])
+            goal = create(self.runtime, definition=definition["pin"], model_cost_usd_micros=7)
             request = "1" * 32
             require(self.runtime, "model-reserve", "model-operation", id=goal, request_id=request, tokens=50)
         # Reproduce the durable record at the point where a provider has been dispatched.
@@ -461,6 +529,10 @@ class ControlPlaneTest(unittest.TestCase):
                                      request_id=request), receipt)
             budget = require(self.runtime, "model-budget", "model-budget", id=goal)["budget"]
             self.assertEqual((budget["charged_tokens"], budget["held_tokens"], budget["available_tokens"]), (0, 50, 14))
+            cost = budget["cost"]
+            self.assertEqual((cost["charged_usd_micros"], cost["held_usd_micros"], cost["available_usd_micros"]), (0, 7, 0))
+            refused = require(self.runtime, "model-reserve", "error", id=goal, request_id="2"*32, tokens=1)
+            self.assertEqual(refused["code"], "limit")
             require(self.runtime, "goal-close", "goal", id=goal)
             self.assertEqual(require(self.runtime, "model-status", "model-operation", id=goal,
                                      request_id=request), receipt)

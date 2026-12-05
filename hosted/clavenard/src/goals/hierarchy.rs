@@ -132,6 +132,7 @@ impl Goals {
             || request.definition.is_some()
             || request.model_tokens.is_some()
             || request.inference_requests.is_some()
+            || request.model_cost_usd_micros.is_some()
             || request.tool_calls.is_some()
         {
             return Err(Reply::error(
@@ -443,6 +444,7 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
             || summary.definition.is_some()
             || summary.model_token_ceiling.is_some()
             || summary.inference_request_ceiling.is_some()
+            || summary.model_cost.is_some()
             || summary.tool_call_ceiling.is_some()
             || summary.checkpoint_generation.is_some()
             || goal
