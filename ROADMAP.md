@@ -99,6 +99,11 @@ a new generation against the current base. Paired recovery compares a
 restored 256-byte nested file, its preceding generation and the exact
 reviewed batch in both Native directions. [Restore one reviewed file](docs/qemu-walkthroughs.md#restore-one-file-as-a-reviewed-update)
 
+Hosted ledger schema 22 accepts the approved Native file receipt for a
+retained subdirectory of `/work`. The Hosted grant records the file,
+journal and backup digests with the selected path and approving machine.
+[Use the approved file in Hosted](docs/qemu-walkthroughs.md#run-the-organizer-with-native-mcp)
+
 The standalone network launcher accepts a pinned TLS bundle and one
 operator-configured TAP interface. A managed native MCP call records
 its traffic and a durable result. Either architecture can inspect the

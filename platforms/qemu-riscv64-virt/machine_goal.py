@@ -14,7 +14,7 @@ from boot_bundle import (
     supports_wasi_import_inspection,
 )
 from host_json import decode_json
-from machine_artifact import TREE_FILE_MAX_BYTES, tree_slots
+from machine_artifact import SHELL_PATH_COMPONENT, TREE_FILE_MAX_BYTES, tree_slots
 from machine_checkpoint import (
     MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_RECORD, MODEL_TOKEN_BUDGET_EXHAUSTED, MODEL_TOKEN_RESERVATION,
     confirm_native_checkpoint_inspection, model_search_reply, native_model_plan_receipt, native_model_usage,
@@ -26,7 +26,6 @@ from unleashed_sd import confirm_scratch_write, valid_gem_loopback
 
 PROMPT = b"\x1b[32mclsh> \x1b[0m"
 TREE_TEXT = r"[A-Za-z0-9_.-]{1,32}"
-SHELL_PATH_COMPONENT = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"
 HANDLE = rb"0x[0-9a-f]{16}"
 CREATED = rb"(?m)^goal created (?P<goal_id>" + HANDLE + rb")\r?$"
 LAUNCHED = rb"(?m)^agent=" + HANDLE + rb" child=(?P<child_id>" + HANDLE + rb")\r?$"

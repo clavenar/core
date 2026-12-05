@@ -24,8 +24,8 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-// Version 21 adds the optional inference request ceiling to the persisted goal summary.
-pub const SCHEMA_VERSION: u32 = 21;
+// Version 22 admits nested native tree paths in persisted input receipts.
+pub const SCHEMA_VERSION: u32 = 22;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,

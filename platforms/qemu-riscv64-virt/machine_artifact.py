@@ -22,6 +22,7 @@ from machine_record import cancel_machine, load_state, read_status, retain_read_
 
 SECTOR_BYTES = 512
 TREE_FILE_MAX_BYTES = 256
+SHELL_PATH_COMPONENT = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"
 
 
 class TreeFormat(NamedTuple):
@@ -964,7 +965,7 @@ def export_tree_file(directory, digest, path, destination, expected=None):
     model = model_publication(image, machine)
     if model is not None and model.get("path") == path:
         receipt["model_publication"] = model
-    if re.fullmatch(r"/work/[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", path):
+    if re.fullmatch(rf"/work(?:/{SHELL_PATH_COMPONENT}){{1,4}}", path):
         restored = machine.get("restored_from", {})
         selected_publication = receipt.get("publication") or receipt.get("model_publication")
         source = selected_publication["machine_id"] if selected_publication else tree_origin_machine(machine)

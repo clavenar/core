@@ -3525,6 +3525,11 @@ the original publisher, the approving machine and the backup digest.
 The operator checks the archive and approves the restored tree.
 Hosted checks the receipt and sealed stdin bytes. After a checkpoint
 claim, a new approval of the same archive can reissue the exact input.
+Core 0.11.209 also accepts a file in a retained subdirectory of `/work`.
+The receipt can name up to four components below `/work`, with up to
+64 shell-safe ASCII characters per component. Use the same export and
+grant for a [file restored from history](#restore-one-file-as-a-reviewed-update).
+The Hosted package declares this support with ledger schema 22.
 
 ### Call MCP across a Linux route
 

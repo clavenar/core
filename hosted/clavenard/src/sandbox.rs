@@ -23,6 +23,7 @@ use std::process::{Command, Stdio};
 pub const MAX_INPUT_BYTES: usize = clv_wasm::MAX_STDIN_BYTES;
 const WORKSPACE_BYTES: u32 = 64 * 1024;
 const MAX_PROFILE_BYTES: u64 = 4096;
+const MAX_TREE_RECEIPT_BYTES: u64 = 8192;
 const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PORTABLE_MODULE_BYTES: u64 = clv_wasm::MAX_MODULE_BYTES as u64;
 const MAX_ARGUMENTS: usize = 16;
@@ -218,12 +219,14 @@ impl NativeTreeSource {
                 .backup_sha256
                 .as_deref()
                 .is_none_or(crate::protocol::valid_sha256)
-            && self.guest_path.strip_prefix("/work/").is_some_and(|name| {
-                (1..=32).contains(&name.len())
-                    && name.as_bytes()[0].is_ascii_alphanumeric()
-                    && name
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+            && self.guest_path.strip_prefix("/work/").is_some_and(|path| {
+                path.splitn(4, '/').all(|component| {
+                    (1..=64).contains(&component.len())
+                        && component.as_bytes()[0].is_ascii_alphanumeric()
+                        && component
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+                })
             })
     }
 
@@ -251,7 +254,7 @@ impl NativeTreeSource {
             bytes: usize,
             native_tree: NativeTreeSource,
         }
-        let export: Export = serde_json::from_slice(&read_regular(path, 4096)?)?;
+        let export: Export = serde_json::from_slice(&read_regular(path, MAX_TREE_RECEIPT_BYTES)?)?;
         let source = export.native_tree;
         if export.machine_id != source.approved_machine_id
             || export.guest_path != source.guest_path

@@ -218,6 +218,11 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
     if "native_tree_input" in metadata and (type(metadata["native_tree_input"]) is not int
                                             or metadata["native_tree_input"] != 1):
         raise ValueError("unrecognized Hosted native tree input capability")
+    if "native_tree_nested" in metadata and (metadata["native_tree_nested"] is not True
+                                             or metadata.get("native_tree_input") != 1
+                                             or type(metadata.get("ledger_schema")) is not int
+                                             or metadata["ledger_schema"] < 22):
+        raise ValueError("unrecognized Hosted nested native tree input capability")
     if "offline_goal_policy" in metadata and (type(metadata["offline_goal_policy"]) is not int
                                                 or metadata["offline_goal_policy"] != 1
                                                 or type(metadata.get("ledger_schema")) is not int
@@ -448,6 +453,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "wasi_command_import_probe": 1,
                 "wasi_command_import_approval": 1,
                 "native_tree_input": 1,
+                "native_tree_nested": True,
                 "offline_goal_policy": 1,
                 "native_publisher_key": 1,
                 "native_qemu_pin": 1,
