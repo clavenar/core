@@ -202,6 +202,7 @@ impl Goal {
             EgressPolicy::Scoped => None,
             EgressPolicy::GuestOnly | EgressPolicy::Confidential => Some(EgressDenial::GuestOnly),
             EgressPolicy::Offline => Some(EgressDenial::Offline),
+            EgressPolicy::Secret => Some(EgressDenial::Secret),
         }
     }
 
@@ -711,7 +712,7 @@ impl Scheduler {
 
     pub(crate) fn ramfs_protection(&self) -> FileProtection {
         if self.is_shell() {
-            return FileProtection::Confidential;
+            return FileProtection::Secret;
         }
         match (&self.tasks[self.current].launch, &self.goal) {
             (Some(launch), Some(goal)) if goal.live_member(launch.handle).is_some() => {
@@ -888,7 +889,7 @@ impl Scheduler {
             };
             self.record_egress_denial(Some(launch), operation, denial);
             return Err(match denial {
-                EgressDenial::GuestOnly => BridgeFailure::EgressDenied,
+                EgressDenial::GuestOnly | EgressDenial::Secret => BridgeFailure::EgressDenied,
                 EgressDenial::Offline => BridgeFailure::Offline,
             });
         }

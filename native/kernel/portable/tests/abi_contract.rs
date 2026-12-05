@@ -184,7 +184,7 @@ fn rejects_unadvertised_goal_creation_layouts() {
 
 #[test]
 fn goal_creation_capability_registers_stay_stable() {
-    let registers = [0x434c_5647, 0xfff, 0xf, 288];
+    let registers = [0x434c_5647, 0xfff, 0x1f, 288];
     assert_eq!(GoalCreateSupport::CURRENT.registers(), registers);
     assert_eq!(
         GoalCreateSupport::from_registers(registers),
@@ -193,6 +193,9 @@ fn goal_creation_capability_registers_stay_stable() {
     let legacy = GoalCreateSupport::from_registers([0x434c_5647, 0xfff, 0x7, 288]).unwrap();
     assert!(legacy.supports_egress(EgressPolicy::GuestOnly));
     assert!(!legacy.supports_egress(EgressPolicy::Confidential));
+    let confidential = GoalCreateSupport::from_registers([0x434c_5647, 0xfff, 0xf, 288]).unwrap();
+    assert!(confidential.supports_egress(EgressPolicy::Confidential));
+    assert!(!confidential.supports_egress(EgressPolicy::Secret));
     assert_eq!(GoalCreateSupport::from_registers([42, 0, 0, 0]), None);
 }
 
@@ -396,6 +399,10 @@ fn resource_grant_and_watch_selectors_preserve_existing_policy() {
             25,
             GoalMonitorKind::EgressDenial(Some(EgressOperation::NativeModelPlan)),
         ),
+        (
+            26,
+            GoalMonitorKind::EgressDenial(Some(EgressOperation::CheckpointSave)),
+        ),
     ];
     for (selector, watch) in selectors {
         assert_eq!(watch.register(), selector);
@@ -406,6 +413,7 @@ fn resource_grant_and_watch_selectors_preserve_existing_policy() {
 #[test]
 fn conflicting_egress_flags_are_rejected() {
     assert!(decode_goal_fields(7, 17, &[(2, (1 << 14) | (1 << 20))]).is_none());
+    assert!(decode_goal_fields(7, 17, &[(2, (1 << 25) | (1 << 26))]).is_none());
 }
 
 #[test]
@@ -578,11 +586,12 @@ fn native_egress_selector_values_are_stable() {
         (1, EgressPolicy::GuestOnly),
         (2, EgressPolicy::Offline),
         (3, EgressPolicy::Confidential),
+        (4, EgressPolicy::Secret),
     ] {
         assert_eq!(EgressPolicy::from_raw(raw), Some(policy));
         assert_eq!(policy as usize, raw);
     }
-    assert_eq!(EgressPolicy::from_raw(4), None);
+    assert_eq!(EgressPolicy::from_raw(5), None);
 }
 
 #[test]

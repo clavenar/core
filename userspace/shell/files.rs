@@ -1,6 +1,7 @@
 use clv::{fs, print};
 use clv_abi::{
-    FileReadError, OPEN_READ, OPEN_WRITE_CONFIDENTIAL, OPEN_WRITE_GUEST_ONLY, OPEN_WRITE_TRUNCATE,
+    FileReadError, OPEN_READ, OPEN_WRITE_CONFIDENTIAL, OPEN_WRITE_GUEST_ONLY, OPEN_WRITE_SECRET,
+    OPEN_WRITE_TRUNCATE,
 };
 
 use super::{
@@ -141,6 +142,7 @@ fn write_arguments(mut arguments: &[u8]) -> (usize, bool, &[u8], &[u8]) {
         match word {
             b"--guest-only" if mode == OPEN_WRITE_TRUNCATE => mode = OPEN_WRITE_GUEST_ONLY,
             b"--confidential" if mode == OPEN_WRITE_TRUNCATE => mode = OPEN_WRITE_CONFIDENTIAL,
+            b"--secret" if mode == OPEN_WRITE_TRUNCATE => mode = OPEN_WRITE_SECRET,
             b"--hex" if !hexadecimal => hexadecimal = true,
             _ => return (mode, hexadecimal, word, rest),
         }

@@ -58,6 +58,8 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Replay denials after closing a goal](#replay-denials-after-closing-a-goal)
   - [Restart a faulted goal monitor](#restart-a-faulted-goal-monitor)
   - [Keep a reviewed goal offline](#keep-a-reviewed-goal-offline)
+  - [Classify a Native goal as Confidential](#classify-a-native-goal-as-confidential)
+  - [Keep a Native Secret goal in RAM](#keep-a-native-secret-goal-in-ram)
   - [Use a guest-only goal](#use-a-guest-only-goal)
   - [Restrict direct serial output](#restrict-direct-serial-output)
   - [Watch for an egress denial](#watch-for-an-egress-denial)
@@ -6732,6 +6734,28 @@ The paired deployment qualification labels the Native classifier input on
 each QEMU profile. Its offline verifier reconstructs the exact boot archive
 from the signed bundle and compares it with the measured digest.
 [Verify a deployment offline](../README.md#verify-one-deployment-revision)
+
+### Keep a Native Secret goal in RAM
+
+The boot shell can label a volatile RamFS file and admit it to a Secret
+goal. Secret goals inherit protected result collection and deny all
+checkpoint launches before the kernel starts a child or writes a journal.
+
+```text
+write --secret /sealed.txt Hello from Clavenar
+goal create --classification secret --children 2 --allow-tool text.search@1 --read-bytes 21 --reply-bytes 1045
+goal grant-file --delegate-to grep --argument Hello /sealed.txt
+agent run --checkpoint hello --mock find-greeting@2
+goal audit --egress
+agent run hello --mock find-greeting@4
+wait --show-protected hello
+recv --show-protected hello
+goal close
+```
+
+The checkpoint command reports `checkpoint denied by Secret policy`.
+The audit shows `operation=checkpoint-save denied=secret caller=shell`.
+The local search returns `Hello from Clavenar` through explicit collection.
 
 ### Use a guest-only goal
 

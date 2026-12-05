@@ -405,6 +405,7 @@ pub enum AgentLaunchError {
     OfflineHostCheckpoint = 6,
     OfflineNativeCheckpoint = 7,
     ModelTokenBudgetExhausted = 8,
+    SecretCheckpoint = 9,
 }
 
 impl AgentLaunchError {
@@ -418,6 +419,7 @@ impl AgentLaunchError {
             6 => Self::OfflineHostCheckpoint,
             7 => Self::OfflineNativeCheckpoint,
             8 => Self::ModelTokenBudgetExhausted,
+            9 => Self::SecretCheckpoint,
             _ => Self::Unavailable,
         }
     }
@@ -638,6 +640,7 @@ impl CheckpointStatus {
             None => 2,
             Some(EgressPolicy::Offline) => 3,
             Some(EgressPolicy::Confidential) => 4,
+            Some(EgressPolicy::Secret) => 5,
         };
         (
             self.state as usize,
@@ -676,6 +679,7 @@ impl CheckpointStatus {
             2 => None,
             3 => Some(EgressPolicy::Offline),
             4 => Some(EgressPolicy::Confidential),
+            5 => Some(EgressPolicy::Secret),
             _ => return None,
         };
         let writable = match writable {

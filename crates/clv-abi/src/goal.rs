@@ -960,11 +960,13 @@ pub enum EgressPolicy {
     Offline = 2,
     /// Goal-wide Confidential classification with guest-only input and output.
     Confidential = 3,
+    /// Local processing without durable checkpoints.
+    Secret = 4,
 }
 
 impl EgressPolicy {
     pub const fn is_guest_only(self) -> bool {
-        matches!(self, Self::GuestOnly | Self::Confidential)
+        matches!(self, Self::GuestOnly | Self::Confidential | Self::Secret)
     }
 
     pub const fn from_raw(value: usize) -> Option<Self> {
@@ -973,6 +975,7 @@ impl EgressPolicy {
             1 => Some(Self::GuestOnly),
             2 => Some(Self::Offline),
             3 => Some(Self::Confidential),
+            4 => Some(Self::Secret),
             _ => None,
         }
     }
@@ -983,6 +986,7 @@ impl EgressPolicy {
             Self::GuestOnly => b"guest-only",
             Self::Offline => b"offline",
             Self::Confidential => b"confidential",
+            Self::Secret => b"secret",
         }
     }
 }
@@ -1045,6 +1049,7 @@ impl CreatePolicy {
     const ALLOW_MCP_READ: usize = 1 << 22;
     const ALLOW_NATIVE_MODEL_PLAN: usize = 1 << 23;
     const CONFIDENTIAL: usize = 1 << 25;
+    const SECRET: usize = 1 << 26;
 
     pub fn publication_reviewer(&self) -> Option<Program> {
         self.required_reviewer
@@ -1116,6 +1121,7 @@ impl CreatePolicy {
             EgressPolicy::GuestOnly => Self::GUEST_ONLY,
             EgressPolicy::Offline => Self::OFFLINE,
             EgressPolicy::Confidential => Self::CONFIDENTIAL,
+            EgressPolicy::Secret => Self::SECRET,
         };
         Some(words)
     }
@@ -1144,11 +1150,14 @@ impl CreatePolicy {
         let allow_mcp_call = words[1] & Self::ALLOW_MCP_CALL != 0;
         let allow_mcp_read = words[1] & Self::ALLOW_MCP_READ != 0;
         let allow_native_model_plan = words[1] & Self::ALLOW_NATIVE_MODEL_PLAN != 0;
-        let egress = match words[1] & (Self::GUEST_ONLY | Self::OFFLINE | Self::CONFIDENTIAL) {
+        let egress = match words[1]
+            & (Self::GUEST_ONLY | Self::OFFLINE | Self::CONFIDENTIAL | Self::SECRET)
+        {
             0 => EgressPolicy::Scoped,
             Self::GUEST_ONLY => EgressPolicy::GuestOnly,
             Self::OFFLINE => EgressPolicy::Offline,
             Self::CONFIDENTIAL => EgressPolicy::Confidential,
+            Self::SECRET => EgressPolicy::Secret,
             _ => return None,
         };
         if durable && egress.is_guest_only() {
@@ -1188,6 +1197,7 @@ impl CreatePolicy {
             | Self::GUEST_ONLY
             | Self::OFFLINE
             | Self::CONFIDENTIAL
+            | Self::SECRET
             | Self::LIMIT_HTTPS_RX);
         let (options, read_limits, allowed_tool) =
             CreateOptions::from_registers_with_allowed_tool(words)?;
@@ -1247,7 +1257,8 @@ impl GoalCreateSupport {
         egress_policies: (1 << EgressPolicy::Scoped as usize)
             | (1 << EgressPolicy::GuestOnly as usize)
             | (1 << EgressPolicy::Offline as usize)
-            | (1 << EgressPolicy::Confidential as usize),
+            | (1 << EgressPolicy::Confidential as usize)
+            | (1 << EgressPolicy::Secret as usize),
         maximum_bytes: size_of::<EncodedGoalCreate>(),
     };
 
@@ -1709,6 +1720,7 @@ impl GoalMonitorKind {
     const MCP_READ_EGRESS_TRIGGER: usize = 23;
     const MODEL_PLAN_HTTPS_TRIGGER: usize = 24;
     const MODEL_PLAN_EGRESS_TRIGGER: usize = 25;
+    const CHECKPOINT_SAVE_EGRESS_TRIGGER: usize = 26;
 
     pub const fn register(self) -> usize {
         match self {
@@ -1723,6 +1735,9 @@ impl GoalMonitorKind {
             Self::EgressDenial(Some(EgressOperation::McpRead)) => Self::MCP_READ_EGRESS_TRIGGER,
             Self::EgressDenial(Some(EgressOperation::NativeModelPlan)) => {
                 Self::MODEL_PLAN_EGRESS_TRIGGER
+            }
+            Self::EgressDenial(Some(EgressOperation::CheckpointSave)) => {
+                Self::CHECKPOINT_SAVE_EGRESS_TRIGGER
             }
             Self::EgressDenial(Some(operation)) => Self::EGRESS_TRIGGER + operation as usize,
             Self::FileStageDenial => Self::FILE_STAGE_TRIGGER,
@@ -1754,6 +1769,9 @@ impl GoalMonitorKind {
             }
             Self::MODEL_PLAN_EGRESS_TRIGGER => {
                 Some(Self::EgressDenial(Some(EgressOperation::NativeModelPlan)))
+            }
+            Self::CHECKPOINT_SAVE_EGRESS_TRIGGER => {
+                Some(Self::EgressDenial(Some(EgressOperation::CheckpointSave)))
             }
             value if value > Self::HTTPS_DENIAL_TRIGGER => {
                 match HttpsRequest::from_raw(value - Self::HTTPS_DENIAL_TRIGGER - 1) {

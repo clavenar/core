@@ -88,10 +88,11 @@ impl<'a> GoalOptions<'a> {
                         && options.egress == EgressPolicy::Scoped =>
                 {
                     let (label, rest) = split_word(rest);
-                    if label != b"confidential" {
-                        return None;
-                    }
-                    options.egress = EgressPolicy::Confidential;
+                    options.egress = match label {
+                        b"confidential" => EgressPolicy::Confidential,
+                        b"secret" => EgressPolicy::Secret,
+                        _ => return None,
+                    };
                     rest
                 }
                 GoalFlag::Children if matches!(command, GoalCommand::Create) => {

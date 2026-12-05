@@ -176,7 +176,8 @@ impl GreetingCheckpoint {
     }
 
     fn valid(&self) -> bool {
-        DefinitionPin::decode(&self.definition).is_some_and(|pin| pin.id == FIND_GREETING_V2)
+        self.egress != EgressPolicy::Secret
+            && DefinitionPin::decode(&self.definition).is_some_and(|pin| pin.id == FIND_GREETING_V2)
             && self.reply == HELLO_FILE_CONTENTS
             && self.read_spent == REPLY_BYTES
             && self.read_spent <= self.read_limit
@@ -202,7 +203,7 @@ impl GreetingCheckpoint {
         }
     }
 
-    fn encode(self, tag: u8) -> ([u8; RESULT_RECORD_BYTES + EXECUTABLE_BYTES], usize) {
+    fn encode(self, tag: u8) -> Option<([u8; RESULT_RECORD_BYTES + EXECUTABLE_BYTES], usize)> {
         let mut encoded = [0; RESULT_RECORD_BYTES + EXECUTABLE_BYTES];
         let (bytes, executable) = encoded.split_at_mut(RESULT_RECORD_BYTES);
         bytes[0] = tag
@@ -211,6 +212,7 @@ impl GreetingCheckpoint {
                 EgressPolicy::GuestOnly => GUEST_ONLY,
                 EgressPolicy::Offline => OFFLINE,
                 EgressPolicy::Confidential => CONFIDENTIAL,
+                EgressPolicy::Secret => return None,
             };
         bytes[1..1 + PIN_BYTES].copy_from_slice(&self.definition);
         let (budget, rest) = bytes[1 + PIN_BYTES..].split_at_mut(BUDGET_BYTES);
@@ -235,7 +237,7 @@ impl GreetingCheckpoint {
             executable.copy_from_slice(&saved.encode());
             length += EXECUTABLE_BYTES;
         }
-        (encoded, length)
+        Some((encoded, length))
     }
 
     fn decode(bytes: &[u8], tag: u8) -> Option<Self> {
@@ -455,15 +457,15 @@ impl CheckpointRecord {
         Some((message, TaskCompletion::Exited(status)))
     }
 
-    fn with_payload<T>(&self, use_payload: impl FnOnce(&[u8]) -> T) -> T {
-        match self {
+    fn with_payload<T>(&self, use_payload: impl FnOnce(&[u8]) -> T) -> Option<T> {
+        Some(match self {
             Self::Paused(checkpoint) | Self::Completed(checkpoint) => {
                 let tag = if matches!(self, Self::Paused(_)) {
                     PAUSED
                 } else {
                     COMPLETED
                 };
-                let (bytes, length) = checkpoint.encode(tag);
+                let (bytes, length) = checkpoint.encode(tag)?;
                 use_payload(&bytes[..length])
             }
             Self::Host(pending, receipt) => {
@@ -476,7 +478,7 @@ impl CheckpointRecord {
             }
             Self::Cancelled => use_payload(&[CANCELLED]),
             Self::Consumed => unreachable!("legacy checkpoint marker is read-only"),
-        }
+        })
     }
 }
 
@@ -625,7 +627,7 @@ impl CheckpointJournal {
             self.pending_save.is_none(),
             "one checkpoint operation owns the journal"
         );
-        if let Err(error) = record.with_payload(|payload| self.disk.begin_save(payload)) {
+        if let Err(error) = record.with_payload(|payload| self.disk.begin_save(payload))? {
             return self.finish_save(record, Err(error));
         }
         self.pending_save = Some(PendingCheckpointSave {
@@ -757,12 +759,20 @@ impl Scheduler {
     ) -> Result<CheckpointLaunch, AgentLaunchError> {
         use AgentLaunchError::{EgressDenied, Unavailable};
 
-        let journal = self.checkpoint_disk.as_ref().ok_or(Unavailable)?;
         self.shell_goal(handle).ok_or(Unavailable)?;
         let goal = self.goal.as_mut().ok_or(Unavailable)?;
         if goal.status() != GoalStatus::Ready {
             return Err(Unavailable);
         }
+        if goal.egress == EgressPolicy::Secret {
+            self.record_egress_denial(
+                None,
+                EgressOperation::CheckpointSave,
+                clv_abi::audit::EgressDenial::Secret,
+            );
+            return Err(AgentLaunchError::SecretCheckpoint);
+        }
+        let journal = self.checkpoint_disk.as_ref().ok_or(Unavailable)?;
         let executable = goal
             .agent_digest
             .map(|digest| CheckpointExecutable { program, digest });
@@ -790,6 +800,7 @@ impl Scheduler {
                     clv_abi::audit::EgressDenial::Offline => {
                         AgentLaunchError::OfflineNativeCheckpoint
                     }
+                    clv_abi::audit::EgressDenial::Secret => AgentLaunchError::SecretCheckpoint,
                 });
             }
             if operation == HttpsRequest::ModelPlan && !goal.can_reserve_model_tokens() {
@@ -826,6 +837,7 @@ impl Scheduler {
                     clv_abi::audit::EgressDenial::Offline => {
                         AgentLaunchError::OfflineHostCheckpoint
                     }
+                    clv_abi::audit::EgressDenial::Secret => AgentLaunchError::SecretCheckpoint,
                 });
             }
             if options.suspended || self.host_bridge.is_none() {

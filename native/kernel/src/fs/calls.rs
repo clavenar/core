@@ -1,8 +1,8 @@
 use super::ramfs::{FileProtection, OpenMode, RamFs, TaskFs, WRITABLE_FILE_CAPACITY};
 use crate::memory::usercopy::UserMemory;
 use clv_abi::{
-    OPEN_READ, OPEN_WRITE_CONFIDENTIAL, OPEN_WRITE_GUEST_ONLY, OPEN_WRITE_TRUNCATE, PATH_MAX_BYTES,
-    SYS_CHDIR, SYS_MKDIR, SYS_UNLINK,
+    OPEN_READ, OPEN_WRITE_CONFIDENTIAL, OPEN_WRITE_GUEST_ONLY, OPEN_WRITE_SECRET,
+    OPEN_WRITE_TRUNCATE, PATH_MAX_BYTES, SYS_CHDIR, SYS_MKDIR, SYS_UNLINK,
 };
 
 pub(crate) fn open_mode(mode: usize, shell: bool) -> Option<OpenMode> {
@@ -13,6 +13,7 @@ pub(crate) fn open_mode(mode: usize, shell: bool) -> Option<OpenMode> {
         OPEN_WRITE_CONFIDENTIAL if shell => {
             Some(OpenMode::WriteTruncate(FileProtection::Confidential))
         }
+        OPEN_WRITE_SECRET if shell => Some(OpenMode::WriteTruncate(FileProtection::Secret)),
         _ => None,
     }
 }

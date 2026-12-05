@@ -20,11 +20,12 @@ pub enum EgressOperation {
     ConsoleWrite = 8,
     McpRead = 9,
     NativeModelPlan = 10,
+    CheckpointSave = 11,
 }
 
 impl EgressOperation {
     // The first row is operation code 1.
-    const OPERATIONS: [(Self, &'static [u8]); 10] = [
+    const OPERATIONS: [(Self, &'static [u8]); 11] = [
         (Self::HttpsProbe, b"https-probe"),
         (Self::McpInit, b"mcp-init"),
         (Self::McpList, b"mcp-list"),
@@ -35,6 +36,7 @@ impl EgressOperation {
         (Self::ConsoleWrite, b"console-write"),
         (Self::McpRead, b"mcp-read"),
         (Self::NativeModelPlan, b"native-model-plan"),
+        (Self::CheckpointSave, b"checkpoint-save"),
     ];
 
     pub const COUNT: usize = Self::OPERATIONS.len();
@@ -79,6 +81,7 @@ impl From<HttpsRequest> for EgressOperation {
 pub enum EgressDenial {
     GuestOnly = 1,
     Offline = 2,
+    Secret = 3,
 }
 
 #[derive(Clone, Copy)]
@@ -107,6 +110,7 @@ impl EgressRecord {
             denial: match u64::from_le_bytes(denial) {
                 1 => EgressDenial::GuestOnly,
                 2 => EgressDenial::Offline,
+                3 => EgressDenial::Secret,
                 _ => return None,
             },
         })

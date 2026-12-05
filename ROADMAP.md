@@ -987,6 +987,11 @@ classifier qualification. The signed report binds their measured boot
 archives, input and result digests, import checks and Hosted audit digests
 to the same workload used by Native and Hosted Linux.
 
+Core 0.11.233 and ABI 0.0.259 add Secret Native goals and RamFS files.
+The kernel admits Secret input only to Secret goals, protects results and
+denies checkpoint creation before child admission and journal writes.
+[Keep a Secret goal in RAM](docs/qemu-walkthroughs.md#keep-a-native-secret-goal-in-ram)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

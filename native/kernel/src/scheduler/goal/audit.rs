@@ -652,11 +652,12 @@ impl Scheduler {
         let Some(child) = self.current_guest_only_launch() else {
             return false;
         };
-        self.record_egress_denial(
-            Some(child),
-            EgressOperation::ConsoleWrite,
-            EgressDenial::GuestOnly,
-        );
+        let denial = self
+            .goal
+            .as_ref()
+            .and_then(|goal| goal.external_egress_denial())
+            .expect("a protected console writer has an egress restriction");
+        self.record_egress_denial(Some(child), EgressOperation::ConsoleWrite, denial);
         true
     }
 

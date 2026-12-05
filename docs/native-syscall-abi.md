@@ -244,13 +244,13 @@ handle closes or the task stops.
 | 14 `rmdir` | `a0` path address, `a1` path length up to 64 bytes | 0 |
 | 17 `open_at` | `a0` directory handle, `a1` path address, `a2` path length up to 64 bytes | Read-only handle |
 
-Open mode 0 opens a path for reading. Modes 1 through 3 return read/write
+Open mode 0 opens a path for reading. Modes 1 through 4 return read/write
 handles, creating a file if absent and truncating it otherwise. Mode 1
-selects an ordinary file. Modes 2 and 3 select guest-only and Confidential
-files respectively and require the boot shell. Mode 3 was introduced in
-ABI 0.0.258. A write mode that differs from an existing file's policy
-returns -1 before truncating it. For `write --guest-only` and
-`write --confidential`, the shell echoes the command and path and accepts
+selects an ordinary file. Modes 2, 3 and 4 select guest-only, Confidential
+and Secret files respectively and require the boot shell. ABI 0.0.258
+introduces mode 3 and ABI 0.0.259 introduces mode 4. A write mode that
+differs from an existing file's policy returns -1 before truncating it.
+For protected writes, the shell echoes the command and path and accepts
 the payload silently.
 [Create a guest-only file](qemu-walkthroughs.md#create-a-guest-only-ramfs-file) · [Classify a Native goal as Confidential](qemu-walkthroughs.md#classify-a-native-goal-as-confidential)
 
@@ -263,8 +263,9 @@ Bit 2 of `a3` classifies a verified read as sealed WASI input. It requires
 bit 1 and an expected hash matching the current launch's input pin. The
 successful read updates the launch audit with the delivered byte count.
 
-Call 7 includes guest-only names for live guest-only and Confidential
-goal members. Confidential names require a live Confidential goal. Use
+Call 7 includes guest-only names for live guest-only, Confidential and
+Secret goal members. Confidential names require a live Confidential or
+Secret goal. Secret names require a live Secret goal. Use
 `a3=0` for the standard listing. The boot shell can use `a3=1` to include
 all protected filenames, as in `ls --show-protected`. Calls 5 and 17
 check the same policy before allocating a handle for a protected name.
@@ -884,7 +885,7 @@ agent's reply-byte allowance.
 | --- | --- | --- |
 | 33 `goal_create` | `a0` user request address, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6, 136 for version 7, 208 for version 8, 216 for version 9, 248 for version 10, 280 for version 11, 288 for version 12). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
-| 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for the guest-only flag, 2 for HTTPS policy, 5 for the selected HTTPS peer policy fingerprint, 7 for egress policy). Set `a0=0` for views 3 (rename journal) and 4 (durable batch digest). Views 4 and 5 take the output address in `a2` and capacity in `a3`. | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). View 1 returns the guest-only flag, which is set for guest-only and Confidential goals. View 7 returns 0 for grant-controlled, 1 for guest-only, 2 for offline or 3 for Confidential. The HTTPS view returns the peer, unused grant mask and peer exchange timeout in milliseconds in `a0`–`a2`. View 3 returns the format, writable flag, generation and CRC-32 in `a0`–`a3`. View 4 returns 32 in `a0`, generation in `a1`, CRC-32 in `a2` and committed RamFS revision or zero in `a3`. View 5 copies 32 bytes and returns their count in `a0`. Failure returns -1 in `a0`. |
+| 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for the guest-only flag, 2 for HTTPS policy, 5 for the selected HTTPS peer policy fingerprint, 7 for egress policy). Set `a0=0` for views 3 (rename journal) and 4 (durable batch digest). Views 4 and 5 take the output address in `a2` and capacity in `a3`. | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). View 1 returns the guest-only flag, which is set for guest-only, Confidential and Secret goals. View 7 returns 0 for grant-controlled, 1 for guest-only, 2 for offline, 3 for Confidential or 4 for Secret. The HTTPS view returns the peer, unused grant mask and peer exchange timeout in milliseconds in `a0`–`a2`. View 3 returns the format, writable flag, generation and CRC-32 in `a0`–`a3`. View 4 returns 32 in `a0`, generation in `a1`, CRC-32 in `a2` and committed RamFS revision or zero in `a3`. View 5 copies 32 bytes and returns their count in `a0`. Failure returns -1 in `a0`. |
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved goal snapshot](#replay-after-goal-close), 1 while running |
 | 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success in goal mode, `a1` is 1 if this call discarded a staged batch, and `a3` holds its discarded content flags. On error, `a2` carries the cancellation reason. |
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |
@@ -1176,8 +1177,11 @@ external checkpoint launches fail before dispatch or journal writes. The
 owner can collect normal console output and approve local file publication.
 ABI 0.0.257 uses bit 25 to select Confidential classification at goal
 creation. The guest-only input and output rules apply throughout the goal.
-The shell displays `egress=confidential`. Bits 14, 20 and 25 are mutually
-exclusive. Clearing all three selects grant-controlled egress.
+The shell displays `egress=confidential`. ABI 0.0.259 uses bit 26 to
+select Secret classification. The shell displays `egress=secret`.
+Secret goals deny checkpoint launches before child admission and journal
+writes. Bits 14, 20, 25 and 26 are mutually exclusive. Clearing all four
+selects grant-controlled egress.
 [Confidential walkthrough](qemu-walkthroughs.md#classify-a-native-goal-as-confidential) · [Offline walkthrough](qemu-walkthroughs.md#keep-a-reviewed-goal-offline) · [Guest-only walkthrough](qemu-walkthroughs.md#use-a-guest-only-goal)
 
 Bit 15 enables a finite HTTPS receive allowance in versions 7–12, including a
@@ -2425,13 +2429,14 @@ arguments. Use `goal audit --file-grants [--last-closed]`.
 
 ### Egress denial audit
 
-Call 50 with view 1 reads guest-only and offline egress denials. The kernel
+Call 50 with view 1 reads guest-only, offline and Secret policy denials. The kernel
 authenticates the live goal agent and records denied HTTPS or broker
 submissions before grant consumption or dispatch.
 A denied console write identifies the live goal member and is recorded
 before the kernel reads the caller's buffer. The host-backed checkpoint
 record identifies the shell and is recorded before child creation or
-writing a pending checkpoint.
+writing a pending checkpoint. A Secret checkpoint denial records the shell
+as the caller before any local or external checkpoint launch.
 
 For view 1, `a4` selects all operations (0) or one operation from the table
 below. The kernel returns the corresponding denial total for the open goal
@@ -2442,7 +2447,8 @@ operations and their shared overwritten count in `a1`.
 Each entry contains three little-endian RV64 words. The first word is the
 caller's original child launch handle, or zero for the shell. The second
 holds the operation code below. The third holds denial code 1 for
-`denied=guest-only` or 2 for `denied=offline`. The record contains only these kernel-supplied
+`denied=guest-only`, 2 for `denied=offline` or 3 for `denied=secret`.
+The record contains only these kernel-supplied
 fields. Use `goal audit --egress` while the goal is open. Console write
 denials display `caller=member` and the calling child's launch handle in
 `caller_child`. This applies to agents, helpers and ordinary goal children.
@@ -2459,6 +2465,7 @@ denials display `caller=member` and the calling child's launch handle in
 | 8 | Direct UART write (`console-write`) | 15 |
 | 9 | Native MCP resource read (`mcp-read`) | 23 |
 | 10 | Native model plan (`native-model-plan`) | 25 |
+| 11 | Secret checkpoint launch (`checkpoint-save`) | 26 |
 
 `goal observe --replay-egress` evaluates the threshold against the total in
 `a2` from one call 50 snapshot. `--operation NAME` selects the corresponding

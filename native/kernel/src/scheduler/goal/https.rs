@@ -249,7 +249,9 @@ impl Scheduler {
         if let Some(denial) = goal.external_egress_denial() {
             self.record_egress_denial(Some(launch), kind.into(), denial);
             return Err(match denial {
-                clv_abi::audit::EgressDenial::GuestOnly => HttpsStatus::EgressDenied,
+                clv_abi::audit::EgressDenial::GuestOnly | clv_abi::audit::EgressDenial::Secret => {
+                    HttpsStatus::EgressDenied
+                }
                 clv_abi::audit::EgressDenial::Offline => HttpsStatus::Offline,
             });
         }

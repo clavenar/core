@@ -636,6 +636,9 @@ impl Children {
                     agent::AgentLaunchError::ModelTokenBudgetExhausted => {
                         b"model token budget exhausted\r\n"
                     }
+                    agent::AgentLaunchError::SecretCheckpoint => {
+                        b"checkpoint denied by Secret policy\r\n"
+                    }
                 });
                 return None;
             }

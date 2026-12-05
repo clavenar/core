@@ -499,6 +499,7 @@ fn write_egress(line: &mut ConsoleLine, record: EgressRecord) {
     let reason: &[u8] = match record.denial {
         EgressDenial::GuestOnly => b"guest-only",
         EgressDenial::Offline => b"offline",
+        EgressDenial::Secret => b"secret",
     };
     let mut caller_child = [0; 18];
     let (caller, child) = match (record.operation, record.caller_child) {

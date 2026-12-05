@@ -154,6 +154,7 @@ pub(crate) enum FileProtection {
     Ordinary,
     GuestOnly,
     Confidential,
+    Secret,
 }
 
 impl FileProtection {
@@ -163,6 +164,7 @@ impl FileProtection {
             EgressPolicy::Scoped | EgressPolicy::Offline => Self::Ordinary,
             EgressPolicy::GuestOnly => Self::GuestOnly,
             EgressPolicy::Confidential => Self::Confidential,
+            EgressPolicy::Secret => Self::Secret,
         }
     }
 
@@ -447,7 +449,7 @@ impl RamFs {
             return None;
         };
         if self
-            .next_entry(directory, 0, FileProtection::Confidential)
+            .next_entry(directory, 0, FileProtection::Secret)
             .is_some()
             || self.durable_directory_in_use(directory)
             || in_use(directory)
