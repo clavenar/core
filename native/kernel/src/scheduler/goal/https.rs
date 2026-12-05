@@ -1,6 +1,6 @@
 use clv_abi::agent::{DefinitionPin, ORGANIZE_FILE_V5, SHA256_BYTES};
 use clv_abi::audit::{DenialDetail, DenialEvent};
-use clv_abi::budget::{HttpsRxBudget, HttpsTxBudget};
+use clv_abi::budget::{HttpsRxBudget, HttpsTxBudget, ModelTokenBudget};
 use clv_abi::goal::{GoalDeadline, GoalStatus};
 use clv_abi::net::{
     HttpsAuditOutcome, HttpsAuditRecord, HttpsAuditWithCollection, HttpsAuditWithResult,
@@ -124,6 +124,7 @@ impl HttpsExchange {
 
     fn record_outcome(&self, goal: Option<&mut Goal>, outcome: HttpsAuditOutcome) {
         if let Some(goal) = goal.filter(|goal| goal.handle == self.goal) {
+            self.reconcile_model_tokens(goal);
             let record = HttpsAuditRecord {
                 request: self.id,
                 child: self.launch,
@@ -158,6 +159,27 @@ impl HttpsExchange {
                 .encode(),
             );
         }
+    }
+
+    fn reconcile_model_tokens(&self, goal: &mut Goal) {
+        if self.kind != HttpsRequest::ModelPlan {
+            return;
+        }
+        goal.model_tokens = Some(match self.phase {
+            Phase::Finished {
+                status: HttpsStatus::Complete,
+                length,
+            } => {
+                let plan = ModelPlan::decode(&self.result[..length])
+                    .expect("a completed model exchange has a verified result");
+                ModelTokenBudget::Measured {
+                    prompt: plan.prompt_tokens,
+                    generated: plan.generated_tokens,
+                }
+            }
+            _ if goal.https_tx.sent == self.tx_start => ModelTokenBudget::Released,
+            _ => ModelTokenBudget::Reserved,
+        });
     }
 }
 
@@ -294,6 +316,9 @@ impl Scheduler {
             goal.mcp_token = None;
         }
         goal.https_grants &= !grant;
+        if kind == HttpsRequest::ModelPlan {
+            goal.model_tokens = Some(ModelTokenBudget::Reserved);
+        }
         self.wake_netd(true, false);
         Ok(id)
     }
@@ -670,10 +695,16 @@ impl Scheduler {
         if !self.tasks[index].has_launch(exchange.launch) {
             return;
         }
-        if !matches!(exchange.phase, Phase::Finished { .. })
-            && let TaskCompletion::Cancelled(reason) = completion
-        {
-            exchange.record_outcome(self.goal.as_mut(), HttpsAuditOutcome::Cancelled(reason));
+        if !matches!(exchange.phase, Phase::Finished { .. }) {
+            if let TaskCompletion::Cancelled(reason) = completion {
+                exchange.record_outcome(self.goal.as_mut(), HttpsAuditOutcome::Cancelled(reason));
+            } else if let Some(goal) = self
+                .goal
+                .as_mut()
+                .filter(|goal| goal.handle == exchange.goal)
+            {
+                exchange.reconcile_model_tokens(goal);
+            }
         }
         if matches!(
             exchange.phase,

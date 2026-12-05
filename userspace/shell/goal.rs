@@ -16,6 +16,7 @@ use clv_abi::audit::{
     AUDIT_CAPACITY, DenialAlert, DenialDetail, DenialEvent, DenialReason, EgressOperation,
     EgressRecord, PublicationObservation, ReadDecision, ReplyRecord,
 };
+use clv_abi::budget::{MODEL_TOKEN_RESERVATION, ModelTokenBudget};
 use clv_abi::goal::{
     DISCARDED_CREATION, DISCARDED_DELETION, DISCARDED_REPLACEMENT, FileChangeCounts,
 };
@@ -848,6 +849,29 @@ fn show_budget(handle: Option<usize>, scope: GoalBudgetScope) {
             decimal(https.received, &mut [0; DIGITS]),
             b" https_rx_remaining=",
             amount(https.remaining, &mut [0; DIGITS]),
+        ]);
+    }
+    if let Some(tokens) = goal::model_token_budget(handle, scope) {
+        let (state, available, reserved, spent): (&[u8], _, _, _) = match tokens {
+            ModelTokenBudget::Available => (b"available", MODEL_TOKEN_RESERVATION, 0, 0),
+            ModelTokenBudget::Reserved => (b"reserved", 0, MODEL_TOKEN_RESERVATION, 0),
+            ModelTokenBudget::Released => (b"released", 0, 0, 0),
+            ModelTokenBudget::Measured { prompt, generated } => (
+                b"measured",
+                0,
+                0,
+                usize::from(prompt) + usize::from(generated),
+            ),
+        };
+        print_line(&[
+            b"model_tokens=",
+            state,
+            b" available=",
+            decimal(available, &mut [0; DIGITS]),
+            b" reserved=",
+            decimal(reserved, &mut [0; DIGITS]),
+            b" spent=",
+            decimal(spent, &mut [0; DIGITS]),
         ]);
     }
     if let Some((cpu, helpers)) = goal::cpu_budget(handle, scope) {

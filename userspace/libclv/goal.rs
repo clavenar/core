@@ -15,12 +15,12 @@ use clv_abi::audit::{
     ReplyRecord,
 };
 use clv_abi::budget::{
-    CPU_TIME_NANOSECONDS, CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET,
-    REPLACEMENT_BYTES_BUDGET,
+    CPU_TIME_NANOSECONDS, CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, MODEL_TOKEN_BUDGET,
+    READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
 };
 pub use clv_abi::budget::{
-    CpuTimeBudget, CpuTimeNanos, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ReadBudget,
-    ReplacementBudget, ReplyBudget,
+    CpuTimeBudget, CpuTimeNanos, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ModelTokenBudget,
+    ReadBudget, ReplacementBudget, ReplyBudget,
 };
 use clv_abi::goal::{
     APPROVE_GRANTED_BATCH, COMMIT_EXPECTED_DIGEST, DENIAL_WATCH_METRICS, DENIAL_WATCH_STATUS,
@@ -664,6 +664,18 @@ pub fn https_rx_budget(goal: usize, scope: GoalBudgetScope) -> Option<HttpsRxBud
     let (flags, remaining, received, _) =
         ecall(SYS_GOAL_BUDGET, goal, HTTPS_RX_BUDGET, scope as usize, 0, 0);
     HttpsRxBudget::from_registers(flags, remaining, received)
+}
+
+pub fn model_token_budget(goal: usize, scope: GoalBudgetScope) -> Option<ModelTokenBudget> {
+    let (state, prompt, generated, _) = ecall(
+        SYS_GOAL_BUDGET,
+        goal,
+        MODEL_TOKEN_BUDGET,
+        scope as usize,
+        0,
+        0,
+    );
+    ModelTokenBudget::from_registers(state, prompt, generated)
 }
 
 /// Reads CPU balances for the whole goal and its delegated helpers, respectively.

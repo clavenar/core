@@ -2251,6 +2251,12 @@ def relay_model_plan(server, request, *, status_check, profile, case, hold_reply
     return True
 
 
+def require_model_tokens(budget, state, *, available=0, reserved=0, spent=0):
+    expected = f"model_tokens={state} available={available} reserved={reserved} spent={spent}".encode()
+    if expected not in budget.splitlines():
+        raise RuntimeError(f"Expected model token balance {expected!r}, got {budget!r}")
+
+
 def check_model_exchange(host, guest, *, credentials, profile, case, cached=False, allowance=None,
                          checkpoint=False, replace_checkpoint=None, hold_reply=None):
     operation = "native-model-plan"
@@ -2261,7 +2267,10 @@ def check_model_exchange(host, guest, *, credentials, profile, case, cached=Fals
         tx_limit=limit, rx_limit=limit, checkpoint=checkpoint, replace_checkpoint=replace_checkpoint,
     )
     link = CountingLink(host)
-    resolve_tls_peer(link, profile=profile, cached=cached)
+    resolve_tls_peer(
+        link, profile=profile, cached=cached,
+        before_dns_answer=lambda: require_model_tokens(guest_command(guest, "goal budget"), "reserved", reserved=2080),
+    )
     context = tls_context(credentials, profile)
     for status_check in (True,) if case == "cloud-enabled" else (True, False):
         peer = TlsPeer(link, context, profile)
@@ -2288,6 +2297,12 @@ def check_model_exchange(host, guest, *, credentials, profile, case, cached=Fals
         https_collected=not complete or allowance >= 5,
     )
     require_transmit_balance(budget, link.guest_bytes, limit)
+    closed = guest_command(guest, "goal budget --last-closed")
+    for snapshot in (budget, closed):
+        if complete:
+            require_model_tokens(snapshot, "measured", spent=65)
+        else:
+            require_model_tokens(snapshot, "reserved", reserved=2080)
     if select([host], [], [], 0.1)[0]:
         raise RuntimeError("The native model exchange sent an additional request")
 
@@ -2299,20 +2314,31 @@ def check_native_model(host, guest, log, *, credentials, profile):
         raise RuntimeError("The missing model approval admitted a native model plan")
     for policy in ("guest-only", "offline"):
         check_egress_denial(host, guest, log, operation=operation, policy=policy, profile=profile, tx_limit=32768)
+        require_model_tokens(guest_command(guest, "goal budget --last-closed"), "available", available=2080)
     denied = bytearray()
     allowance = start_https_goal(guest, denied, operation=operation, peer=profile.selection, grant=False)
     budget = finish_https_goal(guest, b"native model plan grant required", allowance=allowance)
     require_transmit_balance(budget, 0, None)
     require_receive_balance(budget, 0)
-    if select([host], [], [], 0.1)[0]:
-        raise RuntimeError("The ungranted model request sent traffic")
+    if b"model_tokens=" in budget or select([host], [], [], 0.1)[0]:
+        raise RuntimeError("The ungranted model request reserved tokens or sent traffic")
     verified("model_plan_requires_egress_and_grant", "Host verified zero frames for denied native model plans")
+
+    allowance = start_https_goal(guest, bytearray(), operation=operation, peer=profile.selection, tx_limit=1)
+    blocked = finish_https_goal(guest, b"native model plan transmit budget exhausted", allowance=allowance)
+    require_transmit_balance(blocked, 0, 1)
+    require_model_tokens(blocked, "released")
+    require_model_tokens(guest_command(guest, "goal budget --last-closed"), "released")
+    if select([host], [], [], 0.1)[0]:
+        raise RuntimeError("The one-byte model allowance sent frames")
 
     for case in ("complete", "skip", "cloud-enabled", "wrong-model", "over-token-limit", "tool-call"):
         check_model_exchange(host, guest, credentials=credentials, profile=profile,
                              case=case, cached=case != "complete")
     verified("model_plan_checks_local_provider_and_reply",
              "Host verified the bounded native model plan and refused unapproved provider replies")
+    verified("model_plan_token_reservation",
+             "Host verified reserved, measured and released model tokens before and after goal close")
 
 
 def check_mcp_renewal(host, guest, log, *, credentials, operation):

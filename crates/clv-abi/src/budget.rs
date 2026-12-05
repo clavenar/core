@@ -1,3 +1,5 @@
+use crate::model::{GENERATION_TOKEN_LIMIT, PROMPT_TOKEN_LIMIT};
+
 /// Reply payload bytes held by a goal, reserved by its live children, and spent.
 /// An unlimited balance is represented by `None`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,6 +76,51 @@ pub const HTTPS_RX_BUDGET: usize = 4;
 
 /// Selects the staged replacement and creation byte balance in SYS_GOAL_BUDGET.
 pub const REPLACEMENT_BYTES_BUDGET: usize = 5;
+
+/// Selects the token balance for the approved native model request.
+pub const MODEL_TOKEN_BUDGET: usize = 6;
+
+pub const MODEL_TOKEN_RESERVATION: usize =
+    PROMPT_TOKEN_LIMIT as usize + GENERATION_TOKEN_LIMIT as usize;
+
+/// Token accounting for one goal's fixed model grant.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ModelTokenBudget {
+    Available,
+    Reserved,
+    Released,
+    Measured { prompt: u16, generated: u16 },
+}
+
+impl ModelTokenBudget {
+    pub fn registers(self) -> (usize, usize, usize) {
+        // The reply view in older kernels uses flags 0 through 3.
+        match self {
+            Self::Available => (8, 0, 0),
+            Self::Reserved => (9, 0, 0),
+            Self::Released => (10, 0, 0),
+            Self::Measured { prompt, generated } => (11, prompt.into(), generated.into()),
+        }
+    }
+
+    pub fn from_registers(state: usize, prompt: usize, generated: usize) -> Option<Self> {
+        match (state, prompt, generated) {
+            (8, 0, 0) => Some(Self::Available),
+            (9, 0, 0) => Some(Self::Reserved),
+            (10, 0, 0) => Some(Self::Released),
+            (11, prompt, generated)
+                if prompt <= usize::from(PROMPT_TOKEN_LIMIT)
+                    && generated <= usize::from(GENERATION_TOKEN_LIMIT) =>
+            {
+                Some(Self::Measured {
+                    prompt: prompt as u16,
+                    generated: generated as u16,
+                })
+            }
+            _ => None,
+        }
+    }
+}
 
 /// Content bytes currently held in a goal's private file batch.
 #[derive(Clone, Copy, PartialEq, Eq)]

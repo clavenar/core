@@ -711,6 +711,9 @@ decision and report token usage within those limits. The five-byte reply
 uses the goal's reply allowance and its digest is retained in the HTTPS
 result audit. [Native model walkthrough](qemu-walkthroughs.md#ask-for-a-native-model-plan)
 
+Admission reserves the full [model token allowance](#native-model-token-balance).
+The byte reply allowance is accounted for separately.
+
 Operation 8 requires an MCP grant and an egress-enabled goal. The token can
 contain up to 128 ASCII bearer-token bytes. A successful MCP submission
 consumes the goal's token and binds it to the queued exchange. Claim
@@ -878,7 +881,7 @@ agent's reply-byte allowance.
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
 | 41 `agent_resume` | `a0` agent handle, or 0 to resume a recovered checkpoint. `a1` selects how to collect a host receipt (0 to poll once, 1 to wait). [Host checkpoint](#host-mcp-search-checkpoint) | 0 when applied, 1 if the agent already finished, or fresh agent, child and goal handles in `a0`–`a2` and the program selector in `a3` for a recovered checkpoint. On -1, `a3` carries the resume status. |
 | 42 `agent_run_suspended` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its suspended child launch handle in `a1` |
-| 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time, 3 for RamFS reads, 4 for HTTPS receive, 5 for staged replacement bytes), `a2` scope (0 for open, 1 for most recently closed), `a3` read allowance (0 for the whole goal, 1 for helpers) in view 3 | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. Each HTTPS view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent or received bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. The [read view](#ramfs-read-balances) returns 0 for unlimited or 1 for finite, with the limit in `a1` (zero for unlimited) and spent bytes in `a2`. The [replacement view](#staged-replacement-balance) uses the same limit flag and returns staged bytes in `a2`. |
+| 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time, 3 for RamFS reads, 4 for HTTPS receive, 5 for staged replacement bytes, 6 for model tokens), `a2` scope (0 for open, 1 for most recently closed), `a3` read allowance (0 for the whole goal, 1 for helpers) in view 3 | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. Each HTTPS view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent or received bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. The [read view](#ramfs-read-balances) returns 0 for unlimited or 1 for finite, with the limit in `a1` (zero for unlimited) and spent bytes in `a2`. The [replacement view](#staged-replacement-balance) uses the same limit flag and returns staged bytes in `a2`. The [model view](#native-model-token-balance) reports the reservation state and measured usage. |
 | 44 `goal_run_with_reply_budget` | `a0` goal handle, `a1` program selector, `a2` requested reply bytes | Fresh ordinary child launch handle |
 | 45 `agent_run_with_reply_budget` | Same as call 44, plus `a3` start mode (0 runnable, 1 suspended) | Fresh agent handle, with the child launch handle in `a1` |
 | 46 `goal_grant_file` | `a0` goal handle, `a1` open RamFS handle owned by the shell, `a2=0` for a file or `a2=1` for a read-only directory | 0 when attached, -1 on rejection |
@@ -2642,6 +2645,26 @@ zero, and a failed staging attempt leaves the count unchanged. A successful
 commit, discard or close releases the staged bytes. Scope 1 therefore
 reports the most recently closed goal's configured limit and zero staged
 bytes.
+
+### Native model token balance
+
+View 6 on call 43 reports the token accounting for a goal with a model
+grant. At admission the kernel reserves 2,048 prompt tokens and 32
+generated tokens before the network service can send frames.
+
+| State in `a0` | Accounting |
+| --- | --- |
+| 8 | The grant is available with a ceiling of 2,080 tokens. |
+| 9 | The kernel holds all 2,080 tokens while the request is live or its outcome is unknown. |
+| 10 | The exchange ended before transmitting a frame. The reservation is released. |
+| 11 | A verified reply settled the reservation with prompt tokens in `a1` and generated tokens in `a2`. |
+
+Values in `a1` and `a2` are zero for states 8–10. An ungranted model
+operation or a goal without a model grant cannot reserve tokens. Once
+admission consumes the grant, the unused portion of the reservation is
+unavailable for a new exchange. Scope 1 preserves the finished balance
+for the most recently closed goal. Verified usage settles the reservation
+even when the checkpoint reply allowance withholds the plan.
 
 ### Rename staging audit
 

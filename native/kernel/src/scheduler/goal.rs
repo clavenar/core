@@ -28,8 +28,8 @@ use clv_abi::audit::{
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action, tool_text};
 use clv_abi::budget::{
-    CpuTimeNanos, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ReadBudget, ReplacementBudget,
-    ReplyBudget,
+    CpuTimeNanos, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ModelTokenBudget, ReadBudget,
+    ReplacementBudget, ReplyBudget,
 };
 use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CreateOptions, CreatePolicy,
@@ -151,6 +151,7 @@ pub(super) struct Goal {
     https_tx: HttpsTxBudget,
     https_rx: HttpsRxBudget,
     https_grants: u8,
+    model_tokens: Option<ModelTokenBudget>,
     mcp_token: Option<McpToken>,
     reads: GoalReads,
     cpu: CpuUsage,
@@ -174,6 +175,7 @@ pub(crate) struct GoalBudgets {
     pub(crate) reply: ReplyBudget,
     pub(crate) https_tx: HttpsTxBudget,
     pub(crate) https_rx: HttpsRxBudget,
+    pub(crate) model_tokens: Option<ModelTokenBudget>,
     pub(crate) cpu: CpuTimeNanos,
     pub(crate) helper_cpu: CpuTimeNanos,
     pub(crate) read: ReadBudget,
@@ -236,6 +238,9 @@ impl Goal {
                 received: 0,
             },
             https_grants,
+            model_tokens: policy
+                .allow_native_model_plan
+                .then_some(ModelTokenBudget::Available),
             mcp_token: None,
             reads,
             cpu: CpuUsage::new(policy.cpu_limit_ms),
@@ -324,6 +329,7 @@ impl Goal {
             reply: self.budget(),
             https_tx: self.https_tx,
             https_rx: self.https_rx,
+            model_tokens: self.model_tokens,
             cpu: self.cpu.balance(),
             helper_cpu: self.helper_cpu.balance(),
             read,

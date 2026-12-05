@@ -3027,7 +3027,11 @@ goal close
 
 `recv` prints the model's search or skip decision and the reported prompt
 and generated token counts. The audit binds the five-byte typed reply to
-the request, calling launch and selected peer. The boot owner can exercise
+the request, calling launch and selected peer. `goal budget` reports up
+to 2,080 reserved model tokens while the request is live and reports the
+verified token total after it settles. A request that transmitted frames
+and ended without a verified reply keeps the reservation in
+`goal budget --last-closed`. The boot owner can exercise
 local denials and invalid provider replies with the `mcp-peers` fixture.
 [Native HTTPS model ABI](native-syscall-abi.md#native-https-model-plan)
 
