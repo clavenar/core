@@ -14,7 +14,7 @@ from boot_bundle import (
     supports_wasi_import_inspection,
 )
 from host_json import decode_json
-from machine_artifact import SHELL_PATH_COMPONENT, TREE_FILE_MAX_BYTES, tree_slots
+from machine_artifact import SHELL_PATH_COMPONENT, TREE_FILE_MAX_BYTES, WORK_FILE_PATH, tree_slots
 from machine_checkpoint import (
     MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_RECORD, MODEL_TOKEN_BUDGET_EXHAUSTED, MODEL_TOKEN_RESERVATION,
     confirm_native_checkpoint_inspection, model_search_reply, native_model_plan_receipt, native_model_usage,
@@ -830,8 +830,11 @@ def measure_input_steps(spec, provenance, tree, release, bundle, input_data, *, 
         raise ValueError("measure-input requires a selected file from an approved tree")
     path = provenance["guest_path"]
     if (path != spec["path"] or spec["input_sha256"] != provenance["sha256"]
-            or not re.fullmatch(r"/work/[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", path)):
+            or not re.fullmatch(WORK_FILE_PATH, path)):
         raise ValueError("the measurement requires the pinned input filename under /work")
+    stdin = path.removeprefix("/work/")
+    if len(stdin) > 64:
+        raise ValueError("the measurement's relative input path exceeds the native limit of 64 bytes")
     metric = spec.get("metric", "bytes")
     if not isinstance(metric, str) or metric not in INPUT_METRICS:
         raise ValueError("expected a portable input metric of bytes or words")
@@ -839,6 +842,8 @@ def measure_input_steps(spec, provenance, tree, release, bundle, input_data, *, 
     if type(private) is not bool:
         raise ValueError("measure-input private must be a boolean")
     identifier, maximum = INPUT_METRICS[metric]
+    if metric == "bytes":
+        maximum = (release or {}).get("file_counter_input_bytes", maximum)
     value = provenance["bytes"]
     if not 0 <= value <= maximum:
         raise ValueError(f"the {metric} measurement accepts at most {maximum} input bytes")
@@ -854,7 +859,6 @@ def measure_input_steps(spec, provenance, tree, release, bundle, input_data, *, 
     write = f"write --hex /work/{COUNTER_GUEST_FILE} {module.hex()}"
     if len(write) > 511:
         raise ValueError("the measured file counter exceeds the shell command limit")
-    stdin = path.rsplit("/", 1)[1]
     pin = provenance["sha256"]
     audit_prefix = (rb"(?m)^agent=" + HANDLE + rb" child=(?P<wasm_child>" + HANDLE
                     + rb") source=file args=0 fuel=1024 stdout=disabled ")

@@ -882,6 +882,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     if module is None:
         raise ValueError("the Hosted release lacks its portable classifier")
     counter = build.get("portable_file_counter_sha256")
+    counter_limit = build.get("file_counter_input_bytes")
     words = build.get("portable_word_counter_sha256")
     stream = build.get("portable_stream_sha256")
     score_models = {
@@ -907,7 +908,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         if (release["revision"] != revision or release["version"] != version
                 or release.get("local_rank", {}).get("sha256") != module):
             raise ValueError(f"{expected} bundle source, version or portable module differs")
-        if counter is not None and release.get("text_bytes", {}).get("sha256") != counter:
+        if (counter is not None and release.get("text_bytes", {}).get("sha256") != counter
+                or release.get("file_counter_input_bytes") != counter_limit):
             raise ValueError(f"{expected} portable file counter differs from the Hosted release")
         if words is not None and release.get("text_words", {}).get("sha256") != words:
             raise ValueError(f"{expected} portable word counter differs from the Hosted release")
@@ -996,6 +998,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             "publication_input": build.get("publication_input"), "offline_goal_policy": offline,
             "native_tree_input": build.get("native_tree_input"),
             "publication_backup": publication_backup, "native": identities}
+    if counter_limit is not None:
+        report["file_counter_input_bytes"] = counter_limit
     if "publisher_key_sha256" in hosted_receipt:
         report["hosted_publisher_key_sha256"] = hosted_receipt["publisher_key_sha256"]
     if "outcome_programs" in hosted_receipt:

@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 from bundle_archive import package_archive
 from boot_images import digest_argument
 from machine_checkpoint import EMPTY_CHECKPOINT
-from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
+from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE, TREE_FILE_MAX_BYTES
 from boot_bundle import (
     APPROVED_WASI_COMMAND, APPROVED_WASI_INPUT, NATIVE_ABI_PROBE_ELF,
     NATIVE_READ_GRANT_ELF, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES, PORTABLE_SCORE_INPUTS,
@@ -261,6 +261,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         file_counter = portable_module(output, "text_bytes")
         metadata["text_bytes_module"] = file_counter.name
         metadata["text_bytes_module_sha256"] = sha256(file_counter.read_bytes()).hexdigest()
+        metadata["file_counter_input_bytes"] = TREE_FILE_MAX_BYTES
         stream_input = b"AB\n"
         stream_input_pin = sha256(stream_input).hexdigest()
         (output / metadata["wasi_stream_input"]).write_bytes(stream_input)

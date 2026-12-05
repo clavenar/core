@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 from bundle_archive import unpack_release_archive
 from host_json import decode_json
-from machine_artifact import EMPTY_EXTENDED_TREE
+from machine_artifact import EMPTY_EXTENDED_TREE, TREE_FILE_MAX_BYTES
 from machine_checkpoint import EMPTY_CHECKPOINT
 from qemu_artifacts import newc_archive
 from qemu_native import NETWORK_PEERS, TARGETS, UNLEASHED_SD_TCG_THREAD
@@ -651,6 +651,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         module = portable_module(directory, metadata, sums, identifier, module_limit)
         if module is not None:
             release[identifier] = module
+    if "file_counter_input_bytes" in metadata:
+        counter_limit = metadata["file_counter_input_bytes"]
+        if type(counter_limit) is not int or counter_limit != TREE_FILE_MAX_BYTES or "text_bytes" not in release:
+            raise ValueError("unrecognized native file counter input limit")
+        release["file_counter_input_bytes"] = counter_limit
     for model_name, input_name in PORTABLE_SCORE_INPUTS.items():
         model = portable_module(directory, metadata, sums, model_name, module_limit)
         input_field = f"{model_name}_input"

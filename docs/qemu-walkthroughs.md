@@ -3502,7 +3502,9 @@ the four-byte result and its audit. It writes the module into the
 guest's temporary RamFS and attaches the approved journal read-only.
 Add `--input-metric words` to count runs of bytes above ASCII space.
 This profile accepts up to 40 input bytes and retains the same four-byte
-result format. The byte-count profile accepts up to 64 bytes.
+result format. Core 0.11.211's byte-count profile accepts up to 256 bytes.
+The selected file can be in a retained subdirectory of `/work` when its
+path relative to `/work` fits the native 64-byte path field.
 Add `--private-input-result` to keep the reply queued inside the
 guest. The lease verifies the protected wait and receive status before
 and after closing the goal. The receipt records the input and module

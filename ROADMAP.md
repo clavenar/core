@@ -108,6 +108,11 @@ retained subdirectory of `/work`. The Hosted grant records the file,
 journal and backup digests with the selected path and approving machine.
 [Use the approved file in Hosted](docs/qemu-walkthroughs.md#run-the-organizer-with-native-mcp)
 
+Core 0.11.211 measures the complete 256-byte Native file limit with the
+same packaged Wasm byte counter in Native and Hosted. Native verification
+can select the measured input from a retained directory under `/work`.
+[Measure an approved Native file](docs/qemu-walkthroughs.md#run-the-organizer-with-native-mcp)
+
 The standalone network launcher accepts a pinned TLS bundle and one
 operator-configured TAP interface. A managed native MCP call records
 its traffic and a durable result. Either architecture can inspect the

@@ -14,7 +14,7 @@ unsafe extern "C" {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn run() -> i32 {
-    let mut buffer = [0; 64];
+    let mut buffer = [0; 256];
     let iovec = Iovec {
         base: buffer.as_mut_ptr(),
         length: buffer.len(),

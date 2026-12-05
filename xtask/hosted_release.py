@@ -41,6 +41,7 @@ from boot_bundle import (
     validate_compatible_abi_versions, verify_release_files,
     verify_wasi_command_imports, verify_wasm_launch_limits, verify_wasm_module_limits,
 )
+from machine_artifact import TREE_FILE_MAX_BYTES
 from machine_goal import WASI_COMMAND_GOAL, wasi_command_steps
 from machine_record import sync_directory
 from qemu_artifacts import native_abi_sha256, native_network_cases_sha256, native_policy_cases, policy_cases_sha256
@@ -195,6 +196,11 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
         if field in metadata and (not isinstance(metadata[field], str) or admitted.get(relative) != metadata[field]
                                   or files[relative].stat().st_size > module_limit):
             raise ValueError(f"{relative} differs from its Hosted release metadata")
+    if "file_counter_input_bytes" in metadata:
+        counter_limit = metadata["file_counter_input_bytes"]
+        if (type(counter_limit) is not int or counter_limit != TREE_FILE_MAX_BYTES
+                or PORTABLE_ASSETS["text_bytes"] not in metadata):
+            raise ValueError("unrecognized Hosted file counter input limit")
     for model, input_name in PORTABLE_SCORE_INPUTS.items():
         relative = f"assets/{input_name}"
         input_field = f"{model}_input"
@@ -443,6 +449,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "portable_command_stdin": 1,
                 "portable_command_files": 1,
                 "portable_command_result": 1,
+                "file_counter_input_bytes": TREE_FILE_MAX_BYTES,
                 "portable_module_max_bytes": PORTABLE_MODULE_BYTES,
                 "portable_stdin_max_bytes": PORTABLE_STDIN_BYTES,
                 "portable_fuel_max_steps": PORTABLE_MAX_FUEL,
@@ -788,6 +795,8 @@ def verify_hosted_qualification(release, report, *, worker_sha256):
         approved["hosted_workspace_review"] = release["workspace_programs"]
     if "portable_interpreter_limits" in build:
         approved["hosted_wasm_interpreter_limits"] = build["portable_interpreter_limits"]
+    if "file_counter_input_bytes" in build:
+        approved["file_counter_input_bytes"] = build["file_counter_input_bytes"]
     if "portable_module_limits" in build:
         approved["hosted_wasm_module_limits"] = build["portable_module_limits"]
     if "portable_launch_limits_probe" in build:
@@ -918,6 +927,8 @@ def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=F
         arguments = (["--module", "run-stdin"] if file_counter or file_words else
                      ["--fuel", "32", "--module", "run", "4", "1"])
         input_limit = {"input_max_bytes": 40} if file_words else {}
+        if file_counter and "file_counter_input_bytes" in receipt["build"]:
+            input_limit = {"input_max_bytes": receipt["build"]["file_counter_input_bytes"]}
     worker = bundle / "bin/clavenar-wasm-worker"
     if not launcher.is_absolute() or not launcher.is_file():
         raise ValueError("supply the absolute Bubblewrap executable path")
