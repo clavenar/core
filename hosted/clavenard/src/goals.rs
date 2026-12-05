@@ -85,6 +85,8 @@ pub struct GoalSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_token_ceiling: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_request_ceiling: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_ceiling: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_sha256: Option<String>,
@@ -544,6 +546,7 @@ impl Goals {
             cpu_ms,
             definition,
             model_tokens,
+            inference_requests,
             tool_calls,
             egress,
             sandbox_sha256,
@@ -610,6 +613,7 @@ impl Goals {
             timeout_ms,
             definition,
             model_token_ceiling: model_tokens,
+            inference_request_ceiling: inference_requests,
             tool_call_ceiling: tool_calls,
             worker_sha256: None,
             sandbox_sha256: sandbox_sha256.or_else(|| {

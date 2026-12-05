@@ -1199,10 +1199,16 @@ For a goal with a pinned model definition, `goal create --model-tokens N`
 sets an owner token ceiling. `--tool-calls N` sets an independent ceiling
 for MCP calls. Each reservation uses the lower of the owner ceiling and
 the corresponding definition allowance. A ceiling of zero denies that
-kind of reservation. Inspect charged, held and available units with
-`clavenard model RUNTIME budget GOAL` or `clavenard tool RUNTIME budget GOAL`.
-Hosted ledger schema 20 preserves both ceilings in goal status, checkpoint
-and audit records through restart and backup restore.
+kind of reservation. `--inference-requests N` limits the number of model
+requests independently of their token usage. A reservation holds one
+request through dispatch and through an unknown result. Confirmed outcomes
+charge one request, and cancellation before dispatch releases it. The
+ledger can retain up to eight model operations per goal.
+
+Inspect charged, held and available units with `clavenard model RUNTIME
+budget GOAL` or `clavenard tool RUNTIME budget GOAL`. Hosted ledger schema
+21 preserves the owner ceilings in goal status, checkpoint and audit
+records through restart and backup restore.
 
 The version 1 service configuration defaults to one active worker.
 Set `"worker_slots": 2` alongside the approved sandbox profile to run

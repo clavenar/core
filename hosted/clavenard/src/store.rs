@@ -24,8 +24,8 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-// Version 20 adds the optional tool call ceiling to the persisted goal summary.
-pub const SCHEMA_VERSION: u32 = 20;
+// Version 21 adds the optional inference request ceiling to the persisted goal summary.
+pub const SCHEMA_VERSION: u32 = 21;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -167,18 +167,20 @@ impl Store {
                     ));
                 }
             }
-            if let Some(limit) = summary.model_token_ceiling {
-                let budget = self.model_budget(&summary.id, Some(limit))?;
-                if budget
-                    .charged_tokens
-                    .checked_add(budget.held_tokens)
-                    .is_none_or(|used| used > limit)
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "stored model operations exceed their owner token ceiling",
-                    ));
-                }
+            if (summary.model_token_ceiling.is_some()
+                || summary.inference_request_ceiling.is_some())
+                && self
+                    .model_budget(
+                        &summary.id,
+                        summary.model_token_ceiling,
+                        summary.inference_request_ceiling,
+                    )?
+                    .exceeds_limits()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "stored model operations exceed their owner ceilings",
+                ));
             }
             if let Some(limit) = summary.tool_call_ceiling {
                 let budget = self.tool_budget(&summary.id, Some(limit))?;
@@ -527,12 +529,26 @@ impl Store {
         pin: &str,
         tokens: u32,
         limit: u32,
+        request_limit: Option<u32>,
     ) -> Result<Reservation, ReserveError> {
-        ledger::reserve(&mut self.connection, goal, request_id, pin, tokens, limit)
+        ledger::reserve(
+            &mut self.connection,
+            goal,
+            request_id,
+            pin,
+            tokens,
+            limit,
+            request_limit,
+        )
     }
 
-    pub fn model_budget(&self, goal: &GoalId, limit: Option<u32>) -> io::Result<ModelBudget> {
-        ledger::budget(&self.connection, goal, limit)
+    pub fn model_budget(
+        &self,
+        goal: &GoalId,
+        limit: Option<u32>,
+        request_limit: Option<u32>,
+    ) -> io::Result<ModelBudget> {
+        ledger::budget(&self.connection, goal, limit, request_limit)
     }
 
     pub fn dispatch_model(

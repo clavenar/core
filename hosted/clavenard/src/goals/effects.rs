@@ -265,6 +265,7 @@ impl Goals {
             &definition.pin.sha256,
             tokens,
             goal.model_token_limit(definition.model_tokens),
+            goal.summary.inference_request_ceiling,
         ) {
             Ok(operation) => Reply::ModelOperation { id, operation },
             Err(error) => reservation_error(error),
@@ -490,6 +491,7 @@ impl Goals {
                 .model_budget(
                     &id,
                     definition.map(|definition| goal.model_token_limit(definition.model_tokens)),
+                    goal.summary.inference_request_ceiling,
                 )
                 .map(|budget| Reply::ModelBudget { id, budget }),
             EffectKind::Tool => {

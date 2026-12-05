@@ -911,6 +911,54 @@ class ControlPlaneTest(unittest.TestCase):
             audit = require(self.runtime, "goal-audit", "goal-audit", id=goal_id)["packet"]["record"]
             self.assertEqual(audit["goal"]["model_token_ceiling"], 20)
 
+    def test_owner_inference_request_ceiling_settles_separately_from_tokens(self):
+        state = self.runtime / "state"
+        agents = self.runtime / "agents.json"
+        agents.write_text(json.dumps({"version": 1, "agents": [{
+            "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64,
+            "provider": {"kind": "mock", "action": "search", "prompt_tokens": 8, "generation_tokens": 4},
+        }]}))
+        args = "--state", state, "--agents", agents
+        cancelled, accepted, extra = (str(index) * 32 for index in range(1, 4))
+        with serve(self.runtime, *args):
+            definition, = require(self.runtime, "definitions", "definitions")["agents"]
+            pin = definition["pin"]
+            zero = create(self.runtime, definition=pin, inference_requests=0)
+            refused = require(self.runtime, "model-reserve", "error", id=zero, request_id=cancelled, tokens=12)
+            self.assertEqual(refused["code"], "limit")
+            created = run([DAEMON, "goal", self.runtime, "create", "One inference request", "--definition", pin["name"],
+                           "--definition-sha256", pin["sha256"], "--inference-requests", "1"],
+                          capture_output=True, check=True, timeout=3)
+            goal = json.loads(created.stdout)["result"]["goal"]
+            self.assertEqual(goal["inference_request_ceiling"], 1)
+            goal_id = goal["id"]
+            require(self.runtime, "model-reserve", "model-operation", id=goal_id, request_id=cancelled, tokens=12)
+            require(self.runtime, "model-cancel", "model-operation", id=goal_id, request_id=cancelled)
+            released = require(self.runtime, "model-budget", "model-budget", id=goal_id)["budget"]
+            self.assertEqual(released["requests"], {"limit": 1, "charged": 0, "held": 0, "available": 1})
+            require(self.runtime, "model-reserve", "model-operation", id=goal_id, request_id=accepted, tokens=12)
+            require(self.runtime, "goal-pause", "goal", id=goal_id)
+            checkpoint = require(self.runtime, "checkpoint-inspect", "checkpoint", id=goal_id)["checkpoint"]
+            self.assertEqual(checkpoint["manifest"]["goal"]["inference_request_ceiling"], 1)
+            recovery = {"id": goal_id, "generation": 1, "checkpoint_sha256": checkpoint["sha256"]}
+            claim = require(self.runtime, "checkpoint-claim", "checkpoint", **recovery)["checkpoint"]["claim"]["id"]
+        restored = self.runtime / "restored"
+        backup_and_restore(self.runtime, state, restored)
+        with serve(self.runtime, "--state", restored, "--agents", agents):
+            resumed = require(self.runtime, "goal-resume", "goal", **recovery, claim_id=claim)["goal"]
+            self.assertEqual(resumed["inference_request_ceiling"], 1)
+            held = require(self.runtime, "model-budget", "model-budget", id=goal_id)["budget"]
+            self.assertEqual(held["requests"], {"limit": 1, "charged": 0, "held": 1, "available": 0})
+            reserve = {"id": goal_id, "request_id": extra, "tokens": 12}
+            self.assertEqual(require(self.runtime, "model-reserve", "error", **reserve)["code"], "limit")
+            completed = require(self.runtime, "model-dispatch", "model-operation", id=goal_id, request_id=accepted)
+            self.assertEqual(completed["operation"]["charged_tokens"], 12)
+            self.assertEqual(require(self.runtime, "model-dispatch", "model-operation", id=goal_id, request_id=accepted), completed)
+            settled = require(self.runtime, "model-budget", "model-budget", id=goal_id)["budget"]
+            self.assertEqual(settled["available_tokens"], 52)
+            self.assertEqual(settled["requests"], {"limit": 1, "charged": 1, "held": 0, "available": 0})
+            self.assertEqual(require(self.runtime, "model-reserve", "error", **reserve)["code"], "limit")
+
     def test_resume_consumes_the_exact_checkpoint_claim_across_restart(self):
         state = self.runtime / "state"
         with serve(self.runtime, "--state", state):
@@ -1209,9 +1257,9 @@ def ollama_arguments(runtime, port, broker=ROOT / "hosted/broker_effect.py"):
     return "--state", runtime / "state", "--agents", agents, "--broker", broker
 
 
-def begin_ollama(runtime, request_id):
+def begin_ollama(runtime, request_id, **goal_fields):
     definition, = require(runtime, "definitions", "definitions")["agents"]
-    goal = create(runtime, definition=definition["pin"])
+    goal = create(runtime, definition=definition["pin"], **goal_fields)
     require(runtime, "model-reserve", "model-operation", id=goal, request_id=request_id, tokens=2080)
     started = require(runtime, "model-dispatch", "model-operation", id=goal, request_id=request_id)
     assert started["operation"]["state"] == "dispatched", started
@@ -1338,7 +1386,7 @@ class BrokerTest(unittest.TestCase):
 
     def test_provider_is_reaped_on_daemon_loss_without_replaying_http(self):
         with serve(self.runtime, *self.arguments) as daemon:
-            goal = self.begin()
+            goal = begin_ollama(self.runtime, self.request_id, inference_requests=1)
             self.assertTrue(self.fixture.called.wait(timeout=4))
             worker, = (Path(f"/proc/{daemon.pid}/task/{daemon.pid}/children").read_text()).split()
             daemon.kill()
@@ -1369,6 +1417,7 @@ class BrokerTest(unittest.TestCase):
                                      request_id=self.request_id), recovered)
             budget = require(self.runtime, "model-budget", "model-budget", id=goal)["budget"]
             self.assertEqual((budget["charged_tokens"], budget["held_tokens"]), (0, 2080))
+            self.assertEqual(budget["requests"], {"limit": 1, "charged": 0, "held": 1, "available": 0})
         self.assertEqual(len(self.fixture.chat_calls), 1)
 
     def test_decline_generation_when_the_local_provider_has_cloud_enabled(self):
