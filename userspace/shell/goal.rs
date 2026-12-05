@@ -362,7 +362,8 @@ fn stage_contents(current: &mut CurrentGoal, arguments: &[u8], create: bool) {
     } else {
         Entry::StageWrite
     };
-    let Some((path, contents)) = file_and_contents(arguments) else {
+    let mut buffer = [0; FILE_REPLACEMENT_MAX_BYTES];
+    let Some((path, contents)) = file_and_contents(arguments, &mut buffer) else {
         return entry.usage();
     };
     let staged = if create {
@@ -404,28 +405,24 @@ fn stage_delete(current: &mut CurrentGoal, arguments: &[u8]) {
 }
 
 fn grant_creation(goal: usize, arguments: &[u8]) {
-    let Some((basename, rest)) = split_literal(arguments) else {
-        return Entry::GrantCreate.usage();
-    };
     let mut buffer = [0; FILE_REPLACEMENT_MAX_BYTES];
-    let Some(contents) = split_literal(rest)
-        .and_then(|(literal, options)| grant_bytes(literal, options, &mut buffer))
-    else {
+    let Some((path, contents)) = file_and_contents(arguments, &mut buffer) else {
         return Entry::GrantCreate.usage();
     };
-    print(if goal::grant_file_creation(goal, basename, contents) {
+    print(if goal::grant_file_creation(goal, path, contents) {
         b"creation granted\r\n"
     } else {
         b"cannot grant creation\r\n"
     });
 }
 
-fn file_and_contents(arguments: &[u8]) -> Option<(&[u8], &[u8])> {
+fn file_and_contents<'a>(
+    arguments: &'a [u8],
+    buffer: &'a mut [u8],
+) -> Option<(&'a [u8], &'a [u8])> {
     let (path, rest) = split_literal(arguments)?;
-    let (contents, b"") = split_literal(rest)? else {
-        return None;
-    };
-    Some((path, contents))
+    let (literal, options) = split_literal(rest)?;
+    Some((path, grant_bytes(literal, options, buffer)?))
 }
 
 #[inline(never)]

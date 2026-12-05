@@ -348,9 +348,9 @@ pub fn stage_replacement(goal: usize, fd: usize, contents: &[u8]) -> bool {
     .0 == 0
 }
 
-/// Stages a new file within the owner's approved publication directory.
-pub fn stage_creation(goal: usize, basename: &[u8], contents: &[u8]) -> bool {
-    submit_creation(goal, basename, contents, STAGE_FILE_CREATION)
+/// Stages a new file at a path relative to the approved publication directory.
+pub fn stage_creation(goal: usize, path: &[u8], contents: &[u8]) -> bool {
+    submit_creation(goal, path, contents, STAGE_FILE_CREATION)
 }
 
 /// Stages removal of a file under a goal that requires supervisor review.
@@ -358,17 +358,17 @@ pub fn stage_deletion(goal: usize, fd: usize) -> bool {
     ecall(SYS_GOAL_STAGE_RENAME, goal, fd, 0, 0, STAGE_FILE_DELETION).0 == 0
 }
 
-/// Authorizes the direct agent to stage one exact new file.
-pub fn grant_file_creation(goal: usize, basename: &[u8], contents: &[u8]) -> bool {
-    submit_creation(goal, basename, contents, GRANT_FILE_CREATION)
+/// Authorizes the direct agent to stage one exact new file at a scoped relative path.
+pub fn grant_file_creation(goal: usize, path: &[u8], contents: &[u8]) -> bool {
+    submit_creation(goal, path, contents, GRANT_FILE_CREATION)
 }
 
-fn submit_creation(goal: usize, basename: &[u8], contents: &[u8], mode: usize) -> bool {
+fn submit_creation(goal: usize, path: &[u8], contents: &[u8], mode: usize) -> bool {
     super::ecall6(
         SYS_GOAL_STAGE_RENAME,
         goal,
-        basename.as_ptr().expose_provenance(),
-        basename.len(),
+        path.as_ptr().expose_provenance(),
+        path.len(),
         contents.as_ptr().expose_provenance(),
         mode,
         contents.len(),

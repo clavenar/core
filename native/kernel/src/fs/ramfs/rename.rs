@@ -14,8 +14,8 @@ use sha2::{Digest, Sha256};
 
 use super::durable::{DurablePublication, EncodedFiles, FileEntry, RenameJournalFormat};
 use super::{
-    CWD_PATH_CAPACITY, DirectoryId, GrantReplacement, NAME_LIMIT, Name, Node, RamFs, Revision,
-    TaskFs, WRITABLE_FILE_CAPACITY, WritableFile,
+    CWD_PATH_CAPACITY, DirectoryId, GrantReplacement, NAME_LIMIT, Name, Node, PathBase, RamFs,
+    ResolvedPath, Revision, TaskFs, WRITABLE_FILE_CAPACITY, WritableFile,
 };
 
 const SOURCE_CAPACITY: usize = CWD_PATH_CAPACITY + 1 + NAME_LIMIT;
@@ -40,6 +40,7 @@ pub(crate) struct RenamePolicy {
 }
 
 pub(crate) struct FileCreationGrant {
+    parent: DirectoryId,
     basename: Name,
     contents: GrantReplacement,
     base: Revision,
@@ -55,7 +56,8 @@ impl FileCreationGrant {
         if fs.revision != self.base {
             return Err(RenameDenial::BaseChanged);
         }
-        fs.stage_file_creation(
+        fs.stage_file_creation_at(
+            self.parent,
             self.basename.as_bytes(),
             self.contents.as_bytes(),
             policy,
@@ -657,14 +659,26 @@ impl RamFs {
 
     pub(crate) fn stage_file_creation(
         &mut self,
+        path: &[u8],
+        contents: &[u8],
+        policy: &RenamePolicy,
+        caller: LaunchParent,
+    ) -> Result<StagedFileChange, RenameDenial> {
+        let (parent, basename) = self.creation_target(path, policy)?;
+        self.stage_file_creation_at(parent, basename, contents, policy, caller)
+    }
+
+    fn stage_file_creation_at(
+        &mut self,
+        parent: DirectoryId,
         basename: &[u8],
         contents: &[u8],
         policy: &RenamePolicy,
         caller: LaunchParent,
     ) -> Result<StagedFileChange, RenameDenial> {
-        let index = self.creation_slot(basename, contents.len(), policy)?;
-        let mut file = WritableFile::new(policy.directory, basename, false)
-            .expect("validated creation basename");
+        let index = self.creation_slot(parent, basename, contents.len(), policy)?;
+        let mut file =
+            WritableFile::new(parent, basename, false).expect("validated creation basename");
         let staged =
             StagedFileChange::new(self, index, &file, FileChange::Create(contents), caller)
                 .ok_or(RenameDenial::InvalidBasename)?;
@@ -676,20 +690,39 @@ impl RamFs {
 
     pub(crate) fn grant_file_creation(
         &self,
-        basename: &[u8],
+        path: &[u8],
         contents: &[u8],
         policy: &RenamePolicy,
     ) -> Result<FileCreationGrant, RenameDenial> {
-        self.creation_slot(basename, contents.len(), policy)?;
+        let (parent, basename) = self.creation_target(path, policy)?;
+        self.creation_slot(parent, basename, contents.len(), policy)?;
         Ok(FileCreationGrant {
+            parent,
             basename: Name::new(basename).expect("validated creation basename"),
             contents: GrantReplacement::from_bytes(contents).expect("validated creation length"),
             base: self.revision,
         })
     }
 
+    fn creation_target<'a>(
+        &self,
+        path: &'a [u8],
+        policy: &RenamePolicy,
+    ) -> Result<(DirectoryId, &'a [u8]), RenameDenial> {
+        if !path.split(|&byte| byte == b'/').all(Name::valid) {
+            return Err(RenameDenial::InvalidBasename);
+        }
+        match self.resolve_path(PathBase::Confined(policy.directory), path) {
+            Some(ResolvedPath::Entry(parent, basename)) if parent != DirectoryId::Initrd => {
+                Ok((parent, basename))
+            }
+            _ => Err(RenameDenial::OutsideRenameScope),
+        }
+    }
+
     fn creation_slot(
         &self,
+        parent: DirectoryId,
         basename: &[u8],
         length: usize,
         policy: &RenamePolicy,
@@ -698,10 +731,6 @@ impl RamFs {
             return Err(RenameDenial::InvalidBuffer);
         }
         policy.check_replacement_bytes(length)?;
-        if !Name::valid(basename) {
-            return Err(RenameDenial::InvalidBasename);
-        }
-        let parent = policy.directory;
         let index = self
             .vacant_writable_file()
             .ok_or(RenameDenial::NoFileSlots)?;

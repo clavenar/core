@@ -621,6 +621,10 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if metadata["hex_file_grants"] is not True:
             raise ValueError("unrecognized native hexadecimal file grants")
         release["hex_file_grants"] = True
+    if "relative_file_creation" in metadata:
+        if metadata["relative_file_creation"] is not True or release.get("hex_file_grants") is not True:
+            raise ValueError("unrecognized native relative file creation")
+        release["relative_file_creation"] = True
     if "reflex_recipe" in metadata:
         if type(metadata["reflex_recipe"]) is not int or metadata["reflex_recipe"] != 1:
             raise ValueError("unrecognized native reflex recipe version")

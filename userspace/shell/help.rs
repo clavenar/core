@@ -162,11 +162,11 @@ entries! {
         "goal observe --collect [--metrics]" => "Collect the report and optional delivery counts",
     },
     StageRename { "goal stage-rename <source> <new-name>" => "Stage a file rename" },
-    StageWrite { "goal stage-write <path> <literal>" => "Stage exact replacement contents for an existing file" },
-    StageCreate { "goal stage-create <basename> <literal>" => "Stage a new file in the approved publication directory" },
+    StageWrite { "goal stage-write <path> <literal> [--hex]" => "Stage exact replacement contents for an existing file" },
+    StageCreate { "goal stage-create <relative-path> <literal> [--hex]" => "Stage a new file under the approved publication directory" },
     StageDelete { "goal stage-delete <path>" => "Stage a file deletion that requires supervisor review" },
     GrantCreate {
-        "goal grant-create <basename> <literal> [--hex]" => "Give the agent one exact new file to stage",
+        "goal grant-create <relative-path> <literal> [--hex]" => "Give the agent one exact new file under the approved directory",
         "  --hex" => "Decode the literal as hexadecimal bytes",
     },
     GoalDiff {

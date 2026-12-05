@@ -63,9 +63,9 @@ pub const STAGE_GRANTED_RENAME: usize = 1;
 pub const PREVIEW_GRANTED_RENAME: usize = 2;
 /// Stages replacement contents through call 61.
 pub const STAGE_FILE_REPLACEMENT: usize = 1;
-/// Stages a new file in the approved publication directory through call 61.
+/// Stages a new file at a canonical relative path under the publication directory through call 61.
 pub const STAGE_FILE_CREATION: usize = 2;
-/// Attaches an exact creation grant to the ready goal through call 61.
+/// Attaches an exact creation grant for a scoped relative path to the ready goal through call 61.
 pub const GRANT_FILE_CREATION: usize = 3;
 /// Stages removal of an existing file through call 61.
 pub const STAGE_FILE_DELETION: usize = 4;

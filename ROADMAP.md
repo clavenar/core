@@ -111,6 +111,11 @@ Core 0.11.213 can derive a pair of existing file changes from a retained
 earlier generation and restore that tree's contents in one new commit.
 [Roll back a reviewed pair](docs/qemu-walkthroughs.md#roll-back-a-reviewed-pair)
 
+Core 0.11.214 and ABI 0.0.256 let a creation grant select a canonical
+relative path inside the approved publication directory. The grant binds
+the resolved parent, basename, bytes and current RamFS revision.
+[Scoped creation calls](docs/native-syscall-abi.md#rename-review-and-publication)
+
 Hosted ledger schema 22 accepts the approved Native file receipt for a
 retained subdirectory of `/work`. The Hosted grant records the file,
 journal and backup digests with the selected path and approving machine.
