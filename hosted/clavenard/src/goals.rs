@@ -61,17 +61,25 @@ pub enum EgressPolicy {
     #[default]
     GrantControlled,
     Offline,
+    Internal,
     Confidential,
     Secret,
 }
 
 impl EgressPolicy {
-    pub const fn permits_providers(&self) -> bool {
+    pub const fn is_grant_controlled(&self) -> bool {
         matches!(self, Self::GrantControlled)
     }
 
+    pub const fn permits_effect(self, kind: EffectKind) -> bool {
+        matches!(
+            (self, kind),
+            (Self::GrantControlled, _) | (Self::Internal, EffectKind::Model)
+        )
+    }
+
     pub const fn protects_result(self) -> bool {
-        matches!(self, Self::Confidential | Self::Secret)
+        matches!(self, Self::Internal | Self::Confidential | Self::Secret)
     }
 
     pub const fn requires_volatile_state(self) -> bool {
@@ -85,7 +93,7 @@ pub struct GoalSummary {
     pub id: GoalId,
     pub name: String,
     pub state: GoalState,
-    #[serde(default, skip_serializing_if = "EgressPolicy::permits_providers")]
+    #[serde(default, skip_serializing_if = "EgressPolicy::is_grant_controlled")]
     pub egress: EgressPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint_generation: Option<u32>,
@@ -299,7 +307,8 @@ impl Goals {
         };
         if let Some(active) = &active_effect
             && goals.get(&active.goal).is_none_or(|goal| {
-                goal.summary.state != GoalState::Ready || !goal.summary.egress.permits_providers()
+                goal.summary.state != GoalState::Ready
+                    || !goal.summary.egress.permits_effect(active.kind)
             })
         {
             return Err(io::Error::new(
@@ -581,13 +590,22 @@ impl Goals {
         if egress.requires_volatile_state() && self.store.is_some() {
             return Reply::error(ErrorCode::Forbidden, "Secret goals require volatile state");
         }
-        if definition
+        let registered = definition
             .as_ref()
-            .is_some_and(|pin| self.definitions.lookup(pin).is_none())
-        {
+            .and_then(|pin| self.definitions.lookup(pin));
+        if definition.is_some() && registered.is_none() {
             return Reply::error(
                 ErrorCode::Unavailable,
                 "the requested definition digest is unavailable",
+            );
+        }
+        if egress == EgressPolicy::Internal
+            && (self.store.is_none()
+                || registered.is_none_or(|definition| definition.provider.is_none()))
+        {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "Internal goals require a pinned inference definition and durable accounting",
             );
         }
         let timeout_ms = timeout_ms.unwrap_or(MAX_WALL_MS);
@@ -608,9 +626,10 @@ impl Goals {
             Ok(sandbox) => sandbox,
             Err(reply) => return reply,
         };
-        if !sandbox.map_or(!egress.protects_result(), |backend| {
-            backend.permits_egress(egress)
-        }) {
+        if !sandbox.map_or(
+            !egress.protects_result() || egress == EgressPolicy::Internal,
+            |backend| backend.permits_egress(egress),
+        ) {
             return Reply::error(
                 ErrorCode::Unavailable,
                 if egress.protects_result() {

@@ -1368,6 +1368,75 @@ class BrokerTest(unittest.TestCase):
     def begin(self):
         return begin_ollama(self.runtime, self.request_id)
 
+    def test_internal_goal_preserves_only_approved_inference_across_recovery(self):
+        state, restored = self.runtime / "state", self.runtime / "restored"
+        agents = self.runtime / "agents.json"
+        with mcp_search_fixture() as (port, tool_calls):
+            definitions = json.loads(agents.read_text())
+            definitions["agents"][0]["mcp"] = {
+                "tool": "text.search@1", "protocol": "2025-11-25", "port": port, "calls": 1,
+            }
+            agents.write_text(json.dumps(definitions))
+            with serve(self.runtime, *self.arguments):
+                refused = require(self.runtime, "goal-create", "error", name="Unpinned", egress="internal")
+                self.assertEqual(refused["code"], "unavailable")
+                definition, = require(self.runtime, "definitions", "definitions")["agents"]
+                pin = definition["pin"]
+                response = run([DAEMON, "goal", self.runtime, "create", "Internal analysis",
+                                "--classification", "internal", "--definition", pin["name"],
+                                "--definition-sha256", pin["sha256"], "--inference-requests", "1"],
+                               capture_output=True, check=True, timeout=3)
+                goal = json.loads(response.stdout)["result"]["goal"]
+                self.assertEqual((goal["egress"], goal["definition"]), ("internal", pin))
+                goal_id = goal["id"]
+                self.fixture.release.set()
+                dispatch_ollama(self.runtime, goal_id, self.request_id)
+                request = {"id": goal_id, "request_id": self.request_id}
+                deadline = monotonic() + 4
+                while True:
+                    reply = require(self.runtime, "model-status", "model-operation", **request)
+                    operation = reply["operation"]
+                    if operation["state"] != "dispatched":
+                        break
+                    self.assertLess(monotonic(), deadline)
+                    sleep(0.02)
+                self.assertEqual((operation["state"], operation["charged_tokens"]), ("completed", 12))
+                tool = {"id": goal_id, "request_id": "2" * 32}
+                refusals = (
+                    ("tool-reserve", {**tool, "plan_id": self.request_id}),
+                    ("tool-dispatch", tool),
+                    ("publication-stage", {"id": goal_id, "target": "report.txt"}),
+                )
+                for operation_name, fields in refusals:
+                    with self.subTest(operation=operation_name):
+                        denied = require(self.runtime, operation_name, "error", **fields)
+                        self.assertEqual(denied["code"], "forbidden")
+                require(self.runtime, "goal-pause", "goal", id=goal_id)
+                checkpoint = require(self.runtime, "checkpoint-inspect", "checkpoint", id=goal_id)["checkpoint"]
+                self.assertEqual(checkpoint["manifest"]["goal"]["egress"], "internal")
+                recovery = {"id": goal_id, "generation": 1, "checkpoint_sha256": checkpoint["sha256"]}
+                claim = require(self.runtime, "checkpoint-claim", "checkpoint", **recovery)["checkpoint"]["claim"]["id"]
+
+            backup_and_restore(self.runtime, state, restored)
+            restored_args = tuple(restored if value == state else value for value in self.arguments)
+            with serve(self.runtime, *restored_args):
+                resumed = require(self.runtime, "goal-resume", "goal", **recovery, claim_id=claim)["goal"]
+                self.assertEqual((resumed["egress"], resumed["definition"]), ("internal", pin))
+                self.assertEqual(require(self.runtime, "model-dispatch", "model-operation", **request), reply)
+                refused = require(self.runtime, "model-reserve", "error", id=goal_id,
+                                  request_id="3" * 32, tokens=2080)
+                self.assertEqual(refused["code"], "limit")
+                require(self.runtime, "goal-close", "goal", id=goal_id)
+                report = self.runtime / "audit.json"
+                audit = run([DAEMON, "goal", self.runtime, "audit", goal_id],
+                            capture_output=True, check=True, timeout=3)
+                report.write_bytes(audit.stdout)
+                verified = run([DAEMON, "verify-audit", report], capture_output=True, check=True, timeout=3)
+                counts = json.loads(verified.stdout)
+                self.assertEqual((counts["model_operations"], counts["tool_operations"]), (1, 0))
+            self.assertEqual(tool_calls, [])
+        self.assertEqual([call["model"] for call in self.fixture.chat_calls], ["approved-local"])
+
     def test_cancel_after_http_dispatch_preserves_the_reservation(self):
         with serve(self.runtime, *self.arguments) as daemon:
             goal = self.begin()

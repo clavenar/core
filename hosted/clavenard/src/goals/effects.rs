@@ -15,14 +15,15 @@ pub(super) enum ReceiptAction {
     Cancel,
 }
 
-fn provider_denial(policy: EgressPolicy) -> Option<Reply> {
+fn provider_denial(policy: EgressPolicy, kind: EffectKind) -> Option<Reply> {
     let message = match policy {
         EgressPolicy::GrantControlled => return None,
         EgressPolicy::Offline => "the offline goal cannot use providers",
+        EgressPolicy::Internal => "Internal goals permit approved inference only",
         EgressPolicy::Confidential => "the Confidential goal cannot use providers",
         EgressPolicy::Secret => "the Secret goal cannot use providers",
     };
-    Some(Reply::error(ErrorCode::Forbidden, message))
+    (!policy.permits_effect(kind)).then(|| Reply::error(ErrorCode::Forbidden, message))
 }
 
 impl Goals {
@@ -88,7 +89,7 @@ impl Goals {
         let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
-        if let Some(reply) = provider_denial(goal.summary.egress) {
+        if let Some(reply) = provider_denial(goal.summary.egress, EffectKind::Tool) {
             return reply;
         }
         if !valid_id(&request) || !valid_id(&plan) {
@@ -143,7 +144,7 @@ impl Goals {
         let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
-        if let Some(reply) = provider_denial(goal.summary.egress) {
+        if let Some(reply) = provider_denial(goal.summary.egress, EffectKind::Tool) {
             return reply;
         }
         if !valid_id(request) {
@@ -228,7 +229,7 @@ impl Goals {
         let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
-        if let Some(reply) = provider_denial(goal.summary.egress) {
+        if let Some(reply) = provider_denial(goal.summary.egress, EffectKind::Model) {
             return reply;
         }
         if !valid_id(&request_id) || tokens == 0 {
@@ -282,7 +283,7 @@ impl Goals {
         let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
-        if let Some(reply) = provider_denial(goal.summary.egress) {
+        if let Some(reply) = provider_denial(goal.summary.egress, EffectKind::Model) {
             return reply;
         }
         if !valid_id(request_id) {

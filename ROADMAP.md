@@ -1002,6 +1002,12 @@ launcher uses a sealed memory file for the classified boot archive and
 verifies its digest before boot. The managed receipt records the input
 label and measured digests. [Keep a Native Secret goal in RAM](docs/qemu-walkthroughs.md#keep-a-native-secret-goal-in-ram)
 
+Core 0.11.236 admits the Internal policy on Hosted Linux. The goal pins
+an approved inference definition before reservation, protects results and
+refuses tool dispatch and publication. Ledger schema 25 carries the
+policy through checkpoints and verified audits.
+[Restrict a Hosted goal to approved inference](README.md#restrict-a-hosted-goal-to-approved-inference)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

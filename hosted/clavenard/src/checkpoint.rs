@@ -1,7 +1,8 @@
 //! Measured logical checkpoints for paused Hosted goals.
 
+use crate::broker::EffectKind;
 use crate::events;
-use crate::goals::{GoalId, GoalState, GoalSummary};
+use crate::goals::{EgressPolicy, GoalId, GoalState, GoalSummary};
 use crate::ledger::{self, EffectState, Reservation};
 use crate::sandbox::{InputReceipt, InputState};
 use crate::tool_ledger::{self, ToolReceipt};
@@ -97,6 +98,9 @@ impl Checkpoint {
         Ok(manifest.version == 1
             && &manifest.goal.id == id
             && manifest.goal.state == GoalState::Paused
+            && !manifest.goal.egress.requires_volatile_state()
+            && (manifest.goal.egress != EgressPolicy::Internal
+                || manifest.goal.definition.is_some())
             && manifest
                 .goal
                 .checkpoint_generation
@@ -106,8 +110,10 @@ impl Checkpoint {
                 .as_ref()
                 .is_none_or(|input| input.valid_for(id))
             && manifest.event_sequence >= 0
-            && (manifest.goal.egress.permits_providers()
-                || (manifest.model_operations.is_empty() && manifest.tool_operations.is_empty()))
+            && (manifest.goal.egress.permits_effect(EffectKind::Model)
+                || manifest.model_operations.is_empty())
+            && (manifest.goal.egress.permits_effect(EffectKind::Tool)
+                || manifest.tool_operations.is_empty())
             && manifest
                 .model_operations
                 .iter()

@@ -100,11 +100,10 @@ impl Backend {
     pub fn permits_egress(&self, policy: EgressPolicy) -> bool {
         match self {
             Self::Linux(sandbox) => !policy.protects_result() || sandbox.module_sha256().is_some(),
-            Self::Kvm(machine) => {
-                !policy.requires_volatile_state()
-                    && (policy == EgressPolicy::Confidential)
-                        == machine.info.classification.is_some()
+            Self::Kvm(machine) if policy.protects_result() => {
+                Some(policy) == machine.info.classification
             }
+            Self::Kvm(machine) => machine.info.classification.is_none(),
         }
     }
 

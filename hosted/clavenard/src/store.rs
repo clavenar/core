@@ -6,7 +6,7 @@ use crate::cgroup::{DomainIdentity, ResourceUsage};
 use crate::checkpoint::{self, Checkpoint};
 use crate::definitions::ModelResult;
 use crate::events::{self, EventCategory, EventLog, EventQuery};
-use crate::goals::{GoalId, GoalState, GoalSummary, MAX_GOALS};
+use crate::goals::{EgressPolicy, GoalId, GoalState, GoalSummary, MAX_GOALS};
 use crate::ledger::{self, Dispatch, ModelBudget, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
 use crate::process::OUTPUT_LIMIT;
@@ -24,8 +24,8 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-// Version 22 admits nested native tree paths in persisted input receipts.
-pub const SCHEMA_VERSION: u32 = 24;
+// Version 25 admits the Internal goal policy in persisted summaries.
+pub const SCHEMA_VERSION: u32 = 25;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -152,26 +152,36 @@ impl Store {
                     "a Secret goal requires volatile state",
                 ));
             }
-            if stored_owner != owner || id != summary.id.as_str() || goals.len() == MAX_GOALS {
+            if stored_owner != owner
+                || id != summary.id.as_str()
+                || goals.len() == MAX_GOALS
+                || summary.egress == EgressPolicy::Internal && summary.definition.is_none()
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "invalid owner or goal record in Hosted state",
                 ));
             }
-            if !summary.egress.permits_providers() {
-                let effects: bool = self
+            if !summary.egress.is_grant_controlled() {
+                let (model, tool): (bool, bool) = self
                     .connection
                     .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM model_operations WHERE goal_id=?1)
-                         OR EXISTS(SELECT 1 FROM tool_operations WHERE goal_id=?1)",
+                        "SELECT EXISTS(SELECT 1 FROM model_operations WHERE goal_id=?1),
+                                EXISTS(SELECT 1 FROM tool_operations WHERE goal_id=?1)",
                         [&id],
-                        |row| row.get(0),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
                     )
                     .map_err(io::Error::other)?;
-                if effects {
+                if model && !summary.egress.permits_effect(EffectKind::Model)
+                    || tool && !summary.egress.permits_effect(EffectKind::Tool)
+                {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "offline goal contains stored provider effects",
+                        if summary.egress == EgressPolicy::Offline {
+                            "offline goal contains stored provider effects"
+                        } else {
+                            "stored provider effects violate the goal's egress policy"
+                        },
                     ));
                 }
             }

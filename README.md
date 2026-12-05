@@ -1177,6 +1177,23 @@ Checkpoints, provider requests and publication are denied. Collect the
 result with `clavenard goal "$runtime" result "$goal_id" --show-protected`.
 The goal and its output expire when the daemon stops.
 
+### Restrict a Hosted goal to approved inference
+
+Start the daemon with `--state` and an `--agents` file that pins a model
+provider. Use `clavenard definitions "$runtime"` to get its definition
+name and digest, then create the goal with that exact definition.
+
+```sh
+clavenard goal "$runtime" create "Internal analysis" --classification internal \
+  --definition "$definition" --definition-sha256 "$definition_sha256" \
+  --inference-requests 1
+```
+
+The Internal profile admits model requests within the pinned definition
+and goal budgets. It denies MCP tool requests and publication. Results
+use the protected display path. Ledger schema 25 preserves the label
+and inference receipts through backup, checkpoint and audit verification.
+
 ### Run a supervised Hosted goal
 
 On AMD64 Debian 13, install `bubblewrap`, `gcc`, `libc6-dev` and `python3`.

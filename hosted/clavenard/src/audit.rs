@@ -1,5 +1,6 @@
 //! A measured summary of an owned, closed goal.
 
+use crate::broker::EffectKind;
 use crate::cgroup::ResourceUsage;
 use crate::checkpoint::{Checkpoint, ClaimState};
 use crate::definitions::PlanAction;
@@ -119,7 +120,7 @@ impl Packet {
     pub fn verify(&self, expected: Option<&str>) -> io::Result<VerifiedAudit<'_>> {
         let record = &self.record;
         let publication_valid = match &record.publication {
-            Some(publication) => {
+            Some(publication) if !record.goal.egress.protects_result() => {
                 publication.validates(&record.goal.id)?
                     && publication.scope.module_sha256 == record.goal.module_sha256
                     && publication
@@ -139,10 +140,13 @@ impl Packet {
                             && usize::from(publication.scope.bytes) == output.bytes
                     })
             }
+            Some(_) => false,
             None => true,
         };
         if record.version != 1
             || record.goal.state != GoalState::Closed
+            || record.goal.egress.requires_volatile_state()
+            || record.goal.egress == EgressPolicy::Internal && record.goal.definition.is_none()
             || self.sha256 != digest(record)?
             || expected.is_some_and(|expected| self.sha256 != expected)
             || record
@@ -260,8 +264,11 @@ impl Record {
     }
 
     fn effects_valid(&self) -> bool {
-        if !self.goal.egress.permits_providers() {
-            return self.model_operations.is_empty() && self.tool_operations.is_empty();
+        if !self.goal.egress.permits_effect(EffectKind::Model) && !self.model_operations.is_empty()
+            || !self.goal.egress.permits_effect(EffectKind::Tool)
+                && !self.tool_operations.is_empty()
+        {
+            return false;
         }
         let pin = self
             .goal

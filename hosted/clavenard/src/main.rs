@@ -309,6 +309,7 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
             }
             "--classification" if egress.is_none() => {
                 egress = Some(match value.as_str() {
+                    "internal" => EgressPolicy::Internal,
                     "confidential" => EgressPolicy::Confidential,
                     "secret" => EgressPolicy::Secret,
                     _ => return Err(bad_options()),
