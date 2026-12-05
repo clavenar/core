@@ -473,7 +473,7 @@ impl super::Goal {
             if !decoded.reply.is_some_and(|previous| previous.queued) {
                 decoded.reply = Some(reply);
                 if queued
-                    && !self.egress.is_guest_only()
+                    && !self.egress.protects_output()
                     && matches!(
                         kind,
                         ReplyKind::WasmValue
@@ -588,10 +588,10 @@ impl Scheduler {
     ) -> Option<(usize, usize)> {
         let (history, protected) = self
             .shell_goal(handle)
-            .map(|goal| (&goal.audit.wasm, goal.guest_only()))
+            .map(|goal| (&goal.audit.wasm, goal.protects_output()))
             .or_else(|| {
                 self.shell_closed_goal_audit(handle)
-                    .map(|closed| (&closed.audit.wasm, closed.guest_only))
+                    .map(|closed| (&closed.audit.wasm, closed.protected_output))
             })?;
         if protected {
             let redact = |row: &EncodedLaunchAuditWithImports| {
@@ -649,13 +649,13 @@ impl Scheduler {
     }
 
     pub(crate) fn record_console_write_denial(&mut self) -> bool {
-        let Some(child) = self.current_guest_only_launch() else {
+        let Some(child) = self.current_protected_launch() else {
             return false;
         };
         let denial = self
             .goal
             .as_ref()
-            .and_then(|goal| goal.external_egress_denial())
+            .and_then(|goal| goal.egress_denial(EgressOperation::ConsoleWrite))
             .expect("a protected console writer has an egress restriction");
         self.record_egress_denial(Some(child), EgressOperation::ConsoleWrite, denial);
         true

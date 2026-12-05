@@ -1409,7 +1409,7 @@ The loader accepts static, little-endian ELF64 executables with a
 read/execute segment at `0x00400000`. An external ELF may also supply a
 separate read/write segment. The first instruction at the entry
 must be 16-bit aligned and entirely present in the file-backed segment.
-The build and loader use the same image limits. The RV64 shell gets 116 KiB,
+The build and loader use the same image limits. The RV64 shell gets 120 KiB,
 `hello` 112 KiB, `echo` 16 KiB, `grep` 32 KiB and TLS-enabled `netd` 212 KiB.
 The standard mapped limit is 112 KiB. [Bundled image limits](../native/kernel/src/image_limits.rs)
 
@@ -6675,6 +6675,36 @@ Create `/work` with `mkdir /work` before the goal. `goal status` shows
 returns a policy denial before dispatch. `goal audit --last-closed --egress`
 shows `denied=offline` and the authenticated caller. A local search can save
 and recover a checkpoint with the same policy.
+
+### Restrict a Native goal to approved inference
+
+Boot a TLS-enabled Native bundle with a pinned model peer configured
+as in [Ask for a native model plan](#ask-for-a-native-model-plan).
+Select Internal at goal creation and grant one model request to that
+peer.
+
+```text
+goal create --classification internal --https-peer secondary --allow-native-model-plan --model-tokens 2080 --reply-bytes 5
+agent run hello --native-model-plan
+wait hello
+recv hello
+recv --show-protected hello
+goal budget
+goal audit --https-results
+goal close
+```
+
+Plain `wait` and `recv` preserve the protected completion detail and
+reply. The explicit receive displays the typed model decision. The
+HTTPS audit records the approved peer, status and traffic. The model
+reply size and digest stay protected.
+
+Internal goals deny MCP, HTTPS probes and host broker requests before
+dispatch. `goal audit --egress` attributes the denial to its caller.
+Use `write --internal /notes.txt Hello from Clavenar` to label a RamFS
+file. Internal goals can receive a grant to it. `cat --show-protected`
+lets the boot owner display it explicitly. Local search checkpoints
+preserve the Internal label. External checkpoint launches are denied.
 
 ### Classify a Native goal as Confidential
 

@@ -426,6 +426,7 @@ impl DenialEvent {
     const HTTPS_DENIAL: u64 = 9;
     const OFFLINE_EGRESS: u64 = 10;
     const SECRET_EGRESS: u64 = 11;
+    const INTERNAL_EGRESS: u64 = 12;
 
     pub fn encode(self) -> EncodedDenialEvent {
         let [caller, argument, code] = match self.detail {
@@ -448,6 +449,7 @@ impl DenialEvent {
                     EgressDenial::GuestOnly => Self::GUEST_ONLY_EGRESS,
                     EgressDenial::Offline => Self::OFFLINE_EGRESS,
                     EgressDenial::Secret => Self::SECRET_EGRESS,
+                    EgressDenial::Internal => Self::INTERNAL_EGRESS,
                 };
                 [caller, operation, code.to_le_bytes()]
             }
@@ -507,6 +509,11 @@ impl DenialEvent {
                 caller,
                 argument,
                 (EgressDenial::Secret as u64).to_le_bytes(),
+            ])?),
+            Self::INTERNAL_EGRESS => DenialDetail::Egress(EgressRecord::decode(&[
+                caller,
+                argument,
+                (EgressDenial::Internal as u64).to_le_bytes(),
             ])?),
             Self::HTTPS_DENIAL => {
                 let [operation, peer, status, 0, 0, 0, 0, 0] = argument else {

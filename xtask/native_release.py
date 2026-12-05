@@ -208,7 +208,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         "secret_boot_input": 1,
         "offline_goal_policy": 1,
         "goal_create_layouts": 1,
-        "goal_create_support": {"layout_bitmap": 0xfff, "egress_bitmap": 0x1f, "maximum_request_bytes": 288},
+        "goal_create_support": {"layout_bitmap": 0xfff, "egress_bitmap": 0x3f, "maximum_request_bytes": 288},
         "reflex_recipe": 1,
         "extended_tree_template": "ramfs-extended.img",
         "local_checkpoint_template": "local-checkpoint.img",

@@ -275,7 +275,7 @@ extern "C" fn supervisor_user_trap(
         start_diagnostic_line();
         write_task(current);
         uart::write(b" fault");
-        if scheduler.current_guest_only_launch().is_some() {
+        if scheduler.current_protected_launch().is_some() {
             uart::write(b"\r\n");
         } else {
             write_trap_registers(scause, frame.sepc, stval);
@@ -303,7 +303,7 @@ extern "C" fn supervisor_user_trap(
                 start_diagnostic_line();
                 write_task(current);
                 uart::write(b" user exit");
-                if scheduler.current_guest_only_launch().is_none() {
+                if scheduler.current_protected_launch().is_none() {
                     uart::write(b" status=");
                     write_hex(status);
                 }

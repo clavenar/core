@@ -639,6 +639,9 @@ impl Children {
                     agent::AgentLaunchError::SecretCheckpoint => {
                         b"checkpoint denied by Secret policy\r\n"
                     }
+                    agent::AgentLaunchError::InternalCheckpoint => {
+                        b"external checkpoint denied by Internal policy\r\n"
+                    }
                 });
                 return None;
             }
@@ -1287,6 +1290,7 @@ pub(super) fn https_status_label(status: clv_abi::net::HttpsStatus) -> &'static 
         ModelTokenBudgetExhausted => b"token budget exhausted",
         ReceiveBudgetExhausted => b"receive budget exhausted",
         EgressDenied => b"denied by guest-only egress policy",
+        InternalEgressDenied => b"denied by Internal egress policy",
         Offline => b"denied by offline egress policy",
         McpSessionExpired => b"session expired",
         AuthenticationRequired => b"authentication required",
@@ -1407,6 +1411,9 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                     b"host tool denied by guest-only egress policy\r\n"
                 }
                 (HostToolFailed, Some(Offline)) => b"host tool denied by offline egress policy\r\n",
+                (HostToolFailed, Some(InternalEgressDenied)) => {
+                    b"host tool denied by Internal egress policy\r\n"
+                }
                 (HostToolFailed, _) => b"invalid host tool reply\r\n",
                 (_, Some(Unavailable)) => b"host bridge unavailable\r\n",
                 (_, Some(TimedOut)) => b"host plan timed out\r\n",
@@ -1416,6 +1423,9 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 (_, Some(ToolNotAllowed)) => b"plan tool grants required\r\n",
                 (_, Some(EgressDenied)) => b"host plan denied by guest-only egress policy\r\n",
                 (_, Some(Offline)) => b"host plan denied by offline egress policy\r\n",
+                (_, Some(InternalEgressDenied)) => {
+                    b"host plan denied by Internal egress policy\r\n"
+                }
                 _ => b"invalid host plan reply\r\n",
             });
         }

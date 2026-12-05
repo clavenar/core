@@ -962,11 +962,17 @@ pub enum EgressPolicy {
     Confidential = 3,
     /// Local processing without durable checkpoints.
     Secret = 4,
+    /// Protected local output and one explicitly granted native inference request.
+    Internal = 5,
 }
 
 impl EgressPolicy {
     pub const fn is_guest_only(self) -> bool {
         matches!(self, Self::GuestOnly | Self::Confidential | Self::Secret)
+    }
+
+    pub const fn protects_output(self) -> bool {
+        self.is_guest_only() || matches!(self, Self::Internal)
     }
 
     pub const fn from_raw(value: usize) -> Option<Self> {
@@ -976,6 +982,7 @@ impl EgressPolicy {
             2 => Some(Self::Offline),
             3 => Some(Self::Confidential),
             4 => Some(Self::Secret),
+            5 => Some(Self::Internal),
             _ => None,
         }
     }
@@ -987,6 +994,7 @@ impl EgressPolicy {
             Self::Offline => b"offline",
             Self::Confidential => b"confidential",
             Self::Secret => b"secret",
+            Self::Internal => b"internal",
         }
     }
 }
@@ -1050,6 +1058,7 @@ impl CreatePolicy {
     const ALLOW_NATIVE_MODEL_PLAN: usize = 1 << 23;
     const CONFIDENTIAL: usize = 1 << 25;
     const SECRET: usize = 1 << 26;
+    const INTERNAL: usize = 1 << 27;
 
     pub fn publication_reviewer(&self) -> Option<Program> {
         self.required_reviewer
@@ -1057,7 +1066,7 @@ impl CreatePolicy {
     }
 
     pub fn registers(&self) -> Option<[usize; 6]> {
-        if self.durable && self.egress.is_guest_only() {
+        if self.durable && self.egress.protects_output() {
             return None;
         }
         if let [first, Some(second)] = self.allowed_tools
@@ -1122,6 +1131,7 @@ impl CreatePolicy {
             EgressPolicy::Offline => Self::OFFLINE,
             EgressPolicy::Confidential => Self::CONFIDENTIAL,
             EgressPolicy::Secret => Self::SECRET,
+            EgressPolicy::Internal => Self::INTERNAL,
         };
         Some(words)
     }
@@ -1151,16 +1161,21 @@ impl CreatePolicy {
         let allow_mcp_read = words[1] & Self::ALLOW_MCP_READ != 0;
         let allow_native_model_plan = words[1] & Self::ALLOW_NATIVE_MODEL_PLAN != 0;
         let egress = match words[1]
-            & (Self::GUEST_ONLY | Self::OFFLINE | Self::CONFIDENTIAL | Self::SECRET)
+            & (Self::GUEST_ONLY
+                | Self::OFFLINE
+                | Self::CONFIDENTIAL
+                | Self::SECRET
+                | Self::INTERNAL)
         {
             0 => EgressPolicy::Scoped,
             Self::GUEST_ONLY => EgressPolicy::GuestOnly,
             Self::OFFLINE => EgressPolicy::Offline,
             Self::CONFIDENTIAL => EgressPolicy::Confidential,
             Self::SECRET => EgressPolicy::Secret,
+            Self::INTERNAL => EgressPolicy::Internal,
             _ => return None,
         };
-        if durable && egress.is_guest_only() {
+        if durable && egress.protects_output() {
             return None;
         }
         let peer_low = u64::from(words[1] & Self::HTTPS_PEER_LOW != 0);
@@ -1198,6 +1213,7 @@ impl CreatePolicy {
             | Self::OFFLINE
             | Self::CONFIDENTIAL
             | Self::SECRET
+            | Self::INTERNAL
             | Self::LIMIT_HTTPS_RX);
         let (options, read_limits, allowed_tool) =
             CreateOptions::from_registers_with_allowed_tool(words)?;
@@ -1258,7 +1274,8 @@ impl GoalCreateSupport {
             | (1 << EgressPolicy::GuestOnly as usize)
             | (1 << EgressPolicy::Offline as usize)
             | (1 << EgressPolicy::Confidential as usize)
-            | (1 << EgressPolicy::Secret as usize),
+            | (1 << EgressPolicy::Secret as usize)
+            | (1 << EgressPolicy::Internal as usize),
         maximum_bytes: size_of::<EncodedGoalCreate>(),
     };
 

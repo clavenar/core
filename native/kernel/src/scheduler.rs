@@ -839,7 +839,7 @@ impl Scheduler {
             grant,
             ..
         } = launch;
-        let guest_only = self.guest_only_member(handle);
+        let guest_only = self.protected_member(handle);
         let task = &mut self.tasks[slot];
         let mut frame = TrapFrame::new_user(
             task.entry,

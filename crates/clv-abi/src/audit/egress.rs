@@ -82,6 +82,7 @@ pub enum EgressDenial {
     GuestOnly = 1,
     Offline = 2,
     Secret = 3,
+    Internal = 4,
 }
 
 #[derive(Clone, Copy)]
@@ -111,6 +112,7 @@ impl EgressRecord {
                 1 => EgressDenial::GuestOnly,
                 2 => EgressDenial::Offline,
                 3 => EgressDenial::Secret,
+                4 => EgressDenial::Internal,
                 _ => return None,
             },
         })

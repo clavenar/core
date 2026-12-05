@@ -216,7 +216,7 @@ impl Goal {
     }
 
     fn check_file_staging(&self) -> Result<(), RenameDenial> {
-        if self.guest_only() {
+        if self.protects_output() {
             return Err(RenameDenial::GuestOnly);
         }
         if !self.is_active() {
@@ -542,7 +542,9 @@ impl Scheduler {
         copy: impl FnOnce(&mut [u8], &mut [u8]) -> bool,
     ) -> Option<usize> {
         let goal = self.shell_goal(handle)?;
-        if goal.status() != GoalStatus::Ready || goal.guest_only() || goal.creation_grant.is_some()
+        if goal.status() != GoalStatus::Ready
+            || goal.protects_output()
+            || goal.creation_grant.is_some()
         {
             return None;
         }
@@ -632,7 +634,7 @@ impl Scheduler {
         let (_, member, binding) = self.current_agent_member()?;
         let caller = LaunchParent::Agent(member.handle);
         let goal = self.goal.as_mut()?;
-        if goal.guest_only()
+        if goal.protects_output()
             || !goal.is_active()
             || goal.rename_limit != MAX_GOAL_RENAMES
             || goal.rename.is_some()
@@ -686,7 +688,7 @@ impl Scheduler {
         let goal = self.goal.as_mut()?;
         let task_fs = &self.tasks[self.current].fs;
         let mut buffer = [0; PATH_MAX_BYTES];
-        let name = if goal.guest_only() {
+        let name = if goal.protects_output() {
             Err(RenameDenial::GuestOnly)
         } else if let Some(length) = length {
             match buffer.get_mut(..length) {
@@ -948,7 +950,7 @@ impl Scheduler {
                 .wake_from(TaskState::WaitingForJournalSave);
             return outcome.map(Poll::Ready);
         }
-        if goal.guest_only() || !matches!(goal.status(), GoalStatus::Completed { .. }) {
+        if goal.protects_output() || !matches!(goal.status(), GoalStatus::Completed { .. }) {
             return None;
         }
         let goal = self.goal.as_mut()?;

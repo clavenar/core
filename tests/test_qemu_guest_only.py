@@ -6058,7 +6058,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             yield journal
 
     def open_local_checkpoint_goal(self, *, extra_options="", egress="guest-only"):
-        policy = f"--classification {egress}" if egress in ("confidential", "secret") else f"--egress {egress}"
+        policy = f"--egress {egress}" if egress in ("guest-only", "offline") else f"--classification {egress}"
         self.create_goal(
             f"{policy} --children 2 --allow-tool text.search@1 "
             f"--read-bytes 18 --reply-bytes 36 {extra_options}"
@@ -6549,6 +6549,41 @@ class GuestOnlyShellTest(unittest.TestCase):
             modified = journal.with_name("changed-classification.img")
             modified.write_bytes(downgraded)
             self.expect_checkpoint_history_rejected(modified)
+
+    def test_internal_classification_restricts_channels(self):
+        with self.local_checkpoint_journal() as journal:
+            original = journal.read_bytes()
+            with self.boot_shell(journal):
+                payload = b"Hello from the Internal file"
+                write = "write --internal /internal.txt "
+                echoed = self.expect_line(write + payload.decode("ascii"), write.encode("ascii"))
+                self.assertNotIn(payload, echoed)
+                self.expect_line("cat /internal.txt", b"protected file. Use cat --show-protected.")
+                self.assertNotIn(b"internal.txt", self.shell.command("ls /").splitlines())
+                self.create_goal("")
+                self.expect_line("goal grant-file /internal.txt", b"cannot grant file")
+                self.expect_line("goal close", b"goal closed")
+                self.create_goal("--classification internal --children 2 --allow-tool text.search@1 "
+                                 "--read-bytes 32 --reply-bytes 1056")
+                self.expect_line("agent run --checkpoint hello --native-model-plan",
+                                 b"external checkpoint denied by Internal policy")
+                self.expect_line("goal audit --egress", b"operation=checkpoint-save denied=internal caller=shell")
+                self.expect_line("goal grant-file --delegate-to grep --argument Hello /internal.txt", b"file granted")
+                self.launch_agent("--mock find-greeting@4")
+                self.expect_protected_wait()
+                self.expect_line("recv hello", b"protected reply pending. Use recv --show-protected.")
+                self.expect_line("recv --show-protected hello", payload)
+                self.expect_line("goal close", b"goal closed")
+                self.assertEqual(journal.read_bytes(), original)
+                self.save_local_checkpoint(egress="internal")
+            self.assertEqual(self.local_checkpoint_payload(journal, 1)[0], 0x11)
+            with self.boot_shell(journal):
+                self.expect_checkpoint_status(b"checkpoint=paused egress=internal journal_writes=available")
+                self.resume_guest_only_checkpoint(egress=b"internal")
+            self.assertEqual(self.local_checkpoint_payload(journal, 2)[0], 0x13)
+            with self.boot_shell(journal, read_only=True):
+                self.expect_checkpoint_status(b"checkpoint=completed egress=internal journal_writes=unavailable")
+                self.expect_protected_checkpoint_reply()
 
     def test_secret_goals_keep_checkpoint_and_input_in_ram(self):
         with self.local_checkpoint_journal() as journal:
@@ -7508,9 +7543,12 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_shell(broker_args=broker_args) as boot:
                 self.assertIn(b"host bridge ready", boot.splitlines())
                 with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
-                    for option, policy, denial in (("--egress guest-only", b"guest-only", b"guest-only"),
-                                                   ("--classification confidential", b"confidential", b"guest-only"),
-                                                   ("--classification secret", b"secret", b"secret")):
+                    for option, policy, denial, reply_policy in (
+                        ("--egress guest-only", b"guest-only", b"guest-only", b"guest-only"),
+                        ("--classification confidential", b"confidential", b"guest-only", b"guest-only"),
+                        ("--classification secret", b"secret", b"secret", b"guest-only"),
+                        ("--classification internal", b"internal", b"internal", b"Internal"),
+                    ):
                         child = self.launch_host_plan(option)
                         self.expect_line("goal status", b"egress=" + policy)
                         self.expect_protected_wait()
@@ -7518,7 +7556,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                             "goal audit --egress",
                             b"operation=host-plan denied=" + denial + b" caller=agent caller_child=" + child,
                         )
-                        self.expect_line("recv --show-protected hello", b"host plan denied by guest-only egress policy")
+                        self.expect_line("recv --show-protected hello", b"host plan denied by " + reply_policy + b" egress policy")
                         self.expect_line("goal close", b"goal closed")
                         self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [])
 

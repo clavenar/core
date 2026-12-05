@@ -1008,6 +1008,12 @@ refuses tool dispatch and publication. Ledger schema 25 carries the
 policy through checkpoints and verified audits.
 [Restrict a Hosted goal to approved inference](README.md#restrict-a-hosted-goal-to-approved-inference)
 
+Core 0.11.238 and ABI 0.0.260 add Internal Native goals and files.
+The kernel admits only the pinned native model plan with its explicit
+grant and refuses other external requests and checkpoints. Results stay
+protected through replies, local search recovery and audit.
+[Restrict a Native goal to approved inference](docs/qemu-walkthroughs.md#restrict-a-native-goal-to-approved-inference)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

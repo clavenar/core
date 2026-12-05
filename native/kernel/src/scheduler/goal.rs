@@ -186,23 +186,25 @@ pub(crate) struct GoalBudgets {
 
 pub(super) struct ClosedGoalAudit {
     handle: usize,
-    guest_only: bool,
+    protected_output: bool,
     budgets: GoalBudgets,
     reads: ReadHistory,
     audit: GoalAudit,
 }
 
 impl Goal {
-    fn guest_only(&self) -> bool {
-        self.egress.is_guest_only()
+    fn protects_output(&self) -> bool {
+        self.egress.protects_output()
     }
 
-    fn external_egress_denial(&self) -> Option<EgressDenial> {
+    fn egress_denial(&self, operation: EgressOperation) -> Option<EgressDenial> {
         match self.egress {
             EgressPolicy::Scoped => None,
             EgressPolicy::GuestOnly | EgressPolicy::Confidential => Some(EgressDenial::GuestOnly),
             EgressPolicy::Offline => Some(EgressDenial::Offline),
             EgressPolicy::Secret => Some(EgressDenial::Secret),
+            EgressPolicy::Internal if operation == EgressOperation::NativeModelPlan => None,
+            EgressPolicy::Internal => Some(EgressDenial::Internal),
         }
     }
 
@@ -315,7 +317,7 @@ impl Goal {
             Some(_) => 2,
         });
         match representative {
-            Some(member) => member.status(self.guest_only(), self.cancel_reason),
+            Some(member) => member.status(self.protects_output(), self.cancel_reason),
             None if self.cancel_reason != GoalCancelReason::Unspecified => GoalStatus::Cancelled {
                 child: None,
                 reason: self.cancel_reason,
@@ -441,7 +443,7 @@ impl Goal {
         if let (Some(agent), Some(request)) = (agent, request) {
             let expected =
                 self.audit
-                    .record_wasm_launch(agent.handle, child, request, self.guest_only());
+                    .record_wasm_launch(agent.handle, child, request, self.protects_output());
             self.members[slot]
                 .as_mut()
                 .expect("admitted child")
@@ -497,7 +499,7 @@ impl Goal {
         }
         let rename = mode.is_for_rename();
         let deletion = mode.is_for_deletion();
-        if (self.guest_only() && (rename || mode.is_for_replacement() || deletion))
+        if (self.protects_output() && (rename || mode.is_for_replacement() || deletion))
             || (deletion && self.required_reviewer.is_none())
         {
             return Err(FileGrantDenial::OutsidePolicy);
@@ -611,7 +613,7 @@ impl Scheduler {
         } = request;
         if self.current != SHELL_TASK_INDEX
             || self.goal.is_some()
-            || (policy.egress.is_guest_only() && policy.durable)
+            || (policy.egress.protects_output() && policy.durable)
             || !(1..=MAX_CHILDREN).contains(&policy.options.child_limit)
             || policy
                 .agent_digest
@@ -705,9 +707,9 @@ impl Scheduler {
         ))
     }
 
-    pub(crate) fn current_guest_only_launch(&self) -> Option<usize> {
+    pub(crate) fn current_protected_launch(&self) -> Option<usize> {
         let child = self.tasks[self.current].launch.as_ref()?.handle;
-        self.guest_only_member(child).then_some(child)
+        self.protected_member(child).then_some(child)
     }
 
     pub(crate) fn ramfs_protection(&self) -> FileProtection {
@@ -722,10 +724,10 @@ impl Scheduler {
         }
     }
 
-    pub(super) fn guest_only_member(&self, handle: usize) -> bool {
+    pub(super) fn protected_member(&self, handle: usize) -> bool {
         self.goal
             .as_ref()
-            .is_some_and(|goal| goal.guest_only() && goal.live_member(handle).is_some())
+            .is_some_and(|goal| goal.protects_output() && goal.live_member(handle).is_some())
     }
 
     pub(crate) fn goal_budgets(
@@ -881,16 +883,17 @@ impl Scheduler {
             .ok_or(BridgeFailure::Unavailable)?;
         let launch = member.handle;
         let host_step = member.host_step;
-        if let Some(denial) = goal.external_egress_denial() {
-            let operation = if tool {
-                EgressOperation::HostTool
-            } else {
-                EgressOperation::HostPlan
-            };
+        let operation = if tool {
+            EgressOperation::HostTool
+        } else {
+            EgressOperation::HostPlan
+        };
+        if let Some(denial) = goal.egress_denial(operation) {
             self.record_egress_denial(Some(launch), operation, denial);
             return Err(match denial {
                 EgressDenial::GuestOnly | EgressDenial::Secret => BridgeFailure::EgressDenied,
                 EgressDenial::Offline => BridgeFailure::Offline,
+                EgressDenial::Internal => BridgeFailure::InternalEgressDenied,
             });
         }
         let pin = binding
@@ -1068,7 +1071,7 @@ impl Scheduler {
         Some((
             AgentStatus {
                 goal: goal.handle,
-                status: member.status(goal.guest_only(), GoalCancelReason::Unspecified),
+                status: member.status(goal.protects_output(), GoalCancelReason::Unspecified),
                 suspended,
             },
             binding.definition,
@@ -1319,7 +1322,7 @@ impl Scheduler {
                 .expect("a closing goal remains present after cleanup");
             self.last_closed_audit = Some(ClosedGoalAudit {
                 handle,
-                guest_only: goal.guest_only(),
+                protected_output: goal.protects_output(),
                 budgets: goal.budgets(),
                 reads: core::mem::take(&mut goal.reads.history),
                 audit: core::mem::take(&mut goal.audit),

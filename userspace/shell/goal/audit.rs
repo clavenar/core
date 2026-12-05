@@ -500,6 +500,7 @@ fn write_egress(line: &mut ConsoleLine, record: EgressRecord) {
         EgressDenial::GuestOnly => b"guest-only",
         EgressDenial::Offline => b"offline",
         EgressDenial::Secret => b"secret",
+        EgressDenial::Internal => b"internal",
     };
     let mut caller_child = [0; 18];
     let (caller, child) = match (record.operation, record.caller_child) {

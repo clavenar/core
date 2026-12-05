@@ -141,12 +141,13 @@ impl HttpsExchange {
                 },
                 elapsed_ns: monotonic_nanos().saturating_sub(self.admitted_at),
             };
-            // The model result audit follows the caller's reply reservation.
+            // Protected results stay in the caller's reply buffer.
             let result = match self.phase {
                 Phase::Finished {
                     status: HttpsStatus::Complete,
                     length,
-                } if self.kind.audits_result()
+                } if !goal.protects_output()
+                    && self.kind.audits_result()
                     && (self.kind != HttpsRequest::ModelPlan
                         || goal.live_member(self.launch).is_some_and(|member| {
                             member
@@ -246,13 +247,15 @@ impl Scheduler {
     ) -> Result<usize, HttpsStatus> {
         let service_ready = self.netd_ready();
         let goal = self.goal.as_mut().ok_or(HttpsStatus::Denied)?;
-        if let Some(denial) = goal.external_egress_denial() {
-            self.record_egress_denial(Some(launch), kind.into(), denial);
+        let operation = kind.into();
+        if let Some(denial) = goal.egress_denial(operation) {
+            self.record_egress_denial(Some(launch), operation, denial);
             return Err(match denial {
                 clv_abi::audit::EgressDenial::GuestOnly | clv_abi::audit::EgressDenial::Secret => {
                     HttpsStatus::EgressDenied
                 }
                 clv_abi::audit::EgressDenial::Offline => HttpsStatus::Offline,
+                clv_abi::audit::EgressDenial::Internal => HttpsStatus::InternalEgressDenied,
             });
         }
         let (ipv4, bearer_required, timeout_ns, resource_enabled, model_enabled) =
@@ -421,7 +424,7 @@ impl Scheduler {
         let Some(goal) = self.goal.as_mut().filter(|goal| {
             goal.handle == handle
                 && goal.status() == GoalStatus::Ready
-                && goal.external_egress_denial().is_none()
+                && goal.egress_denial(HttpsRequest::McpInit.into()).is_none()
                 && HttpsRequest::ALL
                     .into_iter()
                     .any(|kind| kind.is_mcp() && goal.https_grants & kind.grant_bit() != 0)

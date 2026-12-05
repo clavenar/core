@@ -177,7 +177,7 @@ pub(crate) fn dispatch(
             a0
         }
         SYS_PROBE => {
-            if scheduler.current_guest_only_launch().is_none() {
+            if scheduler.current_protected_launch().is_none() {
                 write_task(scheduler.current_id());
                 uart::write(b" user probe\r\n");
             }

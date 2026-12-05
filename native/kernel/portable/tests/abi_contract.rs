@@ -184,7 +184,7 @@ fn rejects_unadvertised_goal_creation_layouts() {
 
 #[test]
 fn goal_creation_capability_registers_stay_stable() {
-    let registers = [0x434c_5647, 0xfff, 0x1f, 288];
+    let registers = [0x434c_5647, 0xfff, 0x3f, 288];
     assert_eq!(GoalCreateSupport::CURRENT.registers(), registers);
     assert_eq!(
         GoalCreateSupport::from_registers(registers),
@@ -196,6 +196,9 @@ fn goal_creation_capability_registers_stay_stable() {
     let confidential = GoalCreateSupport::from_registers([0x434c_5647, 0xfff, 0xf, 288]).unwrap();
     assert!(confidential.supports_egress(EgressPolicy::Confidential));
     assert!(!confidential.supports_egress(EgressPolicy::Secret));
+    let secret = GoalCreateSupport::from_registers([0x434c_5647, 0xfff, 0x1f, 288]).unwrap();
+    assert!(secret.supports_egress(EgressPolicy::Secret));
+    assert!(!secret.supports_egress(EgressPolicy::Internal));
     assert_eq!(GoalCreateSupport::from_registers([42, 0, 0, 0]), None);
 }
 
@@ -587,11 +590,16 @@ fn native_egress_selector_values_are_stable() {
         (2, EgressPolicy::Offline),
         (3, EgressPolicy::Confidential),
         (4, EgressPolicy::Secret),
+        (5, EgressPolicy::Internal),
     ] {
         assert_eq!(EgressPolicy::from_raw(raw), Some(policy));
         assert_eq!(policy as usize, raw);
     }
-    assert_eq!(EgressPolicy::from_raw(5), None);
+    assert_eq!(EgressPolicy::from_raw(6), None);
+    let internal = decode_goal_fields(7, 17, &[(2, 1 << 27)]).unwrap();
+    assert_eq!(internal.policy.egress, EgressPolicy::Internal);
+    assert_eq!(internal.policy.registers().unwrap()[1], 1 << 27);
+    assert!(internal.policy.egress.protects_output());
 }
 
 #[test]
@@ -629,6 +637,8 @@ fn durable_goal_accepts_offline_policy_without_accepting_guest_only() {
     allowed.policy.egress = EgressPolicy::GuestOnly;
     assert!(allowed.encode(&mut output).is_none());
     assert!(decode_goal_fields(7, 17, &[(2, (1 << 7) | (1 << 14))]).is_none());
+    assert!(decode_goal_fields(7, 17, &[(2, (1 << 7) | (1 << 27))]).is_none());
+    assert!(decode_goal_fields(7, 17, &[(2, (1 << 25) | (1 << 27))]).is_none());
 }
 
 #[test]

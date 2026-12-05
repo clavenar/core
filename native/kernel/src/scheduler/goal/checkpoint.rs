@@ -52,6 +52,9 @@ const OFFLINE_COMPLETED: u8 = COMPLETED | OFFLINE;
 const CONFIDENTIAL: u8 = 1 << 5;
 const CONFIDENTIAL_PAUSED: u8 = PAUSED | CONFIDENTIAL;
 const CONFIDENTIAL_COMPLETED: u8 = COMPLETED | CONFIDENTIAL;
+const INTERNAL: u8 = 1 << 4;
+const INTERNAL_PAUSED: u8 = PAUSED | INTERNAL;
+const INTERNAL_COMPLETED: u8 = COMPLETED | INTERNAL;
 const PIN_BYTES: usize = size_of::<EncodedDefinitionPin>();
 const BUDGET_BYTES: usize = 5 * size_of::<u64>();
 const REPLY_BYTES: usize = HELLO_FILE_CONTENTS.len();
@@ -212,6 +215,7 @@ impl GreetingCheckpoint {
                 EgressPolicy::GuestOnly => GUEST_ONLY,
                 EgressPolicy::Offline => OFFLINE,
                 EgressPolicy::Confidential => CONFIDENTIAL,
+                EgressPolicy::Internal => INTERNAL,
                 EgressPolicy::Secret => return None,
             };
         bytes[1..1 + PIN_BYTES].copy_from_slice(&self.definition);
@@ -241,11 +245,12 @@ impl GreetingCheckpoint {
     }
 
     fn decode(bytes: &[u8], tag: u8) -> Option<Self> {
-        let egress = match tag & (GUEST_ONLY | OFFLINE | CONFIDENTIAL) {
+        let egress = match tag & (GUEST_ONLY | OFFLINE | CONFIDENTIAL | INTERNAL) {
             0 => EgressPolicy::Scoped,
             GUEST_ONLY => EgressPolicy::GuestOnly,
             OFFLINE => EgressPolicy::Offline,
             CONFIDENTIAL => EgressPolicy::Confidential,
+            INTERNAL => EgressPolicy::Internal,
             _ => return None,
         };
         let (definition, rest) = bytes.split_first_chunk::<PIN_BYTES>()?;
@@ -326,7 +331,8 @@ impl CheckpointRecord {
         }
         match payload {
             [
-                tag @ (PAUSED | GUEST_ONLY_PAUSED | OFFLINE_PAUSED | CONFIDENTIAL_PAUSED),
+                tag @ (PAUSED | GUEST_ONLY_PAUSED | OFFLINE_PAUSED | CONFIDENTIAL_PAUSED
+                | INTERNAL_PAUSED),
                 bytes @ ..,
             ] => {
                 let checkpoint = GreetingCheckpoint::decode(bytes, *tag)?;
@@ -338,7 +344,8 @@ impl CheckpointRecord {
                 tag @ (COMPLETED
                 | GUEST_ONLY_COMPLETED
                 | OFFLINE_COMPLETED
-                | CONFIDENTIAL_COMPLETED),
+                | CONFIDENTIAL_COMPLETED
+                | INTERNAL_COMPLETED),
                 bytes @ ..,
             ] => {
                 let checkpoint = GreetingCheckpoint::decode(bytes, *tag)?;
@@ -786,6 +793,14 @@ impl Scheduler {
                 _ => None,
             });
         if let Some(operation) = native_operation {
+            if goal.egress == EgressPolicy::Internal {
+                self.record_egress_denial(
+                    None,
+                    EgressOperation::CheckpointSave,
+                    clv_abi::audit::EgressDenial::Internal,
+                );
+                return Err(AgentLaunchError::InternalCheckpoint);
+            }
             match options.replace_checkpoint_generation {
                 Some(generation) if !journal.can_replace_native(generation) => {
                     return Err(AgentLaunchError::CheckpointGenerationMismatch);
@@ -793,7 +808,7 @@ impl Scheduler {
                 None if !journal.can_start() => return Err(Unavailable),
                 _ => {}
             }
-            if let Some(denial) = goal.external_egress_denial() {
+            if let Some(denial) = goal.egress_denial(operation.into()) {
                 self.record_egress_denial(None, operation.into(), denial);
                 return Err(match denial {
                     clv_abi::audit::EgressDenial::GuestOnly => AgentLaunchError::NativeEgressDenied,
@@ -801,6 +816,7 @@ impl Scheduler {
                         AgentLaunchError::OfflineNativeCheckpoint
                     }
                     clv_abi::audit::EgressDenial::Secret => AgentLaunchError::SecretCheckpoint,
+                    clv_abi::audit::EgressDenial::Internal => AgentLaunchError::InternalCheckpoint,
                 });
             }
             if operation == HttpsRequest::ModelPlan && !goal.can_reserve_model_tokens() {
@@ -830,7 +846,7 @@ impl Scheduler {
             if goal.cpu.remaining_ns().is_some() || goal.helper_cpu.remaining_ns().is_some() {
                 return Err(Unavailable);
             }
-            if let Some(denial) = goal.external_egress_denial() {
+            if let Some(denial) = goal.egress_denial(EgressOperation::HostCheckpoint) {
                 self.record_egress_denial(None, EgressOperation::HostCheckpoint, denial);
                 return Err(match denial {
                     clv_abi::audit::EgressDenial::GuestOnly => EgressDenied,
@@ -838,6 +854,7 @@ impl Scheduler {
                         AgentLaunchError::OfflineHostCheckpoint
                     }
                     clv_abi::audit::EgressDenial::Secret => AgentLaunchError::SecretCheckpoint,
+                    clv_abi::audit::EgressDenial::Internal => AgentLaunchError::InternalCheckpoint,
                 });
             }
             if options.suspended || self.host_bridge.is_none() {
@@ -1284,7 +1301,7 @@ impl Scheduler {
             return None;
         }
         let guest_only =
-            matches!(record, CheckpointRecord::Completed(saved) if saved.egress.is_guest_only());
+            matches!(record, CheckpointRecord::Completed(saved) if saved.egress.protects_output());
         Some((record.reply()?, guest_only))
     }
 

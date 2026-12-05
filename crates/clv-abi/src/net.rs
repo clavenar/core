@@ -242,6 +242,7 @@ pub enum HttpsStatus {
     CheckpointReplyLimit = 24,
     Offline = 25,
     ModelTokenBudgetExhausted = 26,
+    InternalEgressDenied = 27,
 }
 
 impl HttpsStatus {
@@ -273,6 +274,7 @@ impl HttpsStatus {
             24 => Some(Self::CheckpointReplyLimit),
             25 => Some(Self::Offline),
             26 => Some(Self::ModelTokenBudgetExhausted),
+            27 => Some(Self::InternalEgressDenied),
             _ => None,
         }
     }

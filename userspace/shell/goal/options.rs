@@ -89,6 +89,7 @@ impl<'a> GoalOptions<'a> {
                 {
                     let (label, rest) = split_word(rest);
                     options.egress = match label {
+                        b"internal" => EgressPolicy::Internal,
                         b"confidential" => EgressPolicy::Confidential,
                         b"secret" => EgressPolicy::Secret,
                         _ => return None,

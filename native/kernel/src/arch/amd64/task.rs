@@ -181,7 +181,7 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
                 }
                 Outcome::Exit(status) => {
                     if !scheduler.has_active_pipe_reader()
-                        && scheduler.current_guest_only_launch().is_none()
+                        && scheduler.current_protected_launch().is_none()
                     {
                         start_diagnostic_line();
                         let _ = write!(
@@ -204,7 +204,7 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
                 }
             },
             vector => {
-                if scheduler.current_guest_only_launch().is_none() {
+                if scheduler.current_protected_launch().is_none() {
                     start_diagnostic_line();
                     let _ = write!(
                         serial::Writer,

@@ -152,6 +152,7 @@ pub(crate) enum OpenMode {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum FileProtection {
     Ordinary,
+    Internal,
     GuestOnly,
     Confidential,
     Secret,
@@ -162,6 +163,7 @@ impl FileProtection {
         use clv_abi::goal::EgressPolicy;
         match egress {
             EgressPolicy::Scoped | EgressPolicy::Offline => Self::Ordinary,
+            EgressPolicy::Internal => Self::Internal,
             EgressPolicy::GuestOnly => Self::GuestOnly,
             EgressPolicy::Confidential => Self::Confidential,
             EgressPolicy::Secret => Self::Secret,
