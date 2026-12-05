@@ -25,6 +25,7 @@ fn create_guest_only_goal() -> usize {
             allow_mcp_call: false,
             allow_mcp_read: false,
             allow_native_model_plan: false,
+            model_token_limit: None,
             https_peer: Default::default(),
             https_tx_limit: None,
             https_rx_limit: None,

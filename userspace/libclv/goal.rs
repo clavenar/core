@@ -16,7 +16,7 @@ use clv_abi::audit::{
 };
 use clv_abi::budget::{
     CPU_TIME_NANOSECONDS, CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, MODEL_TOKEN_BUDGET,
-    READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
+    MODEL_TOKEN_LIMIT_CONFIGURED, READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
 };
 pub use clv_abi::budget::{
     CpuTimeBudget, CpuTimeNanos, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ModelTokenBudget,
@@ -186,6 +186,7 @@ pub fn create_with_timeout(
             allow_mcp_call: false,
             allow_mcp_read: false,
             allow_native_model_plan: false,
+            model_token_limit: None,
             https_peer: Default::default(),
             https_tx_limit: None,
             https_rx_limit: None,
@@ -666,8 +667,11 @@ pub fn https_rx_budget(goal: usize, scope: GoalBudgetScope) -> Option<HttpsRxBud
     HttpsRxBudget::from_registers(flags, remaining, received)
 }
 
-pub fn model_token_budget(goal: usize, scope: GoalBudgetScope) -> Option<ModelTokenBudget> {
-    let (state, prompt, generated, _) = ecall(
+pub fn model_token_budget(
+    goal: usize,
+    scope: GoalBudgetScope,
+) -> Option<(ModelTokenBudget, Option<usize>)> {
+    let (flags, prompt, generated, limit) = ecall(
         SYS_GOAL_BUDGET,
         goal,
         MODEL_TOKEN_BUDGET,
@@ -675,7 +679,12 @@ pub fn model_token_budget(goal: usize, scope: GoalBudgetScope) -> Option<ModelTo
         0,
         0,
     );
-    ModelTokenBudget::from_registers(state, prompt, generated)
+    let state =
+        ModelTokenBudget::from_registers(flags & !MODEL_TOKEN_LIMIT_CONFIGURED, prompt, generated)?;
+    Some((
+        state,
+        (flags & MODEL_TOKEN_LIMIT_CONFIGURED != 0).then_some(limit),
+    ))
 }
 
 /// Reads CPU balances for the whole goal and its delegated helpers, respectively.

@@ -263,6 +263,9 @@ impl Scheduler {
         {
             return Err(HttpsStatus::Denied);
         }
+        if kind == HttpsRequest::ModelPlan && !goal.can_reserve_model_tokens() {
+            return Err(HttpsStatus::ModelTokenBudgetExhausted);
+        }
         let search_source = if kind == HttpsRequest::McpCall && native_organizer {
             let files = &self.tasks[self.current].fs;
             let source = goal

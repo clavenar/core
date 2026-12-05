@@ -633,6 +633,9 @@ impl Children {
                     agent::AgentLaunchError::CheckpointAuthenticationRequired => {
                         b"native MCP checkpoint requires a bearer token\r\n"
                     }
+                    agent::AgentLaunchError::ModelTokenBudgetExhausted => {
+                        b"model token budget exhausted\r\n"
+                    }
                 });
                 return None;
             }
@@ -1277,6 +1280,7 @@ pub(super) fn https_status_label(status: clv_abi::net::HttpsStatus) -> &'static 
         TlsFailed => b"TLS failed",
         InvalidResponse => b"invalid response",
         TransmitBudgetExhausted => b"transmit budget exhausted",
+        ModelTokenBudgetExhausted => b"token budget exhausted",
         ReceiveBudgetExhausted => b"receive budget exhausted",
         EgressDenied => b"denied by guest-only egress policy",
         Offline => b"denied by offline egress policy",

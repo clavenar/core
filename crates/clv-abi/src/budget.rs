@@ -79,6 +79,8 @@ pub const REPLACEMENT_BYTES_BUDGET: usize = 5;
 
 /// Selects the token balance for the approved native model request.
 pub const MODEL_TOKEN_BUDGET: usize = 6;
+/// The model view carries a configured token ceiling in a3.
+pub const MODEL_TOKEN_LIMIT_CONFIGURED: usize = 1 << 4;
 
 pub const MODEL_TOKEN_RESERVATION: usize =
     PROMPT_TOKEN_LIMIT as usize + GENERATION_TOKEN_LIMIT as usize;

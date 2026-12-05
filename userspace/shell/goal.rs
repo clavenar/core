@@ -705,6 +705,7 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<(usize, Option<Program>)> {
         allow_mcp_call: options.allow_mcp_call,
         allow_mcp_read: options.allow_mcp_read,
         allow_native_model_plan: options.allow_native_model_plan,
+        model_token_limit: options.model_tokens,
         https_peer: options.https_peer.unwrap_or_default(),
         https_tx_limit: options.https_tx_bytes,
         https_rx_limit: options.https_rx_bytes,
@@ -851,9 +852,11 @@ fn show_budget(handle: Option<usize>, scope: GoalBudgetScope) {
             amount(https.remaining, &mut [0; DIGITS]),
         ]);
     }
-    if let Some(tokens) = goal::model_token_budget(handle, scope) {
+    if let Some((tokens, limit)) = goal::model_token_budget(handle, scope) {
         let (state, available, reserved, spent): (&[u8], _, _, _) = match tokens {
-            ModelTokenBudget::Available => (b"available", MODEL_TOKEN_RESERVATION, 0, 0),
+            ModelTokenBudget::Available => {
+                (b"available", limit.unwrap_or(MODEL_TOKEN_RESERVATION), 0, 0)
+            }
             ModelTokenBudget::Reserved => (b"reserved", 0, MODEL_TOKEN_RESERVATION, 0),
             ModelTokenBudget::Released => (b"released", 0, 0, 0),
             ModelTokenBudget::Measured { prompt, generated } => (

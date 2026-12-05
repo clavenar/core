@@ -1007,6 +1007,8 @@ pub struct CreatePolicy {
     pub allow_mcp_read: bool,
     /// Authorize one bounded decision from the peer's approved inference model.
     pub allow_native_model_plan: bool,
+    /// Optional token ceiling for the model grant.
+    pub model_token_limit: Option<usize>,
     /// Select the peer for all HTTPS grants in this goal.
     pub https_peer: HttpsPeer,
     /// Bound the cumulative request-tagged HTTPS Ethernet frames sent by netd.
@@ -1198,6 +1200,7 @@ impl CreatePolicy {
             allow_mcp_call,
             allow_mcp_read,
             allow_native_model_plan,
+            model_token_limit: None,
             https_peer,
             https_tx_limit,
             https_rx_limit,
@@ -1214,9 +1217,10 @@ const GOAL_CREATE_V8_WORDS: usize = GOAL_CREATE_V7_WORDS + 1 + MESSAGE_MAX_BYTES
 const GOAL_CREATE_V9_WORDS: usize = GOAL_CREATE_V8_WORDS + 1;
 const GOAL_CREATE_V10_WORDS: usize = GOAL_CREATE_V9_WORDS + SHA256_BYTES / 8;
 const GOAL_CREATE_V11_WORDS: usize = GOAL_CREATE_V10_WORDS + SHA256_BYTES / 8;
+const GOAL_CREATE_V12_WORDS: usize = GOAL_CREATE_V11_WORDS + 1;
 
-/// Maximum request storage. Version 11 adds the direct agent's ELF digest.
-pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V11_WORDS];
+/// Maximum request storage. Version 12 adds the model token ceiling.
+pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V12_WORDS];
 
 /// Request and result marker for the goal creation capability query on call 0.
 pub const PROBE_GOAL_CREATE_SUPPORT: usize = 0x434c_5647;
@@ -1280,10 +1284,11 @@ pub struct GoalCreateRequest {
 }
 
 impl GoalCreateRequest {
-    const LATEST_VERSION: u64 = 11;
+    const LATEST_VERSION: u64 = 12;
     const MAX_DURATION_MS: u64 = u64::MAX / 1_000_000;
     const REPLACEMENT_LIMIT: u64 = 1 << 18;
     const V11_REVIEWER_DIGEST: u64 = 1 << 19;
+    const V12_AGENT_DIGEST: u64 = 1 << 24;
 
     fn word_count(version: u64) -> Option<usize> {
         Some(match version {
@@ -1291,7 +1296,8 @@ impl GoalCreateRequest {
             8 => GOAL_CREATE_V8_WORDS,
             9 => GOAL_CREATE_V9_WORDS,
             10 => GOAL_CREATE_V10_WORDS,
-            Self::LATEST_VERSION => GOAL_CREATE_V11_WORDS,
+            11 => GOAL_CREATE_V11_WORDS,
+            Self::LATEST_VERSION => GOAL_CREATE_V12_WORDS,
             _ => return None,
         })
     }
@@ -1328,11 +1334,17 @@ impl GoalCreateRequest {
         let replacement_limit = self.files.rename.replacement_limit;
         let reviewer_digest = self.files.rename.reviewer_digest.as_ref();
         let agent_digest = self.policy.agent_digest.as_ref();
+        let model_token_limit = self.policy.model_token_limit;
         if reviewer_digest.is_some() && self.policy.required_reviewer != Some(Program::External) {
             return None;
         }
-        let version: u64 = if agent_digest.is_some() {
+        if model_token_limit.is_some() && !self.policy.allow_native_model_plan {
+            return None;
+        }
+        let version: u64 = if model_token_limit.is_some() {
             Self::LATEST_VERSION
+        } else if agent_digest.is_some() {
+            11
         } else if reviewer_digest.is_some() {
             10
         } else if replacement_limit.is_some() {
@@ -1345,8 +1357,11 @@ impl GoalCreateRequest {
         if version >= 10 && replacement_limit.is_some() {
             flags |= Self::REPLACEMENT_LIMIT;
         }
-        if version == 11 && reviewer_digest.is_some() {
+        if version >= 11 && reviewer_digest.is_some() {
             flags |= Self::V11_REVIEWER_DIGEST;
+        }
+        if version == 12 && agent_digest.is_some() {
+            flags |= Self::V12_AGENT_DIGEST;
         }
         output[..GOAL_CREATE_V7_WORDS].copy_from_slice(
             &[
@@ -1387,10 +1402,13 @@ impl GoalCreateRequest {
                 .as_flattened_mut()
                 .copy_from_slice(reviewer_digest.unwrap_or(&[0; SHA256_BYTES]));
         }
-        if let Some(digest) = agent_digest {
-            output[GOAL_CREATE_V10_WORDS..]
+        if version >= 11 {
+            output[GOAL_CREATE_V10_WORDS..GOAL_CREATE_V11_WORDS]
                 .as_flattened_mut()
-                .copy_from_slice(digest);
+                .copy_from_slice(agent_digest.unwrap_or(&[0; SHA256_BYTES]));
+        }
+        if let Some(limit) = model_token_limit {
+            output[GOAL_CREATE_V11_WORDS] = (limit as u64).to_le_bytes();
         }
         output.get(..Self::word_count(version)?)
     }
@@ -1412,11 +1430,16 @@ impl GoalCreateRequest {
             return None;
         }
         let has_limit = policy[1] & Self::REPLACEMENT_LIMIT != 0;
-        let has_v11_reviewer = policy[1] & Self::V11_REVIEWER_DIGEST != 0;
-        if (version < 10 && has_limit) || (version != 11 && has_v11_reviewer) {
+        let has_reviewer_digest = policy[1] & Self::V11_REVIEWER_DIGEST != 0;
+        let has_v12_agent = policy[1] & Self::V12_AGENT_DIGEST != 0;
+        if (version < 10 && has_limit)
+            || (version < 11 && has_reviewer_digest)
+            || (version != 12 && has_v12_agent)
+        {
             return None;
         }
-        policy[1] &= !(Self::REPLACEMENT_LIMIT | Self::V11_REVIEWER_DIGEST);
+        policy[1] &=
+            !(Self::REPLACEMENT_LIMIT | Self::V11_REVIEWER_DIGEST | Self::V12_AGENT_DIGEST);
         let required_text = if version >= 8 {
             let (length, words) = encoded
                 .get(GOAL_CREATE_V7_WORDS..GOAL_CREATE_V8_WORDS)?
@@ -1439,10 +1462,10 @@ impl GoalCreateRequest {
             .copied()
             .map(u64::from_le_bytes);
         let replacement_limit = match (version, has_limit, replacement_word) {
-            (9, _, Some(limit)) | (10..=11, true, Some(limit)) => {
+            (9, _, Some(limit)) | (10..=12, true, Some(limit)) => {
                 Some(usize::try_from(limit).ok()?)
             }
-            (10..=11, false, Some(0)) | (1..=8, false, None) => None,
+            (10..=12, false, Some(0)) | (1..=8, false, None) => None,
             _ => return None,
         };
         let [
@@ -1474,7 +1497,7 @@ impl GoalCreateRequest {
         let reviewer_bytes = encoded
             .get(GOAL_CREATE_V9_WORDS..GOAL_CREATE_V10_WORDS)
             .map(<[[u8; 8]]>::as_flattened);
-        let reviewer_digest = match (reviewer_bytes, version == 10 || has_v11_reviewer) {
+        let reviewer_digest = match (reviewer_bytes, version == 10 || has_reviewer_digest) {
             (Some(bytes), true) if policy.required_reviewer == Some(Program::External) => {
                 Some(bytes.try_into().ok()?)
             }
@@ -1482,13 +1505,20 @@ impl GoalCreateRequest {
             (Some(bytes), false) if bytes.iter().any(|&byte| byte != 0) => return None,
             (_, false) => None,
         };
-        if version == 11 {
-            policy.agent_digest = Some(
-                encoded[GOAL_CREATE_V10_WORDS..]
-                    .as_flattened()
-                    .try_into()
-                    .ok()?,
-            );
+        if version >= 11 {
+            let bytes = encoded[GOAL_CREATE_V10_WORDS..GOAL_CREATE_V11_WORDS].as_flattened();
+            if version == 11 || has_v12_agent {
+                policy.agent_digest = Some(bytes.try_into().ok()?);
+            } else if bytes.iter().any(|&byte| byte != 0) {
+                return None;
+            }
+        }
+        if version == 12 {
+            if !policy.allow_native_model_plan {
+                return None;
+            }
+            policy.model_token_limit =
+                Some(usize::try_from(u64::from_le_bytes(encoded[GOAL_CREATE_V11_WORDS])).ok()?);
         }
         Some(Self {
             policy,

@@ -35,6 +35,7 @@ pub(crate) struct GoalOptions<'a> {
     pub allow_mcp_call: bool,
     pub allow_mcp_read: bool,
     pub allow_native_model_plan: bool,
+    pub model_tokens: Option<usize>,
     pub preserve_files: [Option<&'a [u8]>; MAX_GOAL_RENAMES],
     pub required_text: Option<RenameText>,
     pub replacement_bytes: Option<usize>,
@@ -66,6 +67,9 @@ impl<'a> GoalOptions<'a> {
                 }
                 GoalFlag::HttpsRxBytes if matches!(command, GoalCommand::Create) => {
                     parse_count(rest, &mut options.https_rx_bytes)?
+                }
+                GoalFlag::ModelTokens if matches!(command, GoalCommand::Create) => {
+                    parse_count(rest, &mut options.model_tokens)?
                 }
                 GoalFlag::Egress
                     if matches!(command, GoalCommand::Create)

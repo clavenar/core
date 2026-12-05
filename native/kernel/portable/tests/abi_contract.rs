@@ -1,5 +1,7 @@
 use clv_abi::audit::EgressOperation;
-use clv_abi::goal::{EgressPolicy, GoalCreateRequest, GoalCreateSupport, GoalMonitorKind};
+use clv_abi::goal::{
+    EgressPolicy, EncodedGoalCreate, GoalCreateRequest, GoalCreateSupport, GoalMonitorKind,
+};
 use clv_abi::net::HttpsRequest;
 
 // Released native call numbers are shared by the independent RV64 and AMD64 ELFs.
@@ -94,8 +96,8 @@ syscall_numbers! {
 }
 
 // A raw request fixture independent of the current SDK encoder.
-fn goal_create_wire(version: u64) -> [[u8; 8]; 36] {
-    let mut words = [0; 36];
+fn goal_create_wire(version: u64) -> [[u8; 8]; 37] {
+    let mut words = [0; 37];
     words[0] = version;
     words[1] = 1; // One child.
     words[7..=9].fill(u64::MAX); // Unset directory and first-file handles.
@@ -110,6 +112,10 @@ fn goal_create_wire(version: u64) -> [[u8; 8]; 36] {
     }
     if version == 11 {
         words[31..35].fill(0x9292_9292_9292_9292); // Direct agent digest.
+    }
+    if version == 12 {
+        words[2] = 1 << 23; // Native model grant.
+        words[35] = 2079;
     }
     words.map(u64::to_le_bytes)
 }
@@ -144,22 +150,41 @@ goal_create_layouts! {
     goal_create_v9(9, 216),
     goal_create_v10(10, 248),
     goal_create_v11(11, 280),
+    goal_create_v12(12, 288),
+}
+
+#[test]
+fn goal_model_ceiling_round_trips_with_both_elf_pins() {
+    let mut wire = goal_create_wire(12);
+    wire[2] = ((1u64 << 23) | (1 << 24) | (1 << 19) | (1 << 17) | (1 << 5)).to_le_bytes();
+    wire[27..31].fill([0x51; 8]);
+    wire[31..35].fill([0x92; 8]);
+    let decoded = GoalCreateRequest::decode(&wire[..36]).unwrap();
+    assert_eq!(decoded.policy.model_token_limit, Some(2079));
+    assert_eq!(decoded.policy.agent_digest, Some([0x92; 32]));
+    assert_eq!(decoded.files.rename.reviewer_digest, Some([0x51; 32]));
+    let mut encoded: EncodedGoalCreate = [[0; 8]; _];
+    assert_eq!(decoded.encode(&mut encoded).unwrap(), &wire[..36]);
+
+    let mut ungranted = goal_create_wire(12);
+    ungranted[2] = [0; 8];
+    assert!(GoalCreateRequest::decode(&ungranted[..36]).is_none());
 }
 
 #[test]
 fn rejects_unadvertised_goal_creation_layouts() {
-    for version in [0, 12, 64, u64::MAX] {
+    for version in [0, 13, 64, u64::MAX] {
         let wire = goal_create_wire(version);
         assert!(GoalCreateRequest::decode(&wire[..11]).is_none());
     }
-    for version in [0, 12, 64, u32::MAX] {
+    for version in [0, 13, 64, u32::MAX] {
         assert!(!GoalCreateSupport::CURRENT.supports_version(version));
     }
 }
 
 #[test]
 fn goal_creation_capability_registers_stay_stable() {
-    let registers = [0x434c_5647, 0x7ff, 0x7, 280];
+    let registers = [0x434c_5647, 0xfff, 0x7, 288];
     assert_eq!(GoalCreateSupport::CURRENT.registers(), registers);
     assert_eq!(
         GoalCreateSupport::from_registers(registers),
@@ -558,7 +583,7 @@ fn native_egress_selector_values_are_stable() {
 
 #[test]
 fn goal_child_limit_is_checked_before_encoding_and_after_copy() {
-    let mut output = [[0; 8]; 35];
+    let mut output: EncodedGoalCreate = [[0; 8]; _];
     for children in [0, 4, u64::MAX] {
         assert!(decode_goal_fields(1, 11, &[(1, children)]).is_none());
         let mut request = decode_goal_fields(7, 17, &[]).unwrap();
@@ -573,7 +598,7 @@ fn goal_child_limit_is_checked_before_encoding_and_after_copy() {
 
 #[test]
 fn goal_timeout_encoding_rejects_duration_overflow() {
-    let mut output = [[0; 8]; 35];
+    let mut output: EncodedGoalCreate = [[0; 8]; _];
     let largest = u64::MAX / 1_000_000;
     let mut allowed = decode_goal_fields(7, 17, &[(10, largest)]).unwrap();
     assert!(allowed.encode(&mut output).is_some());
@@ -584,7 +609,7 @@ fn goal_timeout_encoding_rejects_duration_overflow() {
 
 #[test]
 fn durable_goal_accepts_offline_policy_without_accepting_guest_only() {
-    let mut output = [[0; 8]; 35];
+    let mut output: EncodedGoalCreate = [[0; 8]; _];
     let flags = (1 << 7) | (1 << 20);
     let mut allowed = decode_goal_fields(7, 17, &[(2, flags)]).unwrap();
     assert!(allowed.encode(&mut output).is_some());
@@ -611,7 +636,7 @@ fn capability_query_checks_wire_alignment_without_capping_future_decoders() {
 
 #[test]
 fn preserved_file_count_cannot_exceed_the_batch_limit() {
-    let mut output = [[0; 8]; 35];
+    let mut output: EncodedGoalCreate = [[0; 8]; _];
     let mut request = decode_goal_fields(7, 17, &[(2, 1 << 6), (9, 1), (11, 2)]).unwrap();
     assert!(request.encode(&mut output).is_some());
     request.policy.rename_limit = 1;

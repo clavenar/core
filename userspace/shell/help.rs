@@ -98,6 +98,7 @@ entries! {
         "  --allow-mcp-call" => "Authorize one call to the peer's approved MCP tool",
         "  --allow-mcp-read" => "Authorize one read of the peer's approved MCP resource",
         "  --allow-native-model-plan" => "Authorize one native model plan",
+        "  --model-tokens N" => "Limit model tokens",
         "  --https-peer PEER" => "Select primary (default), secondary, tertiary, quaternary or peer5 through peer8",
         "  --https-tx-bytes N" => "Limit Ethernet bytes sent for all HTTPS grants on this goal",
         "  --https-rx-bytes N" => "Limit Ethernet bytes delivered for all HTTPS grants on this goal",

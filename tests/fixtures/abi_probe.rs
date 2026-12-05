@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use clv::goal::{EgressPolicy, running_create_support};
+use clv::goal::{GoalCreateSupport, running_create_support};
 use clv::wasm::{
     WasmInterpreterLimits, WasmLimits, WasmModuleLimits, hash_wasi_import_list,
     running_command_import, running_interpreter_limits, running_limits, running_module_limits,
@@ -65,18 +65,7 @@ pub extern "C" fn _start() -> ! {
     let Some(support) = running_create_support() else {
         clv::exit(3);
     };
-    if support.maximum_bytes != 280
-        || !(1..=11).all(|version| support.supports_version(version))
-        || support.supports_version(0)
-        || support.supports_version(12)
-        || ![
-            EgressPolicy::Scoped,
-            EgressPolicy::GuestOnly,
-            EgressPolicy::Offline,
-        ]
-        .into_iter()
-        .all(|policy| support.supports_egress(policy))
-    {
+    if support != GoalCreateSupport::CURRENT {
         clv::exit(4);
     }
     clv::print(clv_abi::COMPATIBLE_ABI_VERSIONS.as_bytes());

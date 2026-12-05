@@ -9,7 +9,7 @@ use clv_abi::audit::{
 };
 use clv_abi::budget::{
     CPU_TIME_NANOSECONDS, CPU_TIME_USAGE, GoalBudgetScope, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET,
-    MODEL_TOKEN_BUDGET, READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
+    MODEL_TOKEN_BUDGET, MODEL_TOKEN_LIMIT_CONFIGURED, READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
 };
 use clv_abi::goal::{
     GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_DURABLE_FAILURE,
@@ -56,10 +56,17 @@ pub(super) fn budget(scheduler: &Scheduler, frame: &mut TrapFrame) -> usize {
             _ => return SYSCALL_ERROR,
         },
         REPLACEMENT_BYTES_BUDGET => budgets.replacement.registers(),
-        MODEL_TOKEN_BUDGET => match budgets.model_tokens {
-            Some(tokens) => tokens.registers(),
-            None => return SYSCALL_ERROR,
-        },
+        MODEL_TOKEN_BUDGET => {
+            let Some((tokens, limit)) = budgets.model_tokens else {
+                return SYSCALL_ERROR;
+            };
+            let (mut flags, prompt, generated) = tokens.registers();
+            if let Some(limit) = limit {
+                flags |= MODEL_TOKEN_LIMIT_CONFIGURED;
+                frame.results()[3] = limit;
+            }
+            (flags, prompt, generated)
+        }
         _ => {
             let (flags, available, reserved, spent) = budgets.reply.registers();
             frame.results()[1..].copy_from_slice(&[available, reserved, spent]);

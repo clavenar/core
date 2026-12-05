@@ -784,6 +784,9 @@ impl Scheduler {
                     }
                 });
             }
+            if operation == HttpsRequest::ModelPlan && !goal.can_reserve_model_tokens() {
+                return Err(AgentLaunchError::ModelTokenBudgetExhausted);
+            }
             if journal.operation.is_some()
                 || options.suspended
                 || (program != Program::Hello && executable.is_none())
@@ -1516,6 +1519,7 @@ impl Scheduler {
             allow_mcp_call: false,
             allow_mcp_read: false,
             allow_native_model_plan: false,
+            model_token_limit: None,
             https_peer: Default::default(),
             https_tx_limit: None,
             https_rx_limit: None,

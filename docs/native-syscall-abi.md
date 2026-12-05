@@ -873,7 +873,7 @@ agent's reply-byte allowance.
 
 | Call | Arguments | Result in `a0` |
 | --- | --- | --- |
-| 33 `goal_create` | `a0` user request address, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6, 136 for version 7, 208 for version 8, 216 for version 9, 248 for version 10, 280 for version 11). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
+| 33 `goal_create` | `a0` user request address, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6, 136 for version 7, 208 for version 8, 216 for version 9, 248 for version 10, 280 for version 11, 288 for version 12). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
 | 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for the guest-only flag, 2 for HTTPS policy, 5 for the selected HTTPS peer policy fingerprint, 7 for egress policy). Set `a0=0` for views 3 (rename journal) and 4 (durable batch digest). Views 4 and 5 take the output address in `a2` and capacity in `a3`. | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). View 1 returns the guest-only flag. View 7 returns 0 for grant-controlled, 1 for guest-only or 2 for offline. The HTTPS view returns the peer, unused grant mask and peer exchange timeout in milliseconds in `a0`–`a2`. View 3 returns the format, writable flag, generation and CRC-32 in `a0`–`a3`. View 4 returns 32 in `a0`, generation in `a1`, CRC-32 in `a2` and committed RamFS revision or zero in `a3`. View 5 copies 32 bytes and returns their count in `a0`. Failure returns -1 in `a0`. |
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved goal snapshot](#replay-after-goal-close), 1 while running |
@@ -896,7 +896,7 @@ agent's reply-byte allowance.
 | 53 `spawn_with_file_arg` | `a0` program selector, `a1` shell file handle, `a2` argument address, `a3` argument length | Fresh child handle with a read-only file and an `Argument` request |
 | 54 `agent_delegate_with_file_arg` | `a0` agent handle, `a1` program selector, `a2` reply bytes, `a3` argument address, `a4` argument length | Fresh helper handle with the delegated read-only file and an `Argument` request |
 | 55 `goal_read_audit` | `a0`–`a2` as in call 50, with `a3` selecting the [history view](#read-audit) (0 or 1) and `a4` selecting the read-denial total (0 or 2–5) | Retained read entry count (0–4), overwritten count in `a1`, lifetime bytes delivered in `a2` and selected denial total in `a3`, or -1 on failure |
-| 56 `agent_run_with_request` | `a0` goal, `a1` program, `a2` flags, `a3` optional agent reply allowance, `a4` request address, `a5` request length | Fresh agent handle, with its child launch handle in `a1`. On -1, `a1` is 0 for a generic failure, 1 for a guest-only host checkpoint denial, 2 for an agent ELF digest mismatch, 3 for a guest-only native HTTPS checkpoint denial, 4 for an unusable native checkpoint replacement generation, 5 when the selected MCP peer requires a bearer token, 6 for an offline host checkpoint denial or 7 for an offline native HTTPS checkpoint denial. |
+| 56 `agent_run_with_request` | `a0` goal, `a1` program, `a2` flags, `a3` optional agent reply allowance, `a4` request address, `a5` request length | Fresh agent handle, with its child launch handle in `a1`. On -1, `a1` is 0 for a generic failure, 1 for a guest-only host checkpoint denial, 2 for an agent ELF digest mismatch, 3 for a guest-only native HTTPS checkpoint denial, 4 for an unusable native checkpoint replacement generation, 5 when the selected MCP peer requires a bearer token, 6 for an offline host checkpoint denial, 7 for an offline native HTTPS checkpoint denial or 8 for an insufficient model token allowance. |
 | 57 `goal_revoke_file` | `a0` goal handle | `a0` is 0 for an owned goal, including a repeat call, or -1 for an invalid handle or caller. On success, `a1` is 1 if this call discarded a batch that used the grant, and `a2` holds its discarded content flags. |
 | 58 `goal_grant_file_to_with_arg` | `a0` goal handle, `a1` shell file handle, `a2` helper selector, `a3` literal address, `a4` literal length (0–64 bytes) | 0 when the file and its argument restriction are attached, -1 on rejection |
 | 59 `agent_status_with_definition` | `a0` agent handle, `a1` shell stack destination, `a2` capacity in bytes | Same status registers as call 39, plus a 34-byte definition record in the buffer |
@@ -1065,10 +1065,11 @@ word to the preceding version. Version 8 adds nine words to version 7.
 Version 9 appends one word to version 8. Version 10 appends four words to
 version 9 for the required external reviewer's boot ELF digest. Version 11
 appends four words to version 10 for the direct agent's boot ELF digest.
+Version 12 adds one word for the model token ceiling.
 
 | Word | Meaning |
 | --- | --- |
-| 0 | Request version (1–11) |
+| 0 | Request version (1–12) |
 | 1 | Lifetime child limit (1, 2 or 3) |
 | 2 | Policy flags |
 | 3 | Total reply bytes when flag bit 0 is set |
@@ -1085,20 +1086,21 @@ appends four words to version 10 for the direct agent's boot ELF digest.
 | 14 | Whole-goal CPU-time limit in milliseconds, zero for unlimited (version 5 onward) |
 | 15 | Combined CPU-time limit for delegated helpers in milliseconds, zero for unlimited (version 6 onward) |
 | 16 | Total HTTPS receive bytes when flag bit 15 is set, otherwise zero (version 7 onward) |
-| 17 | Required publication text length, 1–64 bytes in version 8 and 0–64 bytes in versions 9–11 |
+| 17 | Required publication text length, 1–64 bytes in version 8 and 0–64 bytes in versions 9–12 |
 | 18–25 | Required text bytes followed by zero padding (version 8 onward) |
-| 26 | Total replacement and creation bytes allowed in one staged batch (version 9 or versions 10–11 with bit 18 set, otherwise zero) |
-| 27–30 | Required reviewer's 32 raw SHA-256 bytes in digest order (version 10 or version 11 with bit 19 set, otherwise zero) |
-| 31–34 | Required direct agent's 32 raw SHA-256 bytes in digest order (version 11) |
+| 26 | Total replacement and creation bytes allowed in one staged batch (version 9 or versions 10–12 with bit 18 set, otherwise zero) |
+| 27–30 | Required reviewer's 32 raw SHA-256 bytes in digest order (version 10 or versions 11–12 with bit 19 set, otherwise zero) |
+| 31–34 | Required direct agent's 32 raw SHA-256 bytes in digest order (version 11 or version 12 with bit 24 set, otherwise zero) |
+| 35 | Maximum native model tokens, including zero (version 12) |
 
 The kernel retains the optional literal with the goal. RamFS checks for
 the exact byte sequence in the contents that would be published for each
-staged file. A missing match blocks the whole batch. Versions 9–11 use a zero
+staged file. A missing match blocks the whole batch. Versions 9–12 use a zero
 length and zero padding to omit this postcondition.
 
 Version 9 limits the sum of replacement and creation payload lengths in
 the staged batch. Renames and deletions contribute zero bytes. A zero limit permits
-empty contents. Versions 10–11 apply the same limit when bit 18 is set.
+empty contents. Versions 10–12 apply the same limit when bit 18 is set.
 With that bit clear, word 26 must be zero and the staged byte allowance is
 unlimited. `goal create --replacement-bytes N` selects version 9 when no
 program digest is supplied.
@@ -1151,7 +1153,7 @@ bits 0–5 for the probe, initialization, discovery, invocation, resource read a
 respectively. Admission clears the operation's bit. The configured
 peer timeout in milliseconds is returned in `a2`. The shell reads
 these settings through `goal status --https`.
-Bit 13 enables a finite HTTPS transmit allowance in versions 4–11. A clear bit
+Bit 13 enables a finite HTTPS transmit allowance in versions 4–12. A clear bit
 gives an unlimited allowance. Versions 1–3 have an unlimited transmit balance.
 
 Bit 14 sets the guest-only policy for the lifetime of the goal. This blocks
@@ -1166,24 +1168,28 @@ owner can collect normal console output and approve local file publication.
 Bits 14 and 20 are mutually exclusive. Clearing both selects grant-controlled
 egress. [Offline walkthrough](qemu-walkthroughs.md#keep-a-reviewed-goal-offline) · [Guest-only walkthrough](qemu-walkthroughs.md#use-a-guest-only-goal)
 
-Bit 15 enables a finite HTTPS receive allowance in versions 7–11, including a
+Bit 15 enables a finite HTTPS receive allowance in versions 7–12, including a
 zero-byte allowance. Earlier versions and requests with bit 15 clear have
 an unlimited receive balance.
 
 Bit 17 selects the boot-loaded external ELF as the supervisor in versions
-7–11. It requires bit 5 and a successfully loaded external image. For durable
+7–12. It requires bit 5 and a successfully loaded external image. For durable
 goals, the default supervisor is `echo`.
 Version 10 requires bits 5 and 17. Goal creation compares the supplied
 digest against the loaded `external` image before assigning a goal handle
 or retaining any file. The shell selects version 10 with
 `--require-rename-review external --reviewer-sha256 SHA256`.
-Version 11 uses bit 19 to include that same reviewer constraint. The shell
-selects version 11 with `--agent-sha256 SHA256`. Goal creation requires at
+Versions 11 and 12 use bit 19 to include that same reviewer constraint. The
+shell selects version 11 for an agent digest with no explicit model token
+ceiling. Goal creation requires at
 least one loaded external ELF with the requested agent digest. Each direct
 agent launch checks the selected image before assigning launch handles,
 reserving reply bytes or issuing startup grants. A mismatch returns -1
 with reason 2 in `a1`. Other goal children use the existing capability
 rules.
+
+Version 12 requires bit 23 and carries the model token ceiling from
+`--model-tokens N`. Bit 24 includes the direct agent digest in this layout.
 
 A matching external agent can run `find-greeting@2`, `find-greeting@7`,
 `organize-file@4` or `organize-file@5` through call 56 with the
@@ -2664,12 +2670,15 @@ generated tokens before the network service can send frames.
 
 | State in `a0` | Accounting |
 | --- | --- |
-| 8 | The grant is available with a ceiling of 2,080 tokens. |
+| 8 | The grant is available with its configured ceiling, or 2,080 tokens by default. |
 | 9 | The kernel holds all 2,080 tokens while the request is live or its outcome is unknown. |
 | 10 | The exchange ended before transmitting a frame. The reservation is released. |
 | 11 | A verified reply settled the reservation with prompt tokens in `a1` and generated tokens in `a2`. |
 
-Values in `a1` and `a2` are zero for states 8–10. An ungranted model
+With a configured ceiling, `a0` includes bit 4 and `a3` carries the
+ceiling. A ceiling below 2,080 makes an ordinary admission return HTTPS
+status 26 before dispatch. A checkpointed launch fails before writing
+its pending record. Values in `a1` and `a2` are zero for states 8–10. An ungranted model
 operation or a goal without a model grant cannot reserve tokens. Once
 admission consumes the grant, the unused portion of the reservation is
 unavailable for a new exchange. Scope 1 preserves the finished balance

@@ -28,8 +28,8 @@ use clv_abi::audit::{
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action, tool_text};
 use clv_abi::budget::{
-    CpuTimeNanos, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ModelTokenBudget, ReadBudget,
-    ReplacementBudget, ReplyBudget,
+    CpuTimeNanos, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, MODEL_TOKEN_RESERVATION,
+    ModelTokenBudget, ReadBudget, ReplacementBudget, ReplyBudget,
 };
 use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CreateOptions, CreatePolicy,
@@ -151,6 +151,7 @@ pub(super) struct Goal {
     https_tx: HttpsTxBudget,
     https_rx: HttpsRxBudget,
     https_grants: u8,
+    model_token_limit: Option<usize>,
     model_tokens: Option<ModelTokenBudget>,
     mcp_token: Option<McpToken>,
     reads: GoalReads,
@@ -175,7 +176,7 @@ pub(crate) struct GoalBudgets {
     pub(crate) reply: ReplyBudget,
     pub(crate) https_tx: HttpsTxBudget,
     pub(crate) https_rx: HttpsRxBudget,
-    pub(crate) model_tokens: Option<ModelTokenBudget>,
+    pub(crate) model_tokens: Option<(ModelTokenBudget, Option<usize>)>,
     pub(crate) cpu: CpuTimeNanos,
     pub(crate) helper_cpu: CpuTimeNanos,
     pub(crate) read: ReadBudget,
@@ -202,6 +203,11 @@ impl Goal {
             EgressPolicy::GuestOnly => Some(EgressDenial::GuestOnly),
             EgressPolicy::Offline => Some(EgressDenial::Offline),
         }
+    }
+
+    fn can_reserve_model_tokens(&self) -> bool {
+        self.model_token_limit
+            .is_none_or(|limit| limit >= MODEL_TOKEN_RESERVATION)
     }
 
     fn new(
@@ -238,6 +244,7 @@ impl Goal {
                 received: 0,
             },
             https_grants,
+            model_token_limit: policy.model_token_limit,
             model_tokens: policy
                 .allow_native_model_plan
                 .then_some(ModelTokenBudget::Available),
@@ -329,7 +336,9 @@ impl Goal {
             reply: self.budget(),
             https_tx: self.https_tx,
             https_rx: self.https_rx,
-            model_tokens: self.model_tokens,
+            model_tokens: self
+                .model_tokens
+                .map(|tokens| (tokens, self.model_token_limit)),
             cpu: self.cpu.balance(),
             helper_cpu: self.helper_cpu.balance(),
             read,

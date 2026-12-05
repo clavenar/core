@@ -3016,7 +3016,7 @@ The guest checks `GET /api/status` before sending one `POST /api/chat`
 with a fixed planning prompt. [Ollama chat API](https://docs.ollama.com/api/chat)
 
 ```text
-goal create --https-peer secondary --allow-native-model-plan --reply-bytes 5
+goal create --https-peer secondary --allow-native-model-plan --model-tokens 2080 --reply-bytes 5
 agent run hello --native-model-plan
 wait hello
 recv hello
@@ -3035,6 +3035,11 @@ and ended without a verified reply keeps the reservation in
 `goal budget --last-closed`. The boot owner can exercise
 local denials and invalid provider replies with the `mcp-peers` fixture.
 [Native HTTPS model ABI](native-syscall-abi.md#native-https-model-plan)
+
+With `--model-tokens 2079`, the fixed request exceeds the ceiling and
+`recv hello` reports `native model plan token budget exhausted`.
+The refusal uses no Ethernet bytes. A checkpointed launch checks the same
+ceiling before saving its pending record.
 
 With a writable `CLVCHK01` journal attached, replace the launch in that
 sequence with `agent run --checkpoint hello --native-model-plan`. After

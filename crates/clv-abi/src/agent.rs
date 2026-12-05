@@ -397,6 +397,7 @@ pub enum AgentLaunchError {
     CheckpointAuthenticationRequired = 5,
     OfflineHostCheckpoint = 6,
     OfflineNativeCheckpoint = 7,
+    ModelTokenBudgetExhausted = 8,
 }
 
 impl AgentLaunchError {
@@ -409,6 +410,7 @@ impl AgentLaunchError {
             5 => Self::CheckpointAuthenticationRequired,
             6 => Self::OfflineHostCheckpoint,
             7 => Self::OfflineNativeCheckpoint,
+            8 => Self::ModelTokenBudgetExhausted,
             _ => Self::Unavailable,
         }
     }

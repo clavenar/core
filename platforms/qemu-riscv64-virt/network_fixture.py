@@ -790,7 +790,7 @@ def send_dns_answer(host, query, address, profile=default_https):
 def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout_ms=None,
                      allowance=None, peer=None, tx_limit=None, rx_limit=None, egress=None,
                      bearer=None, program="hello", agent_digest=None, checkpoint=False,
-                     replace_checkpoint=None):
+                     replace_checkpoint=None, model_tokens=None):
     if allowance is None:
         allowance = {"https-probe": 24, "mcp-init": 16, "mcp-list": 12, "mcp-call": 14, "mcp-read": 14,
                      "native-model-plan": 5}[operation]
@@ -806,6 +806,8 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
         command += f" --https-tx-bytes {tx_limit}"
     if rx_limit is not None:
         command += f" --https-rx-bytes {rx_limit}"
+    if model_tokens is not None:
+        command += f" --model-tokens {model_tokens}"
     if egress is not None:
         command += f" --egress {egress}"
     if timeout_ms is not None:
@@ -2258,13 +2260,14 @@ def require_model_tokens(budget, state, *, available=0, reserved=0, spent=0):
 
 
 def check_model_exchange(host, guest, *, credentials, profile, case, cached=False, allowance=None,
-                         checkpoint=False, replace_checkpoint=None, hold_reply=None):
+                         checkpoint=False, replace_checkpoint=None, hold_reply=None, model_tokens=None):
     operation = "native-model-plan"
     trace = bytearray()
     limit = 32768
     allowance = start_https_goal(
         guest, trace, operation=operation, peer=profile.selection, allowance=allowance,
         tx_limit=limit, rx_limit=limit, checkpoint=checkpoint, replace_checkpoint=replace_checkpoint,
+        model_tokens=model_tokens,
     )
     link = CountingLink(host)
     resolve_tls_peer(
@@ -2326,6 +2329,17 @@ def check_native_model(host, guest, log, *, credentials, profile):
         raise RuntimeError("The ungranted model request reserved tokens or sent traffic")
     verified("model_plan_requires_egress_and_grant", "Host verified zero frames for denied native model plans")
 
+    for ceiling in (0, 2079):
+        allowance = start_https_goal(
+            guest, bytearray(), operation=operation, peer=profile.selection, model_tokens=ceiling, tx_limit=32768,
+        )
+        refused = finish_https_goal(guest, b"native model plan token budget exhausted", allowance=allowance)
+        require_model_tokens(refused, "available", available=ceiling)
+        require_transmit_balance(refused, 0, 32768)
+        require_receive_balance(refused, 0)
+        if select([host], [], [], 0.1)[0]:
+            raise RuntimeError("The insufficient model token allowance sent frames")
+
     allowance = start_https_goal(guest, bytearray(), operation=operation, peer=profile.selection, tx_limit=1)
     blocked = finish_https_goal(guest, b"native model plan transmit budget exhausted", allowance=allowance)
     require_transmit_balance(blocked, 0, 1)
@@ -2336,7 +2350,8 @@ def check_native_model(host, guest, log, *, credentials, profile):
 
     for case in ("complete", "skip", "cloud-enabled", "wrong-model", "over-token-limit", "tool-call"):
         check_model_exchange(host, guest, credentials=credentials, profile=profile,
-                             case=case, cached=case != "complete")
+                             case=case, cached=case != "complete",
+                             model_tokens=2080 if case == "complete" else None)
     check_model_exchange(host, guest, credentials=credentials, profile=profile,
                          case="complete", cached=True, allowance=4)
     verified("model_plan_checks_local_provider_and_reply",
@@ -3228,6 +3243,13 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
                 or select([host], [], [], 0.1)[0] or journal.read_bytes() != original):
             raise RuntimeError("The offline model checkpoint changed the journal or sent frames")
         guest_command(guest, "goal close")
+        allowed = guest_command(guest, create + " --model-tokens 2079").splitlines()
+        denied = guest_command(guest, launch).splitlines()
+        if (not any(line.startswith(b"goal created ") for line in allowed)
+                or b"model token budget exhausted" not in denied
+                or select([host], [], [], 0.1)[0] or journal.read_bytes() != original):
+            raise RuntimeError("The insufficient model token allowance mutated the checkpoint or sent frames")
+        guest_command(guest, "goal close")
         exchange(host, guest, checkpoint=True)
 
     def read_only(host, guest, log, *, state, generation, size, expected):
@@ -3287,6 +3309,8 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
              "Host verified cold recovery of a model decision and its generation-checked replacement")
     verified("model_plan_checkpoint_retains_limited_usage",
              "Host verified measured token usage survived a reply-limit failure and cold recovery")
+    verified("model_plan_honors_goal_token_ceiling",
+             "Host verified zero frames and unchanged storage below the required model reservation")
     verified("model_plan_audit_respects_reply_allowance",
              "Host verified model usage remains visible with the decision fingerprint withheld")
 
