@@ -951,6 +951,11 @@ boot archive. The launcher checks the pinned release before staging input.
 The kernel enforces the label at file grant, directory lookup and read.
 The receipt records the input classification and digest.
 
+Core 0.11.229 runs the Native Confidential classifier under paired
+qualification with a labeled boot input. Offline verification rebuilds
+each derived archive from the signed bundle's worker, module and input and
+matches its digest to the measured boot receipts.
+
 Managed local goals confirm their egress policy from guest status when
 the pinned release advertises offline policy support. Publication and
 classifier goals use `offline`. Protected search confirms `guest-only`

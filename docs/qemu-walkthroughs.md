@@ -6728,6 +6728,11 @@ receipt includes `input_classification`, `input_sha256` and the derived
 archive digest. Packaged public samples can still run with protected
 execution and results.
 
+The paired deployment qualification labels the Native classifier input on
+each QEMU profile. Its offline verifier reconstructs the exact boot archive
+from the signed bundle and compares it with the measured digest.
+[Verify a deployment offline](../README.md#verify-one-deployment-revision)
+
 ### Use a guest-only goal
 
 Choose `--egress guest-only` at goal creation to block native HTTPS and

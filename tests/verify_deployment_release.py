@@ -56,6 +56,7 @@ from release_qualification import (
     QUALIFICATION_NAMESPACE,
     RETAINED_WASI_RESULT_SHA256, STORAGE_FILESYSTEM,
     archive_approval, compare_native_device_io,
+    confidential_score_boot, confidential_wasi_spec,
     confirm_firecracker_checkpoint, confirm_firecracker_publication, confirm_firecracker_snapshot,
     confirm_firecracker_wasi_receipts,
     confirm_confidential_wasi, confirm_hosted_outcome_retry, confirm_hosted_workspace_review,
@@ -68,6 +69,7 @@ from release_qualification import (
     measured_digest, native_model_checkpoint_request, qualified_unleashed_qemu_digest,
     qualification_bytes, qualification_digest, read_signed_qualification, report_value, require_native_journal_filesystems,
     require_native_journal_retirement, require_native_publication_retirement, require_wasi_command_imports,
+    requires_confidential_boot_wasi,
     retained_worker_import_receipt, verify_native_qualification, verify_snapshot_qboot_receipts,
     verify_wasi_command_import_observation,
 )
@@ -777,7 +779,7 @@ def verify_saved_boot_pins(report, options):
         verify_uefi_snapshot_receipts(acceptance)
         verify_uboot_snapshot_receipt(acceptance)
         command = acceptance.get("wasi_command")
-        if isinstance(command, dict) and "packaged_command" in command:
+        if requires_confidential_boot_wasi(report) or (isinstance(command, dict) and "packaged_command" in command):
             for arch, directory in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle)):
                 verify_native_qualification(boot_bundle(directory, report["native"][arch]["manifest_sha256"]), report)
     snapshots = acceptance.get("native_snapshots") if isinstance(acceptance, dict) else None
@@ -944,7 +946,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         if stream is not None:
             identity["wasi_stream_input_sha256"] = release["wasi_stream"]["input"]["sha256"]
         for field in ("goal_create_layouts", "goal_create_support", "microvm_virtio_block",
-                      "native_model_checkpoint_ceiling"):
+                      "native_model_checkpoint_ceiling", "confidential_boot_input"):
             if field in release:
                 identity[field] = release[field]
         if "native_abi_probe" in release:
@@ -2075,10 +2077,8 @@ def qualify_confidential_wasi(runtime, report, options, profile, data, baseline,
               "worker_sha256": summary["worker_sha256"], "policy_sha256": summary["sandbox_sha256"],
               "classification": summary["egress"], "result_sha256": digest, "reply_bytes": reply_bytes}
 
-    spec = {"schema": 1, "definition": "wasi-command", "classification": "confidential", "packaged_sample": "linear_score",
-            "arguments": baseline["arguments"], "expected_imports_sha256": imports, "expected_result_sha256": digest}
-    if "fuel_limit" in baseline:
-        spec["fuel"] = baseline["fuel_limit"]
+    boot_input = requires_confidential_boot_wasi(report)
+    spec = confidential_wasi_spec(baseline, boot_input=boot_input)
     pinned_spec = runtime / "confidential.json"
     encoded = qualification_bytes(spec)
     pinned_spec.write_bytes(encoded)
@@ -2090,7 +2090,11 @@ def qualify_confidential_wasi(runtime, report, options, profile, data, baseline,
                      "module_sha256": module, "input_sha256": input_pin, "spec_sha256": spec_pin,
                      "imports_sha256": imports, "inspected_imports_sha256": imports, "reply_bytes": reply_bytes,
                      "read_bytes": module_bytes + input_bytes}
+    if boot_input:
+        expected_goal["input_classification"] = "confidential"
     native = []
+    derived = {}
+    publisher = load_publisher_key(options.native_publisher_key) if options.native_publisher_key is not None else None
     for arch, accelerator in profiles:
         approved = report["native"][arch]
         directory = runtime / f"confidential-{arch}-{accelerator}"
@@ -2102,6 +2106,17 @@ def qualify_confidential_wasi(runtime, report, options, profile, data, baseline,
             command.extend(["--bundle-publisher-key", options.native_publisher_key.resolve()])
         if qemu_pins[arch] is not None:
             command.extend(["--qemu-sha256", qemu_pins[arch]])
+        initrd = approved["initrd_sha256"]
+        if boot_input:
+            if arch not in derived:
+                release = boot_bundle(bundle, approved["manifest_sha256"], verify_files=True, publisher_key=publisher)
+                files, archive, inputs = confidential_score_boot(release, module, input_pin)
+                if inputs["bytes"] != module_bytes or inputs["input"]["bytes"] != input_bytes:
+                    raise ValueError("the Native Confidential boot inputs differ from the approved workload")
+                derived[arch] = files, archive
+            (code, stdin), initrd = derived[arch]
+            command.extend(["--wasi-command", code, "--module-sha256", module, "--wasi-stdin-file", stdin,
+                            "--stdin-sha256", input_pin])
         launch = managed_bridge_command("Confidential WASI command", command, 16, machine=directory)
         record = decode_json(read_limited(directory / "machine.json", 64 * 1024))
         goal = record["goal"]
@@ -2109,7 +2124,8 @@ def qualify_confidential_wasi(runtime, report, options, profile, data, baseline,
                 or record["broker_session"] is not None
                 or record["architecture"] != arch or record["accelerator"] != accelerator
                 or record["release"]["manifest_sha256"] != approved["manifest_sha256"]
-                or record["kernel_sha256"] != approved["kernel_sha256"] or record["initrd_sha256"] != approved["initrd_sha256"]
+                or record["kernel_sha256"] != approved["kernel_sha256"] or record["initrd_sha256"] != initrd
+                or boot_input and record.get("derived_initrd_sha256") != initrd
                 or record.get("qemu_sha256") != qemu_pins[arch] or goal["state"] != "completed"
                 or {"wasi_status", "worker_exit_status", "stdout_hex"} & goal.keys()
                 or any(goal.get(field) != value for field, value in expected_goal.items())):
