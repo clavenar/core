@@ -93,8 +93,9 @@ Native architecture. [Recover an earlier committed tree](docs/qemu-walkthroughs.
 
 An approved tree can also supply one historical file to the existing
 reviewed creation or replacement goal. Core 0.11.206 grants the exact
-retained contents up to 256 bytes. The guest commits a new generation
-against the current base. [Restore one reviewed file](docs/qemu-walkthroughs.md#restore-one-file-as-a-reviewed-update)
+retained contents up to 256 bytes. Core 0.11.207 can recreate a deleted
+file under a directory retained in the current tree. The guest commits
+a new generation against the current base. [Restore one reviewed file](docs/qemu-walkthroughs.md#restore-one-file-as-a-reviewed-update)
 
 The standalone network launcher accepts a pinned TLS bundle and one
 operator-configured TAP interface. A managed native MCP call records

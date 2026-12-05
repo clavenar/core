@@ -26,6 +26,7 @@ from unleashed_sd import confirm_scratch_write, valid_gem_loopback
 
 PROMPT = b"\x1b[32mclsh> \x1b[0m"
 TREE_TEXT = r"[A-Za-z0-9_.-]{1,32}"
+SHELL_PATH_COMPONENT = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"
 HANDLE = rb"0x[0-9a-f]{16}"
 CREATED = rb"(?m)^goal created (?P<goal_id>" + HANDLE + rb")\r?$"
 LAUNCHED = rb"(?m)^agent=" + HANDLE + rb" child=(?P<child_id>" + HANDLE + rb")\r?$"
@@ -106,6 +107,20 @@ def publication_failure_cause(response, attempt):
     return None
 
 
+def publication_path(spec, existing_tree):
+    name = spec.get("name")
+    if not isinstance(name, str) or not re.fullmatch(SHELL_PATH_COMPONENT, name):
+        raise ValueError("publication requires a shell-safe basename")
+    directory = spec.get("directory", "/work")
+    if (not isinstance(directory, str) or not directory.startswith("/")
+            or directory != "/" and not all(re.fullmatch(SHELL_PATH_COMPONENT, part)
+                                             for part in directory.split("/")[1:])):
+        raise ValueError("publication requires an absolute shell-safe directory")
+    if directory != "/work" and not existing_tree:
+        raise ValueError("a custom publication directory requires an approved tree")
+    return directory.rstrip("/") + "/" + name
+
+
 def historical_file_spec(spec, approved_base):
     definition = spec.get("definition")
     if (definition not in ("publish-note", "replace-input")
@@ -118,11 +133,9 @@ def historical_file_spec(spec, approved_base):
     if len(slots) != 2 or slots[0].generation != generation:
         raise ValueError("the approved tree lacks the requested earlier committed generation")
     previous = slots[0]
-    create = definition == "publish-note"
-    name = spec.get("name" if create else "source")
-    if not isinstance(name, str):
+    path = publication_path(spec, existing_tree=True) if definition == "publish-note" else spec.get("source")
+    if not isinstance(path, str):
         raise ValueError("file restoration requires a path")
-    path = f"/work/{name}" if create else name
     contents = previous.contents.files.get(path.encode("utf-8"))
     if contents is None:
         raise ValueError("the requested file is absent from the earlier generation")
@@ -173,11 +186,11 @@ def reviewed_file_bytes(spec, hex_supported):
 
 
 def publication(spec, existing_tree=False, *, hex_supported=False):
-    if spec.keys() - {"text", "text_hex"} != {"schema", "definition", "name"}:
+    if spec.keys() - {"directory", "text", "text_hex"} != {"schema", "definition", "name"}:
         raise ValueError("publication requires a filename and file bytes")
-    name = spec["name"]
-    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", name):
-        raise ValueError("expected a single ASCII filename under /work")
+    path = publication_path(spec, existing_tree)
+    directory, name = path.rsplit("/", 1)
+    directory = directory or "/"
     data, literal, option = reviewed_file_bytes(spec, hex_supported)
     # The boot shell owns the scope, hello stages the granted bytes, and
     # echo independently reviews the change before the durable commit.
@@ -185,7 +198,7 @@ def publication(spec, existing_tree=False, *, hex_supported=False):
     steps = (
         (None, b"durable rename journal ready"),
         *setup,
-        (f"goal create --durable --publish-under /work --replacement-bytes {len(data)} --require-rename-review echo", CREATED),
+        (f"goal create --durable --publish-under {directory} --replacement-bytes {len(data)} --require-rename-review echo", CREATED),
         (f"goal grant-create {name} {literal}{option}", b"creation granted"),
         ("agent run hello --stage-create", LAUNCHED),
         ("wait hello", b"hello exited 0x0000000000000000"),
@@ -194,7 +207,7 @@ def publication(spec, existing_tree=False, *, hex_supported=False):
         (COMMIT_REVIEWED_BATCH, b"creation committed"),
         ("goal close", b"goal closed"),
     )
-    return steps, f"/work/{name}", data
+    return steps, path, data
 
 
 def rename_input(spec, provenance, *, search_bytes=None):
@@ -204,7 +217,7 @@ def rename_input(spec, provenance, *, search_bytes=None):
     if source != provenance["guest_path"] or spec["input_sha256"] != provenance["sha256"]:
         raise ValueError("rename input differs from the declared file")
     parts = source.split("/")[1:]
-    if not isinstance(dest, str) or not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", p)
+    if not isinstance(dest, str) or not all(re.fullmatch(SHELL_PATH_COMPONENT, p)
                                             for p in [*parts, dest]) or dest == parts[-1]:
         raise ValueError("rename requires distinct shell-safe path components")
     directory = source.rsplit("/", 1)[0] or "/"
@@ -250,7 +263,7 @@ def replace_input(spec, provenance, *, offline=False, hex_supported=False):
     if path != provenance["guest_path"] or spec["input_sha256"] != provenance["sha256"]:
         raise ValueError("replacement source differs from the declared file")
     parts = path.split("/")[1:]
-    if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", part) for part in parts):
+    if not all(re.fullmatch(SHELL_PATH_COMPONENT, part) for part in parts):
         raise ValueError("replacement requires shell-safe path components")
     data, literal, option = reviewed_file_bytes(spec, hex_supported)
     directory = path.rsplit("/", 1)[0] or "/"
@@ -286,7 +299,7 @@ def delete_input(spec, provenance, *, offline=False):
     path = spec["source"]
     if path != provenance["guest_path"] or spec["input_sha256"] != provenance["sha256"]:
         raise ValueError("deletion source differs from the declared file")
-    if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", part) for part in path.split("/")[1:]):
+    if not all(re.fullmatch(SHELL_PATH_COMPONENT, part) for part in path.split("/")[1:]):
         raise ValueError("deletion requires shell-safe path components")
     directory = path.rsplit("/", 1)[0] or "/"
     create = f"goal create --durable --publish-under {directory} --require-rename-review echo"

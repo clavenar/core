@@ -275,8 +275,11 @@ def added_file(base, destination, data):
     path = destination.encode("utf-8")
     if len(base.files) >= base.format.max_files:
         raise ValueError("the approved tree has no vacant file slots")
-    if b"/work" not in base.directories or path in base.files or path in base.directories:
-        raise ValueError("the approved tree needs /work and an unused publication name")
+    directory = path.rpartition(b"/")[0] or b"/"
+    if directory != b"/" and directory not in base.directories:
+        raise ValueError("the publication directory is absent from the approved tree")
+    if path in base.files or path in base.directories:
+        raise ValueError("the approved tree needs an unused publication name")
     return {**base.files, path: data}
 
 

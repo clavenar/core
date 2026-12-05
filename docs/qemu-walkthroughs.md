@@ -886,6 +886,11 @@ earlier slot is generation 2. Use `--add-to-tree` in place of `--tree-file`.
 {"schema":1,"definition":"publish-note","name":"note.txt","restore_generation":2}
 ```
 
+For a file deleted from an existing retained subdirectory, set
+`"directory":"/work/saved"` in the same specification. The approved
+current tree supplies the directory scope. A replacement uses the full
+file path in `source` and `--tree-file`.
+
 From Core 0.11.206, both forms restore up to 256 exact bytes, including
 empty files. The launcher uses the text grant for short shell-safe text
 and hexadecimal grants for other contents. Creation and replacement
