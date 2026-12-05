@@ -1500,6 +1500,17 @@ Each run records one snapshot and 31 coalesced denials. The owner can
 read the counters with `clavenard reflex RUNTIME metrics GOAL` and
 collect the snapshot once using the watch generation.
 
+Set `--timeout-ms` when arming a watch to limit its authority to an
+elapsed time on the current Linux boot. An identical arm request for
+the active generation keeps its original deadline. The daemon freezes
+the watch counters at expiry and reports `expired` if it was still
+armed. You can collect an alert that fired before the deadline.
+
+```sh
+clavenard reflex "$runtime" arm "$goal" input-grant invalid-request 2 --timeout-ms 30000
+clavenard reflex "$runtime" status "$goal"
+```
+
 ### Verify the Hosted Wasm worker
 
 On the same AMD64 Linux host, run the shared bounded Wasm interpreter in

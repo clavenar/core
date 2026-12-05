@@ -1,5 +1,6 @@
 //! One bounded denial subscription per owner goal, evaluated in the event transaction.
 
+use crate::boot_deadline::BootDeadline;
 use crate::events::{self, DenialEvent, EventCategory};
 use crate::goals::GoalId;
 use crate::protocol::ErrorCode;
@@ -35,11 +36,15 @@ pub struct Rule {
     pub threshold: u8,
     #[serde(default, skip_serializing_if = "Mode::is_observe")]
     pub mode: Mode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
 impl Rule {
     pub fn valid(self) -> bool {
-        (1..=16).contains(&self.threshold) && events::is_denial(self.reason)
+        (1..=16).contains(&self.threshold)
+            && events::is_denial(self.reason)
+            && self.timeout_ms != Some(0)
     }
 
     fn accepts(self, event: &DenialEvent) -> bool {
@@ -54,6 +59,7 @@ pub enum WatchState {
     Triggered,
     Collected,
     Disarmed,
+    Expired,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -100,6 +106,8 @@ pub struct Watch {
     counter_base: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     counter_end: Option<i64>,
+    #[serde(skip)]
+    deadline: Option<BootDeadline>,
 }
 
 fn first_generation() -> u32 {
@@ -107,6 +115,12 @@ fn first_generation() -> u32 {
 }
 
 impl Watch {
+    pub fn deadline_elapsed(&self) -> bool {
+        self.deadline
+            .as_ref()
+            .is_some_and(|deadline| !deadline.is_current().unwrap_or(false))
+    }
+
     fn settle_counters(&mut self, database: &Connection, goal: &GoalId) -> io::Result<()> {
         if self.counter_base.is_some() && self.counter_end.is_none() {
             self.counter_end = Some(events::category_total(
@@ -122,7 +136,10 @@ impl Watch {
     fn valid(&self) -> bool {
         let scoped = self.rule.mode != Mode::Observe;
         let triggered = matches!(self.state, WatchState::Triggered | WatchState::Collected);
-        if scoped != self.grant_id.is_some()
+        let timed = self.rule.timeout_ms.is_some();
+        if timed != self.deadline.is_some()
+            || (timed && self.counter_base.is_none())
+            || scoped != self.grant_id.is_some()
             || (scoped && triggered) != self.prediction.is_some()
             || (self.rule.mode == Mode::RevokeInput && triggered) != self.action.is_some()
             || self
@@ -143,6 +160,12 @@ impl Watch {
                 WatchState::Armed | WatchState::Disarmed => {
                     self.trigger.is_none() && self.matches < self.rule.threshold
                 }
+                WatchState::Expired => {
+                    self.deadline.is_some()
+                        && self.counter_end.is_some()
+                        && self.trigger.is_none()
+                        && self.matches < self.rule.threshold
+                }
                 WatchState::Triggered | WatchState::Collected => {
                     self.matches == self.rule.threshold
                         && self.trigger.as_ref().is_some_and(|event| {
@@ -160,7 +183,7 @@ pub fn arm(
     grant_id: Option<String>,
 ) -> io::Result<Watch> {
     let tx = database.unchecked_transaction().map_err(io::Error::other)?;
-    let generation = match get(&tx, goal)? {
+    let generation = match current(&tx, goal)? {
         None => first_generation(),
         Some(prior)
             if prior.state == WatchState::Armed
@@ -169,7 +192,12 @@ pub fn arm(
         {
             return Ok(prior);
         }
-        Some(prior) if matches!(prior.state, WatchState::Collected | WatchState::Disarmed) => {
+        Some(prior)
+            if matches!(
+                prior.state,
+                WatchState::Collected | WatchState::Disarmed | WatchState::Expired
+            ) =>
+        {
             prior.generation.checked_add(1).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidData, "watch generations exhausted")
             })?
@@ -198,6 +226,7 @@ pub fn arm(
             rule.reason,
         )?),
         counter_end: None,
+        deadline: rule.timeout_ms.map(BootDeadline::after).transpose()?,
     };
     write(&tx, goal, &watch)?;
     tx.commit().map_err(io::Error::other)?;
@@ -205,21 +234,46 @@ pub fn arm(
 }
 
 pub fn get(database: &Connection, goal: &GoalId) -> io::Result<Option<Watch>> {
-    let text: Option<String> = database
+    let row: Option<(String, Option<String>)> = database
         .query_row(
-            "SELECT watch FROM goal_reflexes WHERE goal_id=?1",
+            "SELECT watch, deadline FROM goal_reflexes WHERE goal_id=?1",
             [goal.as_str()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(io::Error::other)?;
-    let watch: Option<Watch> = text.as_deref().map(serde_json::from_str).transpose()?;
-    if watch.as_ref().is_some_and(|watch| !watch.valid()) {
+    let Some((text, deadline)) = row else {
+        return Ok(None);
+    };
+    let mut watch: Watch = serde_json::from_str(&text)?;
+    watch.deadline = deadline.as_deref().map(serde_json::from_str).transpose()?;
+    if !watch.valid() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid stored denial watch",
         ));
     }
+    Ok(Some(watch))
+}
+
+fn current(database: &Connection, goal: &GoalId) -> io::Result<Option<Watch>> {
+    let Some(mut watch) = get(database, goal)? else {
+        return Ok(None);
+    };
+    if watch.counter_end.is_none() && watch.deadline_elapsed() {
+        if watch.state == WatchState::Armed {
+            watch.state = WatchState::Expired;
+        }
+        watch.settle_counters(database, goal)?;
+        write(database, goal, &watch)?;
+    }
+    Ok(Some(watch))
+}
+
+pub fn status(database: &Connection, goal: &GoalId) -> io::Result<Option<Watch>> {
+    let tx = database.unchecked_transaction().map_err(io::Error::other)?;
+    let watch = current(&tx, goal)?;
+    tx.commit().map_err(io::Error::other)?;
     Ok(watch)
 }
 
@@ -229,7 +283,7 @@ pub fn observe(
     event: DenialEvent,
     grant: Option<GrantObservation<'_>>,
 ) -> io::Result<Option<Watch>> {
-    let Some(mut watch) = get(database, goal)? else {
+    let Some(mut watch) = current(database, goal)? else {
         return Ok(None);
     };
     if watch.state != WatchState::Armed
@@ -308,7 +362,7 @@ pub fn change(
     action: WatchChange,
 ) -> io::Result<Option<Watch>> {
     let tx = database.unchecked_transaction().map_err(io::Error::other)?;
-    let Some(mut watch) = get(&tx, goal)? else {
+    let Some(mut watch) = current(&tx, goal)? else {
         return Ok(None);
     };
     if watch.generation != generation {
@@ -325,6 +379,7 @@ pub fn change(
     }
     watch.state = match (watch.state, action) {
         (WatchState::Armed | WatchState::Disarmed, WatchChange::Disarm) => WatchState::Disarmed,
+        (WatchState::Expired, WatchChange::Disarm) => WatchState::Expired,
         (WatchState::Triggered | WatchState::Collected, WatchChange::Collect) => {
             WatchState::Collected
         }
@@ -342,7 +397,7 @@ pub fn change(
 }
 
 pub fn disarm_pending(database: &Connection, goal: &GoalId) -> io::Result<()> {
-    if let Some(mut watch) = get(database, goal)?
+    if let Some(mut watch) = current(database, goal)?
         && watch.state == WatchState::Armed
     {
         watch.state = WatchState::Disarmed;
@@ -382,11 +437,16 @@ pub fn metrics(database: &Connection, goal: &GoalId, watch: &Watch) -> io::Resul
 }
 
 fn write(database: &Connection, goal: &GoalId, watch: &Watch) -> io::Result<()> {
+    let deadline = watch
+        .deadline
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
     database
         .execute(
-            "INSERT INTO goal_reflexes(goal_id,watch) VALUES (?1,?2)
-        ON CONFLICT(goal_id) DO UPDATE SET watch=excluded.watch",
-            params![goal.as_str(), serde_json::to_string(watch)?],
+            "INSERT INTO goal_reflexes(goal_id,watch,deadline) VALUES (?1,?2,?3)
+        ON CONFLICT(goal_id) DO UPDATE SET watch=excluded.watch, deadline=excluded.deadline",
+            params![goal.as_str(), serde_json::to_string(watch)?, deadline],
         )
         .map_err(io::Error::other)?;
     Ok(())

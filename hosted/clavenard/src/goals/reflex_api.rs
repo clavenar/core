@@ -23,7 +23,7 @@ impl Goals {
         if !rule.valid() {
             return Reply::error(
                 ErrorCode::InvalidRequest,
-                "a denial watch needs a tracked reason and threshold from 1 to 16",
+                "a denial watch needs a tracked reason, a threshold from 1 to 16, and a positive timeout when set",
             );
         }
         let grant_id = if rule.mode != Mode::Observe {
@@ -45,6 +45,10 @@ impl Goals {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 Reply::error(ErrorCode::Conflict, "the goal already has a denial watch")
             }
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => Reply::error(
+                ErrorCode::InvalidRequest,
+                "the denial watch timeout is too large",
+            ),
             Err(error) => persistence_error(error),
         }
     }
@@ -55,19 +59,23 @@ impl Goals {
         id: GoalId,
         watch: Watch,
     ) -> io::Result<()> {
-        let grant = watch
-            .grant_id
-            .as_deref()
-            .expect("revocation target was bound at arm time");
-        let action = match self.revoke_input(owner, id.clone(), Some(grant)) {
-            Reply::GoalInput { input, .. } if input.state == InputState::Revoked => {
-                ActionState::Applied
+        let action = if watch.deadline_elapsed() {
+            ActionState::Expired
+        } else {
+            let grant = watch
+                .grant_id
+                .as_deref()
+                .expect("revocation target was bound at arm time");
+            match self.revoke_input(owner, id.clone(), Some(grant)) {
+                Reply::GoalInput { input, .. } if input.state == InputState::Revoked => {
+                    ActionState::Applied
+                }
+                Reply::Error {
+                    code: ErrorCode::Conflict | ErrorCode::InvalidState | ErrorCode::NotFound,
+                    ..
+                } => ActionState::Expired,
+                _ => ActionState::Failed,
             }
-            Reply::Error {
-                code: ErrorCode::Conflict | ErrorCode::InvalidState | ErrorCode::NotFound,
-                ..
-            } => ActionState::Expired,
-            _ => ActionState::Failed,
         };
         let store = self.store.as_ref().expect("a pending reflex was persisted");
         store.settle_reflex(&id, watch.generation, action)

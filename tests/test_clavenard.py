@@ -745,6 +745,73 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "reflex-metrics", "reflex-metrics", id=goal)["metrics"], final)
 
+    def test_timed_reflex_expires_and_keeps_a_triggered_alert(self):
+        state = self.runtime / "state"
+        with serve(self.runtime, "--state", state):
+            goal = create(self.runtime)
+            grant = require(self.runtime, "goal-grant-input", "goal-input", id=goal, data_hex="aa")
+            rule = {"category": "input-grant", "reason": "invalid-request", "threshold": 2,
+                    "mode": "revoke-input", "timeout_ms": 30_000}
+            result = run([DAEMON, "reflex", self.runtime, "arm", goal, "input-grant",
+                          "invalid-request", "2", "--timeout-ms", "30000", "--mode", "revoke-input"],
+                         capture_output=True, check=True)
+            armed = json.loads(result.stdout)["result"]["watch"]
+            self.assertEqual(armed["rule"], rule)
+            self.assertNotIn("deadline", armed)
+            require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+            with ledger_connection(state / "goals.sqlite3") as database:
+                deadline, = database.execute("SELECT deadline FROM goal_reflexes").fetchone()
+                retried = require(self.runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)["watch"]
+                self.assertEqual(retried["generation"], armed["generation"])
+                self.assertEqual(database.execute("SELECT deadline FROM goal_reflexes").fetchone(), (deadline,))
+                database.execute("UPDATE goal_reflexes SET deadline=json_set(deadline,'$.expires_ms',0)")
+            require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+            expired = require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"]
+            self.assertEqual((expired["state"], expired["matches"]), ("expired", 1))
+            self.assertNotIn("trigger", expired)
+            self.assertEqual(require(self.runtime, "goal-input-status", "goal-input", id=goal), grant)
+            metrics = require(self.runtime, "reflex-metrics", "reflex-metrics", id=goal)["metrics"]
+            self.assertEqual((metrics["matching"], metrics["applied_actions"]), (1, 0))
+
+            armed = require(self.runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)["watch"]
+            self.assertEqual(armed["generation"], expired["generation"] + 1)
+            for _ in range(2):
+                require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+            fired = require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"]
+            self.assertEqual(fired["action"], "applied")
+            with ledger_connection(state / "goals.sqlite3") as database:
+                database.execute("UPDATE goal_reflexes SET deadline=json_set(deadline,'$.expires_ms',0)")
+            require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+            metrics = require(self.runtime, "reflex-metrics", "reflex-metrics", id=goal)["metrics"]
+            self.assertEqual((metrics["matching"], metrics["applied_actions"]), (2, 1))
+            collected = require(self.runtime, "reflex-collect", "reflex-watch", id=goal,
+                                generation=armed["generation"])["watch"]
+            self.assertEqual(collected["trigger"], fired["trigger"])
+
+    def test_timed_reflex_uses_a_boot_relative_deadline(self):
+        state = self.runtime / "state"
+        rule = {"category": "input-grant", "reason": "invalid-request", "threshold": 1,
+                "timeout_ms": 60_000}
+        with serve(self.runtime, "--state", state):
+            live, old_boot, short = create(self.runtime), create(self.runtime), create(self.runtime)
+            for goal in (live, old_boot):
+                require(self.runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)
+            self.assertEqual(require(self.runtime, "reflex-arm", "error", id=short,
+                                     rule=rule | {"timeout_ms": 0})["code"], "invalid-request")
+            require(self.runtime, "reflex-arm", "reflex-watch", id=short, rule=rule | {"timeout_ms": 1})
+            sleep(0.02)
+            elapsed = require(self.runtime, "reflex-status", "reflex-watch", id=short)["watch"]
+            self.assertEqual(elapsed["state"], "expired")
+        with ledger_connection(state / "goals.sqlite3") as database:
+            database.execute("UPDATE goal_reflexes SET deadline=json_set(deadline,'$.boot','earlier-boot') "
+                             "WHERE goal_id=?", (old_boot,))
+        with serve(self.runtime, "--state", state):
+            require(self.runtime, "goal-grant-input", "error", id=old_boot, data_hex="Z")
+            require(self.runtime, "goal-grant-input", "error", id=live, data_hex="Z")
+            for goal, status in ((live, "triggered"), (old_boot, "expired"), (short, "expired")):
+                self.assertEqual(require(self.runtime, "reflex-status", "reflex-watch",
+                                         id=goal)["watch"]["state"], status)
+
     def test_paused_goal_keeps_its_generation_and_reserved_model_budget(self):
         state = self.runtime / "state"
         agents = self.runtime / "agents.json"

@@ -1,6 +1,7 @@
 mod audit;
 mod backend;
 mod backup;
+mod boot_deadline;
 mod broker;
 mod cgroup;
 mod checkpoint;
@@ -70,7 +71,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard publication ABSOLUTE_RUNTIME_DIR <approve|commit> GOAL REVIEW_SHA256
        clavenard publication ABSOLUTE_RUNTIME_DIR diff GOAL [--base-archive FILE]
        clavenard publication ABSOLUTE_RUNTIME_DIR <status|discard> GOAL
-       clavenard reflex ABSOLUTE_RUNTIME_DIR arm GOAL CATEGORY REASON THRESHOLD [--mode observe|preview|revoke-input]
+       clavenard reflex ABSOLUTE_RUNTIME_DIR arm GOAL CATEGORY REASON THRESHOLD [--mode observe|preview|revoke-input] [--timeout-ms N]
        clavenard reflex ABSOLUTE_RUNTIME_DIR <collect|disarm> GOAL GENERATION
        clavenard reflex ABSOLUTE_RUNTIME_DIR <status|metrics> GOAL
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
@@ -474,14 +475,25 @@ fn reflex_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operatio
         .map_err(|_| invalid())?;
     match args.as_slice() {
         [verb, goal, category, reason, threshold, options @ ..] if verb == "arm" => {
-            let mode = match options {
-                [] => reflex::Mode::Observe,
-                [flag, name] if flag == "--mode" => {
-                    serde_json::from_value(serde_json::Value::String(name.clone()))
-                        .map_err(|_| invalid())?
+            let mut mode = None;
+            let mut timeout_ms = None;
+            for option in options.chunks(2) {
+                let [flag, value] = option else {
+                    return Err(invalid());
+                };
+                match flag.as_str() {
+                    "--mode" if mode.is_none() => {
+                        mode = Some(
+                            serde_json::from_value(serde_json::Value::String(value.clone()))
+                                .map_err(|_| invalid())?,
+                        );
+                    }
+                    "--timeout-ms" if timeout_ms.is_none() => {
+                        timeout_ms = Some(value.parse().map_err(|_| invalid())?);
+                    }
+                    _ => return Err(invalid()),
                 }
-                _ => return Err(invalid()),
-            };
+            }
             Ok(Operation::ReflexArm {
                 id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
                 rule: reflex::Rule {
@@ -490,7 +502,8 @@ fn reflex_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operatio
                     reason: serde_json::from_value(serde_json::Value::String(reason.clone()))
                         .map_err(|_| invalid())?,
                     threshold: threshold.parse().map_err(|_| invalid())?,
-                    mode,
+                    mode: mode.unwrap_or_default(),
+                    timeout_ms,
                 },
             })
         }

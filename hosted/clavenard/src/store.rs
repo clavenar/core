@@ -24,8 +24,7 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-// Version 27 admits Internal WASI Goal Machine receipts.
-pub const SCHEMA_VERSION: u32 = 28;
+pub const SCHEMA_VERSION: u32 = 29;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -819,7 +818,7 @@ impl Store {
     }
 
     pub fn reflex(&self, id: &GoalId) -> io::Result<Option<Watch>> {
-        reflex::get(&self.connection, id)
+        reflex::status(&self.connection, id)
     }
 
     pub fn audit(&self, owner: libc::uid_t, id: &GoalId) -> io::Result<Option<Packet>> {
@@ -1022,6 +1021,12 @@ pub(crate) fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
         tx.execute_batch(
             "ALTER TABLE publications ADD COLUMN approval_deadline TEXT
              CHECK(approval_deadline IS NULL OR length(approval_deadline) <= 128);",
+        )?;
+    }
+    if version < 29 {
+        tx.execute_batch(
+            "ALTER TABLE goal_reflexes ADD COLUMN deadline TEXT
+             CHECK(deadline IS NULL OR length(deadline) <= 128);",
         )?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
