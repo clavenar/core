@@ -35,7 +35,10 @@ pub fn shutdown_mask() -> io::Result<libc::sigset_t> {
     }
 }
 
-pub struct Shutdown(OwnedFd);
+pub struct Shutdown {
+    signal: OwnedFd,
+    deadline: Option<OwnedFd>,
+}
 
 impl Shutdown {
     pub fn register() -> io::Result<Self> {
@@ -50,18 +53,62 @@ impl Shutdown {
             if fd < 0 {
                 return Err(io::Error::last_os_error());
             }
-            Ok(Self(OwnedFd::from_raw_fd(fd)))
+            Ok(Self {
+                signal: OwnedFd::from_raw_fd(fd),
+                deadline: None,
+            })
         }
     }
 
+    fn arm_deadline(&mut self, boot_millis: Option<u64>) -> io::Result<libc::c_int> {
+        let Some(millis) = boot_millis else {
+            return Ok(-1);
+        };
+        let deadline = if let Some(deadline) = &self.deadline {
+            deadline
+        } else {
+            // SAFETY: timerfd_create returns a new descriptor on success.
+            let fd = unsafe { libc::timerfd_create(libc::CLOCK_BOOTTIME, libc::TFD_CLOEXEC) };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: The newly created descriptor has no other owner.
+            self.deadline.insert(unsafe { OwnedFd::from_raw_fd(fd) })
+        };
+        let alarm = libc::itimerspec {
+            it_interval: libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            },
+            it_value: libc::timespec {
+                tv_sec: (millis / 1000) as libc::time_t,
+                tv_nsec: ((millis % 1000) * 1_000_000) as libc::c_long,
+            },
+        };
+        let fd = deadline.as_raw_fd();
+        // SAFETY: fd is a live timer and alarm is initialized for this call.
+        if unsafe {
+            libc::timerfd_settime(fd, libc::TFD_TIMER_ABSTIME, &alarm, std::ptr::null_mut())
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(fd)
+    }
+
     pub fn wait(
-        &self,
+        &mut self,
         listener: &UnixListener,
         workers: &[WorkerWait<'_>],
         clients: &[ClientWait<'_>],
         outcome_retry: Option<Instant>,
+        supervisor_wakeup_ms: Option<u64>,
     ) -> io::Result<Wake> {
-        let mut descriptors = vec![readable(self.0.as_raw_fd()), readable(listener.as_raw_fd())];
+        let mut descriptors = vec![
+            readable(self.signal.as_raw_fd()),
+            readable(listener.as_raw_fd()),
+            readable(self.arm_deadline(supervisor_wakeup_ms)?),
+        ];
         for watch in workers.iter() {
             descriptors.push(readable(watch.process.as_raw_fd()));
             if let Some(stdout) = watch.stdout {

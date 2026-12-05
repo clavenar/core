@@ -27,7 +27,7 @@ use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
 // Version 33 records the source grant for delegated child input.
-pub const SCHEMA_VERSION: u32 = 34;
+pub const SCHEMA_VERSION: u32 = 35;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -1141,6 +1141,7 @@ fn settle_child_reservations(
         let Some(GoalHierarchy::Supervisor {
             reserved_cpu_ms,
             memory,
+            ..
         }) = &mut supervisor.hierarchy
         else {
             return Err(invalid());

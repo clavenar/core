@@ -165,7 +165,7 @@ impl Goals {
             );
         }
         let running = self.active_workers();
-        let Some(goal) = self.goals.get_mut(id).filter(|goal| goal.owner == owner) else {
+        let Some(goal) = self.goals.get(id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
         if goal.summary.state != GoalState::Ready {
@@ -180,6 +180,12 @@ impl Goals {
                 "a supervisor reserves resources for its children",
             );
         }
+        if let Some(GoalHierarchy::Child { parent, .. }) = &goal.summary.hierarchy
+            && let Err(reply) = self.goals[parent].check_supervision_deadline()
+        {
+            return reply;
+        }
+        let goal = self.goals.get_mut(id).expect("checked goal");
         if goal
             .input_receipt()
             .is_some_and(|receipt| receipt.state == InputState::Discarded)
@@ -368,21 +374,38 @@ impl Goals {
     }
 
     pub(super) fn cancel(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
+        self.stop_with_children(owner, id, GoalState::Cancelled)
+    }
+
+    pub(super) fn stop_with_children(
+        &mut self,
+        owner: libc::uid_t,
+        id: &GoalId,
+        state: GoalState,
+    ) -> Reply {
         let children: Vec<_> = self
             .children(owner, id)
             .filter(|child| child.has_live_child_work())
             .map(|child| child.summary.id.clone())
             .collect();
+        let mut failure = None;
         for child in children {
-            let reply = self.cancel_one(owner, &child);
+            let reply = self.stop_one(owner, &child, state);
             if matches!(reply, Reply::Error { .. }) {
-                return reply;
+                failure.get_or_insert(reply);
             }
         }
-        self.cancel_one(owner, id)
+        if let Some(reply) = failure {
+            return reply;
+        }
+        self.stop_one(owner, id, state)
     }
 
     pub(super) fn cancel_one(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
+        self.stop_one(owner, id, GoalState::Cancelled)
+    }
+
+    fn stop_one(&mut self, owner: libc::uid_t, id: &GoalId, state: GoalState) -> Reply {
         let Some(goal) = self.goals.get_mut(id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
@@ -404,7 +427,7 @@ impl Goals {
         }
         let store = self.store.as_ref();
         let settled = if goal.summary.hierarchy.is_some() {
-            let mut outcome = goal.collect_worker_outcome(GoalState::Cancelled, None, None);
+            let mut outcome = goal.collect_worker_outcome(state, None, None);
             if previous == GoalState::Running {
                 goal.settle_worker_outcome(store, outcome)
             } else {
@@ -423,7 +446,7 @@ impl Goals {
                     })
             }
         } else {
-            goal.finish(GoalState::Cancelled, None, None);
+            goal.finish(state, None, None);
             persist_outcome(store, goal)
         };
         let supervisor = match settled {

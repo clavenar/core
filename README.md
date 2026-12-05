@@ -1340,6 +1340,13 @@ release after the child result commits. It also checks that a second child
 is refused when CPU remains available and the memory ceiling is full.
 [Hosted paired recovery](tests/verify_hosted_service.py)
 
+Add `--child-deadline-ms 2000` to give the supervisor and its children two
+seconds from creation. The daemon wakes at the deadline, stops running
+workers and settles queued children as `timed-out`. A child still has its
+own worker timeout. Schema 35 retains the original supervisor deadline
+across restart and backup. A deadline from another boot expires during
+recovery.
+
 Each child inherits the pinned Linux sandbox and can request up to the
 supervisor's wall-time limit for its worker. The initial offline authority
 covers pinned execution, private result collection, status and explicit

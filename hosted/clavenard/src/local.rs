@@ -78,7 +78,7 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
     // Claim the runtime before recovering state. Bind the socket once recovery succeeds.
     let lock = lock_directory(runtime, "clavenard.lock")?;
     remove_stale_socket(runtime)?;
-    let shutdown = Shutdown::register()?;
+    let mut shutdown = Shutdown::register()?;
     let store = state.map(Store::open).transpose()?;
     let default = match (profile, machine) {
         (Some(path), None) => Some(Backend::Linux(Sandbox::load(path)?)),
@@ -157,6 +157,7 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
             &workers,
             &watchers,
             goals.outcome_retry_deadline(),
+            goals.next_supervisor_wakeup()?,
         )? {
             Wake::Shutdown => break,
             Wake::WorkerChanged => {}

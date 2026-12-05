@@ -364,6 +364,7 @@ impl Goals {
     }
 
     pub fn reap(&mut self) {
+        self.expire_supervisors();
         self.reap_workers();
         self.reap_effect();
     }
@@ -636,6 +637,7 @@ impl Goals {
             cpu_ms,
             child_cpu_ms,
             child_memory_mib,
+            child_deadline_ms,
             parent,
             parent_input,
             definition,
@@ -710,6 +712,13 @@ impl Goals {
         } else {
             None
         };
+        let deadline = match child_deadline_ms
+            .map(|ms| crate::boot_deadline::BootDeadline::after(u64::from(ms)))
+            .transpose()
+        {
+            Ok(deadline) => deadline,
+            Err(error) => return persistence_error(error),
+        };
         let hierarchy = child_cpu_ms.map_or_else(
             || {
                 parent.map(|parent| GoalHierarchy::Child {
@@ -723,6 +732,7 @@ impl Goals {
                 Some(GoalHierarchy::Supervisor {
                     reserved_cpu_ms: 0,
                     memory,
+                    deadline,
                 })
             },
         );
@@ -995,6 +1005,9 @@ impl Goals {
                 );
             }
             Some(GoalHierarchy::Supervisor { .. }) => {
+                if let Err(reply) = goal.check_supervision_deadline() {
+                    return reply;
+                }
                 if !matches!(origin, InputOrigin::Direct) {
                     return Reply::error(
                         ErrorCode::Forbidden,

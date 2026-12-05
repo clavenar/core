@@ -1,10 +1,11 @@
-//! Reserve CPU and memory and delegate sealed input for offline Linux child goals.
+//! Bound offline Linux child work and delegate sealed input.
 
 use super::{
-    EgressPolicy, Goal, GoalId, GoalState, GoalSummary, Goals, configured_backend,
-    persistence_error, valid_id, valid_sha256,
+    EgressPolicy, Goal, GoalId, GoalState, GoalSummary, Goals, OUTCOME_RETRY_DELAY,
+    configured_backend, persistence_error, valid_id, valid_sha256,
 };
 use crate::backend::Backend;
+use crate::boot_deadline::BootDeadline;
 use crate::cgroup::ResourceUsage;
 use crate::protocol::{CreateGoal, ErrorCode, Reply};
 use crate::sandbox::{InputGrant, InputOrigin, InputState};
@@ -27,6 +28,8 @@ pub enum GoalHierarchy {
         reserved_cpu_ms: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         memory: Option<ChildMemoryBudget>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deadline: Option<BootDeadline>,
     },
     Child {
         parent: GoalId,
@@ -46,6 +49,29 @@ pub(super) struct ChildAdmission {
 }
 
 impl Goal {
+    fn supervision_deadline(&self) -> Option<&BootDeadline> {
+        match &self.summary.hierarchy {
+            Some(GoalHierarchy::Supervisor { deadline, .. })
+                if self.summary.state == GoalState::Ready =>
+            {
+                deadline.as_ref()
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn check_supervision_deadline(&self) -> Result<(), Reply> {
+        if let Some(deadline) = self.supervision_deadline()
+            && !deadline.is_current().map_err(persistence_error)?
+        {
+            return Err(Reply::error(
+                ErrorCode::Limit,
+                "the supervisor deadline elapsed",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn has_live_child_work(&self) -> bool {
         matches!(self.summary.state, GoalState::Ready | GoalState::Running)
     }
@@ -80,6 +106,15 @@ impl Goals {
             return Err(Reply::error(
                 ErrorCode::InvalidRequest,
                 "a supervisor memory ceiling requires a supervisor CPU budget",
+            ));
+        }
+        if request
+            .child_deadline_ms
+            .is_some_and(|lifetime| lifetime == 0 || request.child_cpu_ms.is_none())
+        {
+            return Err(Reply::error(
+                ErrorCode::InvalidRequest,
+                "a shared deadline requires a positive duration and a supervisor CPU budget",
             ));
         }
         if request.child_cpu_ms.is_none() && request.parent.is_none() {
@@ -126,6 +161,7 @@ impl Goals {
         let Some(GoalHierarchy::Supervisor {
             reserved_cpu_ms,
             memory,
+            ..
         }) = &mut updated.hierarchy
         else {
             return Err(Reply::error(
@@ -139,6 +175,7 @@ impl Goals {
                 "the supervisor is inactive",
             ));
         }
+        parent.check_supervision_deadline()?;
         let cpu = request.cpu_ms.filter(|cpu| *cpu > 0).ok_or_else(|| {
             Reply::error(
                 ErrorCode::InvalidRequest,
@@ -201,6 +238,33 @@ impl Goals {
         }))
     }
 
+    pub(super) fn expire_supervisors(&mut self) {
+        let expired: Vec<_> = self
+            .goals
+            .values()
+            .filter(|goal| {
+                goal.supervision_deadline()
+                    .is_some_and(|deadline| !deadline.is_current().unwrap_or(false))
+            })
+            .map(|goal| (goal.owner, goal.summary.id.clone()))
+            .collect();
+        for (owner, id) in expired {
+            let _ = self.stop_with_children(owner, &id, GoalState::TimedOut);
+        }
+    }
+
+    pub(crate) fn next_supervisor_wakeup(&self) -> io::Result<Option<u64>> {
+        self.goals
+            .values()
+            .filter_map(Goal::supervision_deadline)
+            .try_fold(None, |earliest: Option<u64>, deadline| {
+                let wakeup = deadline.wakeup_ms(OUTCOME_RETRY_DELAY.as_millis() as u64)?;
+                Ok(Some(
+                    earliest.map_or(wakeup, |previous| previous.min(wakeup)),
+                ))
+            })
+    }
+
     pub(super) fn children<'a>(
         &'a self,
         owner: libc::uid_t,
@@ -230,6 +294,9 @@ impl Goals {
         let Some(supervisor) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "the supervisor does not exist");
         };
+        if let Err(reply) = supervisor.check_supervision_deadline() {
+            return reply;
+        }
         if !matches!(
             supervisor.summary.hierarchy,
             Some(GoalHierarchy::Supervisor { .. })
@@ -368,14 +435,19 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
             GoalHierarchy::Supervisor {
                 reserved_cpu_ms,
                 memory,
+                deadline,
             } => {
                 if *reserved_cpu_ms > cpu
+                    || summary.outcome == Some(GoalState::TimedOut) && deadline.is_none()
                     || memory.as_ref().is_some_and(|budget| {
                         budget.limit_mib == 0 || budget.reserved_mib > budget.limit_mib
                     })
                     || !matches!(
                         summary.state,
-                        GoalState::Ready | GoalState::Cancelled | GoalState::Closed
+                        GoalState::Ready
+                            | GoalState::Cancelled
+                            | GoalState::TimedOut
+                            | GoalState::Closed
                     )
                     || summary.worker_sha256.is_some()
                     || goal.output.is_some()
@@ -399,6 +471,7 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
                 let Some(GoalHierarchy::Supervisor {
                     reserved_cpu_ms,
                     memory,
+                    ..
                 }) = supervisor.summary.hierarchy.as_ref()
                 else {
                     return Err(invalid());

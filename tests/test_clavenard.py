@@ -109,11 +109,11 @@ def create(runtime, name="Review a document", **fields):
     return require(runtime, "goal-create", "goal", name=name, **fields)["goal"]["id"]
 
 
-def await_outcome(runtime, goal_id):
+def await_outcome(runtime, goal_id, *, waiting=("running",)):
     deadline = monotonic() + 4
     while True:
         goal = require(runtime, "goal-status", "goal", id=goal_id)["goal"]
-        if goal["state"] != "running":
+        if goal["state"] not in waiting:
             return goal
         if monotonic() >= deadline:
             raise AssertionError(goal)
@@ -2564,6 +2564,101 @@ class SandboxTest(unittest.TestCase):
             with ledger_connection(ledger / "goals.sqlite3") as database:
                 self.assertEqual(database.execute("SELECT COUNT(*) FROM worker_domains").fetchone()[0], 0)
                 self.assertEqual(database.execute("SELECT COUNT(*) FROM pending_worker_outcomes").fetchone()[0], 0)
+
+    @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
+    def test_supervisor_deadline_drains_children_when_outcome_writes_fail(self):
+        config, cgroups = self.delegated_profile("burn")
+        state = self.runtime / "state"
+        with serve(self.runtime, "--config", config, "--state", state):
+            create_options = {"egress": "offline", "name": "Supervisor"}
+            for options in ({"child_deadline_ms": 1000}, {"child_cpu_ms": 3000, "child_deadline_ms": 0}):
+                refused = require(self.runtime, "goal-create", "error", **(create_options | options))
+                self.assertEqual(refused["code"], "invalid-request")
+            created = run([DAEMON, "goal", self.runtime, "create", "Supervisor", "--egress", "offline",
+                           "--child-cpu-ms", "3000", "--child-memory-mib", "128", "--child-deadline-ms", "1000"],
+                          capture_output=True, check=True, timeout=4)
+            supervisor = json.loads(created.stdout)["result"]["goal"]
+            parent = supervisor["id"]
+            child = {"egress": "offline", "parent": parent, "cpu_ms": 1400}
+            queued = create(self.runtime, "Queued child", **child)
+            active = create(self.runtime, "Running child", **child)
+            with ledger_connection(state / "goals.sqlite3") as database:
+                database.execute("""
+                    CREATE TRIGGER hold_deadline_result BEFORE UPDATE ON goals
+                    WHEN json_extract(NEW.summary, '$.hierarchy.role') = 'child'
+                     AND json_extract(NEW.summary, '$.state') = 'timed-out'
+                    BEGIN SELECT RAISE(ABORT, 'fixture holds deadline settlement'); END
+                """)
+            require(self.runtime, "goal-start", "goal", id=active)
+            domain = cgroups / f"clv-goal-{active}"
+            self.assertTrue(domain.exists())
+            limit = monotonic() + 4
+            while domain.exists():
+                self.assertLess(monotonic(), limit, "the running child survived its supervisor deadline")
+                sleep(0.02)
+
+            held = require(self.runtime, "goal-status", "goal", id=parent)["goal"]
+            self.assertEqual(held["state"], "ready")
+            self.assertEqual(held["hierarchy"]["memory"]["reserved_mib"], 128)
+            self.assertEqual(held["hierarchy"]["reserved_cpu_ms"], 2800)
+            admission = require(self.runtime, "goal-create", "error", name="Late child", **child)
+            self.assertEqual(admission["code"], "limit")
+            self.assertEqual(require(self.runtime, "goal-start", "error", id=queued)["code"], "limit")
+            self.assertEqual(require(self.runtime, "goal-grant-input", "error", id=parent, data_hex="ff")["code"], "limit")
+
+            with ledger_connection(state / "goals.sqlite3") as database:
+                database.execute("DROP TRIGGER hold_deadline_result")
+            expired = await_outcome(self.runtime, parent, waiting=("ready",))
+            self.assertEqual(expired["state"], "timed-out")
+            self.assertEqual(expired["hierarchy"]["deadline"], supervisor["hierarchy"]["deadline"])
+            self.assertEqual(expired["hierarchy"]["memory"]["reserved_mib"], 0)
+            completed = await_outcome(self.runtime, active)
+            unused = await_outcome(self.runtime, queued)
+            self.assertEqual((completed["state"], unused["state"]), ("timed-out", "timed-out"))
+            self.assertEqual(unused["hierarchy"]["charged_cpu_ms"], 0)
+            charged = completed["hierarchy"]["charged_cpu_ms"]
+            self.assertGreater(charged, 0)
+            self.assertLess(charged, 1400)
+            self.assertEqual(expired["hierarchy"]["reserved_cpu_ms"], charged)
+            events = require(self.runtime, "goal-events", "goal-events", id=active)["log"]["events"]
+            self.assertEqual([event["category"] for event in events], ["worker-deadline"])
+
+    @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
+    def test_supervisor_deadline_survives_backup_and_expires_on_a_different_boot(self):
+        config, _ = self.delegated_profile("burn")
+        for different_boot in (False, True):
+            with self.subTest(different_boot=different_boot):
+                runtime = self.runtime / str(different_boot)
+                runtime.mkdir(mode=0o700)
+                state, restored = runtime / "state", runtime / "restored"
+                with serve(runtime, "--config", config, "--state", state):
+                    supervisor = require(
+                        runtime, "goal-create", "goal", name="Supervisor", egress="offline",
+                        child_cpu_ms=200, child_memory_mib=64, child_deadline_ms=60000 if different_boot else 1800,
+                    )["goal"]
+                    parent = supervisor["id"]
+                    queued = create(runtime, "Queued child", egress="offline", parent=parent, cpu_ms=100)
+                backup = backup_and_restore(runtime, state, restored)
+                self.assertGreaterEqual(backup["backup"]["schema"], 35)
+                deadline = supervisor["hierarchy"]["deadline"]
+                if different_boot:
+                    deadline["boot"] = "00000000-0000-0000-0000-000000000000"
+                    with ledger_connection(restored / "goals.sqlite3") as database:
+                        persisted, = database.execute("SELECT summary FROM goals WHERE id=?", (parent,)).fetchone()
+                        changed = json.loads(persisted)
+                        changed["hierarchy"]["deadline"] = deadline
+                        database.execute("UPDATE goals SET summary=? WHERE id=?", (json.dumps(changed), parent))
+                with serve(runtime, "--config", config, "--state", restored):
+                    if not different_boot:
+                        restored_parent = require(runtime, "goal-status", "goal", id=parent)["goal"]
+                        self.assertEqual(restored_parent["hierarchy"]["deadline"], deadline)
+                        self.assertEqual(restored_parent["hierarchy"]["memory"]["reserved_mib"], 64)
+                    expired = await_outcome(runtime, parent, waiting=("ready",))
+                    self.assertEqual(expired["state"], "timed-out")
+                    self.assertEqual(expired["hierarchy"]["deadline"], deadline)
+                    self.assertEqual(expired["hierarchy"]["reserved_cpu_ms"], 0)
+                    self.assertEqual(expired["hierarchy"]["memory"]["reserved_mib"], 0)
+                    self.assertEqual(await_outcome(runtime, queued)["state"], "timed-out")
 
     @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
     def test_child_releases_only_unused_cpu_when_the_outcome_commits(self):

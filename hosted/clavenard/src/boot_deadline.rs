@@ -6,7 +6,7 @@ use std::io;
 use std::mem::MaybeUninit;
 use std::time::Duration;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BootDeadline {
     boot: String,
@@ -25,6 +25,16 @@ impl BootDeadline {
     pub fn is_current(&self) -> io::Result<bool> {
         let (boot, now) = boot_clock()?;
         Ok(boot == self.boot && now < self.expires_ms)
+    }
+
+    pub fn wakeup_ms(&self, retry_ms: u64) -> io::Result<u64> {
+        let (boot, now) = boot_clock()?;
+        if boot == self.boot && now < self.expires_ms {
+            Ok(self.expires_ms)
+        } else {
+            // A failed terminal transaction may leave an expired goal to retry.
+            Ok(now.saturating_add(retry_ms))
+        }
     }
 }
 
