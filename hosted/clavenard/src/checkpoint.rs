@@ -64,6 +64,18 @@ pub struct Checkpoint {
     model_nonce: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum CheckpointView {
+    Manifest(Checkpoint),
+    Protected {
+        generation: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        claim: Option<Claim>,
+        protected: bool,
+    },
+}
+
 impl Manifest {
     pub fn required_input(&self) -> Option<&InputReceipt> {
         self.input
@@ -118,6 +130,30 @@ pub fn capture(
 }
 
 impl Checkpoint {
+    pub fn view(self, show_protected: bool) -> CheckpointView {
+        // An older Internal manifest embeds the raw model result in its digest.
+        if !show_protected
+            && self.manifest.goal.egress == EgressPolicy::Internal
+            && self
+                .manifest
+                .model_operations
+                .iter()
+                .any(|effect| effect.result.is_some())
+        {
+            CheckpointView::Protected {
+                generation: self
+                    .manifest
+                    .goal
+                    .checkpoint_generation
+                    .expect("validated checkpoint"),
+                claim: self.claim,
+                protected: true,
+            }
+        } else {
+            CheckpointView::Manifest(self)
+        }
+    }
+
     pub fn model_agrees(&self, database: &Connection) -> io::Result<bool> {
         let mut operations = ledger::list(database, &self.manifest.goal.id)?;
         if let Some(nonce) = self.model_nonce.as_deref() {

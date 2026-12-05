@@ -435,7 +435,9 @@ impl Goals {
                 claim_id,
             } => self.release_checkpoint_claim(owner, id, generation, &claim_id),
             Operation::GoalAudit { id } => self.audit_goal(owner, id),
-            Operation::CheckpointInspect { id } => self.inspect_checkpoint(owner, id),
+            Operation::CheckpointInspect { id, show_protected } => {
+                self.inspect_checkpoint(owner, id, show_protected)
+            }
             Operation::GoalPause { id } => self.pause_goal(owner, id),
             Operation::GoalCancel { id } => self.cancel(owner, &id),
             Operation::ReflexArm { id, rule } => self.arm_reflex(owner, id, rule),

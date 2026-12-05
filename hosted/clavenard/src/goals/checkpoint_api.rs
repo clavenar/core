@@ -4,7 +4,12 @@ use crate::checkpoint::ClaimState;
 use crate::protocol::{ErrorCode, Reply};
 
 impl Goals {
-    pub(super) fn inspect_checkpoint(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+    pub(super) fn inspect_checkpoint(
+        &self,
+        owner: libc::uid_t,
+        id: GoalId,
+        show_protected: bool,
+    ) -> Reply {
         if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         }
@@ -15,7 +20,9 @@ impl Goals {
             );
         };
         match store.checkpoint(&id) {
-            Ok(Some(checkpoint)) => Reply::Checkpoint { checkpoint },
+            Ok(Some(checkpoint)) => Reply::Checkpoint {
+                checkpoint: checkpoint.view(show_protected),
+            },
             Ok(None) => Reply::error(ErrorCode::NotFound, "the goal has no logical checkpoint"),
             Err(error) => persistence_error(error),
         }
@@ -41,7 +48,9 @@ impl Goals {
             );
         };
         match store.claim_checkpoint(&id, generation, digest) {
-            Ok(checkpoint) => Reply::Checkpoint { checkpoint },
+            Ok(checkpoint) => Reply::Checkpoint {
+                checkpoint: checkpoint.view(false),
+            },
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => Reply::error(
                 ErrorCode::Conflict,
                 "the current checkpoint identity differs",
@@ -76,7 +85,9 @@ impl Goals {
             );
         };
         match store.release_checkpoint_claim(&id, generation, claim) {
-            Ok(checkpoint) => Reply::Checkpoint { checkpoint },
+            Ok(checkpoint) => Reply::Checkpoint {
+                checkpoint: checkpoint.view(false),
+            },
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
                 Reply::error(ErrorCode::Conflict, "the current checkpoint claim differs")
             }

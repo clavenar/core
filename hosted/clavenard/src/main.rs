@@ -54,7 +54,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard goal ABSOLUTE_RUNTIME_DIR release-claim ID GENERATION CLAIM
        clavenard goal ABSOLUTE_RUNTIME_DIR claim ID GENERATION CHECKPOINT_SHA256
        clavenard goal ABSOLUTE_RUNTIME_DIR forget ID [--audit-sha256 HASH]
-       clavenard goal ABSOLUTE_RUNTIME_DIR checkpoint ID
+       clavenard goal ABSOLUTE_RUNTIME_DIR checkpoint ID [--show-protected]
        clavenard goal ABSOLUTE_RUNTIME_DIR resume ID GENERATION [--checkpoint-sha256 HASH] [--claim-id CLAIM]
        clavenard goal DIRECTORY grant-publication-input GOAL_ID SOURCE_ID --review-sha256 HASH [--archive-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-tool-input ID REQUEST
@@ -205,17 +205,19 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
                 audit_sha256,
             })
         }
-        [action, value, options @ ..] if action == "result" => {
+        [action, value, options @ ..] if matches!(action.as_str(), "result" | "checkpoint") => {
             let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
             let show_protected = match options {
                 [] => false,
                 [flag] if flag == "--show-protected" => true,
                 _ => return Err(invalid()),
             };
-            Ok(Operation::GoalResult {
-                id: GoalId::try_from(value.clone())
-                    .map_err(|detail| io::Error::new(io::ErrorKind::InvalidInput, detail))?,
-                show_protected,
+            let id = GoalId::try_from(value.clone())
+                .map_err(|detail| io::Error::new(io::ErrorKind::InvalidInput, detail))?;
+            Ok(if action == "checkpoint" {
+                Operation::CheckpointInspect { id, show_protected }
+            } else {
+                Operation::GoalResult { id, show_protected }
             })
         }
         [action, value] => {
@@ -226,7 +228,6 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
                 "usage" => Ok(Operation::GoalUsage { id }),
                 "input-status" => Ok(Operation::GoalInputStatus { id }),
                 "audit" => Ok(Operation::GoalAudit { id }),
-                "checkpoint" => Ok(Operation::CheckpointInspect { id }),
                 "pause" => Ok(Operation::GoalPause { id }),
                 "start" => Ok(Operation::GoalStart { id }),
                 "status" => Ok(Operation::GoalStatus { id }),

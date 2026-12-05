@@ -1041,6 +1041,10 @@ Core 0.11.244 measures the full Internal model receipt in a salted
 checkpoint commitment. Ledger schema 26 preserves its private salt
 through backup and restore, and the checkpoint exposes token accounting.
 
+Core 0.11.245 applies explicit protected display to older Internal
+checkpoint manifests. Their original digests and recovery claims remain
+usable through migration.
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

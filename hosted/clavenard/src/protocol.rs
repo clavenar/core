@@ -3,7 +3,7 @@
 use crate::audit::Packet;
 use crate::backend::BackendInfo;
 use crate::cgroup::ResourceUsage;
-use crate::checkpoint::Checkpoint;
+use crate::checkpoint::CheckpointView;
 use crate::definitions::{DefinitionInfo, DefinitionPin};
 use crate::events::{EventLog, EventQuery};
 use crate::goals::{EgressPolicy, GoalId, GoalSummary};
@@ -153,6 +153,8 @@ pub enum Operation {
     },
     CheckpointInspect {
         id: GoalId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        show_protected: bool,
     },
     GoalPause {
         id: GoalId,
@@ -286,7 +288,7 @@ pub enum Reply {
         packet: Packet,
     },
     Checkpoint {
-        checkpoint: Checkpoint,
+        checkpoint: CheckpointView,
     },
     ReflexWatch {
         id: GoalId,

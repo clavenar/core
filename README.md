@@ -1205,6 +1205,11 @@ commitment in the private SQLite ledger. New checkpoint manifests
 display token accounting and the commitment. Recovery verifies it
 against the exact saved model receipts before consuming the claim.
 
+For an Internal checkpoint created with the earlier format,
+`clavenard goal "$runtime" checkpoint "$goal_id" --show-protected`
+displays the original manifest and digest. Standard inspection and
+claim replies show the generation and claim state.
+
 ### Run a supervised Hosted goal
 
 On AMD64 Debian 13, install `bubblewrap`, `gcc`, `libc6-dev` and `python3`.
