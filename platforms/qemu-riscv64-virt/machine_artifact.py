@@ -129,7 +129,19 @@ def pruned_tree_image(image):
     slots = tree_slots(image, format)
     if len(slots) != 2:
         raise ValueError("the snapshot has no previous committed generation to prune")
-    start = SECTOR_BYTES + format.slot_size * ((slots[0].generation - 1) % 2)
+    return without_tree_slot(image, format, slots[0])
+
+
+def previous_tree_image(image, generation):
+    format = parse_tree_format(image)
+    slots = tree_slots(image, format)
+    if len(slots) != 2 or slots[0].generation != generation:
+        raise ValueError("the backup lacks the requested earlier committed tree generation")
+    return without_tree_slot(image, format, slots[1]), slots[0]
+
+
+def without_tree_slot(image, format, slot):
+    start = SECTOR_BYTES + format.slot_size * ((slot.generation - 1) % 2)
     return image[:start] + bytes(format.slot_size) + image[start + format.slot_size:]
 
 
@@ -276,6 +288,11 @@ def verify_successor(image, generation, initial):
         raise ValueError("the journal did not preserve the previous committed generation")
 
 
+def committed_tree_storage(record):
+    return {"state": "committed", "generation": record.generation, "checksum": f"{record.checksum:08x}",
+            "revision": record.contents.revision, "batch_sha256": record.contents.batch_digest}
+
+
 def inspect_scratch(path, directory, requested, expected_sha256=None, initial=None, expected_batch=None,
                     expected_files=None, expected_revision=None):
     image = tree_image(path)
@@ -287,8 +304,7 @@ def inspect_scratch(path, directory, requested, expected_sha256=None, initial=No
         raise ValueError("durable revision differs from the reviewed batch")
     if expected_batch is not None and digest != expected_batch:
         raise ValueError("durable batch differs from the reviewed guest transaction")
-    receipt = {"state": "committed", "generation": latest.generation,
-               "checksum": f"{latest.checksum:08x}", "revision": revision, "batch_sha256": digest}
+    receipt = committed_tree_storage(latest)
     if initial is not None and latest.generation <= initial.generation:
         if image != initial.image:
             raise ValueError("scratch journal rolled back or changed its base generation")

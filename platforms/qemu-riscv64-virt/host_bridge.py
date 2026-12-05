@@ -735,6 +735,7 @@ def main() -> int:
     lease_options.add_argument("--input-sha256", type=digest_argument, help="required digest of the approved source file")
     seeds.add_argument("--tree-from-machine", type=Path, help="seed private scratch with an approved tree snapshot")
     lease_options.add_argument("--tree-sha256", type=digest_argument, help="pin the retained RamFS journal")
+    lease_options.add_argument("--tree-generation", type=int, help="select a committed generation during tree backup restore")
     lease_options.add_argument("--add-to-tree", action="store_true", help="create one reviewed note in the approved tree")
     lease_options.add_argument("--tree-file", "--rename-tree-path", type=artifact_path,
                                help="select one path from the approved tree for a reviewed update")
@@ -839,6 +840,8 @@ def qualified_firmware_pins(args, report, profile):
 
 
 def run_command(parser, lease_options, args, boot_sources):
+    if args.tree_generation is not None and (args.restore_tree_backup is None or not 1 <= args.tree_generation < 2**64):
+        parser.error("--tree-generation requires tree backup restore and a positive 64-bit generation")
     if args.unleashed_sd:
         if args.board not in (None, "sifive_u"):
             parser.error("--unleashed-sd requires the sifive_u board")
@@ -966,7 +969,8 @@ def run_command(parser, lease_options, args, boot_sources):
             parser.error("tree restore requires --backup-sha256 and a new --machine-dir")
         try:
             print(json.dumps(restore_tree_backup(args.restore_tree_backup, args.backup_sha256,
-                                                 args.machine_dir, args.tree_review_ms), sort_keys=True))
+                                                 args.machine_dir, args.tree_review_ms, generation=args.tree_generation),
+                             sort_keys=True))
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         return 0

@@ -68,7 +68,9 @@ The Virtual V0.6 tree handoff retains a committed RamFS snapshot for
 digest-bound owner review. RV64 and AMD64 can recover it read-only or
 publish a reviewed successor while preserving the previous journal slot.
 An offline backup binds the exact tree bytes and commit receipt. A restore
-creates a fresh owner review. [Back up and recover a tree](docs/qemu-walkthroughs.md#back-up-and-recover-an-approved-native-tree)
+creates a fresh owner review. An owner can also select an earlier retained
+generation from the backup and approve that copy as a recovery base.
+[Back up and recover a tree](docs/qemu-walkthroughs.md#back-up-and-recover-an-approved-native-tree)
 
 Native journal status reports the write condition and any unconfirmed
 attempt alongside the last confirmed receipt. The paired release verifier

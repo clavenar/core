@@ -832,6 +832,26 @@ and prints a JSON receipt. Save the receipt to use it with Hosted's
 receipt identifies the original machine, the pinned backup and the
 machine that received the latest owner approval.
 
+## Recover an earlier committed tree
+
+Use a pinned tree backup that retains both journal slots. Set `archive`
+and `backup_pin` to its path and SHA-256. The verified inventory shows the
+earlier generation under `previous`. Restore that generation to a new
+owner review and approve the SHA-256 of the resulting one-slot tree.
+
+```sh
+inventory=$(python3 -B "$host" --verify-tree-backup "$archive" --backup-sha256 "$backup_pin")
+earlier=$(printf '%s' "$inventory" | python3 -c 'import json,sys; print(json.load(sys.stdin)["previous"]["generation"])')
+receipt=$(python3 -B "$host" --restore-tree-backup "$archive" --backup-sha256 "$backup_pin" \
+  --tree-generation "$earlier" --machine-dir "$out/earlier")
+earlier_pin=$(printf '%s' "$receipt" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tree"]["sha256"])')
+python3 -B "$host" --approve-tree "$out/earlier" --tree-sha256 "$earlier_pin"
+```
+
+The receipt identifies the pinned backup and the selected generation.
+Use the approved copy for read-only inspection or as the base for a new
+reviewed update.
+
 ## Transfer only the latest committed tree
 
 A full-tree image can retain old file versions in its previous slot.

@@ -9,8 +9,8 @@ from boot_bundle import read_limited
 from host_json import decode_json
 
 from machine_artifact import (
-    TREE_MAX_BYTES, approved_tree, image_inventory, install_verified, latest_tree, model_publication,
-    organizer_publication, pruned_tree_image, retain_tree, tree_origin_machine, tree_receipt, upgraded_tree_image,
+    TREE_MAX_BYTES, approved_tree, committed_tree_storage, image_inventory, install_verified, latest_tree, model_publication,
+    organizer_publication, previous_tree_image, pruned_tree_image, retain_tree, tree_origin_machine, tree_receipt, upgraded_tree_image,
     verified_model_publication, verified_organizer_publication,
 )
 from machine_checkpoint import MIN_BYTES as NATIVE_CHECKPOINT_BYTES
@@ -97,10 +97,15 @@ def retain_offline_tree(directory, image, storage, transport, review_ms, **prove
         record.close()
 
 
-def restore_tree_backup(path, pin, directory, review_ms=None):
+def restore_tree_backup(path, pin, directory, review_ms=None, *, generation=None):
     image, document = load_tree_backup(path, pin)
-    provenance = {"publication": document["publication"]} if document["schema"] == 2 else {}
     restored_from = {"source_machine_id": document["source_machine_id"], "backup_sha256": pin}
+    if generation is not None and generation != document["tree"]["generation"]:
+        previous, slot = previous_tree_image(image, generation)
+        restored_from.update(generation=slot.generation, source_tree_sha256=document["tree"]["sha256"])
+        return retain_offline_tree(directory, previous, committed_tree_storage(slot), "offline-restore", review_ms,
+                                   restored_from=restored_from)
+    provenance = {"publication": document["publication"]} if document["schema"] == 2 else {}
     if document["schema"] == 3:
         restored_from["origin_machine_id"] = document["origin_machine_id"]
     if document["schema"] == 4:
