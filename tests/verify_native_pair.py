@@ -8,6 +8,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from signal import SIGKILL
 from subprocess import run
 from tempfile import TemporaryDirectory
 from time import monotonic_ns
@@ -22,9 +23,12 @@ from boot_bundle import (
     verify_wasi_command_imports, verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from boot_images import snapshot
-from machine_artifact import EMPTY_TREE, EXTENDED_TREE, latest_tree, tree_slots
+from machine_artifact import EMPTY_TREE, EXTENDED_TREE, SECTOR_BYTES, committed_tree_storage, latest_tree, tree_base, tree_slots
 from machine_checkpoint import EMPTY_CHECKPOINT
-from machine_goal import WASI_REPLY_LINE, inspect_wasi_imports, wasi_command_steps, wasi_console_reply
+from machine_goal import (
+    COMMIT_REVIEWED_BATCH, WASI_REPLY_LINE, inspect_tree, inspect_wasi_imports, publication_failure_cause,
+    read_goal, unconfirmed_publication, wasi_command_steps, wasi_console_reply,
+)
 from qemu_artifacts import build_cargo_example, newc_archive
 from qemu_native import TARGETS
 from release_qualification import qualification_bytes
@@ -562,6 +566,61 @@ def verify_reviewed_tree_updates(source, target, root):
             "earlier_generation": recovery}
 
 
+def interrupt_tree_rollback(writer, reader, root, spec, base_image, result_image, predecessor, successor):
+    disk = root / "batch-interrupted.img"
+    disk.write_bytes(base_image)
+    slot = EXTENDED_TREE.slot_start_sector(successor.generation)
+    footer = slot + EXTENDED_TREE.slot_sectors - 1
+    config = disk.with_suffix(".blkdebug")
+    config.write_text(f'[inject-error]\nevent = "write_aio"\nsector = "{footer}"\nerrno = "5"\n')
+
+    goal = read_goal(spec, release=writer.metadata, approved_base=tree_base(base_image))
+    goal.use_standalone()
+    goal.expected_base_revision = predecessor.contents.revision
+    # Drive the normal reviewed goal until it would send the commit command.
+    assert goal.steps[-2][0] == COMMIT_REVIEWED_BATCH
+    goal.steps = goal.steps[:-2]
+    with writer.boot(f"blkdebug:{config}:{disk}") as guest:
+        deadline = monotonic_ns() + 12_000_000_000
+        while goal.receipt["state"] == "running" and monotonic_ns() < deadline:
+            goal.advance(guest.guest, 0.1)
+        assert goal.receipt["state"] == "completed", goal.receipt
+        batch = goal.receipt["batch_sha256"]
+        assert batch == successor.contents.batch_digest
+        output = guest.command(COMMIT_REVIEWED_BATCH.format(batch_sha256=batch))
+        assert b"virtio block write failed" in output.splitlines() and b"file changes committed" not in output
+        attempt = unconfirmed_publication(output)
+        assert attempt == {"generation": successor.generation, "checksum": f"{successor.checksum:08x}"}, output
+        status = guest.command("goal status --durable")
+        cause = publication_failure_cause(status, attempt)
+        assert cause == "write-error", status
+        exit_status = guest.stop_abruptly()
+        assert exit_status == -SIGKILL
+
+    interrupted = disk.read_bytes()
+    start = footer * SECTOR_BYTES
+    end = start + SECTOR_BYTES
+    assert interrupted == result_image[:start] + base_image[start:end] + result_image[end:]
+    assert interrupted not in (base_image, result_image)
+    recovery = committed_tree_storage(predecessor) | {"state": "unchanged"}
+    paths = sorted(path.decode("ascii") for path in successor.contents.files)
+    boot_step, status_step = inspect_tree({"schema": 1, "definition": "inspect-tree"},
+                                          recovery | {"format": EXTENDED_TREE.name})
+    with reader.boot(disk, read_only=True) as guest:
+        boot = guest.read_prompt("interrupted tree rollback recovery")
+        assert boot_step[1] in boot.splitlines(), boot
+        assert f"durable rename journal ignored invalid slot sector={slot:#018x}".encode() in boot.splitlines(), boot
+        status = guest.command(status_step[0])
+        assert re.search(status_step[1], status) and b"attempt_failure=" not in status, status
+        for path in paths:
+            require(guest, f"cat {path}", b"cannot open path")
+    assert disk.read_bytes() == interrupted
+    return {"attempt": attempt | {"cause": cause, "batch_sha256": batch}, "exit_status": exit_status,
+            "failed_sector": footer, "invalid_slot_sector": slot, "journal_sha256": sha256(interrupted).hexdigest(),
+            "writer_manifest_sha256": writer.manifest_sha256, "reader_manifest_sha256": reader.manifest_sha256,
+            "recovered": recovery, "absent_files": paths}
+
+
 def verify_tree_rollback(source, target, root, before, original):
     original_image = (before / "tree.img").read_bytes()
     original_slot = latest_tree(original_image)
@@ -600,6 +659,8 @@ def verify_tree_rollback(source, target, root, before, original):
     inspected = managed(source, root / "batch-cold", "inspect-tree", "--tree-from-machine", rollback,
                         "--tree-sha256", tree["sha256"])
     assert inspected["storage"]["state"] == "unchanged"
+    interrupted = interrupt_tree_rollback(target, source, root, rollback.with_suffix(".json"), deleted_image,
+                                          output, predecessor, successor)
     for index, (path, data) in enumerate(sorted(files.items())):
         destination = root / f"batch-file-{index}"
         owner_action("--export-tree", rollback, "--tree-sha256", tree["sha256"], "--tree-file", path.decode("ascii"),
@@ -607,7 +668,7 @@ def verify_tree_rollback(source, target, root, before, original):
         assert destination.read_bytes() == data
     assert (before / "tree.img").read_bytes() == original_image and (deleted / "tree.img").read_bytes() == deleted_image
     assert (recovered / "tree.img").read_bytes() == deleted_image and (rollback / "tree.img").read_bytes() == output
-    return {"backup": json.loads(archive.read_bytes()), "backup_sha256": backup_pin,
+    return {"backup": json.loads(archive.read_bytes()), "backup_sha256": backup_pin, "interruption": interrupted,
             "result_image_hex": output.hex(), "restored_machine_id": restored["machine_id"],
             "publication": {field: result[field] for field in ("goal", "machine_id", "input_tree", "storage", "release")},
             "inspection": {field: inspected[field] for field in ("machine_id", "input_tree", "storage", "release")}}

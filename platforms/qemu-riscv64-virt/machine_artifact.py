@@ -36,6 +36,9 @@ class TreeFormat(NamedTuple):
     def slot_size(self):
         return self.slot_sectors * SECTOR_BYTES
 
+    def slot_start_sector(self, generation):
+        return 1 + self.slot_sectors * ((generation - 1) % 2)
+
     def empty_image(self):
         return self.magic.ljust(SECTOR_BYTES + 2 * self.slot_size, b"\0")
 
@@ -122,7 +125,7 @@ def upgraded_tree_image(image):
     converted = bytearray(EMPTY_EXTENDED_TREE)
     slot_size = EXTENDED_TREE.slot_size
     for record in old_slots:
-        start = SECTOR_BYTES + slot_size * ((record.generation - 1) % 2)
+        start = EXTENDED_TREE.slot_start_sector(record.generation) * SECTOR_BYTES
         converted[start:start + slot_size] = encode_tree_slot(EXTENDED_TREE, record.generation, record.payload)
     return bytes(converted)
 
@@ -144,7 +147,7 @@ def previous_tree_image(image, generation):
 
 
 def without_tree_slot(image, format, slot):
-    start = SECTOR_BYTES + format.slot_size * ((slot.generation - 1) % 2)
+    start = format.slot_start_sector(slot.generation) * SECTOR_BYTES
     return image[:start] + bytes(format.slot_size) + image[start + format.slot_size:]
 
 
@@ -287,7 +290,7 @@ def added_file(base, destination, data):
 
 def verify_successor(image, generation, initial):
     slot_size = initial.format.slot_size
-    previous = SECTOR_BYTES + slot_size * ((initial.generation - 1) % 2)
+    previous = initial.format.slot_start_sector(initial.generation) * SECTOR_BYTES
     prior_slot = slice(previous, previous + slot_size)
     if (parse_tree_format(image) != initial.format or generation != initial.generation + 1
             or image[prior_slot] != initial.image[prior_slot]):

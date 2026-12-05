@@ -125,10 +125,16 @@ Hosted packaging checks the same launcher limits as the daemon before
 publishing an archive. The combined allowance is 1 MiB. Individual
 modules retain their 128 KiB limit.
 
-Paired Native qualification verifies a two-file rollback from a pinned
+Core 0.11.216 qualifies a two-file rollback from a pinned
 deletion backup. The signed report includes both journals so an offline
 reviewer can check the original deletion, exact restored bytes, new
 batch digest and cold recovery under the other architecture.
+
+Core 0.11.217 also interrupts the rollback after QEMU fails its final
+journal sector write. The next read-only boot on the other architecture
+recovers the deletion generation with both files still absent. Offline
+verification ties that observation to the exact interrupted bytes and
+the successful reviewed batch. [Paired Native verifier](tests/verify_native_pair.py)
 
 Hosted ledger schema 22 accepts the approved Native file receipt for a
 retained subdirectory of `/work`. The Hosted grant records the file,

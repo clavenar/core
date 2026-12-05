@@ -4,6 +4,7 @@ from base64 import b64encode
 from hashlib import sha256
 import json
 import re
+from signal import SIGKILL
 from struct import pack
 
 from boot_bundle import (
@@ -56,6 +57,7 @@ NATIVE_RESOURCE_FRAME_LIMIT = 32_768
 STORAGE_FILESYSTEM = re.compile(r"[A-Za-z0-9._+-]{1,48}")
 NATIVE_ABI_ALL_PROFILES_SINCE = (0, 10, 139)
 NATIVE_JOURNAL_RETIREMENT_SINCE = (0, 10, 331)
+NATIVE_INTERRUPTED_TREE_ROLLBACK_SINCE = (0, 11, 217)
 RETAINED_WASI_RESULT_SHA256 = sha256(pack("<Ii", 0, 159)).hexdigest()
 
 
@@ -131,20 +133,26 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
 def confirm_native_tree_rollbacks(report):
     paired = report_value(report, "acceptance", "native_recovery")
     directions = report_value(paired, "directions")
+    requires_interruption = tuple(map(int, report["core_version"].split("."))) >= NATIVE_INTERRUPTED_TREE_ROLLBACK_SINCE
     if not isinstance(directions, list) or not any(
         report_value(row, "nested_file_restore", "tree_rollback") is not None for row in directions
     ):
+        if requires_interruption:
+            raise ValueError("the signed report lacks the paired interrupted tree rollback")
         return
     architectures = [(report_value(row, "source"), report_value(row, "target")) for row in directions]
     expected = [("rv64", "amd64"), ("amd64", "rv64")]
     if (architectures not in (expected, expected[::-1])
             or paired.get("revision") != report.get("revision") or paired.get("core_version") != report.get("core_version")):
         raise ValueError("the signed tree rollback differs from the paired Native release")
+    interrupted = requires_interruption or any(
+        report_value(row, "nested_file_restore", "tree_rollback", "interruption") is not None for row in directions
+    )
     for row in directions:
-        confirm_tree_rollback(report, row)
+        confirm_tree_rollback(report, row, require_interruption=interrupted)
 
 
-def confirm_tree_rollback(report, row):
+def confirm_tree_rollback(report, row, *, require_interruption=False):
     proof = report_value(row, "nested_file_restore", "tree_rollback")
     pin = measured_digest(proof, "rollback backup digest", "backup_sha256")
     base_image, archive = decode_tree_backup(qualification_bytes(report_value(proof, "backup")) + b"\n", pin)
@@ -207,6 +215,23 @@ def confirm_tree_rollback(report, row):
             or len(set(roles)) != len(roles)
             or qualification_bytes({key: report_value(goal, key) for key in audit}) != qualification_bytes(audit)):
         raise ValueError("the signed rollback lacks the exact independently reviewed batch")
+    if require_interruption:
+        slot = EXTENDED_TREE.slot_start_sector(latest.generation)
+        footer = slot + EXTENDED_TREE.slot_sectors - 1
+        start = footer * SECTOR_BYTES
+        end = start + SECTOR_BYTES
+        torn = image[:start] + base_image[start:end] + image[end:]
+        expected = {"attempt": {"generation": latest.generation, "checksum": storage["checksum"],
+                                "cause": "write-error", "batch_sha256": latest.contents.batch_digest},
+                    "exit_status": -SIGKILL, "failed_sector": footer, "invalid_slot_sector": slot,
+                    "journal_sha256": sha256(torn).hexdigest(),
+                    "writer_manifest_sha256": producer["release"]["manifest_sha256"],
+                    "reader_manifest_sha256": inspector["release"]["manifest_sha256"],
+                    "recovered": committed_tree_storage(predecessor) | {"state": "unchanged"},
+                    "absent_files": sorted(path.decode("ascii") for path in files)}
+        if (torn in (image, base_image)
+                or qualification_bytes(report_value(proof, "interruption")) != qualification_bytes(expected)):
+            raise ValueError("the signed interrupted rollback lacks the intact preceding generation")
 
 
 def confirm_hosted_outcome_retry(report):
