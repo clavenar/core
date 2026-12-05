@@ -62,7 +62,7 @@ from release_qualification import (
     archive_approval, compare_native_device_io,
     confirm_firecracker_checkpoint, confirm_firecracker_publication, confirm_firecracker_snapshot,
     confirm_firecracker_wasi_receipts,
-    confirm_hosted_outcome_retry, confirm_hosted_workspace_review,
+    confirm_hosted_outcome_retry, confirm_hosted_reflex_expiry, confirm_hosted_workspace_review,
     confirm_native_abi_receipt, confirm_native_checkpoint_classification, confirm_native_device_profile,
     confirm_native_mcp_checkpoint,
     confirm_native_mcp_resource, confirm_native_model_checkpoint, confirm_native_tree_rollbacks,
@@ -211,6 +211,7 @@ def verify_qualification(report, identity, *, previous_hosted_pin=None, previous
     if previous_hosted_pin is not None:
         confirm_hosted_transition(identity, acceptance.get("hosted_upgrade"), previous_hosted_pin,
                                   identity.get("previous_hosted_publisher_key_sha256"))
+        confirm_hosted_reflex_expiry(report)
     if "previous_native" in identity:
         confirm_signed_native_upgrades(identity, acceptance.get("native_upgrade"), acceptance.get("native_abi", {}))
     if "retained_hosted_migration" in identity:
@@ -3269,6 +3270,7 @@ def run_acceptance(report, options, snapshot_directory=None):
         confirm_hosted_transition(report, transition, options.previous_hosted_sha256,
                                   report.get("previous_hosted_publisher_key_sha256"))
         acceptance["hosted_upgrade"] = transition
+        confirm_hosted_reflex_expiry(report | {"acceptance": acceptance})
     if options.retained_hosted_migration:
         transitions = {}
         approved = report.get("retained_hosted_migrations")

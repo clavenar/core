@@ -371,6 +371,44 @@ def ledger_schema(state):
         return version
 
 
+def arm_input_watch(runtime, goal, *, threshold, timeout_ms=None):
+    rule = {"category": "input-grant", "reason": "invalid-request", "threshold": threshold}
+    if timeout_ms is not None:
+        rule.update(timeout_ms=timeout_ms, mode="revoke-input")
+    return require(runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)["watch"]
+
+
+def deny_input(runtime, goal):
+    denial = require(runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+    assert denial["code"] == "invalid-request", denial
+
+
+def verify_reflex_expiry(runtime):
+    observations, saved = {}, {}
+    for label, timeout_ms, grant_state in (("active", 30_000, "revoked"), ("expired", 1, "issued")):
+        goal = create(runtime, "Qualify a timed denial watch")
+        grant = require(runtime, "goal-grant-input", "goal-input", id=goal, data_hex="aa")["input"]
+        armed = arm_input_watch(runtime, goal, threshold=1, timeout_ms=timeout_ms)
+        if label == "expired":
+            sleep(0.02)
+        deny_input(runtime, goal)
+        status = require(runtime, "reflex-status", "reflex-watch", id=goal)["watch"]
+        receipt = require(runtime, "goal-input-status", "goal-input", id=goal)["input"]
+        assert receipt == grant | {"state": grant_state}, receipt
+        if label == "active":
+            assert status["state"] == "triggered" and status["action"] == "applied", status
+            status = require(runtime, "reflex-collect", "reflex-watch", id=goal,
+                             generation=armed["generation"])["watch"]
+        else:
+            assert status["state"] == "expired" and "trigger" not in status, status
+        metrics = require(runtime, "reflex-metrics", "reflex-metrics", id=goal)["metrics"]
+        observations[label] = {"state": status["state"], "grant": receipt["state"],
+                               "matches": status["matches"], "matching_denials": metrics["matching"],
+                               "applied_actions": metrics["applied_actions"]}
+        saved[goal] = status
+    return observations, saved
+
+
 def verify_switch(bundle, pin, previous, previous_pin, *, publisher_key=None, previous_publisher_key=None):
     if pin == previous_pin:
         raise ValueError("use two distinct Hosted release manifests")
@@ -382,6 +420,8 @@ def verify_switch(bundle, pin, previous, previous_pin, *, publisher_key=None, pr
         raise ValueError("the candidate Hosted release predates the previous ledger schema")
     migration = (previous_schema is not None and next_schema is not None
                  and next_schema > previous_schema)
+    timed_watches = type(next_schema) is int and next_schema >= 29
+    legacy_watch = timed_watches and migration and previous_schema >= 28
     with TemporaryDirectory(prefix="clv-hosted-switch-") as directory:
         root = Path(directory)
         prefix, runtime, state = root / "prefix", root / "run", root / "state"
@@ -404,6 +444,12 @@ def verify_switch(bundle, pin, previous, previous_pin, *, publisher_key=None, pr
             goal = create(runtime, "Preserve state across a release switch")
             require(runtime, "goal-close", "goal", id=goal)
             audit = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
+            if legacy_watch:
+                watched_goal = create(runtime, "Preserve an armed watch across migration")
+                arm_input_watch(runtime, watched_goal, threshold=2)
+                deny_input(runtime, watched_goal)
+                prior_watch = require(runtime, "reflex-status", "reflex-watch", id=watched_goal)["watch"]
+                assert prior_watch["state"] == "armed" and prior_watch["matches"] == 1, prior_watch
         finally:
             stop_service(unit)
         recorded_before = ledger_schema(state)
@@ -479,6 +525,13 @@ def verify_switch(bundle, pin, previous, previous_pin, *, publisher_key=None, pr
                 record = later_audit["record"]
                 assert record["goal"]["egress"] == "offline"
                 assert not record["model_operations"] and not record["tool_operations"]
+            if timed_watches:
+                expiry, saved_watches = verify_reflex_expiry(runtime)
+            if legacy_watch:
+                assert require(runtime, "reflex-status", "reflex-watch", id=watched_goal)["watch"] == prior_watch
+                deny_input(runtime, watched_goal)
+                fired = require(runtime, "reflex-status", "reflex-watch", id=watched_goal)["watch"]
+                assert fired["state"] == "triggered" and fired["matches"] == 2, fired
         finally:
             stop_service(unit)
         recorded_after = ledger_schema(state)
@@ -524,6 +577,14 @@ def verify_switch(bundle, pin, previous, previous_pin, *, publisher_key=None, pr
                 assert missing["code"] == "not-found"
             else:
                 assert require(runtime, "goal-audit", "goal-audit", id=later)["packet"] == later_audit
+            if legacy_watch:
+                rolled_back_watch = require(runtime, "reflex-status", "reflex-watch", id=watched_goal)["watch"]
+                assert rolled_back_watch == prior_watch
+                expiry["legacy"] = {"before": prior_watch["matches"], "after": fired["matches"],
+                                    "rollback": rolled_back_watch["matches"]}
+            if timed_watches and not migration:
+                for watched, watch in saved_watches.items():
+                    assert require(runtime, "reflex-status", "reflex-watch", id=watched)["watch"] == watch
         finally:
             stop_service(unit)
         result = {"upgraded_manifest_sha256": upgraded, "restored_manifest_sha256": restored,
@@ -546,12 +607,17 @@ def verify_switch(bundle, pin, previous, previous_pin, *, publisher_key=None, pr
                 reactivated = measured_service(unit, prefix, pin)
                 assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
                 assert require(runtime, "goal-audit", "goal-audit", id=later)["packet"] == later_audit
+                if timed_watches:
+                    for watched, watch in saved_watches.items():
+                        assert require(runtime, "reflex-status", "reflex-watch", id=watched)["watch"] == watch
             finally:
                 stop_service(unit)
             result.update(rollback_state="pre-upgrade-backup", pre_upgrade_backup_sha256=snapshot_pin,
                           preserved_upgrade_manifest_sha256=reactivated, post_upgrade_audit_sha256=later_audit["sha256"])
         if offline_goal:
             result["offline_goal_audit_sha256"] = later_audit["sha256"]
+        if timed_watches:
+            result["reflex_expiry"] = expiry | {"restart_preserved": True}
         return result
 
 

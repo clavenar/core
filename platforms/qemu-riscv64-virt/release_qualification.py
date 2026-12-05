@@ -121,6 +121,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     confirm_wasi_command_import_receipts(report)
     confirm_hosted_outcome_retry(report)
     confirm_hosted_workspace_review(report)
+    confirm_hosted_reflex_expiry(report)
     confirm_native_mcp_checkpoint(report)
     confirm_native_mcp_resource(report)
     confirm_native_model_checkpoint(report)
@@ -139,6 +140,28 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
                                    qualification.get("qboot_sha256"))
     confirm_firecracker_snapshot(report)
     return report
+
+
+def confirm_hosted_reflex_expiry(report):
+    upgrade = report_value(report, "acceptance", "hosted_upgrade")
+    proof = report_value(upgrade, "reflex_expiry")
+    if proof is None and tuple(map(int, report["core_version"].split("."))) < (0, 11, 258):
+        return
+    before = report_value(upgrade, "previous_ledger_schema")
+    after = report_value(upgrade, "upgraded_ledger_schema")
+    if type(before) is not int or type(after) is not int or before > after or after < 29:
+        raise ValueError("the signed reflex expiry proof requires a measured Hosted ledger schema")
+    expected = {
+        "active": {"state": "collected", "grant": "revoked", "matches": 1,
+                   "matching_denials": 1, "applied_actions": 1},
+        "expired": {"state": "expired", "grant": "issued", "matches": 0,
+                    "matching_denials": 0, "applied_actions": 0},
+        "restart_preserved": True,
+    }
+    if 28 <= before < after:
+        expected["legacy"] = {"before": 1, "after": 2, "rollback": 1}
+    if qualification_bytes(proof) != qualification_bytes(expected):
+        raise ValueError("the signed report differs from the required Hosted reflex expiry outcomes")
 
 
 def requires_secret_wasi(version):
