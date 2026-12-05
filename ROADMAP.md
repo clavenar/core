@@ -1137,6 +1137,11 @@ creation layouts. The check refuses excess launches before issuing
 startup grants. Finished members release their allowance for later work.
 [Native memory ceiling](docs/native-syscall-abi.md#live-writable-pages)
 
+Core 0.11.273 preserves the ceiling in Native local search checkpoints.
+Recovery checks the receiving task's writable pages before advancing the
+journal. Earlier local records retain their unlimited allowance.
+[Native checkpoint budgets](docs/native-syscall-abi.md#local-search-checkpoint)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

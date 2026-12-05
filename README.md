@@ -38,10 +38,11 @@ The shell displays a guest-only reply with `recv --show-protected hello`.
 Use `wait --show-protected hello` to collect an exit status or fault cause.
 [Guest-only walkthrough](docs/qemu-walkthroughs.md#use-a-guest-only-goal) · [Serial output](docs/qemu-walkthroughs.md#restrict-direct-serial-output) · [Rename publication](docs/qemu-walkthroughs.md#block-guest-only-rename-publication) · [Create a guest-only file](docs/qemu-walkthroughs.md#create-a-guest-only-ramfs-file)
 
-A checkpoint can save the result of the local `find-greeting@2` search
-with both CPU balances and resume the reply step after reboot. A completed
-reply stays readable on the checkpoint image. The shell can cancel a
-recovered paused local checkpoint with `goal cancel --checkpoint` and use
+A checkpoint can save the result of the local `find-greeting@2` search with
+both CPU balances and the writable-page ceiling, then resume the reply step
+after reboot. A completed reply stays readable on the checkpoint image.
+The shell can cancel a recovered paused local checkpoint with
+`goal cancel --checkpoint` and use
 the same writable journal for a fresh search. With no open goal,
 `agent status` shows the saved local
 or host checkpoint state, write availability and the egress policy when stored.

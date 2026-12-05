@@ -2090,8 +2090,9 @@ helper read balance must also have at least 18 bytes remaining. The kernel
 checks both read allowances before it allocates a child or reserves reply
 bytes. The file grant must pin the built-in `/hello.txt` to `grep` with the
 argument `Hello`, and goal policy must allow `text.search@1`. Normal helper
-authorization and charging apply to the search. Either CPU allowance can be
-finite. Exhaustion before the pause aborts the save.
+authorization and charging apply to the search. Either CPU allowance and the
+writable-page ceiling can be finite. CPU exhaustion before the pause aborts
+the save.
 [Check the checkpoint read allowance](qemu-walkthroughs.md#check-the-checkpoint-read-allowance)
 
 A digest-pinned external worker can use the same local checkpoint. Both
@@ -2102,10 +2103,13 @@ disk write or recovered goal admission. A matching image resumes under
 the original program identity and forwards the saved helper reply.
 
 When the helper exits successfully, the kernel prepares a pause record
-with its `Matches` reply, both read limits, read and reply spending, and
-both CPU balances. The parent waits for VirtIO block interrupts to advance
-the write and flush under the 500 ms storage deadline. Other tasks can run
-during that wait. After a confirmed flush, the kernel suspends the parent
+with its `Matches` reply, both read limits, read and reply spending, both
+CPU balances and the optional writable-page ceiling. A recovered goal applies
+that ceiling to its launch before the kernel writes the terminal record.
+Earlier records recover with an unlimited ceiling. The parent waits for
+VirtIO block interrupts to advance the write and flush under the 500 ms
+storage deadline. Other tasks can run during that wait. After a confirmed
+flush, the kernel suspends the parent
 before it forwards the reply and wakes the shell if it was waiting on the
 child. A submitted pause can finish after the shell exits and recover on
 the next boot.
@@ -3075,8 +3079,9 @@ finished member leaves the total before its completion is collected.
 The count covers private writable user mappings. The physical allocator
 reserves frames at boot and retains them for task-slot reuse. Admission
 checks the live total plus the prospective member before installing the
-member or granting its startup file handles. Checkpoint admission requires
-a record that can carry the configured ceiling.
+member or granting its startup file handles. Local search checkpoints retain
+the ceiling. Host-backed and native HTTPS checkpoints require an unlimited
+writable-page allowance.
 [Inspect goal memory](qemu-walkthroughs.md#inspect-live-goal-memory)
 
 ### RamFS read balances

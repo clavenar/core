@@ -4529,11 +4529,20 @@ reports it as `writable_page_limit`. The kernel checks the requested
 member's stack and data pages before admitting it. Exceeding the ceiling
 refuses the launch. Delegation records `denied=writable-page-budget` in the
 goal audit. Completed members return their pages to the goal's allowance.
-The first ceiling implementation covers live goals. Checkpoint admission
-requires a record that can carry the ceiling.
 
 ```sh
 python3 -B -m unittest discover -s tests -k goal_writable_page_limit -v
+```
+
+A local search checkpoint keeps the ceiling. Add `--writable-pages 256` to
+the goal creation command in the [local checkpoint walkthrough](#resume-a-local-search-checkpoint).
+After reboot, `agent resume` applies the saved limit and `goal budget` reports
+it. If the restored program needs more pages, the journal remains paused.
+The host-backed and native HTTPS checkpoint paths require an unlimited
+allowance.
+
+```sh
+python3 -B -m unittest discover -s tests -k local_checkpoint_writable_page_limit -v
 ```
 
 ### Limit goal CPU time

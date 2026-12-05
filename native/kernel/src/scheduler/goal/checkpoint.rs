@@ -64,8 +64,11 @@ const REPLY_BYTES: usize = HELLO_FILE_CONTENTS.len();
 const PLAN_REPLY_BUDGET: usize = 2 * REPLY_BYTES;
 const CPU_BUDGET_BYTES: usize = 4 * size_of::<u64>();
 const BUDGET_SUFFIX_BYTES: usize = CPU_BUDGET_BYTES + size_of::<u64>();
+const PAGE_LIMIT_BYTES: usize = size_of::<u64>();
+const CAPPED_BUDGET_SUFFIX_BYTES: usize = BUDGET_SUFFIX_BYTES + PAGE_LIMIT_BYTES;
 const RESULT_RECORD_BYTES: usize = 1 + PIN_BYTES + BUDGET_BYTES + REPLY_BYTES + BUDGET_SUFFIX_BYTES;
 const EXECUTABLE_BYTES: usize = 1 + SHA256_BYTES;
+const MAX_RESULT_RECORD_BYTES: usize = RESULT_RECORD_BYTES + PAGE_LIMIT_BYTES + EXECUTABLE_BYTES;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct CheckpointCpu {
@@ -144,6 +147,7 @@ struct GreetingCheckpoint {
     reply_reserved: usize,
     reply: [u8; REPLY_BYTES],
     cpu: CheckpointCpu,
+    writable_page_limit: Option<usize>,
 }
 
 impl GreetingCheckpoint {
@@ -177,6 +181,7 @@ impl GreetingCheckpoint {
                 goal: goal.cpu,
                 helpers: goal.helper_cpu,
             },
+            writable_page_limit: goal.writable_page_limit,
         };
         (checkpoint.valid() && checkpoint.valid_paused()).then_some(checkpoint)
     }
@@ -190,6 +195,7 @@ impl GreetingCheckpoint {
             && self
                 .helper_read_limit
                 .is_none_or(|limit| self.read_spent <= limit)
+            && self.writable_page_limit.is_none_or(|limit| limit > 0)
             && self
                 .reply_spent
                 .checked_add(self.reply_reserved)
@@ -209,9 +215,9 @@ impl GreetingCheckpoint {
         }
     }
 
-    fn encode(self, tag: u8) -> Option<([u8; RESULT_RECORD_BYTES + EXECUTABLE_BYTES], usize)> {
-        let mut encoded = [0; RESULT_RECORD_BYTES + EXECUTABLE_BYTES];
-        let (bytes, executable) = encoded.split_at_mut(RESULT_RECORD_BYTES);
+    fn encode(self, tag: u8) -> Option<([u8; MAX_RESULT_RECORD_BYTES], usize)> {
+        let mut encoded = [0; MAX_RESULT_RECORD_BYTES];
+        let bytes = &mut encoded[..RESULT_RECORD_BYTES];
         bytes[0] = tag
             | match self.egress {
                 EgressPolicy::Scoped => 0,
@@ -240,8 +246,13 @@ impl GreetingCheckpoint {
         helper_read_limit
             .copy_from_slice(&(self.helper_read_limit.unwrap_or(0) as u64).to_le_bytes());
         let mut length = RESULT_RECORD_BYTES;
+        if let Some(limit) = self.writable_page_limit {
+            encoded[length..length + PAGE_LIMIT_BYTES]
+                .copy_from_slice(&(limit as u64).to_le_bytes());
+            length += PAGE_LIMIT_BYTES;
+        }
         if let Some(saved) = self.executable {
-            executable.copy_from_slice(&saved.encode());
+            encoded[length..length + EXECUTABLE_BYTES].copy_from_slice(&saved.encode());
             length += EXECUTABLE_BYTES;
         }
         Some((encoded, length))
@@ -259,7 +270,9 @@ impl GreetingCheckpoint {
         let (definition, rest) = bytes.split_first_chunk::<PIN_BYTES>()?;
         let (budget, rest) = rest.split_at_checked(BUDGET_BYTES)?;
         let (reply, suffix) = rest.split_first_chunk::<REPLY_BYTES>()?;
-        let (suffix, executable) = if suffix.len() == BUDGET_SUFFIX_BYTES + EXECUTABLE_BYTES {
+        let (suffix, executable) = if suffix.len() == BUDGET_SUFFIX_BYTES + EXECUTABLE_BYTES
+            || suffix.len() == CAPPED_BUDGET_SUFFIX_BYTES + EXECUTABLE_BYTES
+        {
             let (suffix, executable) = suffix.split_last_chunk::<EXECUTABLE_BYTES>()?;
             (suffix, Some(CheckpointExecutable::decode(executable)?))
         } else {
@@ -279,6 +292,12 @@ impl GreetingCheckpoint {
             return None;
         };
         let count = |bytes: &[u8; 8]| usize::try_from(u64::from_le_bytes(*bytes)).ok();
+        let (suffix, writable_page_limit) = if suffix.len() == CAPPED_BUDGET_SUFFIX_BYTES {
+            let (suffix, limit) = suffix.split_last_chunk::<PAGE_LIMIT_BYTES>()?;
+            (suffix, Some(count(limit)?))
+        } else {
+            (suffix, None)
+        };
         let (cpu, helper_read_limit) = match suffix.len() {
             0 | CPU_BUDGET_BYTES => (suffix, None),
             BUDGET_SUFFIX_BYTES => {
@@ -300,6 +319,7 @@ impl GreetingCheckpoint {
             reply_reserved: count(reply_reserved)?,
             reply: *reply,
             cpu: CheckpointCpu::decode(cpu)?,
+            writable_page_limit,
         };
         checkpoint.valid().then_some(checkpoint)
     }
@@ -512,6 +532,7 @@ struct RecoveredGoal {
     reply_limit: usize,
     reply_reserved: usize,
     cpu: CheckpointCpu,
+    writable_page_limit: Option<usize>,
 }
 
 struct PreparedRecovery {
@@ -782,7 +803,7 @@ impl Scheduler {
 
         self.shell_goal(handle).ok_or(Unavailable)?;
         let goal = self.goal.as_mut().ok_or(Unavailable)?;
-        if goal.status() != GoalStatus::Ready || goal.writable_page_limit.is_some() {
+        if goal.status() != GoalStatus::Ready {
             return Err(Unavailable);
         }
         if goal.egress == EgressPolicy::Secret {
@@ -807,6 +828,9 @@ impl Scheduler {
                 _ => None,
             });
         if let Some(operation) = native_operation {
+            if goal.writable_page_limit.is_some() {
+                return Err(Unavailable);
+            }
             match options.replace_checkpoint_generation {
                 Some(generation) if !journal.can_replace_native(generation) => {
                     return Err(AgentLaunchError::CheckpointGenerationMismatch);
@@ -849,7 +873,10 @@ impl Scheduler {
             return Err(Unavailable);
         }
         if let Some(operation) = journal.operation {
-            if goal.cpu.remaining_ns().is_some() || goal.helper_cpu.remaining_ns().is_some() {
+            if goal.cpu.remaining_ns().is_some()
+                || goal.helper_cpu.remaining_ns().is_some()
+                || goal.writable_page_limit.is_some()
+            {
                 return Err(Unavailable);
             }
             if let Some(denial) = goal.egress_denial(EgressOperation::HostCheckpoint) {
@@ -1451,6 +1478,7 @@ impl Scheduler {
                     reply_limit: pending.reply_limit,
                     reply_reserved: pending.reply_reserved,
                     cpu: CheckpointCpu::default(),
+                    writable_page_limit: None,
                 },
                 CheckpointRecord::Host(pending, Some(receipt)),
             )
@@ -1471,6 +1499,7 @@ impl Scheduler {
                     reply_limit: saved.reply_limit,
                     reply_reserved: saved.reply_reserved,
                     cpu: saved.cpu,
+                    writable_page_limit: saved.writable_page_limit,
                 },
                 CheckpointRecord::Completed(saved.completed()),
             )
@@ -1503,6 +1532,12 @@ impl Scheduler {
         let launch = self
             .prepare_launch(recovered.program, Some(agent), LaunchParent::Shell, None)
             .ok()?;
+        // Check the receiving image's footprint before advancing the journal.
+        if recovered.writable_page_limit.is_some_and(|limit| {
+            self.tasks[launch.slot].address_space.writable_user_pages() > limit
+        }) {
+            return None;
+        }
         let saved = completed.reply()?;
         let rename_policy = RenamePolicy::capture(
             &self.tasks[self.current].fs,
@@ -1578,7 +1613,7 @@ impl Scheduler {
             https_rx_limit: None,
             cpu_limit_ms: None,
             helper_cpu_limit_ms: None,
-            writable_page_limit: None,
+            writable_page_limit: recovered.writable_page_limit,
             egress: recovered.egress,
         };
         let reads = GoalReads::restored(recovered.read_limits, read_spent, helper_read_spent);

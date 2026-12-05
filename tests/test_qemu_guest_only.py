@@ -6679,6 +6679,59 @@ class GuestOnlyShellTest(unittest.TestCase):
                             for line in expected:
                                 self.assertIn(line, recovered.splitlines())
 
+    def test_local_checkpoint_writable_page_limit_survives_reboot(self):
+        limit = 256
+        ceiling = f"writable_page_limit={limit}".encode()
+        with self.local_checkpoint_journal() as journal:
+            empty = journal.read_bytes()
+            with self.boot_shell(journal):
+                self.open_local_checkpoint_goal(extra_options="--writable-pages 1")
+                self.expect_line(LOCAL_CHECKPOINT_COMMAND, b"cannot start agent")
+                self.expect_line("goal status", b"Ready")
+                self.expect_line("goal budget", b"available=36 reserved=0 spent=0")
+                self.assertEqual(self.read_goal_writable_pages(), (0, 0))
+                self.assertEqual(journal.read_bytes(), empty)
+                self.expect_line("goal close", b"goal closed")
+
+                paused = self.save_local_checkpoint(extra_options=f"--writable-pages {limit} --helper-read-bytes 18")
+                self.assertIn(ceiling, paused.splitlines())
+                pages, helpers = self.read_goal_writable_pages()
+                self.assertGreater(pages, 1)
+                self.assertLessEqual(pages, limit)
+                self.assertEqual(helpers, 0)
+
+            saved = journal.read_bytes()
+            payload = self.local_checkpoint_payload(journal, 1)
+            budgets = payload[LOCAL_CHECKPOINT_LEGACY_BYTES + LOCAL_CHECKPOINT_CPU_BYTES:]
+            self.assertEqual(budgets, pack("<QQ", 18, limit))
+            for bad_limit, startup in ((0, b"journal invalid slots"), (1, b"recovered (paused)")):
+                with self.subTest(saved_limit=bad_limit):
+                    changed = payload[:-8] + pack("<Q", bad_limit)
+                    slot = (pack("<IIQ", 1, len(changed), 1) + changed).ljust(508, b"\0")
+                    image = saved[:512] + slot + pack("<I", crc32(slot)) + saved[1024:]
+                    journal.write_bytes(image)
+                    with self.boot_shell(journal) as boot:
+                        self.assertIn(b"agent checkpoint " + startup, boot.splitlines())
+                        self.expect_checkpoint_unavailable()
+                    self.assertEqual(journal.read_bytes(), image)
+
+            journal.write_bytes(saved)
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                recovered = self.resume_guest_only_checkpoint(helper_read_limit=18)
+                self.assertIn(ceiling, recovered.splitlines())
+                self.assertIn(b"writable_pages=0 helper_writable_pages=0", recovered.splitlines())
+                closed = self.expect_line("goal budget --last-closed", ceiling)
+                self.assertIn(b"writable_pages=0 helper_writable_pages=0", closed.splitlines())
+
+            completed = self.local_checkpoint_payload(journal, 2)
+            self.assertEqual(completed[LOCAL_CHECKPOINT_LEGACY_BYTES:], payload[LOCAL_CHECKPOINT_LEGACY_BYTES:])
+            terminal = journal.read_bytes()
+            with self.boot_shell(journal, read_only=True) as boot:
+                self.assertIn(b"agent checkpoint completed", boot.splitlines())
+                self.expect_protected_checkpoint_reply()
+            self.assertEqual(journal.read_bytes(), terminal)
+
     def expect_checkpoint_status(self, status, *, generation=None):
         output = self.expect_line("agent status", status)
         self.assertNotIn(HELLO_TEXT, output)
