@@ -6,7 +6,9 @@ use crate::cgroup::{DomainIdentity, ResourceUsage};
 use crate::checkpoint::{self, Checkpoint};
 use crate::definitions::ModelResult;
 use crate::events::{self, EventCategory, EventLog, EventQuery};
-use crate::goals::{EgressPolicy, GoalId, GoalState, GoalSummary, MAX_GOALS};
+use crate::goals::{
+    EgressPolicy, GoalHierarchy, GoalId, GoalState, GoalSummary, MAX_GOALS, measured_charge,
+};
 use crate::ledger::{self, Dispatch, ModelBudget, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
 use crate::process::OUTPUT_LIMIT;
@@ -24,8 +26,8 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-// Version 30 admits worker limit categories in goal events and reflex records.
-pub const SCHEMA_VERSION: u32 = 31;
+// Version 32 records settled CPU charges in child-goal summaries.
+pub const SCHEMA_VERSION: u32 = 32;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -464,20 +466,23 @@ impl Store {
     pub fn finish(
         &self,
         owner: libc::uid_t,
-        summary: &GoalSummary,
+        summary: &mut GoalSummary,
         stdout: Option<&[u8]>,
         usage: Option<ResourceUsage>,
         input: Option<&InputReceipt>,
-    ) -> io::Result<()> {
-        let text = serde_json::to_string(summary)?;
+    ) -> io::Result<Option<GoalSummary>> {
         let input = input.map(serde_json::to_string).transpose()?;
-        let usage = usage.as_ref().map(serde_json::to_string).transpose()?;
+        let usage_json = usage.as_ref().map(serde_json::to_string).transpose()?;
         let tx = self
             .connection
             .unchecked_transaction()
             .map_err(io::Error::other)?;
+        // A failed terminal write leaves both the charge and the credit pending.
+        let mut finished = summary.clone();
+        let supervisor = settle_child_cpu(&tx, owner, &mut finished, usage)?;
+        let text = serde_json::to_string(&finished)?;
         let changed = tx.execute("UPDATE goals SET summary=?3, output=?4, usage=?5, input=?6 WHERE id=?1 AND owner=?2",
-            params![summary.id.as_str(), owner, text, stdout, usage, input]).map_err(io::Error::other)?;
+            params![summary.id.as_str(), owner, text, stdout, usage_json, input]).map_err(io::Error::other)?;
         verify_change(changed)?;
         delete_worker_domain(&tx, &summary.id)?;
         let settled = tx
@@ -497,7 +502,9 @@ impl Store {
         if summary.state == GoalState::Cancelled {
             checkpoint::cancel_pending(&tx, &summary.id)?;
         }
-        tx.commit().map_err(io::Error::other)
+        tx.commit().map_err(io::Error::other)?;
+        *summary = finished;
+        Ok(supervisor)
     }
 
     pub fn stage_worker_outcome(
@@ -1048,6 +1055,73 @@ pub(crate) fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()
+}
+
+fn owned_summary(
+    database: &Connection,
+    owner: libc::uid_t,
+    id: &GoalId,
+) -> io::Result<GoalSummary> {
+    let text: String = database
+        .query_row(
+            "SELECT summary FROM goals WHERE id=?1 AND owner=?2",
+            params![id.as_str(), owner],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+fn settle_child_cpu(
+    database: &Connection,
+    owner: libc::uid_t,
+    summary: &mut GoalSummary,
+    usage: Option<ResourceUsage>,
+) -> io::Result<Option<GoalSummary>> {
+    let Some(GoalHierarchy::Child {
+        parent,
+        charged_cpu_ms: None,
+    }) = &summary.hierarchy
+    else {
+        return Ok(None);
+    };
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid child CPU reservation");
+    let prior = owned_summary(database, owner, &summary.id)?;
+    if !matches!(prior.state, GoalState::Ready | GoalState::Running) {
+        return Ok(None);
+    }
+    let allowance = summary
+        .cpu_ms
+        .filter(|budget| *budget > 0)
+        .ok_or_else(invalid)?;
+    if prior.hierarchy != summary.hierarchy || prior.cpu_ms != Some(allowance) {
+        return Err(invalid());
+    }
+    let charge = if prior.state == GoalState::Ready {
+        0
+    } else {
+        usage.map_or(allowance, |usage| measured_charge(usage, allowance))
+    };
+    let credit = allowance - charge;
+    let supervisor = if credit > 0 {
+        let mut supervisor = owned_summary(database, owner, parent)?;
+        let Some(GoalHierarchy::Supervisor { reserved_cpu_ms }) = &mut supervisor.hierarchy else {
+            return Err(invalid());
+        };
+        if supervisor.state != GoalState::Ready {
+            return Err(invalid());
+        }
+        *reserved_cpu_ms = reserved_cpu_ms.checked_sub(credit).ok_or_else(invalid)?;
+        update_summary(database, owner, &supervisor, None)?;
+        Some(supervisor)
+    } else {
+        None
+    };
+    summary.hierarchy = Some(GoalHierarchy::Child {
+        parent: parent.clone(),
+        charged_cpu_ms: Some(charge),
+    });
+    Ok(supervisor)
 }
 
 fn update_summary(

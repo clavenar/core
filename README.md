@@ -1318,16 +1318,20 @@ child=$("$daemon_bin" goal "$runtime" create "Static child" --egress offline --p
 ```
 
 The supervisor reports `cpu_ms` of 150 and `hierarchy.reserved_cpu_ms` of
-50. Child admission and the reservation commit together. The allowance
-remains reserved for the supervisor's lifetime, including after child
-completion. Each child inherits the pinned Linux sandbox and can request
-up to the supervisor's wall-time limit for its worker. This profile grants
-one level of offline delegation with private worker output and status.
-It gives children authority to run the pinned worker without external input
-or publication. Cancelling the supervisor drains active children before
-committing the supervisor's cancellation. Close and forget retained children
-before forgetting the supervisor. Ledger schema 31 preserves reservations
-and lineage in backups and audits.
+50. The reserved total includes current allowances and settled charges.
+Child admission and its reservation commit together. When the child stops,
+the ledger charges its measured cgroup CPU time, rounded up to milliseconds
+and capped at its allowance. The same transaction releases the unused
+portion for another child. A child closed before launch returns its full
+allowance. A worker outcome with missing usage retains the full charge.
+
+Each child inherits the pinned Linux sandbox and can request up to the
+supervisor's wall-time limit for its worker. The initial offline authority
+covers pinned execution, private result collection and status. Cancelling
+the supervisor drains active children before committing its cancellation.
+Close and forget retained children before forgetting the supervisor.
+Ledger schema 32 preserves lineage, reservations and recorded charges in
+backups and audits.
 
 #### Recover a Hosted worker outcome
 

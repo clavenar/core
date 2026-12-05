@@ -20,8 +20,7 @@ use crate::protocol::{CreateGoal, ErrorCode, Operation, Reply, valid_id, valid_s
 use crate::publication::PublicationRoot;
 use crate::sandbox::{InputGrant, InputOrigin, InputReceipt, InputState, MAX_INPUT_BYTES};
 use crate::store::Store;
-use hierarchy::GoalHierarchy;
-pub(crate) use hierarchy::validate_inventory;
+pub(crate) use hierarchy::{GoalHierarchy, measured_charge, validate_inventory};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
@@ -232,6 +231,7 @@ impl Goals {
         owner: libc::uid_t,
     ) -> io::Result<Self> {
         let mut goals = BTreeMap::new();
+        let mut supervisors = Vec::new();
         if let Some(store) = &store {
             for stored in store.load(owner)? {
                 let mut summary = stored.summary;
@@ -279,7 +279,13 @@ impl Goals {
                     changed = true;
                 }
                 if interrupted {
-                    store.finish(owner, &summary, None, usage, input.as_ref())?;
+                    supervisors.extend(store.finish(
+                        owner,
+                        &mut summary,
+                        None,
+                        usage,
+                        input.as_ref(),
+                    )?);
                 } else if changed {
                     store.update(owner, &summary, input.as_ref())?;
                 }
@@ -323,7 +329,7 @@ impl Goals {
                 "stored provider outcome has no eligible goal",
             ));
         }
-        Ok(Self {
+        let mut service = Self {
             goals,
             backends,
             store,
@@ -332,7 +338,11 @@ impl Goals {
             publication,
             worker_slots,
             active_effect,
-        })
+        };
+        for supervisor in supervisors {
+            service.publish_supervisor(supervisor);
+        }
+        Ok(service)
     }
 
     pub fn wait_targets(&self) -> impl Iterator<Item = WorkerWait<'_>> {
@@ -667,7 +677,12 @@ impl Goals {
             Err(reply) => return reply,
         };
         let hierarchy = child_cpu_ms.map_or_else(
-            || parent.map(|parent| GoalHierarchy::Child { parent }),
+            || {
+                parent.map(|parent| GoalHierarchy::Child {
+                    parent,
+                    charged_cpu_ms: None,
+                })
+            },
             |_| Some(GoalHierarchy::Supervisor { reserved_cpu_ms: 0 }),
         );
         if hierarchy.is_some()
@@ -767,11 +782,7 @@ impl Goals {
                 .then(events::VolatileEvents::default),
         });
         if let Some(parent) = parent_update {
-            let supervisor = self
-                .goals
-                .get_mut(&parent.id)
-                .expect("an admitted child has a supervisor");
-            supervisor.summary = parent;
+            self.publish_supervisor(parent);
         }
         Reply::Goal { goal: summary }
     }
@@ -1015,16 +1026,29 @@ impl Goals {
                 {
                     receipt.state = InputState::Discarded;
                 }
-                if let Err(error) =
-                    persist_summary(self.store.as_ref(), owner, &summary, input.as_ref())
+                let updated_supervisor = if goal.summary.state == GoalState::Ready
+                    && matches!(goal.summary.hierarchy, Some(GoalHierarchy::Child { .. }))
                 {
-                    return persistence_error(error);
-                }
+                    self.store
+                        .as_ref()
+                        .expect("goal delegation requires durable state")
+                        .finish(owner, &mut summary, None, None, None)
+                } else {
+                    persist_summary(self.store.as_ref(), owner, &summary, input.as_ref())
+                        .map(|()| None)
+                };
+                let updated_supervisor = match updated_supervisor {
+                    Ok(summary) => summary,
+                    Err(error) => return persistence_error(error),
+                };
                 goal.discard_unstarted_input();
                 goal.summary = summary;
                 let reply = Reply::Goal {
                     goal: goal.summary.clone(),
                 };
+                if let Some(summary) = updated_supervisor {
+                    self.publish_supervisor(summary);
+                }
                 self.stop_effect(id, None);
                 reply
             }
@@ -1172,14 +1196,15 @@ fn persist_summary(
     store.map_or(Ok(()), |store| store.update(owner, summary, input))
 }
 
-fn persist_outcome(store: Option<&Store>, goal: &Goal) -> io::Result<()> {
-    store.map_or(Ok(()), |store| {
+fn persist_outcome(store: Option<&Store>, goal: &mut Goal) -> io::Result<Option<GoalSummary>> {
+    store.map_or(Ok(None), |store| {
+        let input = goal.input.as_ref().map(|grant| &grant.receipt);
         store.finish(
             goal.owner,
-            &goal.summary,
+            &mut goal.summary,
             goal.output.as_deref(),
             goal.usage,
-            goal.input_receipt(),
+            input,
         )
     })
 }

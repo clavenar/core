@@ -1,6 +1,7 @@
 //! Reserve CPU for one level of offline Linux child goals.
 
 use super::{EgressPolicy, Goal, GoalId, GoalState, GoalSummary, Goals, valid_sha256};
+use crate::cgroup::ResourceUsage;
 use crate::protocol::{CreateGoal, ErrorCode, Reply};
 use crate::store::StoredGoal;
 use serde::{Deserialize, Serialize};
@@ -10,8 +11,14 @@ use std::io;
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "role", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum GoalHierarchy {
-    Supervisor { reserved_cpu_ms: u32 },
-    Child { parent: GoalId },
+    Supervisor {
+        reserved_cpu_ms: u32,
+    },
+    Child {
+        parent: GoalId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        charged_cpu_ms: Option<u32>,
+    },
 }
 
 impl Goal {
@@ -116,9 +123,21 @@ impl Goals {
     ) -> impl Iterator<Item = &'a Goal> {
         self.goals.values().filter(move |goal| {
             goal.owner == owner
-                && matches!(&goal.summary.hierarchy, Some(GoalHierarchy::Child { parent }) if parent == id)
+                && matches!(&goal.summary.hierarchy, Some(GoalHierarchy::Child { parent, .. }) if parent == id)
         })
     }
+
+    pub(super) fn publish_supervisor(&mut self, summary: GoalSummary) {
+        let supervisor = self
+            .goals
+            .get_mut(&summary.id)
+            .expect("a child update retains its supervisor");
+        supervisor.summary = summary;
+    }
+}
+
+pub(crate) fn measured_charge(usage: ResourceUsage, allowance: u32) -> u32 {
+    usage.cpu_usec.div_ceil(1000).min(u64::from(allowance)) as u32
 }
 
 pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
@@ -162,7 +181,10 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
                     return Err(invalid());
                 }
             }
-            GoalHierarchy::Child { parent } => {
+            GoalHierarchy::Child {
+                parent,
+                charged_cpu_ms,
+            } => {
                 let supervisor = summaries.get(parent).ok_or_else(invalid)?;
                 let Some(GoalHierarchy::Supervisor { reserved_cpu_ms }) =
                     supervisor.hierarchy.as_ref()
@@ -173,13 +195,19 @@ pub(crate) fn validate_inventory(goals: &[StoredGoal]) -> io::Result<()> {
                     || summary.timeout_ms > supervisor.timeout_ms
                     || summary.state == GoalState::Paused
                     || matches!(summary.state, GoalState::Ready | GoalState::Running)
-                        && supervisor.state != GoalState::Ready
+                        && (supervisor.state != GoalState::Ready || charged_cpu_ms.is_some())
+                    || charged_cpu_ms.is_some_and(|charge| {
+                        charge > cpu
+                            || goal
+                                .usage
+                                .is_some_and(|usage| charge != measured_charge(usage, cpu))
+                    })
                 {
                     return Err(invalid());
                 }
                 let total = child_reservations.entry(parent).or_default();
                 *total = total
-                    .checked_add(cpu)
+                    .checked_add(charged_cpu_ms.unwrap_or(cpu))
                     .filter(|total| total <= reserved_cpu_ms)
                     .ok_or_else(invalid)?;
             }

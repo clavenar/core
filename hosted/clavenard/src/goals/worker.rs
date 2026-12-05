@@ -1,7 +1,7 @@
 //! Admit, supervise and settle the worker for a Hosted goal.
 
 use super::{
-    Goal, GoalHierarchy, GoalId, GoalState, Goals, OUTCOME_RETRY_DELAY, cpu_allowance,
+    Goal, GoalHierarchy, GoalId, GoalState, GoalSummary, Goals, OUTCOME_RETRY_DELAY, cpu_allowance,
     persist_outcome, persist_summary, persistence_error,
 };
 use crate::backend::Backend;
@@ -94,7 +94,7 @@ impl Goal {
         &mut self,
         store: Option<&Store>,
         result: StoredWorkerOutcome,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<GoalSummary>> {
         self.pending_worker_outcome = Some(WorkerOutcome {
             result,
             staged: false,
@@ -103,15 +103,17 @@ impl Goal {
         self.commit_worker_outcome(store)
     }
 
-    fn commit_worker_outcome(&mut self, store: Option<&Store>) -> io::Result<()> {
+    fn commit_worker_outcome(&mut self, store: Option<&Store>) -> io::Result<Option<GoalSummary>> {
         let Some(outcome) = self.pending_worker_outcome.as_mut() else {
-            return Ok(());
+            return Ok(None);
         };
         let limit_event = EventCategory::for_worker_limit(outcome.result.summary.state);
         let persisted = store.map_or_else(
             || match self.volatile_events.as_mut().zip(limit_event) {
-                Some((events, category)) => events.record(category, ErrorCode::Limit),
-                None => Ok(()),
+                Some((events, category)) => {
+                    events.record(category, ErrorCode::Limit).map(|()| None)
+                }
+                None => Ok(None),
             },
             |store| {
                 if !outcome.staged {
@@ -120,23 +122,26 @@ impl Goal {
                 }
                 store.finish(
                     self.owner,
-                    &outcome.result.summary,
+                    &mut outcome.result.summary,
                     outcome.result.output.as_deref(),
                     outcome.result.usage,
                     self.input.as_ref().map(|input| &input.receipt),
                 )
             },
         );
-        if let Err(error) = persisted {
-            outcome.retry_at = Instant::now() + OUTCOME_RETRY_DELAY;
-            return Err(error);
-        }
+        let supervisor = match persisted {
+            Ok(supervisor) => supervisor,
+            Err(error) => {
+                outcome.retry_at = Instant::now() + OUTCOME_RETRY_DELAY;
+                return Err(error);
+            }
+        };
         let outcome = self
             .pending_worker_outcome
             .take()
             .expect("there is a pending worker outcome");
         self.apply_worker_outcome(outcome.result);
-        Ok(())
+        Ok(supervisor)
     }
 }
 
@@ -383,25 +388,32 @@ impl Goals {
         }
         let store = self.store.as_ref();
         let settled = if goal.summary.hierarchy.is_some() {
-            let outcome = goal.collect_worker_outcome(GoalState::Cancelled, None, None);
+            let mut outcome = goal.collect_worker_outcome(GoalState::Cancelled, None, None);
             if previous == GoalState::Running {
                 goal.settle_worker_outcome(store, outcome)
             } else {
                 let store = store.expect("goal delegation requires durable state");
                 store
-                    .finish(owner, &outcome.summary, None, outcome.usage, None)
-                    .map(|()| goal.apply_worker_outcome(outcome))
+                    .finish(owner, &mut outcome.summary, None, outcome.usage, None)
+                    .map(|supervisor| {
+                        goal.apply_worker_outcome(outcome);
+                        supervisor
+                    })
             }
         } else {
             goal.finish(GoalState::Cancelled, None, None);
             persist_outcome(store, goal)
         };
-        if let Err(error) = settled {
-            return persistence_error(error);
-        }
+        let supervisor = match settled {
+            Ok(supervisor) => supervisor,
+            Err(error) => return persistence_error(error),
+        };
         let reply = Reply::Goal {
             goal: goal.summary.clone(),
         };
+        if let Some(summary) = supervisor {
+            self.publish_supervisor(summary);
+        }
         self.stop_effect(id, None);
         reply
     }
@@ -449,10 +461,13 @@ impl Goals {
     }
 
     pub(super) fn reap_workers(&mut self) {
+        let mut supervisors = Vec::new();
         for goal in self.goals.values_mut() {
             if let Some(outcome) = &goal.pending_worker_outcome {
-                if Instant::now() >= outcome.retry_at {
-                    let _ = goal.commit_worker_outcome(self.store.as_ref());
+                if Instant::now() >= outcome.retry_at
+                    && let Ok(supervisor) = goal.commit_worker_outcome(self.store.as_ref())
+                {
+                    supervisors.extend(supervisor);
                 }
                 continue;
             }
@@ -501,9 +516,15 @@ impl Goals {
             if let Some(receipt) = machine_receipt {
                 outcome.summary.machine = Some(receipt);
             }
-            if let Err(error) = goal.settle_worker_outcome(self.store.as_ref(), outcome) {
-                let _ = persistence_error(error);
+            match goal.settle_worker_outcome(self.store.as_ref(), outcome) {
+                Ok(supervisor) => supervisors.extend(supervisor),
+                Err(error) => {
+                    let _ = persistence_error(error);
+                }
             }
+        }
+        for supervisor in supervisors {
+            self.publish_supervisor(supervisor);
         }
     }
 
