@@ -28,7 +28,7 @@ from boot_images import digest_argument, snapshot
 from boot_bundle import (
     APPROVED_WASI_COMMAND, NATIVE_SDK_ARCHIVE, NATIVE_SDK_MAX_BYTES, PORTABLE_DEFAULT_FUEL, PORTABLE_SCORE_INPUTS,
     WASI_IMPORT_DIGEST_PROBE_SHA256,
-    boot_bundle, command_boot_archive, load_publisher_key,
+    boot_bundle, command_boot_archive, confidential_score_boot, load_publisher_key,
     portable_fuel_limit,
     native_bundle_directory, portable_launch_limits, read_approved_command, read_approved_stdin, read_limited,
     resolve_wasi_import_approval, supports_wasi_import_approval, supports_wasi_import_inspection,
@@ -38,7 +38,7 @@ from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES, package_archive
 from host_json import decode_json
 from machine_artifact import latest_tree
 from machine_checkpoint import MIN_BYTES as LOCAL_CHECKPOINT_BYTES
-from machine_goal import NATIVE_MAX_TRAFFIC, packaged_wasi_command
+from machine_goal import NATIVE_MAX_TRAFFIC, confidential_wasi_spec, packaged_wasi_command
 from machine_record import sync_directory
 from native_policy import verification_host
 from qemu_native import NETWORK_PEERS, RV64_VECTOR_WIDTHS, machine
@@ -56,7 +56,6 @@ from release_qualification import (
     QUALIFICATION_NAMESPACE,
     RETAINED_WASI_RESULT_SHA256, STORAGE_FILESYSTEM,
     archive_approval, compare_native_device_io,
-    confidential_score_boot, confidential_wasi_spec,
     confirm_firecracker_checkpoint, confirm_firecracker_publication, confirm_firecracker_snapshot,
     confirm_firecracker_wasi_receipts,
     confirm_confidential_wasi, confirm_hosted_outcome_retry, confirm_hosted_workspace_review,
@@ -2035,7 +2034,8 @@ def run_hosted_wasi(runtime, daemon, backend, profile, module_pin, data, input_p
                 raise ValueError("the Hosted grant differs from the approved WASI input")
         require(runtime, "goal-start", "goal", id=goal)
         summary = await_outcome(runtime, goal)
-        if (summary["state"] != "succeeded" or summary["exit_code"] != 0 or summary["egress"] != egress
+        completion = summary.get("exit_code", 0 if egress == "confidential" else None)
+        if (summary["state"] != "succeeded" or completion != 0 or summary["egress"] != egress
                 or summary["module_sha256"] != module_pin or summary["worker_sha256"] != measured["worker_sha256"]
                 or summary["sandbox_sha256"] != measured["policy_sha256"]):
             raise ValueError("the Hosted worker did not confirm the approved WASI command")

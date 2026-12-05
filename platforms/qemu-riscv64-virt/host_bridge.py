@@ -11,6 +11,7 @@ from pathlib import Path
 from shutil import which
 import socket
 import sqlite3
+from stat import S_ISFIFO
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -730,6 +731,7 @@ def main() -> int:
     result = lease_options.add_mutually_exclusive_group()
     result.add_argument("--rank-result", action="store_true", help="write the confirmed public rank as four binary bytes")
     result.add_argument("--wasi-result", action="store_true", help="write the confirmed WASI status and captured stdout as bytes")
+    result.add_argument("--protected-wasi-result", action="store_true", help=argparse.SUPPRESS)
     lease_options.add_argument("--goal-sha256", type=digest_argument, help="required digest of the goal specification")
     seeds = lease_options.add_mutually_exclusive_group()
     seeds.add_argument("--input-from-machine", type=Path, help="seed private scratch with a reviewed machine output")
@@ -937,6 +939,12 @@ def run_command(parser, lease_options, args, boot_sources):
         parser.error("--rank-result requires a standalone rank goal with a pinned native bundle")
     if args.wasi_result and not (args.run_goal == WASI_COMMAND_GOAL or args.goal_spec):
         parser.error("--wasi-result requires a wasi-command goal")
+    if args.protected_wasi_result:
+        output = os.fstat(sys.stdout.fileno())
+        if (not (pinned_bundle and args.standalone and args.goal_spec and args.goal_sha256)
+                or output.st_uid != os.geteuid()
+                or not S_ISFIFO(output.st_mode) or not os.readlink("/proc/self/fd/1").startswith("pipe:[")):
+            parser.error("protected WASI collection requires a pinned standalone goal and a private output pipe")
     if args.verify_tree_backup is not None:
         if args.backup_sha256 is None:
             parser.error("tree backup verification requires --backup-sha256")
@@ -1268,6 +1276,10 @@ def run_command(parser, lease_options, args, boot_sources):
             parser.error("--wasi-result requires a wasi-command goal")
         if args.wasi_result and goal.receipt.get("classification") == "confidential":
             parser.error("a Confidential WASI command exposes a protected result receipt")
+        if args.protected_wasi_result:
+            if definition != WASI_COMMAND_GOAL or goal.receipt.get("input_classification") != "confidential":
+                parser.error("protected WASI collection requires an approved Confidential boot input")
+            goal.retain_protected_wasi_reply = True
         if per_run_wasi and definition != WASI_COMMAND_GOAL:
             parser.error("per-run WASI files require a wasi-command goal")
         if per_run_wasi and "packaged_sample" in goal.receipt:
@@ -1558,9 +1570,12 @@ def run_command(parser, lease_options, args, boot_sources):
                              tree_review_ms=args.tree_review_ms, sd_boot=sd_boot,
                              cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,
                                                                          args.cpu_percent or 100, args.cpu_ms), base=base)
-            if code == 0 and (args.rank_result or args.wasi_result):
+            if code == 0 and (args.rank_result or args.wasi_result or args.protected_wasi_result):
                 try:
-                    result_bytes = public_wasi_result(record.data) if args.wasi_result else public_rank_result(record.data)
+                    if args.protected_wasi_result:
+                        result_bytes = goal.take_protected_wasi_reply(record.data)
+                    else:
+                        result_bytes = public_wasi_result(record.data) if args.wasi_result else public_rank_result(record.data)
                 except ValueError as error:
                     parser.error(str(error))
                 sys.stdout.buffer.write(result_bytes)

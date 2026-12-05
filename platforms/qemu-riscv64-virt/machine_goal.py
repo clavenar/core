@@ -1103,6 +1103,17 @@ def public_wasi_result(record):
     return reply
 
 
+def confidential_wasi_spec(workload, *, boot_input):
+    spec = {"schema": 1, "definition": WASI_COMMAND_GOAL, "classification": "confidential",
+            "arguments": workload["arguments"], "expected_imports_sha256": workload["runtime_imports_sha256"],
+            "expected_result_sha256": workload["result_sha256"]}
+    if not boot_input:
+        spec["packaged_sample"] = "linear_score"
+    if "fuel_limit" in workload:
+        spec["fuel"] = workload["fuel_limit"]
+    return spec
+
+
 def wasi_command_options(spec, *, hex_arguments=False, fuel_limit=PORTABLE_MAX_FUEL):
     optional_fields = {"arguments", "fuel", "reply_bytes", "expected_result_sha256",
                        "expected_imports_sha256", "packaged_sample", "classification"}
@@ -1495,6 +1506,7 @@ class MachineGoal:
         self.expected_tree_files = self.output_data = None
         self.wasi_reply = None
         self.protected_wasi_exit = None
+        self.retain_protected_wasi_reply = False
         self.wasi_import_digest = None
         self.require_gem_loopback = False
         self.sd_scratch = None
@@ -1617,6 +1629,15 @@ class MachineGoal:
     @property
     def inspects_native_checkpoint(self):
         return self.receipt["definition"] == NATIVE_INSPECT_GOAL or self.receipt.get("apply_model_action") == "search"
+
+    def take_protected_wasi_reply(self, record):
+        goal = completed_standalone_goal(record, WASI_COMMAND_GOAL)
+        reply, self.wasi_reply = self.wasi_reply, None
+        if (goal.get("egress_policy") != "confidential" or goal.get("input_classification") != "confidential"
+                or reply is None or len(reply) != goal.get("reply_bytes")
+                or sha256(reply).hexdigest() != goal.get("result_sha256")):
+            raise ValueError("the machine did not confirm the protected WASI result")
+        return reply
 
     def expect_native_inspection(self, receipt, *, require_failure_status=False):
         status = receipt.get("terminal_status")
@@ -1941,7 +1962,8 @@ class MachineGoal:
                 pin = verified_pin
                 if confidential:
                     fields["result_sha256"] = verified_pin
-                    self.wasi_reply = None
+                    if not self.retain_protected_wasi_reply:
+                        self.wasi_reply = None
                 else:
                     fields["wasi_status"] = int.from_bytes(self.wasi_reply[:4], "little")
                     fields["stdout_hex"] = self.wasi_reply[4:].hex()

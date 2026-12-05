@@ -4,7 +4,7 @@ use crate::cgroup::ResourceUsage;
 use crate::checkpoint::{Checkpoint, ClaimState};
 use crate::definitions::PlanAction;
 use crate::events::{self, EventLog, EventQuery};
-use crate::goals::{GoalId, GoalState, GoalSummary};
+use crate::goals::{EgressPolicy, GoalId, GoalState, GoalSummary};
 use crate::ledger::{self, EffectState, Reservation};
 use crate::publication::{self, Publication};
 use crate::reflex::{self, Watch};
@@ -236,11 +236,21 @@ impl Record {
         let Some(machine) = &self.goal.machine else {
             return true;
         };
+        let valid_input = if self.goal.egress == EgressPolicy::Confidential {
+            machine.classification == Some(EgressPolicy::Confidential)
+                && self.input.as_ref().is_some_and(|input| {
+                    input.state == InputState::Dispatched
+                        && machine.confidential_input_sha256.as_deref()
+                            == Some(input.sha256.as_str())
+                })
+        } else {
+            machine.classification.is_none() && self.input.is_none()
+        };
         self.goal.outcome == Some(GoalState::Succeeded)
             && self.goal.worker_sha256.is_some()
             && self.goal.module_sha256.is_some()
             && self.goal.sandbox_sha256.is_some()
-            && self.input.is_none()
+            && valid_input
             && self.model_operations.is_empty()
             && self.tool_operations.is_empty()
             && self

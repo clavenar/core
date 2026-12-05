@@ -253,6 +253,11 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
                                                       or type(metadata.get("ledger_schema")) is not int
                                                       or metadata["ledger_schema"] < 23):
         raise ValueError("unrecognized Hosted Confidential goal policy capability")
+    if "native_confidential_wasi" in metadata and (type(metadata["native_confidential_wasi"]) is not int
+                                                   or metadata["native_confidential_wasi"] != 1
+                                                   or metadata.get("confidential_goal_policy") != 1
+                                                   or metadata["ledger_schema"] < 24):
+        raise ValueError("unrecognized Confidential Goal Machine capability")
     if "publication_backup" in metadata and (type(metadata["publication_backup"]) is not int
                                                or metadata["publication_backup"] not in (2, 3)):
         raise ValueError("unrecognized Hosted publication backup format")
@@ -488,6 +493,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "native_tree_nested": True,
                 "offline_goal_policy": 1,
                 "confidential_goal_policy": 1,
+                "native_confidential_wasi": 1,
                 "native_publisher_key": 1,
                 "native_qemu_pin": 1,
                 "native_qemu_cpu_pin": 1,
@@ -1000,6 +1006,11 @@ def machine_profile(bundle, expected, native, native_pin, *, publisher_key=None,
         raise ValueError("the packaged Goal Machine cannot enforce the native release's WASI import approval")
     command_release = release.identity
     sample_selected = "packaged_sample" in (wasi_goal or {})
+    classification = (wasi_goal or {}).get("classification")
+    if classification is not None and (classification != "confidential" or not (wasi_stdin or wasi_files)
+                                       or receipt["build"].get("native_confidential_wasi") != 1
+                                       or release.identity.get("confidential_boot_input") != 1):
+        raise ValueError("Confidential Goal Machines require compatible releases and a sealed WASI input grant")
     if wasi_stdin and wasi_files:
         raise ValueError("select one WASI input grant format")
     if sample_selected:
@@ -1209,6 +1220,8 @@ def run_release_command(args):
         raise ValueError("--wasi-inspect-imports requires --wasm-profile and --wasi-command")
     if (args.wasi_reply_bytes is not None or args.wasi_result_sha256 is not None) and not native_command:
         raise ValueError("WASI reply limits and result pins require a WASI machine profile")
+    if args.wasi_classification is not None and not native_command:
+        raise ValueError("--wasi-classification requires a WASI machine profile")
     if args.wasi_stdin and args.wasi_command is None and not packaged_command:
         raise ValueError("--wasi-stdin requires a WASI command")
     if args.wasi_files and not (native_command or args.wasm_profile is not None and args.wasi_command is not None):
@@ -1255,6 +1268,7 @@ def run_release_command(args):
         wasi_goal = {name: value for name, value in (("arguments", args.wasi_arg or None),
                      ("fuel", args.wasi_fuel), ("reply_bytes", args.wasi_reply_bytes),
                      ("packaged_sample", args.wasi_sample),
+                     ("classification", args.wasi_classification),
                      ("expected_imports_sha256", args.wasi_imports_sha256),
                      ("expected_result_sha256", args.wasi_result_sha256)) if value is not None}
         settings = {"publisher_key": key, "wasi_command": packaged_command, "wasi_stdin": args.wasi_stdin,
@@ -1357,6 +1371,7 @@ def main():
     workload.add_argument("--wasi-command", type=Path, help="use a user-supplied WASI command module")
     parser.add_argument("--module-sha256", help="pin the exact WASI command module")
     parser.add_argument("--wasi-arg", action="append", default=[], help="append one explicit WASI command argument")
+    parser.add_argument("--wasi-classification", choices=("confidential",), help="classify a WASI Goal Machine")
     command_input = parser.add_mutually_exclusive_group()
     command_input.add_argument("--wasi-stdin", action="store_true", help="bind the approved goal input to command stdin")
     command_input.add_argument("--wasi-files", action="store_true",

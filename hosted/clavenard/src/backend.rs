@@ -1,6 +1,7 @@
 //! Execution profiles used by the Hosted goal lifecycle.
 
 use crate::cgroup::{Delegation, Domain, DomainIdentity, ResourceLimits};
+use crate::goals::EgressPolicy;
 use crate::machine::{Machine, MachineInfo};
 use crate::process::Run;
 use crate::sandbox::{InputGrant, Sandbox, SandboxInfo};
@@ -96,8 +97,12 @@ impl Backend {
         matches!(self, Self::Linux(_)) || self.requires_input()
     }
 
-    pub fn supports_confidential_goals(&self) -> bool {
-        matches!(self, Self::Linux(sandbox) if sandbox.module_sha256().is_some())
+    pub fn permits_egress(&self, policy: EgressPolicy) -> bool {
+        let confidential = policy == EgressPolicy::Confidential;
+        match self {
+            Self::Linux(sandbox) => !confidential || sandbox.module_sha256().is_some(),
+            Self::Kvm(machine) => confidential == machine.info.classification.is_some(),
+        }
     }
 
     pub fn requires_input(&self) -> bool {

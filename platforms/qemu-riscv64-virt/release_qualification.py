@@ -9,12 +9,13 @@ from struct import pack
 
 from boot_bundle import (
     PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES, WASI_IMPORT_DIGEST_PROBE_SHA256,
-    command_boot_archive, read_limited, validate_compatible_abi_versions,
+    confirm_confidential_score_boot, read_limited, validate_compatible_abi_versions,
     supports_confidential_goals, supports_model_token_ceiling, verify_wasi_command_imports, verify_wasm_module_limits,
 )
 from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
+from machine_goal import confidential_wasi_spec
 from machine_artifact import (
     EMPTY_EXTENDED_TREE, EMPTY_TREE, EXTENDED_TREE, SECTOR_BYTES, committed_tree_storage,
     latest_tree, parse_tree_format, tree_receipt, tree_slots,
@@ -361,27 +362,6 @@ def requires_confidential_boot_wasi(report):
     return tuple(map(int, report["core_version"].split("."))) >= CONFIDENTIAL_BOOT_QUALIFICATION_SINCE
 
 
-def confidential_wasi_spec(workload, *, boot_input):
-    spec = {"schema": 1, "definition": "wasi-command", "classification": "confidential",
-            "arguments": workload["arguments"], "expected_imports_sha256": workload["runtime_imports_sha256"],
-            "expected_result_sha256": workload["result_sha256"]}
-    if not boot_input:
-        spec["packaged_sample"] = "linear_score"
-    if "fuel_limit" in workload:
-        spec["fuel"] = workload["fuel_limit"]
-    return spec
-
-
-def confidential_score_boot(bundle, module_pin, input_pin):
-    sample = bundle.identity.get("linear_score")
-    stdin = sample.get("input") if isinstance(sample, dict) else None
-    if stdin is None or sample["sha256"] != module_pin or stdin["sha256"] != input_pin:
-        raise ValueError("the Confidential boot input differs from the signed classifier sample")
-    module, data = bundle.directory / sample["name"], bundle.directory / stdin["name"]
-    archive, command = command_boot_archive(bundle, module, module_pin, data, input_pin, confidential_input=True)
-    return (module, data), sha256(archive).hexdigest(), command
-
-
 def confirm_confidential_wasi(report):
     workload = report_value(report, "acceptance", "linear_score")
     proof = report_value(workload, "confidential")
@@ -451,15 +431,8 @@ def confirm_confidential_wasi(report):
 
 
 def confirm_confidential_wasi_boot(bundle, report):
-    if not requires_confidential_boot_wasi(report):
-        return
-    workload = report["acceptance"]["linear_score"]
-    proof = workload["confidential"]
-    _, initrd, command = confidential_score_boot(bundle, workload["module_sha256"], workload["input_sha256"])
-    runs = [run for run in proof["native"] if run["architecture"] == bundle.arch]
-    if (command["bytes"] != proof["module_bytes"] or command["input"]["bytes"] != proof["input_bytes"]
-            or not runs or any(run["initrd_sha256"] != initrd for run in runs)):
-        raise ValueError("the signed Confidential boot archive differs from the packaged sample and worker")
+    if requires_confidential_boot_wasi(report):
+        confirm_confidential_score_boot(bundle, report["acceptance"]["linear_score"])
 
 
 def confirm_hosted_outcome_retry(report):

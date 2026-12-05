@@ -1158,6 +1158,16 @@ checkpoint recovery and backup restore.
 Previously exported audits keep their original verification digest. A new
 audit of the same Confidential goal uses the digest of the protected record.
 
+On Hosted 0.11.231 and a Native AMD64 bundle with Confidential boot-file
+support, a WASI Goal Machine can use the same classification. Generate
+the machine profile with `--wasi-classification confidential`, an approved
+WASI import digest, and either `--wasi-stdin` or `--wasi-files`. Run the
+daemon with that profile and create the goal with `--classification
+confidential` before granting the input. The daemon verifies the protected
+result from the VM and applies the same `--show-protected` rule. Ledger
+schema 24 retains the machine's classification and input digest.
+[Run a Hosted Goal Machine](#verify-the-hosted-kvm-goal-machine)
+
 ### Run a supervised Hosted goal
 
 On AMD64 Debian 13, install `bubblewrap`, `gcc`, `libc6-dev` and `python3`.

@@ -365,6 +365,25 @@ def command_boot_archive(bundle, module_path, module_pin, input_path, input_pin,
     return newc_archive(files), command
 
 
+def confidential_score_boot(bundle, module_pin, input_pin):
+    sample = bundle.identity.get("linear_score")
+    stdin = sample.get("input") if isinstance(sample, dict) else None
+    if stdin is None or sample["sha256"] != module_pin or stdin["sha256"] != input_pin:
+        raise ValueError("the Confidential boot input differs from the signed classifier sample")
+    module, data = bundle.directory / sample["name"], bundle.directory / stdin["name"]
+    archive, command = command_boot_archive(bundle, module, module_pin, data, input_pin, confidential_input=True)
+    return (module, data), sha256(archive).hexdigest(), command
+
+
+def confirm_confidential_score_boot(bundle, workload):
+    proof = workload["confidential"]
+    _, initrd, command = confidential_score_boot(bundle, workload["module_sha256"], workload["input_sha256"])
+    runs = [run for run in proof["native"] if run["architecture"] == bundle.arch]
+    if (command["bytes"] != proof["module_bytes"] or command["input"]["bytes"] != proof["input_bytes"]
+            or not runs or any(run["initrd_sha256"] != initrd for run in runs)):
+        raise ValueError("the signed Confidential boot archive differs from the packaged sample and worker")
+
+
 def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=None):
     """Resolve pinned boot inputs and retain the metadata that passed verification."""
     if verify_files or publisher_key is not None:

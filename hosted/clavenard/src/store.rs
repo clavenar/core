@@ -25,7 +25,7 @@ use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
 // Version 22 admits nested native tree paths in persisted input receipts.
-pub const SCHEMA_VERSION: u32 = 23;
+pub const SCHEMA_VERSION: u32 = 24;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -60,6 +60,8 @@ impl StoredWorkerOutcome {
         };
         let valid_machine = self.summary.machine.as_ref().is_none_or(|machine| {
             state == GoalState::Succeeded
+                && machine.classification.is_some()
+                    == (self.summary.egress == crate::goals::EgressPolicy::Confidential)
                 && self.output.as_ref().is_some_and(|output| {
                     machine.validates(&format!("{:x}", Sha256::digest(output)), output.len())
                 })

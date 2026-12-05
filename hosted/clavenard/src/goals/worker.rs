@@ -193,12 +193,13 @@ impl Goals {
                 )
             };
         };
-        if goal.summary.egress == super::EgressPolicy::Confidential
-            && (goal.summary.sandbox_sha256.is_none() || !sandbox.supports_confidential_goals())
+        if !sandbox.permits_egress(goal.summary.egress)
+            || goal.summary.egress == super::EgressPolicy::Confidential
+                && goal.summary.sandbox_sha256.is_none()
         {
             return Reply::error(
                 ErrorCode::Unavailable,
-                "the Confidential goal requires its pinned Wasm sandbox",
+                "the selected profile cannot enforce the admitted goal classification",
             );
         }
         let cpu_ms = match cpu_allowance(Some(sandbox), goal.summary.cpu_ms) {

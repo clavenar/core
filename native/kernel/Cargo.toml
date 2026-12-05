@@ -1,6 +1,6 @@
 [package]
 name = "clavenar-kernel"
-version = "0.11.230"
+version = "0.11.231"
 edition = "2024"
 
 [features]

@@ -4,6 +4,7 @@ mod launcher;
 
 use self::launcher::{LauncherFiles, LauncherSnapshot, WithdrawalFiles};
 use crate::cgroup::{Delegation, Domain, ResourceLimits};
+use crate::goals::EgressPolicy;
 use crate::process::Run;
 use crate::protocol::{decode_hex, encode_hex};
 use crate::sandbox::{Image, InputGrant, InputReceipt, InputState, read_regular};
@@ -117,6 +118,8 @@ pub struct MachineInfo {
     pub input_format: Option<WasiInputFormat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_spec_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classification: Option<EgressPolicy>,
 }
 
 #[derive(Deserialize)]
@@ -143,6 +146,7 @@ struct Build {
     approved_wasi_input_sha256: Option<String>,
     approved_wasi_input_format: Option<WasiInputFormat>,
     portable_command_files: Option<u8>,
+    confidential_boot_input: Option<u8>,
 }
 
 struct MeasuredBoot {
@@ -267,6 +271,8 @@ struct WasiGoalLimits {
     expected_imports_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     packaged_sample: Option<WasiSample>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    classification: Option<EgressPolicy>,
 }
 
 impl WasiGoalLimits {
@@ -492,6 +498,14 @@ impl MachinePlan {
         if self.wasi_stdin && self.wasi_files {
             return Err(invalid("select one WASI input grant format"));
         }
+        let classification = self.wasi_goal.as_ref().and_then(|goal| goal.classification);
+        if classification.is_some()
+            && (classification != Some(EgressPolicy::Confidential) || !self.requires_input_grant())
+        {
+            return Err(invalid(
+                "Confidential Goal Machines require a sealed WASI input grant",
+            ));
+        }
         let sample = self.packaged_sample();
         if sample.is_some() && (self.requires_input_grant() || self.wasi_module.is_some()) {
             return Err(invalid(
@@ -662,6 +676,13 @@ impl MachinePlan {
             ));
         }
         let boot = MeasuredBoot::from_release(&sums, &build)?;
+        if classification.is_some()
+            && (build.confidential_boot_input != Some(1) || !boot.wasi_import_digest_probe)
+        {
+            return Err(invalid(
+                "the native release cannot enforce Confidential WASI boot inputs",
+            ));
+        }
         if self.wasi_files && build.portable_command_files != Some(1) {
             return Err(invalid("the native release cannot mount a WASI file grant"));
         }
@@ -717,6 +738,16 @@ impl MachinePlan {
                 ));
             }
             command.imports_sha256 = Some(pin.into());
+        }
+        if classification.is_some()
+            && requested_imports.is_none()
+            && wasi
+                .as_ref()
+                .is_none_or(|command| command.imports_sha256.is_none())
+        {
+            return Err(invalid(
+                "Confidential Goal Machines require approved WASI imports",
+            ));
         }
         let wasi_spec = self
             .wasi_goal
@@ -830,6 +861,7 @@ impl MachinePlan {
                 goal_spec_sha256: self
                     .wasi_command
                     .then(|| sha256(wasi_spec.as_deref().unwrap_or(DEFAULT_WASI_GOAL))),
+                classification,
             },
             boot,
             launcher,
@@ -874,11 +906,27 @@ pub struct MachineReceipt {
     pub input_format: Option<WasiInputFormat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inspected_imports_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classification: Option<EgressPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidential_input_sha256: Option<String>,
 }
 
 impl MachineReceipt {
     pub fn validates(&self, output_sha256: &str, output_bytes: usize) -> bool {
-        let valid_size = if self.wasi_status.is_some() {
+        let confidential = self.classification == Some(EgressPolicy::Confidential);
+        let wasi = confidential || self.wasi_status.is_some();
+        let valid_classification = if confidential {
+            self.wasi_status.is_none()
+                && self
+                    .confidential_input_sha256
+                    .as_deref()
+                    .is_some_and(digest_valid)
+                && self.inspected_imports_sha256.is_some()
+        } else {
+            self.classification.is_none() && self.confidential_input_sha256.is_none()
+        };
+        let valid_size = if wasi {
             (4..=4 + clv_wasm::MAX_STDOUT_BYTES).contains(&output_bytes)
         } else {
             output_bytes == 4
@@ -900,11 +948,12 @@ impl MachineReceipt {
             && self.firecracker_sha256.as_deref().is_none_or(digest_valid)
             && self.guest_cpu_ns > 0
             && valid_size
-            && (self.input_format.is_none() || self.wasi_status.is_some())
+            && (self.input_format.is_none() || wasi)
+            && valid_classification
             && self
                 .inspected_imports_sha256
                 .as_deref()
-                .is_none_or(|pin| self.wasi_status.is_some() && digest_valid(pin))
+                .is_none_or(|pin| wasi && digest_valid(pin))
             && self.output_sha256 == output_sha256
     }
 }
@@ -967,9 +1016,12 @@ struct NativeGoal {
     spec_sha256: String,
     score: Option<i32>,
     wasi_status: Option<u32>,
+    worker_exit_status: Option<i32>,
     packaged_sample: Option<WasiSample>,
     stdout_hex: Option<String>,
     egress_policy: Option<String>,
+    classification: Option<EgressPolicy>,
+    input_classification: Option<EgressPolicy>,
     module_sha256: Option<String>,
     worker_sha256: Option<String>,
     input_sha256: Option<String>,
@@ -1057,6 +1109,12 @@ impl Machine {
         let goal = record.goal;
         let release = record.release;
         let failure = || invalid("the machine result differs from the admitted native release");
+        let classification = self.info.classification;
+        let egress_policy = if classification.is_some() {
+            "confidential"
+        } else {
+            "offline"
+        };
         let initrd = if self.plan.requires_input_grant() || self.plan.wasi_module.is_some() {
             record
                 .derived_initrd_sha256
@@ -1103,6 +1161,8 @@ impl Machine {
                 record.release_withdrawals_sha256.as_ref() != Some(&approval.record.sha256)
             })
             || goal.state != "completed"
+            || goal.classification != classification
+            || goal.input_classification != classification
             || goal.reply_bytes != output.len()
             || goal.input_format != self.info.input_format
             || goal.cpu_ns == 0
@@ -1148,10 +1208,18 @@ impl Machine {
             } else {
                 release.approved_wasi_command.as_ref() == Some(command)
             };
+            let confirmed_result = if classification.is_some() {
+                goal.wasi_status.is_none()
+                    && goal.worker_exit_status.is_none()
+                    && goal.stdout_hex.is_none()
+            } else {
+                goal.wasi_status == Some(status)
+                    && goal.stdout_hex.as_deref() == Some(&encode_hex(stdout))
+            };
             if !approved
                 || goal.definition != WASI_COMMAND
                 || goal.packaged_sample != sample
-                || goal.egress_policy.as_deref() != Some("offline")
+                || goal.egress_policy.as_deref() != Some(egress_policy)
                 || goal.module_sha256.as_deref() != Some(&command.sha256)
                 || goal.worker_sha256.as_deref() != Some(&command.worker_sha256)
                 || goal.input_sha256.as_deref() != input.map(|(pin, _)| pin)
@@ -1165,13 +1233,15 @@ impl Machine {
                 || goal.imports_sha256.as_deref() != imports_pin
                 || goal.inspected_imports_sha256.as_deref() != inspection_pin
                 || goal.inspection_reply_sha256 != inspection_reply
-                || goal.wasi_status != Some(status)
                 || stdout.len() > clv_wasm::MAX_STDOUT_BYTES
-                || goal.stdout_hex.as_deref() != Some(&encode_hex(stdout))
+                || !confirmed_result
             {
                 return Err(failure());
             }
-            (Some(status), goal.inspected_imports_sha256)
+            (
+                classification.is_none().then_some(status),
+                goal.inspected_imports_sha256,
+            )
         } else {
             let [greetings, farewells] = self.plan.counts;
             let spec = format!(
@@ -1203,6 +1273,8 @@ impl Machine {
             wasi_status,
             input_format: goal.input_format,
             inspected_imports_sha256,
+            classification,
+            confidential_input_sha256: classification.and(goal.input_sha256),
         })
     }
 
@@ -1234,7 +1306,11 @@ impl Machine {
             .arg(bridge)
             .args(["--arch", "amd64", "--accel", "kvm", "--standalone"]);
         if self.wasi.is_some() {
-            command.arg("--wasi-result");
+            command.arg(if self.info.classification.is_some() {
+                "--protected-wasi-result"
+            } else {
+                "--wasi-result"
+            });
             if self.plan.wasi_goal.is_some() {
                 let launcher = self
                     .launcher

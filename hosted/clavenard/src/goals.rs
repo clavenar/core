@@ -596,12 +596,16 @@ impl Goals {
             Ok(sandbox) => sandbox,
             Err(reply) => return reply,
         };
-        if egress == EgressPolicy::Confidential
-            && !sandbox.is_some_and(Backend::supports_confidential_goals)
-        {
+        if !sandbox.map_or(egress != EgressPolicy::Confidential, |backend| {
+            backend.permits_egress(egress)
+        }) {
             return Reply::error(
                 ErrorCode::Unavailable,
-                "Confidential goals require a Linux sandbox with a pinned Wasm module",
+                if egress == EgressPolicy::Confidential {
+                    "Confidential goals require a pinned Wasm module in an approved profile"
+                } else {
+                    "the selected profile requires a Confidential goal"
+                },
             );
         }
         let cpu_ms = match cpu_allowance(sandbox, cpu_ms) {
