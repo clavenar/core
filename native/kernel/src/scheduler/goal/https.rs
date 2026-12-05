@@ -141,14 +141,25 @@ impl HttpsExchange {
                 },
                 elapsed_ns: monotonic_nanos().saturating_sub(self.admitted_at),
             };
+            // The model result audit follows the caller's reply reservation.
             let result = match self.phase {
                 Phase::Finished {
                     status: HttpsStatus::Complete,
                     length,
-                } if self.kind.audits_result() => Some(HttpsResultDigest {
-                    length,
-                    sha256: Sha256::digest(&self.result[..length]).into(),
-                }),
+                } if self.kind.audits_result()
+                    && (self.kind != HttpsRequest::ModelPlan
+                        || goal.live_member(self.launch).is_some_and(|member| {
+                            member
+                                .replies
+                                .remaining()
+                                .is_none_or(|remaining| length <= remaining)
+                        })) =>
+                {
+                    Some(HttpsResultDigest {
+                        length,
+                        sha256: Sha256::digest(&self.result[..length]).into(),
+                    })
+                }
                 _ => None,
             };
             goal.audit.https.record(

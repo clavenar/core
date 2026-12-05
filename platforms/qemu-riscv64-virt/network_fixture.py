@@ -849,7 +849,7 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
 
 def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, cancel_reason=None,
                       expected_denial=None, protected=False, https_status=(), https_outcome=None, https_elapsed=None,
-                      log=None, program="hello", wire_reply=None, https_collected=True):
+                      log=None, program="hello", wire_reply=None, https_collected=True, https_result=True):
     def command(text):
         output = guest_command(guest, text)
         if log is not None:
@@ -931,13 +931,13 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
         collection = b"collected=yes" if https_collected and cancel_reason is None else b"collected=no"
         if collection not in results:
             raise RuntimeError(f"Unexpected caller collection status: {results!r}")
-        if https_outcome[2] == "complete":
+        if https_outcome[2] == "complete" and https_result:
             payload = expected if wire_reply is None else wire_reply
             fingerprint = f"result_bytes={len(payload)} result_sha256={sha256(payload).hexdigest()}".encode()
             if fingerprint not in results:
                 raise RuntimeError(f"The native result fingerprint differs from the reply: {results!r}")
-        elif b"result_sha256=" in results:
-            raise RuntimeError("An unsuccessful MCP exchange published a result fingerprint")
+        elif b"result_sha256=" in results or b"result_bytes=" in results:
+            raise RuntimeError("The HTTPS audit published an unexpected result fingerprint or length")
     if cancel_reason is None:
         outcome = f"{program} exited 0x{exit_status:016x}".encode()
     else:
@@ -2280,9 +2280,11 @@ def check_model_exchange(host, guest, *, credentials, profile, case, cached=Fals
     complete = case in ("complete", "skip")
     action, code = ("skip", 3) if case == "skip" else ("search", 1)
     result = "complete" if complete else "unavailable" if case == "cloud-enabled" else "invalid response"
-    if complete and allowance < 5:
-        expected = b"native model plan checkpoint reply allowance exceeded"
-        spent, exit_status = 1, 1
+    withheld = complete and allowance < 5
+    checkpointed = checkpoint or replace_checkpoint is not None
+    if withheld:
+        expected = b"native model plan checkpoint reply allowance exceeded" if checkpointed else b"no message"
+        spent, exit_status = int(checkpointed), 1
     elif complete:
         expected = f"native model action={action} prompt_tokens=55 generated_tokens=10".encode()
         spent, exit_status = 5, 0
@@ -2294,7 +2296,7 @@ def check_model_exchange(host, guest, *, credentials, profile, case, cached=Fals
         https_status=(f"https_peer={profile.selection} grants=none".encode(),),
         https_outcome=(operation, profile.selection, result), log=trace,
         wire_reply=pack("<BHH", code, 55, 10) if complete else None,
-        https_collected=not complete or allowance >= 5,
+        https_collected=not (withheld and checkpointed), https_result=not withheld,
     )
     require_transmit_balance(budget, link.guest_bytes, limit)
     closed = guest_command(guest, "goal budget --last-closed")
@@ -2335,6 +2337,8 @@ def check_native_model(host, guest, log, *, credentials, profile):
     for case in ("complete", "skip", "cloud-enabled", "wrong-model", "over-token-limit", "tool-call"):
         check_model_exchange(host, guest, credentials=credentials, profile=profile,
                              case=case, cached=case != "complete")
+    check_model_exchange(host, guest, credentials=credentials, profile=profile,
+                         case="complete", cached=True, allowance=4)
     verified("model_plan_checks_local_provider_and_reply",
              "Host verified the bounded native model plan and refused unapproved provider replies")
     verified("model_plan_token_reservation",
@@ -3283,6 +3287,8 @@ def check_native_model_checkpoint(image, directory, args, *, credentials, profil
              "Host verified cold recovery of a model decision and its generation-checked replacement")
     verified("model_plan_checkpoint_retains_limited_usage",
              "Host verified measured token usage survived a reply-limit failure and cold recovery")
+    verified("model_plan_audit_respects_reply_allowance",
+             "Host verified model usage remains visible with the decision fingerprint withheld")
 
     class InterruptedPlan(Exception):
         pass

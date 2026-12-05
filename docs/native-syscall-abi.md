@@ -709,7 +709,9 @@ model and caps the prompt and generation at 2,048 and 32 tokens.
 The response must name that model, contain a completed search or skip
 decision and report token usage within those limits. The five-byte reply
 uses the goal's reply allowance and its digest is retained in the HTTPS
-result audit. [Native model walkthrough](qemu-walkthroughs.md#ask-for-a-native-model-plan)
+result audit when it fits the caller's reply reservation. A smaller
+reservation retains the network outcome and model token accounting.
+[Native model walkthrough](qemu-walkthroughs.md#ask-for-a-native-model-plan)
 
 Admission reserves the full [model token allowance](#native-model-token-balance).
 The byte reply allowance is accounted for separately.

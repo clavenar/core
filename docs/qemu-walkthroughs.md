@@ -3026,8 +3026,9 @@ goal close
 ```
 
 `recv` prints the model's search or skip decision and the reported prompt
-and generated token counts. The audit binds the five-byte typed reply to
-the request, calling launch and selected peer. `goal budget` reports up
+and generated token counts. When the reply fits the allowance, the audit
+binds it to the request, calling launch and selected peer.
+`goal budget` reports up
 to 2,080 reserved model tokens while the request is live and reports the
 verified token total after it settles. A request that transmitted frames
 and ended without a verified reply keeps the reservation in
