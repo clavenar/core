@@ -1138,6 +1138,22 @@ checkpoint and closed audit preserve the policy. Ledger schema 15 introduced
 the offline goal field. Check the selected release's `build.ledger_schema`
 when planning an upgrade or rollback.
 
+### Classify a Hosted Wasm goal as Confidential
+
+Start the daemon with a Linux sandbox profile that pins a Wasm module.
+Create the goal before issuing its sealed input grant.
+
+```sh
+clavenard goal "$runtime" create "Confidential analysis" --classification confidential
+```
+
+The returned goal record includes `egress=confidential` and the measured
+sandbox digest. After the worker finishes, collect the result through the
+owner's control socket with `clavenard goal "$runtime" result "$goal_id"
+--show-protected`. The policy denies provider requests and publication.
+The closed audit records the output size and digest. Ledger schema 23
+preserves the label through checkpoint recovery and backup restore.
+
 ### Run a supervised Hosted goal
 
 On AMD64 Debian 13, install `bubblewrap`, `gcc`, `libc6-dev` and `python3`.

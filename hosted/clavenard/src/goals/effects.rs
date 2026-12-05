@@ -1,6 +1,6 @@
 //! Goal-scoped provider requests, accounting, and confirmed tool evidence.
 
-use super::{Goal, GoalId, GoalState, Goals, OUTCOME_RETRY_DELAY, persistence_error};
+use super::{EgressPolicy, Goal, GoalId, GoalState, Goals, OUTCOME_RETRY_DELAY, persistence_error};
 use crate::broker::{ActiveEffect, EffectKind, ProviderOutcome};
 use crate::definitions::Provider;
 use crate::ledger::{Dispatch, EffectState, ReserveError};
@@ -13,6 +13,15 @@ use std::time::Instant;
 pub(super) enum ReceiptAction {
     Read,
     Cancel,
+}
+
+fn provider_denial(policy: EgressPolicy) -> Option<Reply> {
+    let message = match policy {
+        EgressPolicy::GrantControlled => return None,
+        EgressPolicy::Offline => "the offline goal cannot use providers",
+        EgressPolicy::Confidential => "the Confidential goal cannot use providers",
+    };
+    Some(Reply::error(ErrorCode::Forbidden, message))
 }
 
 impl Goals {
@@ -78,11 +87,8 @@ impl Goals {
         let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
-        if !goal.summary.egress.permits_providers() {
-            return Reply::error(
-                ErrorCode::Forbidden,
-                "the offline goal cannot use providers",
-            );
+        if let Some(reply) = provider_denial(goal.summary.egress) {
+            return reply;
         }
         if !valid_id(&request) || !valid_id(&plan) {
             return Reply::error(ErrorCode::InvalidRequest, "invalid tool or plan request ID");
@@ -136,11 +142,8 @@ impl Goals {
         let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
-        if !goal.summary.egress.permits_providers() {
-            return Reply::error(
-                ErrorCode::Forbidden,
-                "the offline goal cannot use providers",
-            );
+        if let Some(reply) = provider_denial(goal.summary.egress) {
+            return reply;
         }
         if !valid_id(request) {
             return Reply::error(ErrorCode::InvalidRequest, "invalid tool request ID");
@@ -224,11 +227,8 @@ impl Goals {
         let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
-        if !goal.summary.egress.permits_providers() {
-            return Reply::error(
-                ErrorCode::Forbidden,
-                "the offline goal cannot use providers",
-            );
+        if let Some(reply) = provider_denial(goal.summary.egress) {
+            return reply;
         }
         if !valid_id(&request_id) || tokens == 0 {
             return Reply::error(
@@ -281,11 +281,8 @@ impl Goals {
         let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
-        if !goal.summary.egress.permits_providers() {
-            return Reply::error(
-                ErrorCode::Forbidden,
-                "the offline goal cannot use providers",
-            );
+        if let Some(reply) = provider_denial(goal.summary.egress) {
+            return reply;
         }
         if !valid_id(request_id) {
             return Reply::error(ErrorCode::InvalidRequest, "invalid model request ID");

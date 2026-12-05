@@ -944,6 +944,11 @@ dispatch. The packaged service verifies worker execution with sealed input,
 checkpoint claims, empty provider ledgers and an audit retained through the
 schema 14 to 15 upgrade. [Hosted offline goal](README.md#keep-a-hosted-goal-offline)
 
+Core 0.11.224 adds Confidential admission to Hosted Linux with a pinned
+Wasm sandbox. It requires explicit owner collection of the result, denies
+publication and provider requests, and carries the label through ledger
+schema 23. [Hosted Confidential goal](README.md#classify-a-hosted-wasm-goal-as-confidential)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

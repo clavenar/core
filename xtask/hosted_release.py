@@ -248,6 +248,11 @@ def verify_bundle(directory, expected=None, *, publisher_key=None, qualification
                                                 or type(metadata.get("ledger_schema")) is not int
                                                 or metadata["ledger_schema"] < 15):
         raise ValueError("unrecognized Hosted offline goal policy capability")
+    if "confidential_goal_policy" in metadata and (type(metadata["confidential_goal_policy"]) is not int
+                                                      or metadata["confidential_goal_policy"] != 1
+                                                      or type(metadata.get("ledger_schema")) is not int
+                                                      or metadata["ledger_schema"] < 23):
+        raise ValueError("unrecognized Hosted Confidential goal policy capability")
     if "publication_backup" in metadata and (type(metadata["publication_backup"]) is not int
                                                or metadata["publication_backup"] not in (2, 3)):
         raise ValueError("unrecognized Hosted publication backup format")
@@ -482,6 +487,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "native_tree_input": 1,
                 "native_tree_nested": True,
                 "offline_goal_policy": 1,
+                "confidential_goal_policy": 1,
                 "native_publisher_key": 1,
                 "native_qemu_pin": 1,
                 "native_qemu_cpu_pin": 1,

@@ -160,6 +160,8 @@ pub enum Operation {
     },
     GoalResult {
         id: GoalId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        show_protected: bool,
     },
     ReflexArm {
         id: GoalId,

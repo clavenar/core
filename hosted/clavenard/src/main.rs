@@ -46,8 +46,9 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard verify-audit FILE [--sha256 HASH]
        clavenard verify-audit FILE --sha256 HASH --source-audit FILE --source-sha256 HASH [--backup DIRECTORY [--backup-sha256 HASH]]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
-       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--model-tokens N] [--inference-requests N] [--tool-calls N] [--egress offline] [--sandbox-sha256 HASH] [--definition NAME --definition-sha256 HASH]
-       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|start|pause|cancel|result|usage|input-status|audit> ID
+       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--model-tokens N] [--inference-requests N] [--tool-calls N] [--egress offline | --classification confidential] [--sandbox-sha256 HASH] [--definition NAME --definition-sha256 HASH]
+       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|start|pause|cancel|usage|input-status|audit> ID
+       clavenard goal ABSOLUTE_RUNTIME_DIR result ID [--show-protected]
        clavenard goal ABSOLUTE_RUNTIME_DIR events ID [--after SEQ] [--limit N] [--category NAME] [--reason CODE]
        clavenard goal ABSOLUTE_RUNTIME_DIR revoke-input ID [--grant-id GRANT]
        clavenard goal ABSOLUTE_RUNTIME_DIR release-claim ID GENERATION CLAIM
@@ -203,13 +204,25 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
                 audit_sha256,
             })
         }
+        [action, value, options @ ..] if action == "result" => {
+            let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+            let show_protected = match options {
+                [] => false,
+                [flag] if flag == "--show-protected" => true,
+                _ => return Err(invalid()),
+            };
+            Ok(Operation::GoalResult {
+                id: GoalId::try_from(value.clone())
+                    .map_err(|detail| io::Error::new(io::ErrorKind::InvalidInput, detail))?,
+                show_protected,
+            })
+        }
         [action, value] => {
             let id = GoalId::try_from(value.clone())
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
             match action.as_str() {
                 "cancel" => Ok(Operation::GoalCancel { id }),
                 "usage" => Ok(Operation::GoalUsage { id }),
-                "result" => Ok(Operation::GoalResult { id }),
                 "input-status" => Ok(Operation::GoalInputStatus { id }),
                 "audit" => Ok(Operation::GoalAudit { id }),
                 "checkpoint" => Ok(Operation::CheckpointInspect { id }),
@@ -293,6 +306,9 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
             }
             "--egress" if egress.is_none() && value == "offline" => {
                 egress = Some(EgressPolicy::Offline)
+            }
+            "--classification" if egress.is_none() && value == "confidential" => {
+                egress = Some(EgressPolicy::Confidential)
             }
             "--definition" if def_name.is_none() => def_name = Some(value.clone()),
             "--definition-sha256" if def_pin.is_none() => def_pin = Some(value.clone()),

@@ -61,6 +61,7 @@ pub enum EgressPolicy {
     #[default]
     GrantControlled,
     Offline,
+    Confidential,
 }
 
 impl EgressPolicy {
@@ -397,7 +398,7 @@ impl Goals {
             Operation::ReflexStatus { id } => self.reflex_status(owner, id),
             Operation::GoalEvents { id, query } => self.event_log(owner, id, &query),
             Operation::GoalUsage { id } => self.usage(owner, id),
-            Operation::GoalResult { id } => self.result(owner, id),
+            Operation::GoalResult { id, show_protected } => self.result(owner, id, show_protected),
             Operation::GoalRevokeInput { id, grant_id } => {
                 self.revoke_input(owner, id, grant_id.as_deref())
             }
@@ -578,6 +579,14 @@ impl Goals {
             Ok(sandbox) => sandbox,
             Err(reply) => return reply,
         };
+        if egress == EgressPolicy::Confidential
+            && !sandbox.is_some_and(Backend::supports_confidential_goals)
+        {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "Confidential goals require a Linux sandbox with a pinned Wasm module",
+            );
+        }
         let cpu_ms = match cpu_allowance(sandbox, cpu_ms) {
             Ok(cpu_ms) => cpu_ms,
             Err(reply) => return reply,
@@ -619,7 +628,9 @@ impl Goals {
             sandbox_sha256: sandbox_sha256.or_else(|| {
                 sandbox
                     .filter(|backend| {
-                        self.backends.has_alternatives() || matches!(backend, Backend::Kvm(_))
+                        egress == EgressPolicy::Confidential
+                            || self.backends.has_alternatives()
+                            || matches!(backend, Backend::Kvm(_))
                     })
                     .map(|backend| backend.policy_sha256().into())
             }),
@@ -956,11 +967,17 @@ impl Goals {
         Reply::GoalList { goals }
     }
 
-    fn result(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+    fn result(&self, owner: libc::uid_t, id: GoalId, show_protected: bool) -> Reply {
         let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
         match &goal.output {
+            Some(_) if goal.summary.egress == EgressPolicy::Confidential && !show_protected => {
+                Reply::error(
+                    ErrorCode::Forbidden,
+                    "collect a Confidential result with --show-protected",
+                )
+            }
             Some(stdout) => Reply::GoalResult {
                 id,
                 stdout_hex: crate::protocol::encode_hex(stdout),

@@ -25,7 +25,7 @@ use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
 // Version 22 admits nested native tree paths in persisted input receipts.
-pub const SCHEMA_VERSION: u32 = 22;
+pub const SCHEMA_VERSION: u32 = 23;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,

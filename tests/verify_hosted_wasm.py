@@ -69,9 +69,16 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
             assert summary["egress"] == egress, summary
         assert summary["worker_sha256"] == worker_sha256, summary
         assert summary.get("module_sha256") == (module_sha256 if pinned else None), summary
-        observed = require(runtime, "goal-result", "goal-result", id=goal)
+        result_flags = {}
+        if egress == "confidential":
+            denied = require(runtime, "goal-result", "error", id=goal)
+            assert denied["code"] == "forbidden" and "stdout_hex" not in denied, denied
+            denied = require(runtime, "publication-stage", "error", id=goal, target="private.bin")
+            assert denied["code"] == "forbidden" and not (exports / "private.bin").exists(), denied
+            result_flags["show_protected"] = True
+        observed = require(runtime, "goal-result", "goal-result", id=goal, **result_flags)
         assert bytes.fromhex(observed["stdout_hex"]) == output, observed
-        if pinned and state == "succeeded":
+        if pinned and state == "succeeded" and egress != "confidential":
             publication = confirm_portable_publication(runtime, goal, module_sha256, output)
         if pinned:
             audit = confirm_portable_audit(runtime, goal, summary)
@@ -409,6 +416,8 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
             command_input = build_wasm_fixture(runtime, "command_input").read_bytes()
             mode = ["--module", "command-stdin"]
             launch(command_input, mode, "succeeded", b"AB\n", 0, pinned=True, stdin=b"AB\n", egress="offline")
+            if hosted_bundle is None or metadata.get("confidential_goal_policy") == 1:
+                launch(command_input, mode, "succeeded", b"AB\n", 0, pinned=True, stdin=b"AB\n", egress="confidential")
             launch(command_input, mode, "failed", b"", 1, pinned=True)
             launch(command_input, mode, "failed", b"", 1, pinned=True,
                    stdin=b"A" * (stdin_limit + 1), oversized_stdin=True)

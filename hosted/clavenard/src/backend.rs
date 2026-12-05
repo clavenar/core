@@ -96,6 +96,10 @@ impl Backend {
         matches!(self, Self::Linux(_)) || self.requires_input()
     }
 
+    pub fn supports_confidential_goals(&self) -> bool {
+        matches!(self, Self::Linux(sandbox) if sandbox.module_sha256().is_some())
+    }
+
     pub fn requires_input(&self) -> bool {
         match self {
             Self::Linux(sandbox) => sandbox.requires_input(),

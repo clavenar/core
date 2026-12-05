@@ -94,8 +94,9 @@ impl Goals {
         target: String,
         tool_request: Option<&str>,
     ) -> Reply {
-        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
-            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        let goal = match self.publication_goal(owner, &id) {
+            Ok(goal) => goal,
+            Err(error) => return error,
         };
         if !valid_target(&target) {
             return Reply::error(
@@ -187,16 +188,27 @@ impl Goals {
         Ok(())
     }
 
-    fn owned_publication(
-        &self,
-        owner: libc::uid_t,
-        id: &GoalId,
-    ) -> Result<(&Goal, Publication), Reply> {
+    fn publication_goal(&self, owner: libc::uid_t, id: &GoalId) -> Result<&Goal, Reply> {
         let goal = self
             .goals
             .get(id)
             .filter(|goal| goal.owner == owner)
             .ok_or_else(|| Reply::error(ErrorCode::NotFound, "goal does not exist"))?;
+        if goal.summary.egress == super::EgressPolicy::Confidential {
+            return Err(Reply::error(
+                ErrorCode::Forbidden,
+                "the Confidential goal cannot publish its result",
+            ));
+        }
+        Ok(goal)
+    }
+
+    fn owned_publication(
+        &self,
+        owner: libc::uid_t,
+        id: &GoalId,
+    ) -> Result<(&Goal, Publication), Reply> {
+        let goal = self.publication_goal(owner, id)?;
         let store = self.store.as_ref().ok_or_else(|| {
             Reply::error(ErrorCode::Unavailable, "publication needs durable state")
         })?;
