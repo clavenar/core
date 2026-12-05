@@ -128,6 +128,8 @@ pub const READ_CONSOLE_WAIT: usize = 1;
 
 /// Call 15 starts the child with stdin and stdout pipes when `a1` has this value.
 pub const SPAWN_STDIO: usize = 1;
+/// Installs two read-only RamFS handles supplied in `a2` and `a3`.
+pub const SPAWN_READ_PAIR: usize = 2;
 
 /// Stream selected by `pipe_close` in `a1`.
 #[derive(Clone, Copy)]
@@ -333,7 +335,7 @@ impl ReplyKind {
 /// A child receives its RamFS grant handle in `a1` and its kind in `a2`.
 /// A launch without a grant sets `a2` to 0.
 /// A file grant with a pipe also supplies the write endpoint in `a3`.
-/// A file staging pair supplies its second file handle in `a3`.
+/// A pair supplies its second handle in `a3`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 pub enum GrantKind {
@@ -341,6 +343,7 @@ pub enum GrantKind {
     File = 2,
     RenamePair = 3,
     FileChangePair = 4,
+    ReadPair = 5,
 }
 
 /// Maximum length of a single `SYS_WRITE_CONSOLE` call.

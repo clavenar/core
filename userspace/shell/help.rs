@@ -46,6 +46,7 @@ entries! {
     Run {
         "run <program>" => "Start a child program",
         "run hello <dir>" => "Let hello read hello.txt from <dir>",
+        "run external --read-pair <first> <second>" => "Pass two read-only RamFS handles",
     },
     Ask {
         "ask [--echo | --read] <program> <text>" =>

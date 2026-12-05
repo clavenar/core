@@ -420,6 +420,29 @@ impl TaskFs {
         Self::from_grant(fs, node, Access::ReadOnly)
     }
 
+    pub(crate) fn grant_read_pair(
+        &self,
+        fs: &mut RamFs,
+        [first, second]: [usize; 2],
+    ) -> Option<Self> {
+        let pair = [self.handle(first)?, self.handle(second)?];
+        if pair.iter().any(|handle| {
+            !matches!(handle.access, Access::ReadOnly | Access::ReadWrite)
+                || fs.file_protection(handle.node).is_protected()
+        }) {
+            return None;
+        }
+        fs.next_handle_id.checked_add(pair.len())?;
+        let mut child = Self::empty();
+        for (slot, source) in child.slots.iter_mut().zip(pair) {
+            *slot = Some(
+                Handle::allocate(fs, Access::ReadOnly, |_| Some(source.node))
+                    .expect("read pair handle IDs were checked"),
+            );
+        }
+        Some(child)
+    }
+
     pub(crate) fn retain_file(
         &self,
         fs: &mut RamFs,
@@ -676,13 +699,16 @@ impl TaskFs {
         Some(child)
     }
 
-    /// Startup handles follow grant order. A staging pair fills both leading slots.
+    /// Startup handles follow grant order. A pair fills both leading slots.
     pub(crate) fn startup_grant(&self) -> Option<(usize, GrantKind, Option<usize>)> {
         let first = self.slots[0].as_ref()?;
         match &self.slots[1] {
             Some(second) => {
                 let rename = |handle: &Handle| matches!(&handle.access, Access::GoalFile { mode, .. } if mode.is_for_rename());
-                let kind = if rename(first) && rename(second) {
+                let kind = if first.access == Access::ReadOnly && second.access == Access::ReadOnly
+                {
+                    GrantKind::ReadPair
+                } else if rename(first) && rename(second) {
                     GrantKind::RenamePair
                 } else {
                     GrantKind::FileChangePair

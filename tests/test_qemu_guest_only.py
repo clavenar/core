@@ -468,6 +468,23 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("run external", b"external could not start")
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
 
+    def test_external_read_pair_at_spawn(self):
+        with TemporaryDirectory(prefix="clavenar-read-pair-") as directory:
+            path = Path(directory) / "external.elf"
+            build_external_probe(path, source="tests/fixtures/read_pair_probe.rs")
+            with self.boot_shell(qemu_args=("-initrd", shell_program_archive(path))):
+                self.shell.command("mkdir /inputs")
+                self.shell.command("write /pair.txt left")
+                self.shell.command("write /inputs/leaf.txt right")
+                self.shell.command("write --secret /protected.txt hidden")
+                self.expect_line("run external --read-pair /pair.txt /protected.txt", b"cannot run scoped external")
+                for _ in range(10):
+                    self.expect_line("run external --read-pair /pair.txt /missing.txt", b"cannot open path")
+                for second in ("'/inputs'", '"/pair.txt"'):
+                    self.shell.command(f"run external --read-pair /pair.txt {second}")
+                    self.expect_line("wait external", b"external exited 0x0000000000000000")
+                self.expect_line("cat /pair.txt", b"left")
+
     def test_external_elf_evaluates_a_wasm_constant(self):
         with TemporaryDirectory(prefix="clavenar-wasm-") as directory:
             worker = build_cargo_example(Path(directory), "wasm_const")

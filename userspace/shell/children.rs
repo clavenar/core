@@ -141,7 +141,27 @@ impl Children {
                     self.handles[PROGRAM_HELLO] = handle;
                 }
             }
+            Some(program) if program.external_slot().is_some() => {
+                self.run_read_pair(program, directory)
+            }
             _ => Entry::Run.usage(),
+        }
+    }
+
+    fn run_read_pair(&mut self, program: Program, arguments: &[u8]) {
+        let Some((first, second)) = read_pair_paths(arguments) else {
+            return Entry::Run.usage();
+        };
+        let Some(first) = OpenHandle::open(first, OPEN_READ) else {
+            return print(b"cannot open path\r\n");
+        };
+        let Some(second) = OpenHandle::open(second, OPEN_READ) else {
+            return print(b"cannot open path\r\n");
+        };
+        if let Some(handle) = clv::spawn_read_pair(program as usize, first.id(), second.id()) {
+            self.handles[program as usize] = handle;
+        } else {
+            print_line(&[b"cannot run scoped ", program.name().as_bytes()]);
         }
     }
 
@@ -1224,6 +1244,15 @@ fn grep_pattern(arguments: &[u8]) -> Option<(&[u8], &[u8])> {
         return None;
     };
     split_literal(rest)
+}
+
+fn read_pair_paths(arguments: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (b"--read-pair", paths) = split_word(arguments) else {
+        return None;
+    };
+    let (first, rest) = split_literal(paths)?;
+    let (second, tail) = split_literal(rest)?;
+    (!first.is_empty() && !second.is_empty() && tail.is_empty()).then_some((first, second))
 }
 
 fn spawn_scoped(

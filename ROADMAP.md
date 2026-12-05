@@ -1084,6 +1084,11 @@ and Firecracker when configured. The checks exercise a matching and a
 mismatched result approval and verify the saved lifecycle records. The
 signed report records both outcomes and the measured release and VMM.
 
+Core 0.11.254 and ABI 0.0.261 let the boot shell map two explicit
+read-only RamFS handles into one Native child at launch. Each child
+handle has its own cursor. The kernel validates both sources before
+allocating either handle. [Native spawn ABI](docs/native-syscall-abi.md#process-lifecycle-and-launch-messages)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

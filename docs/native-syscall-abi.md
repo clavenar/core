@@ -344,13 +344,23 @@ Call 15 (`spawn`) takes a program selector in `a0` and a launch mode in `a1`.
 Selectors 0, 1, 2 and 3 choose `hello`, `echo`, `grep` and `external`,
 respectively. Selector 3 requires a valid ELF supplied through QEMU's boot
 payload. Mode 0 is a plain launch. Mode 1 attaches
-[stdin and stdout pipes](#pipes-and-completion-events).
-The child starts with no RamFS handles or working directory. The call returns
+[stdin and stdout pipes](#pipes-and-completion-events). Mode 2 takes two
+open RamFS handles from the boot shell in `a2` and `a3`. Either handle can
+refer to a file or directory. The child receives read-only handles in
+`a1` and `a3`, grant kind 5 in `a2`, and independent cursors initially at
+zero. The kernel checks both sources before allocating the pair and
+rejects protected or goal-scoped handles. Modes 0 and 1 start with an
+empty RamFS handle table. All three modes start without a working directory.
+The call returns
 a fresh, nonzero child handle in `a0` when the task is ready to run and -1 if
 the selector or mode is unknown, the image is unavailable, or the slot is
 occupied. Child
 launches, goals and agents draw distinct handles from one boot-wide sequence.
 RamFS allocates its handles independently.
+
+Run `run external --read-pair /input.txt /workspace` in the boot shell
+to pass a file handle and a confined directory handle to an ELF that
+expects grant kind 5. The program can use the second handle with `open_at`.
 
 Call 16 (`wait`) takes the child handle in `a0` and flags in `a1` (0 for
 default or 1 to collect protected detail). On collection, `a0` contains the

@@ -161,6 +161,7 @@ pub(crate) enum LaunchScope {
     Directory(usize),
     File(usize),
     FileWithPipe(usize),
+    ReadPair([usize; 2]),
     Stdio,
     GoalObserver(usize),
     RenameReviewer(usize),
@@ -803,6 +804,9 @@ impl Scheduler {
             }
             LaunchScope::File(fd) | LaunchScope::FileWithPipe(fd) => {
                 self.tasks[self.current].fs.grant(fs, fd, GrantKind::File)?
+            }
+            LaunchScope::ReadPair(handles) => {
+                self.tasks[self.current].fs.grant_read_pair(fs, handles)?
             }
         };
         let pipes = match scope {
