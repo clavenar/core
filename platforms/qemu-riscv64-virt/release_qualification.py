@@ -15,7 +15,7 @@ from boot_bundle import (
 from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
 from host_json import decode_json
-from machine_goal import confidential_wasi_spec
+from machine_goal import confidential_wasi_spec, confirm_confidential_machines, requires_confidential_machines
 from machine_artifact import (
     EMPTY_EXTENDED_TREE, EMPTY_TREE, EXTENDED_TREE, SECTOR_BYTES, committed_tree_storage,
     latest_tree, parse_tree_format, tree_receipt, tree_slots,
@@ -367,8 +367,12 @@ def confirm_confidential_wasi(report):
     proof = report_value(workload, "confidential")
     if proof is None and tuple(map(int, report["core_version"].split("."))) < CONFIDENTIAL_WASI_QUALIFICATION_SINCE:
         return
+    fields = {"module_bytes", "input_bytes", "hosted", "native"}
+    machines = requires_confidential_machines(report)
+    if machines:
+        fields.add("machines")
     if (report.get("hosted_confidential_goal_policy") != 1 or not isinstance(proof, dict)
-            or proof.keys() != {"module_bytes", "input_bytes", "hosted", "native"}):
+            or proof.keys() != fields):
         raise ValueError("the signed report lacks the Confidential WASI qualification")
     digest = measured_digest(workload, "Confidential WASI expected result", "result_sha256")
     imports = measured_digest(workload, "Confidential WASI expected imports", "runtime_imports_sha256")
@@ -428,6 +432,8 @@ def confirm_confidential_wasi(report):
             raise ValueError("the Confidential WASI result differs from the approved Native deployment")
         profiles.add((arch, accelerator))
         identities.add(identity)
+    if machines:
+        confirm_confidential_machines(report, workload, proof)
 
 
 def confirm_confidential_wasi_boot(bundle, report):

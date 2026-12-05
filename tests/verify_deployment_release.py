@@ -38,7 +38,10 @@ from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES, package_archive
 from host_json import decode_json
 from machine_artifact import latest_tree
 from machine_checkpoint import MIN_BYTES as LOCAL_CHECKPOINT_BYTES
-from machine_goal import NATIVE_MAX_TRAFFIC, confidential_wasi_spec, packaged_wasi_command
+from machine_goal import (
+    NATIVE_MAX_TRAFFIC, confidential_machine_wasi_limits, confidential_wasi_spec, packaged_wasi_command,
+    requires_confidential_machines,
+)
 from machine_record import sync_directory
 from native_policy import verification_host
 from qemu_native import NETWORK_PEERS, RV64_VECTOR_WIDTHS, machine
@@ -1026,6 +1029,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         report["hosted_wasi_command_import_probe"] = build["wasi_command_import_probe"]
     if build.get("confidential_goal_policy") == 1:
         report["hosted_confidential_goal_policy"] = 1
+    if build.get("native_confidential_wasi") == 1:
+        report["hosted_confidential_wasi"] = 1
     for name, model in score_models.items():
         sdk_checks = {f"native_sdk_{name}_rebuild_verified" in item for item in identities.values()}
         if len(sdk_checks) != 1:
@@ -2053,6 +2058,16 @@ def run_hosted_wasi(runtime, daemon, backend, profile, module_pin, data, input_p
         if data is not None and (audit["record"]["input"]["sha256"] != input_pin
                                  or audit["record"]["input"]["state"] != "dispatched"):
             raise ValueError("the Hosted audit lacks the approved WASI input")
+        if egress == "confidential" and backend == "--machine":
+            machine = summary["machine"]
+            if ("exit_code" in summary or "wasi_status" in machine or machine.get("classification") != "confidential"
+                    or machine.get("confidential_input_sha256") != input_pin):
+                raise ValueError("the Hosted Goal Machine did not keep its WASI completion protected")
+            export = runtime / "confidential-audit.json"
+            export.write_bytes(qualification_bytes({"version": 1, "result": {"kind": "goal-audit", "packet": audit}}))
+            run([daemon, "verify-audit", export, "--sha256", audit["sha256"]],
+                capture_output=True, check=True, timeout=5)
+            summary["audit_sha256"] = audit["sha256"]
         if qemu_pin is not None:
             path = runtime / "state" / "machines" / goal / "machine.json"
             record = decode_json(read_limited(path, 64 * 1024))
@@ -2134,7 +2149,43 @@ def qualify_confidential_wasi(runtime, report, options, profile, data, baseline,
                        "manifest_sha256": approved["manifest_sha256"], "kernel_sha256": record["kernel_sha256"],
                        "initrd_sha256": record["initrd_sha256"],
                        **{field: goal[field] for field in expected_goal}})
-    return {"module_bytes": module_bytes, "input_bytes": input_bytes, "hosted": hosted, "native": native}
+    proof = {"module_bytes": module_bytes, "input_bytes": input_bytes, "hosted": hosted, "native": native}
+    if requires_confidential_machines(report):
+        proof["machines"] = qualify_confidential_machines(runtime, report, options, profile, data, baseline,
+                                                          publisher, qemu_pins["amd64"])
+    return proof
+
+
+def qualify_confidential_machines(runtime, report, options, profile, data, baseline, publisher, qemu_pin):
+    hosted = options.hosted_bundle.resolve()
+    daemon = hosted / "bin/clavenard"
+    approved = report["native"]["amd64"]
+    module, input_pin = baseline["module_sha256"], baseline["input_sha256"]
+    limits = confidential_machine_wasi_limits(baseline)
+    profiles = {"hosted_kvm": {"qemu_pin": qemu_pin}}
+    if "hosted_firecracker" in baseline:
+        profiles["hosted_firecracker"] = {"firecracker": options.firecracker_executable,
+                                          "firecracker_pin": options.firecracker_sha256}
+    result = {}
+    for name, pins in profiles.items():
+        config = machine_profile(hosted, report["hosted_manifest_sha256"], options.amd64_bundle, approved["manifest_sha256"],
+                                 publisher_key=publisher, wasi_stdin=True, wasi_goal=limits,
+                                 wasi_module=Path(profile["module"]["file"]), module_pin=module, **pins)
+        directory = runtime / f"confidential-{name}"
+        summary, output = run_hosted_wasi(directory, daemon, "--machine", config, module, data, input_pin,
+                                          qemu_pin=pins.get("qemu_pin"), egress="confidential")
+        machine = summary["machine"]
+        record = decode_json(read_limited(directory / "state" / "machines" / summary["id"] / "machine.json", 64 * 1024))
+        goal = record["goal"]
+        if (len(output) != baseline["stdout_bytes"] + 4 or sha256(output).hexdigest() != baseline["result_sha256"]
+                or record["machine_id"] != machine["machine_id"] or record["derived_initrd_sha256"] != machine["initrd_sha256"]
+                or goal.get("input_classification") != "confidential"
+                or {"stdout_hex", "worker_exit_status", "wasi_status"} & goal.keys()):
+            raise ValueError("the Hosted Confidential Goal Machine differs from its approved workload")
+        result[name] = machine | {"goal_id": summary["id"], "hosted_manifest_sha256": report["hosted_manifest_sha256"],
+                                  "policy_sha256": summary["sandbox_sha256"], "audit_sha256": summary["audit_sha256"],
+                                  "reply_bytes": len(output)}
+    return result
 
 
 def inspect_wasi_command(runtime, daemon, profile, report):

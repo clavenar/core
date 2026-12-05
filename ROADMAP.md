@@ -982,6 +982,11 @@ with QEMU KVM or Firecracker. It labels the sealed input at boot, verifies
 imports and result digests and keeps result collection on the private daemon
 pipe. Ledger schema 24 preserves the classified machine receipt.
 
+Core 0.11.232 includes the Hosted Goal Machines in paired Confidential
+classifier qualification. The signed report binds their measured boot
+archives, input and result digests, import checks and Hosted audit digests
+to the same workload used by Native and Hosted Linux.
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

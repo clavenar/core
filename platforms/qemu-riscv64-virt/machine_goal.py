@@ -1114,6 +1114,61 @@ def confidential_wasi_spec(workload, *, boot_input):
     return spec
 
 
+def requires_confidential_machines(report):
+    return tuple(map(int, report["core_version"].split("."))) >= (0, 11, 232)
+
+
+def confidential_machine_wasi_limits(workload):
+    limits = {}
+    if workload["arguments"]:
+        limits["arguments"] = workload["arguments"]
+    if "fuel_limit" in workload:
+        limits["fuel"] = workload["fuel_limit"]
+    limits.update(expected_result_sha256=workload["result_sha256"],
+                  expected_imports_sha256=workload["runtime_imports_sha256"], classification="confidential")
+    return limits
+
+
+def confirm_confidential_machines(report, workload, proof):
+    ordinary = {name: workload[name] for name in ("hosted_kvm", "hosted_firecracker") if name in workload}
+    machines = proof["machines"]
+    if (type(report.get("hosted_confidential_wasi")) is not int or report["hosted_confidential_wasi"] != 1
+            or "hosted_kvm" not in ordinary or not isinstance(machines, dict) or machines.keys() != ordinary.keys()):
+        raise ValueError("the signed release lacks its Confidential Hosted Goal Machine runs")
+    boot = report["native"]["amd64"]
+    initrd = next(run["initrd_sha256"] for run in proof["native"] if run["architecture"] == "amd64")
+    spec = {"definition": WASI_COMMAND_GOAL, "schema": 1, **confidential_machine_wasi_limits(workload)}
+    spec_sha256 = sha256(json.dumps(spec, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+    common = {"hosted_manifest_sha256": report["hosted_manifest_sha256"], "bundle_sha256": boot["manifest_sha256"],
+              "kernel_sha256": boot["kernel_sha256"], "initrd_sha256": initrd, "spec_sha256": spec_sha256,
+              "launcher_manifest_sha256": report["launcher_manifest_sha256"], "classification": "confidential",
+              "confidential_input_sha256": workload["input_sha256"], "output_sha256": workload["result_sha256"],
+              "inspected_imports_sha256": workload["runtime_imports_sha256"], "reply_bytes": workload["stdout_bytes"] + 4}
+    identifiers = {proof["hosted"]["goal_id"], *(run["machine_id"] for run in proof["native"])}
+    for name, run in machines.items():
+        if not isinstance(run, dict):
+            raise ValueError("invalid Confidential Hosted Goal Machine receipt")
+        expected = common.copy()
+        for field in ("goal_id", "machine_id"):
+            identifier = run.get(field)
+            if not isinstance(identifier, str) or re.fullmatch(r"[a-f0-9]{32}", identifier) is None or identifier in identifiers:
+                raise ValueError("Confidential Hosted Goal Machines require distinct run identities")
+            identifiers.add(identifier)
+            expected[field] = identifier
+        for field in ("policy_sha256", "audit_sha256"):
+            digest = run.get(field)
+            if not isinstance(digest, str) or re.fullmatch(r"[a-f0-9]{64}", digest) is None or digest == "0" * 64:
+                raise ValueError("the Confidential Hosted Goal Machine lacks a measured policy or audit")
+            expected[field] = digest
+        field = "qemu_sha256" if name == "hosted_kvm" else "firecracker_sha256"
+        if field in ordinary[name]:
+            expected[field] = ordinary[name][field]
+        cpu = run.get("guest_cpu_ns")
+        if (type(cpu) is not int or cpu <= 0 or type(run.get("reply_bytes")) is not int
+                or run != expected | {"guest_cpu_ns": cpu}):
+            raise ValueError("the Confidential Hosted Goal Machine differs from its approved workload or boot")
+
+
 def wasi_command_options(spec, *, hex_arguments=False, fuel_limit=PORTABLE_MAX_FUEL):
     optional_fields = {"arguments", "fuel", "reply_bytes", "expected_result_sha256",
                        "expected_imports_sha256", "packaged_sample", "classification"}
