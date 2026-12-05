@@ -856,6 +856,43 @@ The receipt identifies the pinned backup and the selected generation.
 Use the approved copy for read-only inspection or as the base for a new
 reviewed update.
 
+## Restore one file as a reviewed update
+
+To restore the previous contents of `/work/note.txt` on an approved
+replacement tree, use `restore_generation` in the existing
+`replace-input` goal. The goal reads the saved bytes from the earlier
+slot and stages them against the current tree. The following example
+uses the `replacement` machine from [Replace or delete a reviewed file](#replace-or-delete-a-reviewed-file).
+
+```sh
+inventory=$(python3 -B "$host" --tree-inventory "$out/replacement" --tree-sha256 "$replacement_pin")
+earlier=$(printf '%s' "$inventory" | python3 -c 'import json,sys; print(json.load(sys.stdin)["previous"]["generation"])')
+current_file=$(printf '%s' "$inventory" | python3 -c 'import json,sys; print(next(f["sha256"] for f in json.load(sys.stdin)["files"] if f["path_hex"] == b"/work/note.txt".hex()))')
+cat > "$out/restore-file.json" <<EOF
+{"schema":1,"definition":"replace-input","source":"/work/note.txt","input_sha256":"$current_file","restore_generation":$earlier}
+EOF
+python3 -B "$host" --bundle "$from_bundle" --bundle-sha256 "$from_pin" \
+  --standalone --lease-ms 15000 --machine-dir "$out/restored-file" \
+  --goal-spec "$out/restore-file.json" --tree-from-machine "$out/replacement" \
+  --tree-sha256 "$replacement_pin" --tree-file /work/note.txt --retain-tree
+python3 -B "$host" --machine-status "$out/restored-file"
+```
+
+For a note removed in the latest generation, use the approved deletion
+tree and a goal specification such as the one below when that tree's
+earlier slot is generation 2. Use `--add-to-tree` in place of `--tree-file`.
+
+```json
+{"schema":1,"definition":"publish-note","name":"note.txt","restore_generation":2}
+```
+
+Both forms use the existing text grant for 1 to 32 ASCII letters,
+digits, underscores, dots or hyphens. The guest independently reviews
+the batch before committing a new generation against the current base.
+The machine receipt records the selected slot and file digest under
+`goal.file_restore`. Approve the new tree digest before a later machine
+uses the result.
+
 ## Transfer only the latest committed tree
 
 A full-tree image can retain old file versions in its previous slot.

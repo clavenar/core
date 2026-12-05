@@ -91,6 +91,10 @@ backup, restores the previous commit and requires a fresh approval.
 It checks the recovered bytes and directory inventory on the other
 Native architecture. [Recover an earlier committed tree](docs/qemu-walkthroughs.md#recover-an-earlier-committed-tree)
 
+An approved tree can also supply one short historical note to the
+existing reviewed creation or replacement goal. The guest commits it
+as a new generation against the current base. [Restore one reviewed file](docs/qemu-walkthroughs.md#restore-one-file-as-a-reviewed-update)
+
 The standalone network launcher accepts a pinned TLS bundle and one
 operator-configured TAP interface. A managed native MCP call records
 its traffic and a durable result. Either architecture can inspect the

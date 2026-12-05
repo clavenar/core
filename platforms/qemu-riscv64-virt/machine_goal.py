@@ -14,6 +14,7 @@ from boot_bundle import (
     supports_wasi_import_inspection,
 )
 from host_json import decode_json
+from machine_artifact import tree_slots
 from machine_checkpoint import (
     MODEL_PLAN, MODEL_PLAN_ACTIONS, MODEL_PLAN_RECORD, MODEL_TOKEN_BUDGET_EXHAUSTED, MODEL_TOKEN_RESERVATION,
     confirm_native_checkpoint_inspection, model_search_reply, native_model_plan_receipt, native_model_usage,
@@ -104,15 +105,52 @@ def publication_failure_cause(response, attempt):
     return None
 
 
-def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, input_data=None, sd_input=None, sd_tree=None):
+def historical_file_spec(spec, approved_base):
+    definition = spec.get("definition")
+    if definition not in ("publish-note", "replace-input") or "text" in spec or "apply_model_action" in spec:
+        raise ValueError("a historical file supplies the bytes for a reviewed creation or replacement")
+    generation = spec["restore_generation"]
+    if approved_base is None or type(generation) is not int or not 1 <= generation < 2**64:
+        raise ValueError("file restoration requires an approved tree and a positive generation")
+    slots = tree_slots(approved_base.image, approved_base.format)
+    if len(slots) != 2 or slots[0].generation != generation:
+        raise ValueError("the approved tree lacks the requested earlier committed generation")
+    previous = slots[0]
+    create = definition == "publish-note"
+    name = spec.get("name" if create else "source")
+    if not isinstance(name, str):
+        raise ValueError("file restoration requires a path")
+    path = f"/work/{name}" if create else name
+    contents = previous.contents.files.get(path.encode("utf-8"))
+    if contents is None:
+        raise ValueError("the requested file is absent from the earlier generation")
+    try:
+        text = contents.decode("ascii")
+    except UnicodeDecodeError as error:
+        raise ValueError("the historical file does not fit the reviewed text grant") from error
+    resolved = {key: value for key, value in spec.items() if key != "restore_generation"} | {"text": text}
+    return resolved, {"tree_sha256": approved_base.digest, "generation": generation, "path": path,
+                      "checksum": f"{previous.checksum:08x}", "batch_sha256": previous.contents.batch_digest,
+                      "bytes": len(contents), "sha256": sha256(contents).hexdigest()}
+
+
+def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, input_data=None, sd_input=None,
+              sd_tree=None, approved_base=None):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
             raise ValueError("expected a regular goal specification")
         data = source.read(4097)
     if len(data) > 4096:
         raise ValueError("goal specification exceeds 4096 bytes")
-    return MachineGoal(decode_json(data), source=data, provenance=provenance, release=release,
+    spec = decode_json(data)
+    restored = None
+    if isinstance(spec, dict) and "restore_generation" in spec:
+        spec, restored = historical_file_spec(spec, approved_base)
+    goal = MachineGoal(spec, source=data, provenance=provenance, release=release,
                        tree=tree, bundle=bundle, input_data=input_data, sd_input=sd_input, sd_tree=sd_tree)
+    if restored is not None:
+        goal.receipt["file_restore"] = restored
+    return goal
 
 
 def publication(spec, existing_tree=False):

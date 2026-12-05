@@ -1246,7 +1246,9 @@ def run_command(parser, lease_options, args, boot_sources):
                            "sd_tree": sd_inspect}
             if args.goal_spec:
                 sd_input = release.get("unleashed_input") if sd_firmware is not None else None
-                goal = read_goal(args.goal_spec, provenance, goal_release, sd_input=sd_input, **goal_inputs)
+                approved_base = base if args.tree_from_machine is not None else None
+                goal = read_goal(args.goal_spec, provenance, goal_release, sd_input=sd_input,
+                                 approved_base=approved_base, **goal_inputs)
             else:
                 goal = default_goal(args.run_goal, provenance, goal_release, args.rank_counts or (4, 1),
                                     input_metric=args.input_metric, private_input=args.private_input_result,
