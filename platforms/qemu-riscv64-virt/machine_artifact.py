@@ -820,6 +820,18 @@ def select_tree_file(base, path, tree):
             "tree_sha256": tree["sha256"], "machine_id": tree["machine_id"]}
 
 
+def model_publication_checkpoint(tree, artifact):
+    publication = tree.get("model_publication", {})
+    if publication.get("path") != artifact["guest_path"] or publication.get("sha256") != artifact["sha256"]:
+        return None
+    saved = publication["checkpoint"]
+    journal = b64decode(saved["image_base64"], validate=True)
+    source = {"machine_id": saved["source_machine_id"], "trust_anchor_sha256": saved["trust_anchor_sha256"],
+              "publication_machine_id": publication["machine_id"], "tree_sha256": tree["sha256"],
+              **native_checkpoint_receipt(journal)}
+    return journal, source
+
+
 def tree_origin_machine(machine):
     for operation in ("restored_from", "upgraded_from", "pruned_from"):
         if operation in machine:

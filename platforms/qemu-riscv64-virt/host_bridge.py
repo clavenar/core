@@ -28,7 +28,10 @@ from bridge_protocol import (
 )
 from machine_checkpoint import EMPTY_CHECKPOINT, MODEL_PLAN, checkpoint_image, checkpoint_seed, claim_checkpoint, native_checkpoint_seed, reconcile_checkpoint
 from machine_artifact import (
-    EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, deleted_file, export_artifact, export_tree, export_tree_file, load_base, owner_status, renamed_files, replaced_file, select_tree_file, tree_base, tree_inventory,
+    EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path,
+    cancel_and_revoke, decide_artifact, decide_tree, deleted_file, export_artifact, export_tree,
+    export_tree_file, load_base, model_publication_checkpoint, owner_status, renamed_files,
+    replaced_file, select_tree_file, tree_base, tree_inventory,
 )
 from machine_checkpoint_backup import backup_native_checkpoint, restore_native_backup, verify_native_backup
 from machine_tree_backup import backup_tree, prune_tree_history, restore_tree_backup, upgrade_tree, verify_tree_backup
@@ -36,7 +39,7 @@ from native_tap import tap_descriptor, tap_name, validate_tap
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
 from machine_goal import (
-    COUNTER_GUEST_FILE, DEFINITIONS, INPUT_METRICS, MEASURE_INPUT_GOAL, NATIVE_CHECKPOINT_GOAL,
+    COUNTER_GUEST_FILE, DEFINITIONS, INPUT_METRICS, MEASURE_INPUT_GOAL, NATIVE_CHECKPOINT_GOAL, NATIVE_INSPECT_GOAL,
     NATIVE_GOALS, NATIVE_ORGANIZER_GOAL, READ_ONLY_RECOVERY_GOALS,
     RECOVERY_GOALS, SERVICE_MODES, WASI_COMMAND_GOAL, default_goal, public_rank_result, public_wasi_result, read_goal,
 )
@@ -612,7 +615,7 @@ def run_qemu(
                 guest.wait()
 
 
-def validate_launch_options(args, parser, release):
+def validate_launch_options(args, parser, release, managed_checkpoint):
     if args.accel == "kvm" and args.arch != "amd64":
         parser.error("--accel kvm requires --arch amd64")
     if args.rv64_vector_bits is not None and (not args.standalone or args.arch != "rv64" or args.board is not None):
@@ -627,7 +630,7 @@ def validate_launch_options(args, parser, release):
         if release is not None and release.get("firecracker_pvh") is not True:
             parser.error("this native bundle does not provide Firecracker PVH boot support")
     if any((args.durable_disk, args.checkpoint_disk, args.scratch_tree and not args.unleashed_sd,
-            args.scratch_checkpoint, args.checkpoint_from_machine)):
+            managed_checkpoint)):
         if args.board == "sifive_u":
             parser.error("--board sifive_u runs without VirtIO disks")
         if args.board == "microvm" and release is not None and release.get("microvm_virtio_block") is not True:
@@ -1345,9 +1348,13 @@ def run_command(parser, lease_options, args, boot_sources):
         parser.error("--retain-checkpoint requires pause-search or native-record-search")
     native_inspection = goal is not None and goal.inspects_native_checkpoint
     read_only_checkpoint = definition in READ_ONLY_RECOVERY_GOALS or native_inspection
-    if (definition in RECOVERY_GOALS or native_inspection) != bool(args.checkpoint_from_machine):
+    publication_checkpoint = None
+    if args.checkpoint_from_machine is None and definition == NATIVE_INSPECT_GOAL and searches_approved_file:
+        publication_checkpoint = model_publication_checkpoint(tree_source, provenance)
+    source_checkpoint = args.checkpoint_from_machine is not None or publication_checkpoint is not None
+    if (definition in RECOVERY_GOALS or native_inspection) != source_checkpoint:
         parser.error("checkpoint recovery goals require a pinned source checkpoint")
-    managed_checkpoint = args.scratch_checkpoint or args.checkpoint_from_machine is not None
+    managed_checkpoint = args.scratch_checkpoint or source_checkpoint
     if managed_checkpoint and (not args.standalone or args.machine_dir is None or args.checkpoint_disk is not None):
         parser.error("a managed checkpoint requires a standalone machine with its own checkpoint disk slot")
     if args.checkpoint_read_only and (not args.standalone or args.checkpoint_disk is None):
@@ -1368,7 +1375,7 @@ def run_command(parser, lease_options, args, boot_sources):
     if args.lease_ms is not None and not 0 < args.lease_ms < 2**63:
         parser.error("--lease-ms requires a positive 63-bit duration")
     # Reject invalid launch options before recording a machine or spending a checkpoint claim.
-    validate_launch_options(args, parser, release)
+    validate_launch_options(args, parser, release, managed_checkpoint)
     if args.systemd_resources:
         if args.lease_ms is None or sys.platform != "linux":
             parser.error("--systemd-resources requires a Linux machine lease")
@@ -1395,6 +1402,8 @@ def run_command(parser, lease_options, args, boot_sources):
                 checkpoint, checkpoint_source = seed(args.checkpoint_from_machine, args.checkpoint_sha256)
             except (OSError, ValueError) as error:
                 parser.error(str(error))
+        elif publication_checkpoint is not None:
+            checkpoint, checkpoint_source = publication_checkpoint
         if native_inspection:
             section = NETWORK_PEERS[checkpoint_source["peer"]]
             anchors = (release or {}).get("native_network", {}).get("trust_anchor_sha256", {})

@@ -154,6 +154,11 @@ local search in a fresh offline goal. The guest verifies the decision
 against the approved retained journal before granting that search access.
 It can also search the selected file from an approved snapshot and stage
 a match for the existing independent rename review and durable commit.
+The approved publication backup preserves the decision and review record.
+An operator can replay the saved search against the renamed file from
+that backup. The recorded decision and tree are inspected read-only.
+Hosted can seal the exact exported file as input and retain its backup
+and approval provenance across restart.
 [Managed model recovery](docs/qemu-walkthroughs.md#run-and-recover-a-managed-native-mcp-call)
 
 The managed standalone organizer uses a scoped local search and a native

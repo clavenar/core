@@ -3280,6 +3280,16 @@ checks the saved search decision and the reviewed batch against the
 retained file. A restored snapshot carries the same publication record
 into its new owner review.
 
+After approving the restored tree, use an `inspect-native-search` spec
+with `"apply_model_action":"search"`, the renamed file as `source` and
+its SHA-256 as `input_sha256`. Pass the restored tree as
+`--tree-from-machine` with `--tree-sha256` and select that same file with
+`--tree-file`. The pinned bundle must have the recorded peer trust
+anchor. With no separate `--checkpoint-from-machine`, the guest replays
+the saved decision from the publication record. It verifies both journals
+read-only and reports the matching text digest. The receipt links the
+replay to the original publisher and approved tree.
+
 After approving the restored tree, export its reviewed file with
 `--export-tree`, `--tree-sha256`, `--tree-file`, `--artifact-sha256` and
 `--output`. The receipt includes the model publication record and the
