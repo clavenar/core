@@ -157,6 +157,7 @@ pub(super) struct Goal {
     reads: GoalReads,
     cpu: CpuUsage,
     helper_cpu: CpuUsage,
+    writable_page_limit: Option<usize>,
     members: [Option<Member>; MAX_CHILDREN],
     checkpoint_child: Option<usize>,
     cancel_reason: GoalCancelReason,
@@ -179,6 +180,7 @@ pub(crate) struct GoalBudgets {
     pub(crate) model_tokens: Option<(ModelTokenBudget, Option<usize>)>,
     pub(crate) cpu: CpuTimeNanos,
     pub(crate) helper_cpu: CpuTimeNanos,
+    writable_page_limit: Option<usize>,
     pub(crate) read: ReadBudget,
     pub(crate) helper_read: ReadBudget,
     pub(crate) replacement: ReplacementBudget,
@@ -255,6 +257,7 @@ impl Goal {
             reads,
             cpu: CpuUsage::new(policy.cpu_limit_ms),
             helper_cpu: CpuUsage::new(policy.helper_cpu_limit_ms),
+            writable_page_limit: policy.writable_page_limit,
             members: [const { None }; MAX_CHILDREN],
             checkpoint_child: None,
             cancel_reason: GoalCancelReason::Unspecified,
@@ -344,6 +347,7 @@ impl Goal {
                 .map(|tokens| (tokens, self.model_token_limit)),
             cpu: self.cpu.balance(),
             helper_cpu: self.helper_cpu.balance(),
+            writable_page_limit: self.writable_page_limit,
             read,
             helper_read,
             replacement: ReplacementBudget {
@@ -354,6 +358,35 @@ impl Goal {
                     .map_or(0, PendingRenames::replacement_bytes),
             },
         }
+    }
+
+    fn writable_pages(&self, tasks: &[super::Task]) -> WritablePages {
+        let mut pages = WritablePages {
+            limit: self.writable_page_limit,
+            ..WritablePages::default()
+        };
+        for task in tasks {
+            let Some(member) = task
+                .launch
+                .as_ref()
+                .and_then(|launch| self.live_member(launch.handle))
+            else {
+                continue;
+            };
+            let writable = task.address_space.writable_user_pages();
+            pages.total += writable;
+            pages.helpers += usize::from(member.role.is_helper()) * writable;
+        }
+        pages
+    }
+
+    pub(super) fn admits_writable_pages(&self, tasks: &[super::Task], additional: usize) -> bool {
+        self.writable_page_limit.is_none_or(|limit| {
+            self.writable_pages(tasks)
+                .total
+                .checked_add(additional)
+                .is_some_and(|total| total <= limit)
+        })
     }
 
     fn observation(&self) -> GoalObservation {
@@ -774,24 +807,16 @@ impl Scheduler {
         scope: GoalBudgetScope,
     ) -> Option<WritablePages> {
         if scope == GoalBudgetScope::LastClosed {
-            self.shell_closed_goal_audit(handle)?;
-            return Some(WritablePages::default());
+            let limit = self
+                .shell_closed_goal_audit(handle)?
+                .budgets
+                .writable_page_limit;
+            return Some(WritablePages {
+                limit,
+                ..WritablePages::default()
+            });
         }
-        let goal = self.shell_goal(handle)?;
-        let mut pages = WritablePages::default();
-        for task in self.tasks.iter() {
-            let Some(member) = task
-                .launch
-                .as_ref()
-                .and_then(|launch| goal.live_member(launch.handle))
-            else {
-                continue;
-            };
-            let writable = task.address_space.writable_user_pages();
-            pages.total += writable;
-            pages.helpers += usize::from(member.role.is_helper()) * writable;
-        }
-        Some(pages)
+        Some(self.shell_goal(handle)?.writable_pages(self.tasks))
     }
 
     /// The tightest CPU allowance that applies to the current launch.

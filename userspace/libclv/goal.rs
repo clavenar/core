@@ -192,6 +192,7 @@ pub fn create_with_timeout(
             https_rx_limit: None,
             cpu_limit_ms: None,
             helper_cpu_limit_ms: None,
+            writable_page_limit: None,
             egress: EgressPolicy::Scoped,
         },
         files,
@@ -740,7 +741,7 @@ pub fn cpu_budget_ns(goal: usize, scope: GoalBudgetScope) -> Option<(CpuTimeNano
 
 /// Counts writable stack and data pages of live goal members and the helper subset.
 pub fn writable_pages(goal: usize, scope: GoalBudgetScope) -> Option<WritablePages> {
-    let (version, total, helpers, _) = ecall(
+    let (version, total, helpers, limit) = ecall(
         SYS_GOAL_BUDGET,
         goal,
         WRITABLE_PAGE_USAGE,
@@ -748,7 +749,7 @@ pub fn writable_pages(goal: usize, scope: GoalBudgetScope) -> Option<WritablePag
         0,
         0,
     );
-    WritablePages::from_registers(version, total, helpers)
+    WritablePages::from_registers(version, total, helpers, limit)
 }
 
 /// Reads RamFS balances for the whole goal and its delegated helpers, respectively.

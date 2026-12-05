@@ -753,6 +753,7 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<(usize, Option<Program>)> {
         https_rx_limit: options.https_rx_bytes,
         cpu_limit_ms: options.cpu_limit_ms,
         helper_cpu_limit_ms: options.helper_cpu_limit_ms,
+        writable_page_limit: options.writable_page_limit,
         egress: options.egress,
     };
     // Keep the policy descriptors open through goal creation.
@@ -951,6 +952,9 @@ fn show_budget(handle: Option<usize>, scope: GoalBudgetScope) {
             b" helper_writable_pages=",
             decimal(pages.helpers, &mut [0; DIGITS]),
         ]);
+        if let Some(limit) = pages.limit {
+            print_line(&[b"writable_page_limit=", decimal(limit, &mut [0; DIGITS])]);
+        }
     }
     if let Some((read, helpers)) = goal::read_budget(handle, scope) {
         print_read_budget(b"", read);

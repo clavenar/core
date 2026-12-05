@@ -1131,6 +1131,12 @@ Core 0.11.271 reports live writable stack and data pages per Native goal
 and the delegated helper subset. The counts include suspended members
 and return to zero when the goal stops. [Native memory accounting](docs/qemu-walkthroughs.md#inspect-live-goal-memory)
 
+Core 0.11.272 adds an optional ceiling to Native child and helper
+admission. ABI layout 13 carries the ceiling and retains the earlier
+creation layouts. The check refuses excess launches before issuing
+startup grants. Finished members release their allowance for later work.
+[Native memory ceiling](docs/native-syscall-abi.md#live-writable-pages)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

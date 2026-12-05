@@ -2345,19 +2345,18 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("wait grep", b"grep cancelled reason=requested")
             self.expect_line("goal close", b"goal closed")
 
-    def test_goal_writable_pages_track_live_agents_and_helpers(self):
-        def pages(command="goal budget"):
-            output = self.shell.command(command)
-            report = re.search(rb"(?m)^writable_pages=([0-9]+) helper_writable_pages=([0-9]+)\r?$", output)
-            self.assertIsNotNone(report, output)
-            return tuple(map(int, report.groups()))
+    def read_goal_writable_pages(self, command="goal budget"):
+        output = self.shell.command(command)
+        report = re.search(rb"(?m)^writable_pages=([0-9]+) helper_writable_pages=([0-9]+)\r?$", output)
+        self.assertIsNotNone(report, output)
+        return tuple(map(int, report.groups()))
 
+    def test_goal_writable_pages_track_live_agents_and_helpers(self):
+        pages = self.read_goal_writable_pages
         with TemporaryDirectory(prefix="clv-goal-writable-pages-") as temporary:
             worker = Path(temporary) / "external.elf"
-            archive = Path(temporary) / "boot.cpio"
             build_external_probe(worker, source="tests/fixtures/external_review_timeout.rs")
-            archive.write_bytes(newc_archive([(b"external.elf", worker.read_bytes())]))
-            with self.boot_shell(qemu_args=("-initrd", str(archive))):
+            with self.boot_shell(qemu_args=("-initrd", shell_program_archive(worker))):
                 self.create_goal("--children 2 --allow-helper external --reply-bytes 8")
                 self.assertEqual(pages(), (0, 0))
                 self.agent_child_handle(self.shell.command("agent run --suspended hello"))
@@ -2376,6 +2375,56 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("wait hello", b"hello cancelled reason=requested")
                 self.expect_line("goal close", b"goal closed")
                 self.assertEqual(pages("goal budget --last-closed"), (0, 0))
+
+    def test_goal_writable_page_limit_refuses_launch_and_reuses_released_pages(self):
+        options = "--children 3 --allow-helper external --reply-bytes 64"
+        pages = self.read_goal_writable_pages
+        delegate = "agent delegate --reply-bytes 0 external"
+
+        def start_agent():
+            self.agent_child_handle(self.shell.command("agent run --suspended --reply-bytes 32 hello"))
+
+        def close_goal(*programs):
+            self.expect_line("goal cancel", b"goal cancelled")
+            for program in programs:
+                self.expect_line(f"wait {program}", f"{program} cancelled reason=requested".encode())
+            self.expect_line("goal close", b"goal closed")
+
+        with TemporaryDirectory(prefix="clv-goal-page-limit-") as temporary:
+            worker = Path(temporary) / "external.elf"
+            build_external_probe(worker, source="tests/fixtures/external_review_timeout.rs")
+            with self.boot_shell(qemu_args=("-initrd", shell_program_archive(worker))):
+                self.expect_line("goal create --writable-pages 0", b"cannot create goal")
+                self.create_goal(options)
+                start_agent()
+                agent_pages, _ = pages()
+                self.assertIn(b"delegated child=0x", self.shell.command(delegate))
+                needed, helper_pages = pages()
+                self.assertGreater(helper_pages, 0)
+                self.assertEqual(needed, agent_pages + helper_pages)
+                close_goal("hello", "external")
+
+                self.create_goal(f"{options} --writable-pages {agent_pages}")
+                start_agent()
+                self.expect_line(delegate, b"cannot delegate child")
+                self.expect_line("goal run echo", b"cannot start goal child")
+                self.assertIn(b"denied=writable-page-budget", self.shell.command("goal audit"))
+                self.assertEqual(pages(), (agent_pages, 0))
+                close_goal("hello")
+
+                self.create_goal(f"{options} --writable-pages {needed}")
+                start_agent()
+                self.assertIn(b"goal child=0x", self.shell.command("goal run external"))
+                self.assertEqual(pages(), (needed, 0))
+                self.expect_line("goal run echo", b"cannot start goal child")
+                self.expect_line("agent resume", b"agent resumed")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                self.assertEqual(pages(), (helper_pages, 0))
+                self.assertIn(b"goal child=0x", self.shell.command("goal run echo"))
+                self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+                close_goal("external")
+                self.assertEqual(pages("goal budget --last-closed"), (0, 0))
+                self.expect_line("goal budget --last-closed", f"writable_page_limit={needed}".encode())
 
     def test_goal_cpu_budget_stops_all_members(self):
         feature = "qemu-goal-cpu-time-test"

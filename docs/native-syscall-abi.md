@@ -168,7 +168,7 @@ Call 0 with `a0 = 0x434c5647` returns the same marker in `a0`, a bitmap
 of goal creation request layouts in `a1`, a bitmap of accepted egress policies
 in `a2` and the largest request size in bytes in `a3`. Layout version
 `n` occupies bit `n - 1`. Each egress policy occupies the bit at its
-numeric value. The current kernel returns `0xfff`, `0xf` and `288`.
+numeric value. The current kernel returns `0x1fff`, `0x3f` and `296`.
 This query is silent on kernels that implement it. The SDK exposes it as
 `clv::goal::running_create_support()`. The wrapper returns `None` if an
 older kernel replies with the ordinary probe result. A reply with this
@@ -919,7 +919,7 @@ agent's reply-byte allowance.
 
 | Call | Arguments | Result in `a0` |
 | --- | --- | --- |
-| 33 `goal_create` | `a0` user request address, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6, 136 for version 7, 208 for version 8, 216 for version 9, 248 for version 10, 280 for version 11, 288 for version 12). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
+| 33 `goal_create` | `a0` user request address, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6, 136 for version 7, 208 for version 8, 216 for version 9, 248 for version 10, 280 for version 11, 288 for version 12, 296 for version 13). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
 | 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for the guest-only flag, 2 for HTTPS policy, 5 for the selected HTTPS peer policy fingerprint, 7 for egress policy). Set `a0=0` for views 3 (rename journal) and 4 (durable batch digest). Views 4 and 5 take the output address in `a2` and capacity in `a3`. | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). View 1 returns the guest-only flag, which is set for guest-only, Confidential and Secret goals. View 7 returns 0 for grant-controlled, 1 for guest-only, 2 for offline, 3 for Confidential, 4 for Secret or 5 for Internal. The HTTPS view returns the peer, unused grant mask and peer exchange timeout in milliseconds in `a0`–`a2`. View 3 returns the format, writable flag, generation and CRC-32 in `a0`–`a3`. View 4 returns 32 in `a0`, generation in `a1`, CRC-32 in `a2` and committed RamFS revision or zero in `a3`. View 5 copies 32 bytes and returns their count in `a0`. Failure returns -1 in `a0`. |
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved goal snapshot](#replay-after-goal-close), 1 while running |
@@ -1121,11 +1121,12 @@ word to the preceding version. Version 8 adds nine words to version 7.
 Version 9 appends one word to version 8. Version 10 appends four words to
 version 9 for the required external reviewer's boot ELF digest. Version 11
 appends four words to version 10 for the direct agent's boot ELF digest.
-Version 12 adds one word for the model token ceiling.
+Version 12 adds one word for the model token ceiling. Version 13 appends
+the goal's writable page ceiling.
 
 | Word | Meaning |
 | --- | --- |
-| 0 | Request version (1–12) |
+| 0 | Request version (1–13) |
 | 1 | Lifetime child limit (1, 2 or 3) |
 | 2 | Policy flags |
 | 3 | Total reply bytes when flag bit 0 is set |
@@ -1142,21 +1143,22 @@ Version 12 adds one word for the model token ceiling.
 | 14 | Whole-goal CPU-time limit in milliseconds, zero for unlimited (version 5 onward) |
 | 15 | Combined CPU-time limit for delegated helpers in milliseconds, zero for unlimited (version 6 onward) |
 | 16 | Total HTTPS receive bytes when flag bit 15 is set, otherwise zero (version 7 onward) |
-| 17 | Required publication text length, 1–64 bytes in version 8 and 0–64 bytes in versions 9–12 |
+| 17 | Required publication text length, 1–64 bytes in version 8 and 0–64 bytes in versions 9–13 |
 | 18–25 | Required text bytes followed by zero padding (version 8 onward) |
-| 26 | Total replacement and creation bytes allowed in one staged batch (version 9 or versions 10–12 with bit 18 set, otherwise zero) |
-| 27–30 | Required reviewer's 32 raw SHA-256 bytes in digest order (version 10 or versions 11–12 with bit 19 set, otherwise zero) |
-| 31–34 | Required direct agent's 32 raw SHA-256 bytes in digest order (version 11 or version 12 with bit 24 set, otherwise zero) |
-| 35 | Maximum native model tokens, including zero (version 12) |
+| 26 | Total replacement and creation bytes allowed in one staged batch (version 9 or versions 10–13 with bit 18 set, otherwise zero) |
+| 27–30 | Required reviewer's 32 raw SHA-256 bytes in digest order (version 10 or versions 11–13 with bit 19 set, otherwise zero) |
+| 31–34 | Required direct agent's 32 raw SHA-256 bytes in digest order (version 11 or versions 12–13 with bit 24 set, otherwise zero) |
+| 35 | Maximum native model tokens, including zero (version 12 or version 13 with bit 28 set, otherwise zero) |
+| 36 | Positive writable page ceiling (version 13) |
 
 The kernel retains the optional literal with the goal. RamFS checks for
 the exact byte sequence in the contents that would be published for each
-staged file. A missing match blocks the whole batch. Versions 9–12 use a zero
+staged file. A missing match blocks the whole batch. Versions 9–13 use a zero
 length and zero padding to omit this postcondition.
 
 Version 9 limits the sum of replacement and creation payload lengths in
 the staged batch. Renames and deletions contribute zero bytes. A zero limit permits
-empty contents. Versions 10–12 apply the same limit when bit 18 is set.
+empty contents. Versions 10–13 apply the same limit when bit 18 is set.
 With that bit clear, word 26 must be zero and the staged byte allowance is
 unlimited. `goal create --replacement-bytes N` selects version 9 when no
 program digest is supplied.
@@ -1234,7 +1236,7 @@ label. Bits 14, 20 and 25–27 are mutually exclusive. Clearing them selects
 grant-controlled egress.
 [Confidential walkthrough](qemu-walkthroughs.md#classify-a-native-goal-as-confidential) · [Offline walkthrough](qemu-walkthroughs.md#keep-a-reviewed-goal-offline) · [Guest-only walkthrough](qemu-walkthroughs.md#use-a-guest-only-goal)
 
-Bit 15 enables a finite HTTPS receive allowance in versions 7–12, including a
+Bit 15 enables a finite HTTPS receive allowance in versions 7–13, including a
 zero-byte allowance. Earlier versions and requests with bit 15 clear have
 an unlimited receive balance.
 
@@ -1245,9 +1247,9 @@ Version 10 requires bits 5 and 17. Goal creation compares the supplied
 digest against the loaded `external` image before assigning a goal handle
 or retaining any file. The shell selects version 10 with
 `--require-rename-review external --reviewer-sha256 SHA256`.
-Versions 11 and 12 use bit 19 to include that same reviewer constraint. The
+Versions 11–13 use bit 19 to include that same reviewer constraint. The
 shell selects version 11 for an agent digest with no explicit model token
-ceiling. Goal creation requires at
+or writable page ceiling. Goal creation requires at
 least one loaded external ELF with the requested agent digest. Each direct
 agent launch checks the selected image before assigning launch handles,
 reserving reply bytes or issuing startup grants. A mismatch returns -1
@@ -1255,7 +1257,10 @@ with reason 2 in `a1`. Other goal children use the existing capability
 rules.
 
 Version 12 requires bit 23 and carries the model token ceiling from
-`--model-tokens N`. Bit 24 includes the direct agent digest in this layout.
+`--model-tokens N`. In versions 12 and 13, bit 24 includes the direct
+agent digest. In version 13, bit 28 includes the model token ceiling and
+requires bit 23. A clear bit 28 requires word 35 to be zero. Word 36
+carries the writable page ceiling from `--writable-pages N`.
 
 A matching external agent can run `find-greeting@2`, `find-greeting@7`,
 `organize-file@4` or `organize-file@5` through call 56 with the
@@ -2471,6 +2476,7 @@ that denial as `unknown-tool`.
 | 13 | The goal requires an exact tool revision and this delegation requests a program or a different registered tool |
 | 14 | The shell requested raw or MCP stdio for a guest-only helper (`guest-only-stream`) |
 | 15 | The delegated helpers exhausted their shared CPU allowance (`helper-cpu-budget`) |
+| 16 | The helper would exceed the goal's writable page ceiling (`writable-page-budget`) |
 
 ### File grant audit
 
@@ -3059,14 +3065,18 @@ Children launched outside the goal use their own mailbox independently.
 
 View 7 of `goal_budget` takes zero in `a3`. It returns marker 8 in `a0`,
 the number of live writable stack and data pages in `a1`, and the
-delegated helper subset in `a2`. Each page is 4 KiB on the current
+delegated helper subset in `a2`. It returns the ceiling in `a3`, with
+zero for an unlimited goal. Each page is 4 KiB on the current
 RV64 and AMD64 profiles. Old kernels return ordinary reply flags for
 unknown views. The SDK recognizes the marker before decoding counts.
 
 A suspended or waiting goal member still counts while it is live. A
 finished member leaves the total before its completion is collected.
 The count covers private writable user mappings. The physical allocator
-reserves frames at boot and retains them for task-slot reuse.
+reserves frames at boot and retains them for task-slot reuse. Admission
+checks the live total plus the prospective member before installing the
+member or granting its startup file handles. Checkpoint admission requires
+a record that can carry the configured ceiling.
 [Inspect goal memory](qemu-walkthroughs.md#inspect-live-goal-memory)
 
 ### RamFS read balances

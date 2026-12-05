@@ -89,18 +89,35 @@ pub const WRITABLE_PAGE_USAGE: usize = 7;
 pub struct WritablePages {
     pub total: usize,
     pub helpers: usize,
+    pub limit: Option<usize>,
 }
 
 impl WritablePages {
     // Older kernels return reply-budget flags 0 through 3 for unknown views.
     const PRESENT: usize = 8;
 
-    pub fn registers(self) -> (usize, usize, usize) {
-        (Self::PRESENT, self.total, self.helpers)
+    pub fn registers(self) -> (usize, usize, usize, usize) {
+        (
+            Self::PRESENT,
+            self.total,
+            self.helpers,
+            self.limit.unwrap_or(0),
+        )
     }
 
-    pub fn from_registers(flags: usize, total: usize, helpers: usize) -> Option<Self> {
-        (flags == Self::PRESENT && helpers <= total).then_some(Self { total, helpers })
+    pub fn from_registers(
+        flags: usize,
+        total: usize,
+        helpers: usize,
+        limit: usize,
+    ) -> Option<Self> {
+        (flags == Self::PRESENT && helpers <= total && (limit == 0 || total <= limit)).then_some(
+            Self {
+                total,
+                helpers,
+                limit: (limit != 0).then_some(limit),
+            },
+        )
     }
 }
 

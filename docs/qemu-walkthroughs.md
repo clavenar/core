@@ -4524,6 +4524,18 @@ completions.
 python3 -B -m unittest discover -s tests -k goal_writable_pages -v
 ```
 
+Set a ceiling with `goal create --writable-pages N`. `goal budget`
+reports it as `writable_page_limit`. The kernel checks the requested
+member's stack and data pages before admitting it. Exceeding the ceiling
+refuses the launch. Delegation records `denied=writable-page-budget` in the
+goal audit. Completed members return their pages to the goal's allowance.
+The first ceiling implementation covers live goals. Checkpoint admission
+requires a record that can carry the ceiling.
+
+```sh
+python3 -B -m unittest discover -s tests -k goal_writable_page_limit -v
+```
+
 ### Limit goal CPU time
 
 At the `clsh>` prompt, set the shared allowance with `goal create --cpu-ms 100`.

@@ -92,6 +92,7 @@ pub enum DelegationDenial {
     ToolNotAllowed = 13,
     GuestOnlyStream = 14,
     HelperCpuBudget = 15,
+    WritablePageBudget = 16,
 }
 
 impl DelegationDenial {
@@ -112,6 +113,7 @@ impl DelegationDenial {
             13 => Self::ToolNotAllowed,
             14 => Self::GuestOnlyStream,
             15 => Self::HelperCpuBudget,
+            16 => Self::WritablePageBudget,
             _ => return None,
         })
     }

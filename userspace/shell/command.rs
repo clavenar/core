@@ -72,6 +72,7 @@ keywords!(GoalFlag {
     TimeoutMs => "--timeout-ms",
     CpuMs => "--cpu-ms",
     HelperCpuMs => "--helper-cpu-ms",
+    WritablePages => "--writable-pages",
     ReplyBytes => "--reply-bytes",
     Children => "--children",
     ReadBytes => "--read-bytes",

@@ -795,14 +795,21 @@ impl Scheduler {
             LaunchScope::Goal {
                 handle: goal,
                 reply_bytes,
-            } => self.goal.as_mut()?.start(
-                goal,
-                launch.handle,
-                agent,
-                reply_bytes,
-                request.as_ref(),
-                fs,
-            )?,
+            } => {
+                let active = self.goal.as_mut()?;
+                let requested = self.tasks[launch.slot].address_space.writable_user_pages();
+                if !active.admits_writable_pages(self.tasks, requested) {
+                    return None;
+                }
+                active.start(
+                    goal,
+                    launch.handle,
+                    agent,
+                    reply_bytes,
+                    request.as_ref(),
+                    fs,
+                )?
+            }
             LaunchScope::Directory(fd) => {
                 self.tasks[self.current]
                     .fs

@@ -782,7 +782,7 @@ impl Scheduler {
 
         self.shell_goal(handle).ok_or(Unavailable)?;
         let goal = self.goal.as_mut().ok_or(Unavailable)?;
-        if goal.status() != GoalStatus::Ready {
+        if goal.status() != GoalStatus::Ready || goal.writable_page_limit.is_some() {
             return Err(Unavailable);
         }
         if goal.egress == EgressPolicy::Secret {
@@ -1578,6 +1578,7 @@ impl Scheduler {
             https_rx_limit: None,
             cpu_limit_ms: None,
             helper_cpu_limit_ms: None,
+            writable_page_limit: None,
             egress: recovered.egress,
         };
         let reads = GoalReads::restored(recovered.read_limits, read_spent, helper_read_spent);

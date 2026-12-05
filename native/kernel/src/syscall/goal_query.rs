@@ -40,8 +40,8 @@ pub(super) fn budget(scheduler: &Scheduler, frame: &mut TrapFrame) -> usize {
         let Some(pages) = scheduler.goal_writable_pages(goal, scope) else {
             return SYSCALL_ERROR;
         };
-        let (version, total, helpers) = pages.registers();
-        frame.results()[1..].copy_from_slice(&[total, helpers, 0]);
+        let (version, total, helpers, limit) = pages.registers();
+        frame.results()[1..].copy_from_slice(&[total, helpers, limit]);
         return version;
     }
     let Some(budgets) = scheduler.goal_budgets(goal, scope) else {

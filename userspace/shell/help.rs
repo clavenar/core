@@ -87,6 +87,7 @@ entries! {
         "  --classification confidential" => "Classify the goal before admitting protected data",
         "  --classification secret" => "Classify a local goal and disable checkpoints",
         "  --read-bytes N" => "Limit all file reads in bytes",
+        "  --writable-pages N" => "Limit live writable stack and data pages",
         "  --read-under <dir>" => "Limit file reads to this directory tree",
         "  --helper-read-bytes N" => "Limit helper reads in bytes",
         "  --preserve-file <path>" => "Require original bytes (repeat with --publish-limit 2)",
