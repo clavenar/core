@@ -22,7 +22,7 @@ from boot_bundle import (
     verify_wasi_command_imports, verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from boot_images import snapshot
-from machine_artifact import EMPTY_TREE, latest_tree
+from machine_artifact import EMPTY_TREE, EXTENDED_TREE, latest_tree, tree_slots
 from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_goal import WASI_REPLY_LINE, inspect_wasi_imports, wasi_command_steps, wasi_console_reply
 from qemu_artifacts import build_cargo_example, newc_archive
@@ -310,7 +310,15 @@ def managed(release, directory, definition, *options, succeeds=True, lease_ms=15
     launcher = Path(__file__).resolve().parents[1] / "platforms/qemu-riscv64-virt/host_bridge.py"
     manifest = release.manifest_sha256
     args = [sys.executable, "-B", launcher, "--bundle", release.directory, "--bundle-sha256", manifest,
-            "--standalone", "--lease-ms", str(lease_ms), "--machine-dir", directory, "--run-goal", definition, *options]
+            "--standalone", "--lease-ms", str(lease_ms), "--machine-dir", directory]
+    if isinstance(definition, dict):
+        spec = directory.with_suffix(".json")
+        encoded = json.dumps(definition, sort_keys=True).encode("ascii")
+        spec.write_bytes(encoded)
+        args.extend(("--goal-spec", spec, "--goal-sha256", sha256(encoded).hexdigest()))
+    else:
+        args.extend(("--run-goal", definition))
+    args.extend(options)
     if release.arch == "amd64":
         args.extend(["--accel", os.getenv("CLV_AMD64_ACCEL", "tcg")])
     result = run(args, capture_output=True, timeout=20)
@@ -551,6 +559,71 @@ def verify_reviewed_tree_updates(source, target, root):
     return {"initial_sha256": pin, "replacement_sha256": receipt["sha256"], "deletion_sha256": final,
             "generations": [first["tree"]["generation"], receipt["generation"], third["tree"]["generation"]],
             "earlier_generation": recovery}
+
+
+def verify_nested_file_restore(source, target, root):
+    directory = "/work/saved"
+    path = f"{directory}/note.txt"
+    data = bytes(range(256))
+    digest = sha256(data).hexdigest()
+    seed = root / "nested-seed.img"
+    seed.write_bytes(EXTENDED_TREE.empty_image())
+    with source.boot(seed) as guest:
+        guest.read_prompt("nested tree producer")
+        guest.command("mkdir /work")
+        guest.command(f"mkdir {directory}")
+        require(guest, f"goal create --durable --publish-under {directory} --require-rename-review echo", b"goal created")
+        require(guest, f"goal grant-create note.txt {data.hex()} --hex", b"creation granted")
+        require(guest, "agent run hello --stage-create", b"child=0x")
+        require(guest, "wait hello", b"hello exited 0x0000000000000000")
+        require(guest, "goal diff --via echo", b"ready to commit")
+        require(guest, "goal commit", b"creation committed")
+        require(guest, "goal close", b"goal closed")
+
+    before = root / "nested-origin"
+    seed_bytes = seed.read_bytes()
+    original = managed(source, before, "publish-note", "--scratch-base", seed, "--scratch-base-sha256",
+                       sha256(seed_bytes).hexdigest(), "--retain-tree")["tree"]
+    assert review_tree(before, original["sha256"])["state"] == "approved"
+    deleted = root / "nested-deleted"
+    base = managed(target, deleted, "delete-input", "--tree-from-machine", before, "--tree-sha256", original["sha256"],
+                   "--tree-file", path, "--retain-tree")["tree"]
+    assert review_tree(deleted, base["sha256"])["state"] == "approved"
+    base_image = (deleted / "tree.img").read_bytes()
+    earlier, current = tree_slots(base_image, EXTENDED_TREE)
+    untouched = {b"/work/note.txt": b"approved"}
+    assert earlier.contents.files == untouched | {path.encode(): data} and current.contents.files == untouched
+
+    restored = root / "nested-restored"
+    spec = {"schema": 1, "definition": "publish-note", "directory": directory, "name": "note.txt",
+            "restore_generation": earlier.generation}
+    result = managed(target, restored, spec, "--tree-from-machine", deleted, "--tree-sha256", base["sha256"],
+                     "--add-to-tree", "--retain-tree")
+    image = (restored / "tree.img").read_bytes()
+    predecessor, successor = tree_slots(image, EXTENDED_TREE)
+    tree = result["tree"]
+    assert tree["state"] == "pending" and tree["sha256"] == sha256(image).hexdigest()
+    assert predecessor == current and successor.generation == current.generation + 1
+    assert successor.contents.revision == current.contents.revision + 1
+    assert successor.contents.files == earlier.contents.files and successor.contents.directories == current.contents.directories
+    assert (restored / "candidate.bin").read_bytes() == data
+    goal = result["goal"]
+    history = {"tree_sha256": base["sha256"], "generation": earlier.generation, "path": path,
+               "checksum": f"{earlier.checksum:08x}", "batch_sha256": earlier.contents.batch_digest,
+               "sha256": digest, "bytes": len(data)}
+    assert goal["file_restore"] == history and goal["child_id"] != goal["reviewer_id"]
+    assert goal["base_revision"] == current.contents.revision and goal["batch_sha256"] == tree["batch_sha256"]
+    options = ("--tree-from-machine", restored, "--tree-sha256", tree["sha256"])
+    managed(source, root / "nested-unapproved", "inspect-tree", *options, succeeds=False)
+    assert review_tree(restored, tree["sha256"])["state"] == "approved"
+    inspected = managed(source, root / "nested-inspected", "inspect-tree", *options)
+    assert inspected["storage"]["state"] == "unchanged" and inspected["storage"]["generation"] == tree["generation"]
+    assert inspected["input_tree"]["sha256"] == tree["sha256"]
+    assert (deleted / "tree.img").read_bytes() == base_image and (restored / "tree.img").read_bytes() == image
+    assert seed.read_bytes() == seed_bytes
+    return {"history": history, "generation": tree["generation"], "tree_sha256": tree["sha256"],
+            "published_by": result["release"]["manifest_sha256"], "inspected_by": inspected["release"]["manifest_sha256"],
+            "child_id": goal["child_id"], "reviewer_id": goal["reviewer_id"], "batch_sha256": tree["batch_sha256"]}
 
 
 def verify_pruned_tree(source, target, root):
@@ -972,6 +1045,9 @@ def verify_pair(first, second, revision=None):
             raise ValueError(f"portable release bytes differ for {field}")
     if first.metadata.get("extended_tree_template") != second.metadata.get("extended_tree_template"):
         raise ValueError("the extended tree template is missing from one native release")
+    restore_files = first.metadata.get("hex_file_grants") is True
+    if restore_files != (second.metadata.get("hex_file_grants") is True):
+        raise ValueError("the hexadecimal file grants differ across architectures")
     if first.metadata["portable_worker_sha256"] == second.metadata["portable_worker_sha256"]:
         raise ValueError("the native worker measurements unexpectedly match across architectures")
     if revision is not None and first.metadata["git_revision"] != revision:
@@ -996,6 +1072,8 @@ def verify_pair(first, second, revision=None):
                          "checkpoint": checkpoint, "interrupted": interrupted, "publication_policy": publication}
             if updates is not None:
                 direction["reviewed_updates"] = updates
+            if restore_files:
+                direction["nested_file_restore"] = verify_nested_file_restore(source, target, Path(directory))
             directions.append(direction)
     result = {"revision": first.metadata["git_revision"], "core_version": first.metadata["kernel_version"],
               "amd64_accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg"), "directions": directions,
