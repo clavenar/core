@@ -237,7 +237,9 @@ def supports_model_token_ceiling(release):
 
 
 def supports_confidential_goals(release):
-    return bool(release.get("goal_create_support", {}).get("egress_bitmap", 0) & (1 << 3))
+    support = release.get("goal_create_support")
+    bitmap = support.get("egress_bitmap") if isinstance(support, dict) else None
+    return type(bitmap) is int and bool(bitmap & (1 << 3))
 
 
 WASM_MODULE_LIMIT_FIELDS = ("imports", "functions", "types", "locals", "operands", "control_blocks", "call_frames")

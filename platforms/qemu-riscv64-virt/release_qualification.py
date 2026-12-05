@@ -9,7 +9,7 @@ from struct import pack
 
 from boot_bundle import (
     PORTABLE_SCORE_INPUTS, PORTABLE_STDIN_BYTES, WASI_IMPORT_DIGEST_PROBE_SHA256, read_limited, validate_compatible_abi_versions,
-    supports_model_token_ceiling, verify_wasi_command_imports, verify_wasm_module_limits,
+    supports_confidential_goals, supports_model_token_ceiling, verify_wasi_command_imports, verify_wasm_module_limits,
 )
 from boot_images import snapshot
 from bundle_archive import MAX_RELEASE_ARCHIVE_BYTES
@@ -59,6 +59,7 @@ NATIVE_ABI_ALL_PROFILES_SINCE = (0, 10, 139)
 NATIVE_JOURNAL_RETIREMENT_SINCE = (0, 10, 331)
 NATIVE_INTERRUPTED_TREE_ROLLBACK_SINCE = (0, 11, 217)
 NATIVE_UNCONFIRMED_TREE_RECOVERY_SINCE = (0, 11, 220)
+NATIVE_CONFIDENTIAL_CHECKPOINT_SINCE = (0, 11, 223)
 RETAINED_WASI_RESULT_SHA256 = sha256(pack("<Ii", 0, 159)).hexdigest()
 
 
@@ -119,6 +120,7 @@ def decode_signed_qualification(data, publisher_key, *, expected_sha256=None):
     confirm_native_mcp_resource(report)
     confirm_native_model_checkpoint(report)
     confirm_native_tree_rollbacks(report)
+    confirm_native_checkpoint_classification(report)
     confirm_native_wasi_reuse(report)
     confirm_signed_native_device_io(report)
     confirm_rv64_vector_receipts(report)
@@ -286,6 +288,69 @@ def confirm_unconfirmed_tree_recovery(proof, base_image, image, audit, prior_mac
     )
     if any(qualification_bytes(observed) != qualification_bytes(approved) for observed, approved in expected):
         raise ValueError("the signed recovery differs from the unconfirmed lease and fresh owner approval")
+
+
+def confirm_native_checkpoint_classification(report):
+    paired = report_value(report, "acceptance", "native_recovery")
+    directions = report_value(paired, "directions")
+    present = isinstance(directions, list) and any(report_value(row, "confidential_checkpoint") is not None
+                                                   for row in directions)
+    if not present and tuple(map(int, report["core_version"].split("."))) < NATIVE_CONFIDENTIAL_CHECKPOINT_SINCE:
+        return
+    expected = [("rv64", "amd64"), ("amd64", "rv64")]
+    if (not isinstance(directions, list)
+            or [(report_value(row, "source"), report_value(row, "target")) for row in directions] not in (expected, expected[::-1])
+            or paired.get("revision") != report["revision"] or paired.get("core_version") != report["core_version"]):
+        raise ValueError("the signed report lacks the paired Confidential checkpoint evidence")
+
+    identities = set()
+    label = {"classification": "confidential"}
+    for row in directions:
+        if not all(supports_confidential_goals(report_value(report, "native", row[field]) or {})
+                   for field in ("source", "target")):
+            raise ValueError("a pinned Native release lacks the Confidential goal policy")
+        evidence = report_value(row, "confidential_checkpoint")
+        if not isinstance(evidence, dict) or set(evidence) != {"completed", "cancelled"}:
+            raise ValueError("the signed report lacks both Confidential checkpoint outcomes")
+        for phase, action in (("completed", "resume-search"), ("cancelled", "cancel-search")):
+            proof = evidence[phase]
+            records = (("pause", "pause-search", row["source"], "checkpoint"),
+                       ("inspection", "inspect-search", row["target"], "checkpoint_source"),
+                       ("terminal", action, row["target"], "checkpoint_source"))
+            if not isinstance(proof, dict) or proof.keys() != {"pause", "inspection", "terminal", "claim"}:
+                raise ValueError("the signed report has malformed Confidential checkpoint evidence")
+            for name, definition, arch, field in records:
+                record = report_value(proof, name)
+                identity = report_value(record, "machine_id")
+                manifest = measured_digest(report, "Confidential checkpoint release digest", "native", arch, "manifest_sha256")
+                spec = {"schema": 1, "definition": definition}
+                if name == "pause":
+                    spec.update(label)
+                goal = {"definition": definition, "state": "completed",
+                        "spec_sha256": qualification_digest(spec), **label}
+                if name == "pause" or definition == "resume-search":
+                    goal["egress_policy"] = "confidential"
+                fields = {"machine_id", "manifest_sha256", "goal", field}
+                if name == "terminal":
+                    fields.add("checkpoint_completion")
+                if (not isinstance(identity, str) or re.fullmatch(r"[a-f0-9]{32}", identity) is None
+                        or identity in identities or record.keys() != fields or record["manifest_sha256"] != manifest
+                        or qualification_bytes(record["goal"]) != qualification_bytes(goal)):
+                    raise ValueError("the Confidential checkpoint differs from the approved release and goal")
+                identities.add(identity)
+            paused, inspected, completed = (proof[key] for key in ("pause", "inspection", "terminal"))
+            pin = measured_digest(paused, "Confidential checkpoint source digest", "checkpoint", "sha256")
+            pause = {"state": "retained", "phase": "paused", "generation": 1, "bytes": LOCAL_CHECKPOINT_BYTES, "sha256": pin, **label}
+            source = {"machine_id": paused["machine_id"], "architecture": row["source"], "generation": 1, "sha256": pin, **label}
+            checksum = report_value(completed, "checkpoint_completion", "checksum")
+            if not isinstance(checksum, str) or re.fullmatch(r"[a-f0-9]{8}", checksum) is None:
+                raise ValueError("the Confidential checkpoint lacks its terminal checksum")
+            terminal = {"state": "confirmed", "phase": phase, "generation": 2, "source_sha256": pin, "checksum": checksum, **label}
+            claim = pause | {"state": "claimed", "operation": action, "consumer_id": completed["machine_id"], "completion": terminal}
+            receipts = ((paused["checkpoint"], pause), (inspected["checkpoint_source"], source), (completed["checkpoint_source"], source),
+                        (completed["checkpoint_completion"], terminal), (proof["claim"], claim))
+            if any(qualification_bytes(actual) != qualification_bytes(approved) for actual, approved in receipts):
+                raise ValueError("the Confidential checkpoint outcome differs from the classified source and claim")
 
 
 def confirm_hosted_outcome_retry(report):

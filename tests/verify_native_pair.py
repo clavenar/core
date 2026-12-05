@@ -20,7 +20,8 @@ from verify_native_bundle import verify_external_file_grant, verify_external_rev
 from boot_bundle import (
     GOAL_CREATE_SUPPORT_FIELDS, NATIVE_READ_GRANT_ELF, PUBLICATION_PROGRAMS, WASI_IMPORT_DIGEST_PROBE_SHA256,
     WASM_LAUNCH_LIMIT_FIELDS, WASM_MODULE_LIMIT_FIELDS,
-    boot_bundle, command_boot_archive, load_publisher_key, supports_wasi_import_approval, supports_wasi_import_inspection,
+    boot_bundle, command_boot_archive, load_publisher_key, supports_confidential_goals, supports_wasi_import_approval,
+    supports_wasi_import_inspection,
     verify_wasi_command_imports, verify_wasm_launch_limits, verify_wasm_module_limits,
 )
 from boot_images import snapshot
@@ -342,6 +343,8 @@ def managed(release, directory, definition, *options, succeeds=True, lease_ms=15
         return record
     assert result.returncode == 0, (directory, result.stderr)
     assert record["state"] == "finished" and record["readiness"] == "guest-shell", record
+    if record.get("goal", {}).get("classification") == "confidential":
+        assert b"Hello from RamFS" not in result.stdout + result.stderr + (directory / "machine.json").read_bytes()
     assert record["release"]["manifest_sha256"] == manifest and record["broker_session"] is None
     assert not (directory / "runtime").exists() and not (directory / "broker.sqlite3").exists()
     return record
@@ -436,15 +439,26 @@ def verify_managed_tree_backup(source, target, root):
             "approval": receipt["machine_id"], "consumer": result["machine_id"]}
 
 
-def verify_managed_checkpoint(source, target, root):
+def checkpoint_observation(record, *fields):
+    goal = record["goal"]
+    receipt = {key: goal[key] for key in ("definition", "classification", "spec_sha256", "state", "egress_policy")
+               if key in goal}
+    return {"machine_id": record["machine_id"], "manifest_sha256": record["release"]["manifest_sha256"],
+            "goal": receipt, **{key: record[key] for key in fields}}
+
+
+def verify_managed_checkpoint(source, target, root, *, confidential=False):
     terminals = {}
+    egress = "confidential" if confidential else "guest-only"
+    classification = {"classification": "confidential"} if confidential else {}
+    spec = {"schema": 1, "definition": "pause-search", **classification} if confidential else "pause-search"
     for action, phase in (("resume-search", "completed"), ("cancel-search", "cancelled")):
         producer = root / ("producer-" + phase)
-        paused = managed(source, producer, "pause-search", "--scratch-checkpoint", "--retain-checkpoint")
+        paused = managed(source, producer, spec, "--scratch-checkpoint", "--retain-checkpoint")
         image = producer / "checkpoint.img"
         digest = sha256(image.read_bytes()).hexdigest()
         assert paused["checkpoint"]["sha256"] == digest
-        policy = verify_egress_policy(source, paused, "guest-only")
+        policy = verify_egress_policy(source, paused, egress)
         options = ("--checkpoint-from-machine", producer, "--checkpoint-sha256", digest)
         managed(target, root / ("wrong-" + phase), action, *options[:-1], "0" * 64, succeeds=False)
         if target.arch == "rv64":
@@ -455,8 +469,8 @@ def verify_managed_checkpoint(source, target, root):
         directory = root / phase
         terminal = managed(target, directory, action, *options)
         if action == "resume-search":
-            policy.update(verify_egress_policy(target, terminal, "guest-only"))
-        assert terminal["checkpoint"] == {"state": "discarded", "phase": phase, "generation": 2}
+            policy.update(verify_egress_policy(target, terminal, egress))
+        assert terminal["checkpoint"] == {"state": "discarded", "phase": phase, "generation": 2, **classification}
         assert not (directory / "checkpoint.img").exists() and sha256(image.read_bytes()).hexdigest() == digest
         claim = json.loads((producer / "machine.json").read_bytes())["checkpoint"]
         assert claim["state"] == "claimed" and claim["consumer_id"] == terminal["machine_id"]
@@ -468,9 +482,17 @@ def verify_managed_checkpoint(source, target, root):
         assert settled["checkpoint"]["completion"] == outcome
         assert settled["checkpoint"]["state"] == "claimed"
         managed(source, root / ("repeat-" + phase), "resume-search", *options, succeeds=False)
-        terminals[phase] = {"producer": paused["machine_id"], "consumer": terminal["machine_id"],
-                            "source_sha256": digest, "generation": outcome["generation"],
-                            "checksum": outcome["checksum"], **policy}
+        if confidential:
+            terminals[phase] = {
+                "pause": checkpoint_observation(paused, "checkpoint"),
+                "inspection": checkpoint_observation(inspected, "checkpoint_source"),
+                "terminal": checkpoint_observation(terminal, "checkpoint_source", "checkpoint_completion"),
+                "claim": settled["checkpoint"],
+            }
+        else:
+            terminals[phase] = {"producer": paused["machine_id"], "consumer": terminal["machine_id"],
+                                "source_sha256": digest, "generation": outcome["generation"],
+                                "checksum": outcome["checksum"], **policy}
     return terminals
 
 
@@ -1269,6 +1291,10 @@ def verify_pair(first, second, revision=None):
             verify_tree(source, target, Path(directory))
             direction = {"source": source.arch, "target": target.arch, "backup": backup,
                          "checkpoint": checkpoint, "interrupted": interrupted, "publication_policy": publication}
+            if all(supports_confidential_goals(bundle.metadata) for bundle in (source, target)):
+                protected = Path(directory) / "classified-checkpoint"
+                protected.mkdir()
+                direction["confidential_checkpoint"] = verify_managed_checkpoint(source, target, protected, confidential=True)
             if updates is not None:
                 direction["reviewed_updates"] = updates
             if restore_files:

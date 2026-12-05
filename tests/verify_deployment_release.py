@@ -59,7 +59,8 @@ from release_qualification import (
     confirm_firecracker_checkpoint, confirm_firecracker_publication, confirm_firecracker_snapshot,
     confirm_firecracker_wasi_receipts,
     confirm_hosted_outcome_retry, confirm_hosted_workspace_review,
-    confirm_native_abi_receipt, confirm_native_device_profile, confirm_native_mcp_checkpoint,
+    confirm_native_abi_receipt, confirm_native_checkpoint_classification, confirm_native_device_profile,
+    confirm_native_mcp_checkpoint,
     confirm_native_mcp_resource, confirm_native_model_checkpoint, confirm_native_tree_rollbacks,
     confirm_retained_sdk_result, confirm_retained_wasi_results,
     confirm_rv64_vector_receipts,
@@ -1684,7 +1685,9 @@ def verify_native_recovery(report, options):
             or evidence["amd64_accelerator"] != accelerator
             or directions != {("rv64", "amd64"), ("amd64", "rv64")}):
         raise ValueError("the native recovery evidence differs from the paired release")
-    confirm_native_tree_rollbacks(report | {"acceptance": {"native_recovery": evidence}})
+    qualified = report | {"acceptance": {"native_recovery": evidence}}
+    confirm_native_tree_rollbacks(qualified)
+    confirm_native_checkpoint_classification(qualified)
     return evidence
 
 

@@ -927,6 +927,11 @@ search and checkpoint handoff. A pinned destination release must support
 the policy before inspection, resume or cancellation. The reconciled
 receipt binds the classification to the original claim.
 
+Core 0.11.223 includes Confidential pause, read-only inspection, resume
+and cancellation in both directions of paired Native qualification.
+Offline verification checks the measured releases, original classification
+and reconciled claim using digests and receipts.
+
 Managed local goals confirm their egress policy from guest status when
 the pinned release advertises offline policy support. Publication and
 classifier goals use `offline`. Protected search confirms `guest-only`
