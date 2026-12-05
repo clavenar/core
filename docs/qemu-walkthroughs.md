@@ -3277,8 +3277,9 @@ the owner's tree approval.
 Backing up the approved successor preserves the read-only model journal
 and reviewed rename in `model_publication`. Tree backup verification
 checks the saved search decision and the reviewed batch against the
-retained file. A restored snapshot carries the same publication record
-into its new owner review.
+retained file. Publication proof schema 2 also records the Native
+architecture, release manifest and search worker SHA-256. A restored
+snapshot carries this record into its new owner review.
 
 After approving the restored tree, use an `inspect-native-search` spec
 with `"apply_model_action":"search"`, the renamed file as `source` and

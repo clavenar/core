@@ -718,11 +718,19 @@ def organizer_publication(image, machine):
 def verified_model_publication(image, publication):
     fields = {"schema", "machine_id", "source_path", "path", "sha256", "source_tree_sha256",
               "batch_sha256", "revision", "launch", "checkpoint"}
-    if (not isinstance(publication, dict) or set(publication) != fields
-            or type(publication["schema"]) is not int or publication["schema"] != 1
+    schema = publication.get("schema") if isinstance(publication, dict) else None
+    if schema == 2:
+        fields.add("release")
+    if (type(schema) is not int or schema not in (1, 2) or set(publication) != fields
             or not text_matches(publication["machine_id"], r"[a-f0-9]{32}")
             or not text_matches(publication["source_tree_sha256"], r"[a-f0-9]{64}")):
         raise ValueError("unrecognized reviewed model publication")
+    if schema == 2:
+        release = publication["release"]
+        if (not isinstance(release, dict) or set(release) != {"architecture", "manifest_sha256", "search_elf_sha256"}
+                or release["architecture"] not in ("rv64", "amd64")
+                or not all(text_matches(release[key], r"[a-f0-9]{64}") for key in ("manifest_sha256", "search_elf_sha256"))):
+            raise ValueError("invalid reviewed model publication release provenance")
     source, path = publication["source_path"], publication["path"]
     if not isinstance(source, str) or not isinstance(path, str) or source.rpartition("/")[0] != path.rpartition("/")[0]:
         raise ValueError("invalid reviewed model rename paths")
@@ -758,16 +766,25 @@ def verified_model_publication(image, publication):
     return publication
 
 
+def model_publication_release(machine, goal):
+    release = machine.get("release")
+    if not isinstance(release, dict) or not isinstance(goal, dict):
+        raise ValueError("the publication requires the original release and goal measurements")
+    return {"architecture": machine.get("architecture"), "manifest_sha256": release.get("manifest_sha256"),
+            "search_elf_sha256": goal.get("search_elf_sha256")}
+
+
 def capture_model_publication(image, checkpoint, machine, goal):
     update = goal["file_update"]
     source = machine["checkpoint_source"]
     origin = source.get("restored_from", source)
     proof = {
-        "schema": 1, "machine_id": machine["machine_id"], "source_path": update["source"],
+        "schema": 2, "machine_id": machine["machine_id"], "source_path": update["source"],
         "path": update["destination"], "sha256": update["output_sha256"],
         "source_tree_sha256": machine["input_tree"]["sha256"],
         "batch_sha256": goal["batch_sha256"], "revision": goal["publication_revision"],
         "launch": {key: goal[key] for key in ("goal_id", "child_id", "search_helper", "reviewer_id")},
+        "release": model_publication_release(machine, goal),
         "checkpoint": {"source_machine_id": origin["machine_id"], "trust_anchor_sha256": source["trust_anchor_sha256"],
                        "sha256": source["sha256"], "image_base64": b64encode(checkpoint).decode("ascii")},
     }
@@ -775,9 +792,13 @@ def capture_model_publication(image, checkpoint, machine, goal):
 
 
 def model_publication(image, machine):
-    if "model_publication" in machine:
-        return verified_model_publication(image, machine["model_publication"])
-    return None
+    if "model_publication" not in machine:
+        return None
+    proof = verified_model_publication(image, machine["model_publication"])
+    if (proof["schema"] == 2 and proof["machine_id"] == machine["machine_id"]
+            and proof["release"] != model_publication_release(machine, machine.get("goal"))):
+        raise ValueError("the publication release differs from the original measured machine")
+    return proof
 
 
 def tree_inventory(directory, digest):

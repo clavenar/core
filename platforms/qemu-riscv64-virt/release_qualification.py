@@ -428,7 +428,11 @@ def confirm_model_publication(report, row, journal, checkpoint, anchor, checkpoi
     }
     if qualification_bytes({key: report_value(audit, key) for key in expected_audit}) != qualification_bytes(expected_audit):
         raise ValueError("the signed publication lacks the exact offline rename audit")
-    measured_digest(audit, "local search tool digest", "search_elf_sha256")
+    search_elf = measured_digest(audit, "local search tool digest", "search_elf_sha256")
+    if proof["schema"] == 2 and proof["release"] != {"architecture": row["consumer"],
+                                                    "manifest_sha256": row["consumer_manifest_sha256"],
+                                                    "search_elf_sha256": search_elf}:
+        raise ValueError("the reviewed publication differs from its measured release or search worker")
 
     replay = report_value(observed, "replay")
     goal = report_value(replay, "goal")
