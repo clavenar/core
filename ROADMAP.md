@@ -719,6 +719,9 @@ When a native job is retried, it reuses completed receipts from the same
 revision and profile after validating the ABI and case rosters.
 It also runs the reviewed native organizer against an isolated TLS peer
 on Linux TAP and checks that each producer invokes the tool once.
+The paired model check uses a controlled TLS endpoint to measure one
+decision request per producer. Offline recovery applies the saved decision
+to an approved snapshot and verifies the local result in the signed report.
 The workflow builds the Git parent by default for native interoperability
 and Hosted upgrade and rollback. Set the optional `previous_revision`
 dispatch input to the full earlier commit SHA to qualify a specific

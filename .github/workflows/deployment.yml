@@ -380,6 +380,8 @@ jobs:
           mcp_arguments = { query = "approved workspace", include_history = false }
           mcp_resource = { uri = "catalog://lab/approved-notes", max_bytes = 18 }
           EOF
+          cp "$fixture/network.toml" "$fixture/model-network.toml"
+          printf 'ollama_model = "clavenar-ci:0.5b"\n' >> "$fixture/model-network.toml"
       - name: Build and verify the paired release
         env:
           PREVIOUS_REVISION: ${{ steps.baseline.outputs.revision }}
@@ -419,10 +421,11 @@ jobs:
           wasi_package=()
           build_pair() (
             cd "$1" || return
-            shift
-            bundle xtask/native_release.py --arch rv64 --uboot-media --network-profile "$fixture/network.toml" \
+            profile=$2
+            shift 2
+            bundle xtask/native_release.py --arch rv64 --uboot-media --network-profile "$profile" \
               "${wasi_package[@]}" "$@" || return
-            bundle xtask/native_release.py --arch amd64 --uefi-media --network-profile "$fixture/network.toml" \
+            bundle xtask/native_release.py --arch amd64 --uefi-media --network-profile "$profile" \
               "${wasi_package[@]}" || return
             bundle xtask/hosted_release.py
           )
@@ -484,7 +487,7 @@ jobs:
           else
             previous_source="$RUNNER_TEMP/previous-source"
             git worktree add --detach "$previous_source" "$PREVIOUS_REVISION"
-            previous_bundles=$(build_pair "$previous_source")
+            previous_bundles=$(build_pair "$previous_source" "$fixture/network.toml")
             mapfile -t previous_directories <<< "$previous_bundles"
             previous=()
             for directory in "${previous_directories[@]}"; do
@@ -521,7 +524,7 @@ jobs:
                           --wasi-files "$fixture/files.cpio" --stdin-sha256 "$(pin "$fixture/files.cpio")"
                           --wasi-imports-sha256 "$(pin "$fixture/archive-imports.json")")
           fi
-          current_bundles=$(build_pair "$PWD" "${sd_media[@]}")
+          current_bundles=$(build_pair "$PWD" "$fixture/model-network.toml" "${sd_media[@]}")
           cargo_lock=$(git show "$GITHUB_SHA:Cargo.lock" | sha256sum | cut -d ' ' -f 1)
           mapfile -t current <<< "$current_bundles"
           releases=(
@@ -536,6 +539,7 @@ jobs:
             --previous-native-publisher-key "$previous_key" --previous-hosted-publisher-key "$previous_key"
             "${previous_approval[@]}"
             --require-abi-continuity
+            --native-model-checkpoint secondary search
           )
           if [[ "$WASI_FILE_ARCHIVE" == true ]]; then
             releases+=(--wasi-result-sha256 "$(pin "$fixture/archive-reply.bin")")
@@ -691,6 +695,7 @@ jobs:
           import uvicorn
           from mcp_fixture import server
           from pydantic import StrictBool
+          from starlette.responses import JSONResponse
 
           @server.tool(name="workspace.lookup", structured_output=False)
           def lookup(query: str, include_history: StrictBool) -> str:
@@ -698,6 +703,28 @@ jobs:
                   raise ValueError("the fixture only accepts the approved query with history disabled")
               print("tools/call workspace.lookup include_history=false", flush=True)
               return "Hello from approved lookup"
+
+          @server.custom_route("/api/status", methods=["GET"])
+          async def model_status(_request):
+              print("model GET /api/status", flush=True)
+              return JSONResponse({"cloud": {"disabled": True}})
+
+          @server.custom_route("/api/chat", methods=["POST"])
+          async def model_chat(request):
+              length = request.headers.get("content-length", "")
+              if not length.isascii() or not length.isdecimal() or len(length) > 4 or int(length) > 1024:
+                  return JSONResponse({"error": "invalid model request length"}, status_code=400)
+              try:
+                  plan = await request.json()
+              except ValueError:
+                  return JSONResponse({"error": "invalid model request"}, status_code=400)
+              model = "clavenar-ci:0.5b"
+              if (not isinstance(plan, dict) or plan.get("model") != model or plan.get("stream") is not False
+                      or plan.get("options") != {"num_ctx": 2048, "num_predict": 32, "temperature": 0}):
+                  return JSONResponse({"error": "unexpected model request"}, status_code=400)
+              print("model POST /api/chat", flush=True)
+              return JSONResponse({"model": model, "message": {"role": "assistant", "content": '{"action":"search"}'},
+                                   "done": True, "done_reason": "stop", "prompt_eval_count": 55, "eval_count": 10})
 
           fixture = Path(sys.argv[1])
           server.settings.transport_security.allowed_hosts.extend(
@@ -736,11 +763,22 @@ jobs:
           test "$(grep -c '^tools/call text.search$' "$output/https.log")" -eq "$network_calls"
           test "$(grep -c '^tools/call workspace.lookup include_history=false$' "$output/https.log")" -eq 2
           test "$(grep -c '^resources/read catalog://lab/approved-notes$' "$output/https.log")" -eq 5
+          test "$(grep -c '^model GET /api/status$' "$output/https.log")" -eq 2
+          test "$(grep -c '^model POST /api/chat$' "$output/https.log")" -eq 2
           python3 -Bu tests/verify_deployment_release.py "${releases[@]}" "${snapshots[@]}" \
             --native-coverage-directory "$output/native-coverage" --require-native-coverage-host \
             --require-archive-digests \
             --verify-qualification "$output/deployment-signed.json" --qualification-publisher-key "$output/qualifier.pub" \
             > "$output/deployment.json"
+          python3 -B - "$output/deployment.json" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+
+          report = json.loads(Path(sys.argv[1]).read_bytes())
+          if report["native_model_checkpoint"].get("offline_snapshot_search") is not True:
+              raise SystemExit("The paired report lacks offline application of the recovered model decision")
+          PY
           qualification_pin=$(python3 -B -c 'import json,sys; print(json.load(sys.stdin)["qualification_report_sha256"])' \
             < "$output/deployment.json")
 
