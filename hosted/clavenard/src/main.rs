@@ -61,7 +61,8 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE [--native-tree-receipt FILE]
        clavenard model ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST TOKENS
        clavenard model ABSOLUTE_RUNTIME_DIR budget GOAL
-       clavenard model ABSOLUTE_RUNTIME_DIR <dispatch|status|cancel> GOAL REQUEST
+       clavenard model ABSOLUTE_RUNTIME_DIR <dispatch|cancel> GOAL REQUEST
+       clavenard model ABSOLUTE_RUNTIME_DIR status GOAL REQUEST [--show-protected]
        clavenard tool ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST PLAN
        clavenard tool ABSOLUTE_RUNTIME_DIR budget GOAL
        clavenard tool ABSOLUTE_RUNTIME_DIR <dispatch|status|cancel> GOAL REQUEST
@@ -354,11 +355,22 @@ fn model_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation
         [verb, goal] if verb == "budget" => Ok(Operation::ModelBudget {
             id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
         }),
+        [verb, goal, request_id, option] if verb == "status" && option == "--show-protected" => {
+            Ok(Operation::ModelStatus {
+                id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
+                request_id: request_id.clone(),
+                show_protected: true,
+            })
+        }
         [verb, goal, request_id] if matches!(verb.as_str(), "status" | "cancel" | "dispatch") => {
             let id = GoalId::try_from(goal.clone()).map_err(|_| invalid())?;
             let request_id = request_id.clone();
             Ok(match verb.as_str() {
-                "status" => Operation::ModelStatus { id, request_id },
+                "status" => Operation::ModelStatus {
+                    id,
+                    request_id,
+                    show_protected: false,
+                },
                 "cancel" => Operation::ModelCancel { id, request_id },
                 "dispatch" => Operation::ModelDispatch { id, request_id },
                 _ => unreachable!("checked model command"),

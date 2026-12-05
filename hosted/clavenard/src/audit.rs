@@ -17,6 +17,9 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::io;
 
+const AUDIT_VERSION: u16 = 1;
+const INTERNAL_AUDIT_VERSION: u16 = 2;
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Output {
@@ -54,7 +57,8 @@ impl From<ToolReceipt> for ToolAudit {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckpointAudit {
-    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     pub generation: u32,
     pub claim: Option<ClaimState>,
 }
@@ -62,7 +66,8 @@ pub struct CheckpointAudit {
 impl From<Checkpoint> for CheckpointAudit {
     fn from(checkpoint: Checkpoint) -> Self {
         Self {
-            sha256: checkpoint.sha256,
+            sha256: (checkpoint.manifest.goal.egress != EgressPolicy::Internal)
+                .then_some(checkpoint.sha256),
             generation: checkpoint
                 .manifest
                 .goal
@@ -119,6 +124,20 @@ pub struct VerifiedSource<'a> {
 impl Packet {
     pub fn verify(&self, expected: Option<&str>) -> io::Result<VerifiedAudit<'_>> {
         let record = &self.record;
+        let version_valid = match record.version {
+            AUDIT_VERSION => record
+                .checkpoint
+                .as_ref()
+                .is_none_or(|checkpoint| checkpoint.sha256.is_some()),
+            INTERNAL_AUDIT_VERSION => {
+                record.goal.egress == EgressPolicy::Internal
+                    && record
+                        .checkpoint
+                        .as_ref()
+                        .is_none_or(|checkpoint| checkpoint.sha256.is_none())
+            }
+            _ => false,
+        };
         let publication_valid = match &record.publication {
             Some(publication) if !record.goal.egress.protects_result() => {
                 publication.validates(&record.goal.id)?
@@ -143,7 +162,7 @@ impl Packet {
             Some(_) => false,
             None => true,
         };
-        if record.version != 1
+        if !version_valid
             || record.goal.state != GoalState::Closed
             || record.goal.egress.requires_volatile_state()
             || record.goal.egress == EgressPolicy::Internal && record.goal.definition.is_none()
@@ -283,6 +302,14 @@ impl Record {
                     && pin == Some(effect.definition_sha256.as_str())
                     && effect.reserved_tokens > 0
                     && match effect.state {
+                        EffectState::Completed | EffectState::Failed
+                            if self.version == INTERNAL_AUDIT_VERSION =>
+                        {
+                            effect.result.is_none()
+                                && effect
+                                    .charged_tokens
+                                    .is_some_and(|count| count <= effect.reserved_tokens)
+                        }
                         EffectState::Completed | EffectState::Failed => {
                             effect.result.is_some_and(|result| {
                                 let counted = result.tokens();
@@ -349,8 +376,19 @@ pub fn collect(
 ) -> io::Result<Packet> {
     goal.hide_protected_completion();
     let id = &goal.id;
+    let internal = goal.egress == EgressPolicy::Internal;
+    let mut model_operations = ledger::list(database, id)?;
+    if internal {
+        for operation in &mut model_operations {
+            operation.result = None;
+        }
+    }
     let record = Record {
-        version: 1,
+        version: if internal {
+            INTERNAL_AUDIT_VERSION
+        } else {
+            AUDIT_VERSION
+        },
         input,
         output: output.map(|bytes| Output {
             bytes: bytes.len(),
@@ -358,7 +396,7 @@ pub fn collect(
         }),
         usage,
         publication: publication::get(database, id)?,
-        model_operations: ledger::list(database, id)?,
+        model_operations,
         tool_operations: tool_ledger::list(database, id)?
             .into_iter()
             .map(ToolAudit::from)
@@ -376,7 +414,11 @@ pub fn collect(
 
 fn digest(record: &Record) -> io::Result<String> {
     let mut hash = Sha256::new();
-    hash.update(b"clavenar-hosted-audit-v1\0");
+    hash.update(if record.version == INTERNAL_AUDIT_VERSION {
+        b"clavenar-hosted-audit-v2\0"
+    } else {
+        b"clavenar-hosted-audit-v1\0"
+    });
     hash.update(serde_json::to_vec(record)?);
     Ok(format!("{:x}", hash.finalize()))
 }

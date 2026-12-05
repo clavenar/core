@@ -352,6 +352,13 @@ impl Goals {
     }
 
     pub fn handle(&mut self, owner: libc::uid_t, operation: Operation) -> Reply {
+        let show_model_result = matches!(
+            &operation,
+            Operation::ModelStatus {
+                show_protected: true,
+                ..
+            }
+        );
         let observed = events::observed_operation(&operation)
             .filter(|(id, _)| self.goals.get(id).is_some_and(|goal| goal.owner == owner))
             .map(|(id, category)| (id.clone(), category));
@@ -376,6 +383,15 @@ impl Goals {
                 for goal in goals {
                     goal.hide_protected_completion();
                 }
+            }
+            Reply::ModelOperation { id, operation }
+                if !show_model_result
+                    && self
+                        .goals
+                        .get(id)
+                        .is_some_and(|goal| goal.summary.egress == EgressPolicy::Internal) =>
+            {
+                operation.result = None;
             }
             _ => {}
         }
@@ -518,7 +534,7 @@ impl Goals {
             Operation::ModelDispatch { id, request_id } => {
                 self.dispatch_model(owner, id, &request_id)
             }
-            Operation::ModelStatus { id, request_id } => self.provider_receipt(
+            Operation::ModelStatus { id, request_id, .. } => self.provider_receipt(
                 owner,
                 id,
                 &request_id,

@@ -1401,6 +1401,14 @@ class BrokerTest(unittest.TestCase):
                     self.assertLess(monotonic(), deadline)
                     sleep(0.02)
                 self.assertEqual((operation["state"], operation["charged_tokens"]), ("completed", 12))
+                self.assertNotIn("result", operation)
+                self.assertEqual(require(self.runtime, "model-reserve", "model-operation",
+                                         tokens=2080, **request), reply)
+                self.assertEqual(require(self.runtime, "model-cancel", "model-operation", **request), reply)
+                decision = {"action": "search", "prompt_tokens": 8, "generation_tokens": 4}
+                decoded = run([DAEMON, "model", self.runtime, "status", goal_id, self.request_id,
+                               "--show-protected"], capture_output=True, check=True, timeout=3)
+                self.assertEqual(json.loads(decoded.stdout)["result"]["operation"]["result"], decision)
                 tool = {"id": goal_id, "request_id": "2" * 32}
                 refusals = (
                     ("tool-reserve", {**tool, "plan_id": self.request_id}),
@@ -1423,6 +1431,9 @@ class BrokerTest(unittest.TestCase):
                 resumed = require(self.runtime, "goal-resume", "goal", **recovery, claim_id=claim)["goal"]
                 self.assertEqual((resumed["egress"], resumed["definition"]), ("internal", pin))
                 self.assertEqual(require(self.runtime, "model-dispatch", "model-operation", **request), reply)
+                exact = require(self.runtime, "model-status", "model-operation",
+                                show_protected=True, **request)["operation"]
+                self.assertEqual(exact["result"], decision)
                 refused = require(self.runtime, "model-reserve", "error", id=goal_id,
                                   request_id="3" * 32, tokens=2080)
                 self.assertEqual(refused["code"], "limit")
@@ -1434,6 +1445,17 @@ class BrokerTest(unittest.TestCase):
                 verified = run([DAEMON, "verify-audit", report], capture_output=True, check=True, timeout=3)
                 counts = json.loads(verified.stdout)
                 self.assertEqual((counts["model_operations"], counts["tool_operations"]), (1, 0))
+                packet = json.loads(audit.stdout)["result"]["packet"]
+                self.assertEqual(packet["record"]["version"], 2)
+                self.assertEqual(packet["record"]["model_operations"], [reply["operation"]])
+                self.assertNotIn("sha256", packet["record"]["checkpoint"])
+                packet["record"]["model_operations"][0]["result"] = decision
+                measured = json.dumps(packet["record"], separators=(",", ":"), ensure_ascii=False).encode()
+                packet["sha256"] = sha256(b"clavenar-hosted-audit-v2\0" + measured).hexdigest()
+                report.write_text(json.dumps({"version": 1, "result": {"kind": "goal-audit", "packet": packet}}))
+                refused = run([DAEMON, "verify-audit", report], capture_output=True, timeout=3)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(b"audit failed verification", refused.stderr)
             self.assertEqual(tool_calls, [])
         self.assertEqual([call["model"] for call in self.fixture.chat_calls], ["approved-local"])
 

@@ -1194,6 +1194,12 @@ and goal budgets. It denies MCP tool requests and publication. Results
 use the protected display path. Ledger schema 25 preserves the label
 and inference receipts through backup, checkpoint and audit verification.
 
+For an Internal model request, `clavenard model "$runtime" status
+"$goal_id" "$request_id" --show-protected` displays the saved decision to
+the owner. Standard model receipts display state and token charges.
+New Internal closed audit packets keep the operation and checkpoint
+accounting. Earlier audit packets still verify with their original digests.
+
 ### Run a supervised Hosted goal
 
 On AMD64 Debian 13, install `bubblewrap`, `gcc`, `libc6-dev` and `python3`.

@@ -97,6 +97,8 @@ pub enum Operation {
     ModelStatus {
         id: GoalId,
         request_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        show_protected: bool,
     },
     GoalCreate(CreateGoal),
     GoalForget {

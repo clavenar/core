@@ -1033,6 +1033,10 @@ Core 0.11.242 admits Internal per-run WASI stdin and file archives in
 managed Native goals. The signed bundle advertises the boot-file label.
 The loader binds the label and approved input to the WASI receipt.
 
+Core 0.11.243 protects Hosted Internal model decisions in standard
+operation replies and closed audits. The owner can explicitly inspect
+the decision while token charges and recovery state remain auditable.
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per
