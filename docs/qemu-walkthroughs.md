@@ -1248,6 +1248,14 @@ the journal digest, revision and batch digest. It can identify the prior
 generation and an invalid slot, or the complete successor whose bytes match
 the reviewed pair. Reuse requires an owner-approved snapshot.
 
+With `--retain-tree`, a failed `update-tree` lease saves a complete,
+verified successor in `recovery-tree.json`. The archive contains the
+approved base and the observed journal. `storage.recovery_backup.sha256`
+pins the archive. Use the existing `--verify-tree-backup` and
+`--restore-tree-backup` commands with that digest. The restored machine
+records the unconfirmed attempt and waits for a new tree approval before
+any successor or export can use it.
+
 For a signed release, add `--bundle-publisher-key "$publisher_public_key"`
 to the launch. The launcher checks the signature and the listed artifacts
 before creating the machine. The lifecycle record includes the verified

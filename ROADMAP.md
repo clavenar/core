@@ -136,6 +136,12 @@ recovers the deletion generation with both files still absent. Offline
 verification ties that observation to the exact interrupted bytes and
 the successful reviewed batch. [Paired Native verifier](tests/verify_native_pair.py)
 
+Core 0.11.218 records the verified journal generation after a managed
+commit reports an uncertain result. Core 0.11.219 can retain a complete
+successor whose bytes match the reviewed pair. The owner pins the
+recovery archive and restores it into a fresh tree review.
+[Managed publication recovery](docs/qemu-walkthroughs.md#run-a-disposable-goal-from-a-release)
+
 Hosted ledger schema 22 accepts the approved Native file receipt for a
 retained subdirectory of `/work`. The Hosted grant records the file,
 journal and backup digests with the selected path and approving machine.

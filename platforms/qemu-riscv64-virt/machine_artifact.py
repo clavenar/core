@@ -302,8 +302,7 @@ def committed_tree_storage(record):
             "revision": record.contents.revision, "batch_sha256": record.contents.batch_digest}
 
 
-def observe_tree_attempt(path, base, attempt, expected_files):
-    image = tree_image(path)
+def observe_tree_attempt(image, base, attempt, expected_files):
     generation = attempt["generation"]
     verify_successor(image, generation, base)
     sector = base.format.slot_start_sector(generation)

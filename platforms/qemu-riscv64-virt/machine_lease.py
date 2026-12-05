@@ -25,6 +25,7 @@ from machine_artifact import (
 from machine_goal import NATIVE_CHECKPOINT_GOAL
 from machine_record import cancellation_requested, control_endpoint, runtime_directory, retain_read_only
 from machine_resources import Limits, counters, cpu_exhausted, drain, worker_group
+from machine_tree_backup import retain_observed_tree
 from unleashed_sd import SD_BYTES, SD_PRIVATE_COPY, confirm_tree_write, derived_tree_firmware, replace_writable_tree
 
 
@@ -358,8 +359,15 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                     storage = {"state": "unconfirmed", "attempt": goal.publication_attempt}
                     if base and base.generation and goal.expected_tree_files is not None and not sd_tree:
                         try:
-                            storage["observed_tree"] = observe_tree_attempt(disk, base, goal.publication_attempt,
-                                                                           goal.expected_tree_files)
+                            image = tree_image(disk)
+                            attempt = goal.publication_attempt
+                            observed = observe_tree_attempt(image, base, attempt, goal.expected_tree_files)
+                            storage["observed_tree"] = observed
+                            if result == "failed" and keep_tree and observed["generation"] == attempt["generation"]:
+                                storage["recovery_backup"] = retain_observed_tree(
+                                    image, base, attempt, observed, record.data["machine_id"],
+                                    record.directory / "recovery-tree.json",
+                                )
                         except (OSError, ValueError):
                             # The attempted receipt remains available when the bytes cannot be verified.
                             pass
