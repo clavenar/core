@@ -4573,22 +4573,24 @@ python3 -B -m unittest discover -s tests -k goal_writable_page_limit -v
 Set `--helper-writable-pages N` to limit the live helper group. A helper
 launch needs room in both its shared allowance and the whole goal. The
 shell reports the separate ceiling as `helper_writable_page_limit` while
-the goal is open and after close. Checkpoint admission currently requires
-an unlimited separate helper allowance.
+the goal is open and after close.
 
 ```sh
 python3 -B -m unittest discover -s tests -k helper_writable_page_limit -v
 ```
 
-A local search checkpoint keeps the ceiling. Add `--writable-pages 256` to
-the goal creation command in the [local checkpoint walkthrough](#resume-a-local-search-checkpoint).
-After reboot, `agent resume` applies the saved limit and `goal budget` reports
-it. If the restored program needs more pages, the journal remains paused.
-Host-backed searches and native HTTPS checkpoints also retain the ceiling
-across reboot. [Host-backed search recovery](#recover-a-host-mcp-search-checkpoint) · [Native checkpoint ABI](native-syscall-abi.md#native-mcp-checkpoint)
+A local search checkpoint keeps both ceilings. Add `--writable-pages 512`
+and `--helper-writable-pages 256` to the goal creation command in the
+[local checkpoint walkthrough](#resume-a-local-search-checkpoint).
+After reboot, `agent resume` restores the ceilings and `goal budget` reports
+them. If the restored program needs more than the whole-goal ceiling,
+the journal remains paused. Host-backed searches and native HTTPS
+checkpoints retain the whole-goal ceiling and require an unlimited helper
+allowance. [Host-backed search recovery](#recover-a-host-mcp-search-checkpoint) · [Native checkpoint ABI](native-syscall-abi.md#native-mcp-checkpoint)
 
 ```sh
 python3 -B -m unittest discover -s tests -k local_checkpoint_writable_page_limit -v
+python3 -B -m unittest discover -s tests -k local_checkpoint_helper_writable_page_limit -v
 ```
 
 ### Limit goal CPU time

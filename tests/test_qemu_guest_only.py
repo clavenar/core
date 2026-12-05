@@ -6784,6 +6784,49 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_protected_checkpoint_reply()
             self.assertEqual(journal.read_bytes(), terminal)
 
+    def test_local_checkpoint_helper_writable_page_limit_survives_reboot(self):
+        for limit, helper_limit in ((None, 64), (512, 256)):
+            with self.subTest(goal_limit=limit), self.local_checkpoint_journal() as journal:
+                helper_ceiling = f"helper_writable_page_limit={helper_limit}".encode()
+                options = f"--helper-writable-pages {helper_limit} --helper-read-bytes 18"
+                if limit is not None:
+                    options += f" --writable-pages {limit}"
+                with self.boot_shell(journal):
+                    paused = self.save_local_checkpoint(extra_options=options)
+                    self.assertIn(helper_ceiling, paused.splitlines())
+                    self.assertEqual(self.read_goal_writable_pages()[1], 0)
+
+                payload = self.checkpoint_payload(journal, 1)
+                budgets = payload[LOCAL_CHECKPOINT_LEGACY_BYTES + LOCAL_CHECKPOINT_CPU_BYTES:]
+                self.assertEqual(budgets, pack("<QQQ", 18, limit or 0, helper_limit))
+                paused_image = journal.read_bytes()
+                zero_helper = bytearray(paused_image)
+                slot = memoryview(zero_helper)[512:1024]
+                slot[16 + len(payload) - 8:16 + len(payload)] = bytes(8)
+                slot[-4:] = pack("<I", crc32(slot[:-4]))
+                journal.write_bytes(zero_helper)
+                self.expect_checkpoint_history_rejected(journal, error=b"invalid slots")
+                journal.write_bytes(paused_image)
+
+                with self.boot_shell(journal) as boot:
+                    self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                    resumed = self.resume_guest_only_checkpoint(helper_read_limit=18)
+                    closed = self.expect_line("goal budget --last-closed", helper_ceiling)
+                    for report in (resumed, closed):
+                        self.assertIn(helper_ceiling, report.splitlines())
+                        self.assertIn(b"writable_pages=0 helper_writable_pages=0", report.splitlines())
+                        if limit is not None:
+                            self.assertIn(f"writable_page_limit={limit}".encode(), report.splitlines())
+
+                completed = self.checkpoint_payload(journal, 2)
+                self.assertEqual(completed[LOCAL_CHECKPOINT_LEGACY_BYTES:], payload[LOCAL_CHECKPOINT_LEGACY_BYTES:])
+                altered = bytearray(journal.read_bytes())
+                slot = memoryview(altered)[1024:1536]
+                slot[16 + len(completed) - 8:16 + len(completed)] = pack("<Q", helper_limit + 1)
+                slot[-4:] = pack("<I", crc32(slot[:-4]))
+                journal.write_bytes(altered)
+                self.expect_checkpoint_history_rejected(journal)
+
     def expect_checkpoint_status(self, status, *, generation=None):
         output = self.expect_line("agent status", status)
         self.assertNotIn(HELLO_TEXT, output)
