@@ -1039,6 +1039,7 @@ pub struct CreatePolicy {
     pub helper_cpu_limit_ms: Option<usize>,
     /// Bound writable stack and data pages across all live members.
     pub writable_page_limit: Option<usize>,
+    pub helper_writable_page_limit: Option<usize>,
     pub egress: EgressPolicy,
 }
 
@@ -1245,6 +1246,7 @@ impl CreatePolicy {
             cpu_limit_ms,
             helper_cpu_limit_ms,
             writable_page_limit: None,
+            helper_writable_page_limit: None,
             egress,
         })
     }
@@ -1258,9 +1260,10 @@ const GOAL_CREATE_V10_WORDS: usize = GOAL_CREATE_V9_WORDS + SHA256_BYTES / 8;
 const GOAL_CREATE_V11_WORDS: usize = GOAL_CREATE_V10_WORDS + SHA256_BYTES / 8;
 const GOAL_CREATE_V12_WORDS: usize = GOAL_CREATE_V11_WORDS + 1;
 const GOAL_CREATE_V13_WORDS: usize = GOAL_CREATE_V12_WORDS + 1;
+const GOAL_CREATE_V14_WORDS: usize = GOAL_CREATE_V13_WORDS + 1;
 
 /// Maximum request storage. Version 13 adds the writable page ceiling.
-pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V13_WORDS];
+pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V14_WORDS];
 
 /// Request and result marker for the goal creation capability query on call 0.
 pub const PROBE_GOAL_CREATE_SUPPORT: usize = 0x434c_5647;
@@ -1327,7 +1330,7 @@ pub struct GoalCreateRequest {
 }
 
 impl GoalCreateRequest {
-    const LATEST_VERSION: u64 = 13;
+    const LATEST_VERSION: u64 = 14;
     const MAX_DURATION_MS: u64 = u64::MAX / 1_000_000;
     const REPLACEMENT_LIMIT: u64 = 1 << 18;
     const V11_REVIEWER_DIGEST: u64 = 1 << 19;
@@ -1342,7 +1345,8 @@ impl GoalCreateRequest {
             10 => GOAL_CREATE_V10_WORDS,
             11 => GOAL_CREATE_V11_WORDS,
             12 => GOAL_CREATE_V12_WORDS,
-            Self::LATEST_VERSION => GOAL_CREATE_V13_WORDS,
+            13 => GOAL_CREATE_V13_WORDS,
+            Self::LATEST_VERSION => GOAL_CREATE_V14_WORDS,
             _ => return None,
         })
     }
@@ -1361,6 +1365,7 @@ impl GoalCreateRequest {
         if !(1..=MAX_CHILDREN).contains(&self.policy.options.child_limit)
             || handles.contains(&Some(NO_RAMFS_HANDLE))
             || self.policy.writable_page_limit == Some(0)
+            || self.policy.helper_writable_page_limit == Some(0)
             || [
                 self.timeout_ms,
                 self.policy.cpu_limit_ms,
@@ -1382,14 +1387,17 @@ impl GoalCreateRequest {
         let agent_digest = self.policy.agent_digest.as_ref();
         let model_token_limit = self.policy.model_token_limit;
         let writable_page_limit = self.policy.writable_page_limit;
+        let helper_writable_page_limit = self.policy.helper_writable_page_limit;
         if reviewer_digest.is_some() && self.policy.required_reviewer != Some(Program::External) {
             return None;
         }
         if model_token_limit.is_some() && !self.policy.allow_native_model_plan {
             return None;
         }
-        let version: u64 = if writable_page_limit.is_some() {
+        let version: u64 = if helper_writable_page_limit.is_some() {
             Self::LATEST_VERSION
+        } else if writable_page_limit.is_some() {
+            13
         } else if model_token_limit.is_some() {
             12
         } else if agent_digest.is_some() {
@@ -1462,8 +1470,11 @@ impl GoalCreateRequest {
         if version >= 12 {
             output[GOAL_CREATE_V11_WORDS] = (model_token_limit.unwrap_or(0) as u64).to_le_bytes();
         }
-        if let Some(limit) = writable_page_limit {
-            output[GOAL_CREATE_V12_WORDS] = (limit as u64).to_le_bytes();
+        if version >= 13 {
+            output[GOAL_CREATE_V12_WORDS] = (writable_page_limit.unwrap_or(0) as u64).to_le_bytes();
+        }
+        if let Some(limit) = helper_writable_page_limit {
+            output[GOAL_CREATE_V13_WORDS] = (limit as u64).to_le_bytes();
         }
         output.get(..Self::word_count(version)?)
     }
@@ -1521,10 +1532,10 @@ impl GoalCreateRequest {
             .copied()
             .map(u64::from_le_bytes);
         let replacement_limit = match (version, has_limit, replacement_word) {
-            (9, _, Some(limit)) | (10..=13, true, Some(limit)) => {
+            (9, _, Some(limit)) | (10..=14, true, Some(limit)) => {
                 Some(usize::try_from(limit).ok()?)
             }
-            (10..=13, false, Some(0)) | (1..=8, false, None) => None,
+            (10..=14, false, Some(0)) | (1..=8, false, None) => None,
             _ => return None,
         };
         let [
@@ -1585,7 +1596,14 @@ impl GoalCreateRequest {
         }
         if version >= 13 {
             let limit = usize::try_from(u64::from_le_bytes(encoded[GOAL_CREATE_V12_WORDS])).ok()?;
-            policy.writable_page_limit = Some((limit != 0).then_some(limit)?);
+            if version == 13 && limit == 0 {
+                return None;
+            }
+            policy.writable_page_limit = (limit != 0).then_some(limit);
+        }
+        if version >= 14 {
+            let limit = usize::try_from(u64::from_le_bytes(encoded[GOAL_CREATE_V13_WORDS])).ok()?;
+            policy.helper_writable_page_limit = Some((limit != 0).then_some(limit)?);
         }
         Some(Self {
             policy,
@@ -1617,7 +1635,7 @@ mod goal_create_tests {
             files: FileOptions::default(),
             timeout_ms: None,
         };
-        let mut output: EncodedGoalCreate = [[0; 8]; GOAL_CREATE_V13_WORDS];
+        let mut output = [[0; 8]; GOAL_CREATE_V14_WORDS];
         assert_eq!(
             request.encode(&mut output).unwrap().len(),
             GOAL_CREATE_V7_WORDS
@@ -1644,7 +1662,7 @@ mod goal_create_tests {
             assert_eq!(decoded.policy.writable_page_limit, Some(23));
         }
         output[GOAL_CREATE_V12_WORDS] = [0; 8];
-        assert!(GoalCreateRequest::decode(&output).is_none());
+        assert!(GoalCreateRequest::decode(&output[..GOAL_CREATE_V13_WORDS]).is_none());
 
         request.policy.allow_native_model_plan = false;
         request.policy.model_token_limit = None;
@@ -1657,6 +1675,36 @@ mod goal_create_tests {
             assert_eq!(decoded.policy.writable_page_limit, limit);
             assert_eq!(decoded.policy.model_token_limit, None);
         }
+    }
+
+    #[test]
+    fn helper_page_ceiling_keeps_the_older_budget_fields() {
+        let mut output = [[0; 8]; GOAL_CREATE_V14_WORDS];
+        let policy =
+            CreatePolicy::from_registers([1, 0, 0, 0, 0, 0], None, None, None, None, None).unwrap();
+        let mut request = GoalCreateRequest {
+            policy,
+            files: FileOptions::default(),
+            timeout_ms: None,
+        };
+        request.policy.allow_native_model_plan = true;
+        request.policy.model_token_limit = Some(0);
+        request.policy.helper_writable_page_limit = Some(12);
+        request.files.rename.replacement_limit = Some(0);
+        for limit in [None, Some(40)] {
+            request.policy.writable_page_limit = limit;
+            let encoded = request.encode(&mut output).unwrap();
+            assert_eq!(encoded.len(), GOAL_CREATE_V14_WORDS);
+            let decoded = GoalCreateRequest::decode(encoded).unwrap();
+            assert_eq!(decoded.policy.writable_page_limit, limit);
+            assert_eq!(decoded.policy.helper_writable_page_limit, Some(12));
+            assert_eq!(decoded.policy.model_token_limit, Some(0));
+            assert_eq!(decoded.files.rename.replacement_limit, Some(0));
+        }
+        output[GOAL_CREATE_V13_WORDS] = [0; 8];
+        assert!(GoalCreateRequest::decode(&output).is_none());
+        request.policy.helper_writable_page_limit = Some(0);
+        assert!(request.encode(&mut output).is_none());
     }
 }
 

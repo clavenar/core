@@ -16,7 +16,8 @@ use clv_abi::audit::{
 };
 use clv_abi::budget::{
     CPU_TIME_NANOSECONDS, CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, MODEL_TOKEN_BUDGET,
-    MODEL_TOKEN_LIMIT_CONFIGURED, READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET, WRITABLE_PAGE_USAGE,
+    MODEL_TOKEN_LIMIT_CONFIGURED, READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
+    WRITABLE_HELPER_LIMIT, WRITABLE_PAGE_USAGE,
 };
 pub use clv_abi::budget::{
     CpuTimeBudget, CpuTimeNanos, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ModelTokenBudget,
@@ -193,6 +194,7 @@ pub fn create_with_timeout(
             cpu_limit_ms: None,
             helper_cpu_limit_ms: None,
             writable_page_limit: None,
+            helper_writable_page_limit: None,
             egress: EgressPolicy::Scoped,
         },
         files,
@@ -741,12 +743,25 @@ pub fn cpu_budget_ns(goal: usize, scope: GoalBudgetScope) -> Option<(CpuTimeNano
 
 /// Counts writable stack and data pages of live goal members and the helper subset.
 pub fn writable_pages(goal: usize, scope: GoalBudgetScope) -> Option<WritablePages> {
+    read_writable_pages(goal, scope, 0)
+}
+
+/// Reads the configured helper ceiling in writable user pages.
+pub fn helper_writable_page_limit(goal: usize, scope: GoalBudgetScope) -> Option<usize> {
+    read_writable_pages(goal, scope, WRITABLE_HELPER_LIMIT)?.limit
+}
+
+fn read_writable_pages(
+    goal: usize,
+    scope: GoalBudgetScope,
+    selector: usize,
+) -> Option<WritablePages> {
     let (version, total, helpers, limit) = ecall(
         SYS_GOAL_BUDGET,
         goal,
         WRITABLE_PAGE_USAGE,
         scope as usize,
-        0,
+        selector,
         0,
     );
     WritablePages::from_registers(version, total, helpers, limit)

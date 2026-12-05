@@ -2,7 +2,7 @@ use clv_abi::{Program, USER_IMAGE_MAX_BYTES};
 
 // The build and ELF loader share the limits for these bundled images.
 pub(crate) const fn shell_image_max_bytes(amd64: bool) -> usize {
-    if amd64 { 136 * 1024 } else { 120 * 1024 }
+    if amd64 { 136 * 1024 } else { 124 * 1024 }
 }
 #[cfg(target_os = "none")]
 pub(crate) const SHELL_IMAGE_MAX_BYTES: usize = shell_image_max_bytes(cfg!(target_arch = "x86_64"));

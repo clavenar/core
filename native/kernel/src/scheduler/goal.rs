@@ -158,6 +158,7 @@ pub(super) struct Goal {
     cpu: CpuUsage,
     helper_cpu: CpuUsage,
     writable_page_limit: Option<usize>,
+    helper_writable_page_limit: Option<usize>,
     members: [Option<Member>; MAX_CHILDREN],
     checkpoint_child: Option<usize>,
     cancel_reason: GoalCancelReason,
@@ -181,6 +182,7 @@ pub(crate) struct GoalBudgets {
     pub(crate) cpu: CpuTimeNanos,
     pub(crate) helper_cpu: CpuTimeNanos,
     writable_page_limit: Option<usize>,
+    pub(crate) helper_writable_page_limit: Option<usize>,
     pub(crate) read: ReadBudget,
     pub(crate) helper_read: ReadBudget,
     pub(crate) replacement: ReplacementBudget,
@@ -258,6 +260,7 @@ impl Goal {
             cpu: CpuUsage::new(policy.cpu_limit_ms),
             helper_cpu: CpuUsage::new(policy.helper_cpu_limit_ms),
             writable_page_limit: policy.writable_page_limit,
+            helper_writable_page_limit: policy.helper_writable_page_limit,
             members: [const { None }; MAX_CHILDREN],
             checkpoint_child: None,
             cancel_reason: GoalCancelReason::Unspecified,
@@ -348,6 +351,7 @@ impl Goal {
             cpu: self.cpu.balance(),
             helper_cpu: self.helper_cpu.balance(),
             writable_page_limit: self.writable_page_limit,
+            helper_writable_page_limit: self.helper_writable_page_limit,
             read,
             helper_read,
             replacement: ReplacementBudget {
@@ -380,13 +384,29 @@ impl Goal {
         pages
     }
 
-    pub(super) fn admits_writable_pages(&self, tasks: &[super::Task], additional: usize) -> bool {
-        self.writable_page_limit.is_none_or(|limit| {
-            self.writable_pages(tasks)
-                .total
-                .checked_add(additional)
-                .is_some_and(|total| total <= limit)
-        })
+    pub(super) fn admits_writable_pages(
+        &self,
+        tasks: &[super::Task],
+        additional: usize,
+        helper: bool,
+    ) -> bool {
+        let helper_limit = if helper {
+            self.helper_writable_page_limit
+        } else {
+            None
+        };
+        if self.writable_page_limit.is_none() && helper_limit.is_none() {
+            return true;
+        }
+        let fits = |used, limit: Option<usize>| {
+            limit.is_none_or(|limit| {
+                limit
+                    .checked_sub(additional)
+                    .is_some_and(|available| used <= available)
+            })
+        };
+        let pages = self.writable_pages(tasks);
+        fits(pages.total, self.writable_page_limit) && fits(pages.helpers, helper_limit)
     }
 
     fn observation(&self) -> GoalObservation {

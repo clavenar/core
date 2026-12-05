@@ -798,7 +798,7 @@ impl Scheduler {
             } => {
                 let active = self.goal.as_mut()?;
                 let requested = self.tasks[launch.slot].address_space.writable_user_pages();
-                if !active.admits_writable_pages(self.tasks, requested) {
+                if !active.admits_writable_pages(self.tasks, requested, false) {
                     return None;
                 }
                 active.start(

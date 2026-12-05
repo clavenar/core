@@ -171,7 +171,7 @@ impl Goal {
         }
         let slot = self.free_slot().ok_or(DelegationDenial::GoalFull)?;
         let requested = tasks[launch.slot].address_space.writable_user_pages();
-        if !self.admits_writable_pages(tasks, requested) {
+        if !self.admits_writable_pages(tasks, requested, true) {
             return Err(DelegationDenial::WritablePageBudget);
         }
         let agent = self

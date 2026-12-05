@@ -96,8 +96,8 @@ syscall_numbers! {
 }
 
 // A raw request fixture independent of the current SDK encoder.
-fn goal_create_wire(version: u64) -> [[u8; 8]; 37] {
-    let mut words = [0; 37];
+fn goal_create_wire(version: u64) -> [[u8; 8]; 39] {
+    let mut words = [0; 39];
     words[0] = version;
     words[1] = 1; // One child.
     words[7..=9].fill(u64::MAX); // Unset directory and first-file handles.
@@ -116,6 +116,12 @@ fn goal_create_wire(version: u64) -> [[u8; 8]; 37] {
     if version == 12 {
         words[2] = 1 << 23; // Native model grant.
         words[35] = 2079;
+    }
+    if version == 13 {
+        words[36] = 24;
+    }
+    if version == 14 {
+        words[37] = 12;
     }
     words.map(u64::to_le_bytes)
 }
@@ -151,6 +157,8 @@ goal_create_layouts! {
     goal_create_v10(10, 248),
     goal_create_v11(11, 280),
     goal_create_v12(12, 288),
+    goal_create_v13(13, 296),
+    goal_create_v14(14, 304),
 }
 
 #[test]
@@ -173,18 +181,18 @@ fn goal_model_ceiling_round_trips_with_both_elf_pins() {
 
 #[test]
 fn rejects_unadvertised_goal_creation_layouts() {
-    for version in [0, 13, 64, u64::MAX] {
+    for version in [0, 15, 64, u64::MAX] {
         let wire = goal_create_wire(version);
         assert!(GoalCreateRequest::decode(&wire[..11]).is_none());
     }
-    for version in [0, 13, 64, u32::MAX] {
+    for version in [0, 15, 64, u32::MAX] {
         assert!(!GoalCreateSupport::CURRENT.supports_version(version));
     }
 }
 
 #[test]
-fn goal_creation_capability_registers_stay_stable() {
-    let registers = [0x434c_5647, 0xfff, 0x3f, 288];
+fn goal_creation_capability_registers_match_the_supported_layouts() {
+    let registers = [0x434c_5647, 0x3fff, 0x3f, 304];
     assert_eq!(GoalCreateSupport::CURRENT.registers(), registers);
     assert_eq!(
         GoalCreateSupport::from_registers(registers),

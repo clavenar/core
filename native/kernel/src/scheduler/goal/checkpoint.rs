@@ -808,6 +808,9 @@ impl Scheduler {
             );
             return Err(AgentLaunchError::SecretCheckpoint);
         }
+        if goal.helper_writable_page_limit.is_some() {
+            return Err(Unavailable);
+        }
         let journal = self.checkpoint_disk.as_ref().ok_or(Unavailable)?;
         let executable = goal
             .agent_digest
@@ -1607,6 +1610,7 @@ impl Scheduler {
             cpu_limit_ms: None,
             helper_cpu_limit_ms: None,
             writable_page_limit: recovered.writable_page_limit,
+            helper_writable_page_limit: None,
             egress: recovered.egress,
         };
         let reads = GoalReads::restored(recovered.read_limits, read_spent, helper_read_spent);

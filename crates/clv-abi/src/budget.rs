@@ -84,6 +84,8 @@ pub const MODEL_TOKEN_LIMIT_CONFIGURED: usize = 1 << 4;
 
 /// Selects live writable user pages for the goal and its delegated helpers.
 pub const WRITABLE_PAGE_USAGE: usize = 7;
+/// Selects the helper ceiling in the writable page view.
+pub const WRITABLE_HELPER_LIMIT: usize = 1;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct WritablePages {

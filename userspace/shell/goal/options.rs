@@ -21,6 +21,7 @@ pub(crate) struct GoalOptions<'a> {
     pub cpu_limit_ms: Option<usize>,
     pub helper_cpu_limit_ms: Option<usize>,
     pub writable_page_limit: Option<usize>,
+    pub helper_writable_page_limit: Option<usize>,
     pub reply_bytes: Option<usize>,
     pub read_limits: ReadLimits,
     pub read_under: Option<&'a [u8]>,
@@ -111,6 +112,9 @@ impl<'a> GoalOptions<'a> {
                 }
                 GoalFlag::WritablePages if matches!(command, GoalCommand::Create) => {
                     parse_count(rest, &mut options.writable_page_limit)?
+                }
+                GoalFlag::HelperWritablePages if matches!(command, GoalCommand::Create) => {
+                    parse_count(rest, &mut options.helper_writable_page_limit)?
                 }
                 GoalFlag::ReadBytes if matches!(command, GoalCommand::Create) => {
                     parse_count(rest, &mut options.read_limits.goal)?

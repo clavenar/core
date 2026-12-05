@@ -73,6 +73,7 @@ keywords!(GoalFlag {
     CpuMs => "--cpu-ms",
     HelperCpuMs => "--helper-cpu-ms",
     WritablePages => "--writable-pages",
+    HelperWritablePages => "--helper-writable-pages",
     ReplyBytes => "--reply-bytes",
     Children => "--children",
     ReadBytes => "--read-bytes",

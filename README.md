@@ -12,7 +12,7 @@ Both targets run isolated ELF programs, the `clsh` shell and RamFS.
 
 The boot shell owns raw serial input. Launch pipes supply stdin to workloads.
 The goal owner can grant file access, set a deadline and limit CPU time,
-RamFS reads, replies and native HTTPS traffic in each direction.
+writable pages, RamFS reads, replies and native HTTPS traffic in each direction.
 At goal creation the owner can require a separate supervisor to review a
 staged rename. The owner decides whether to publish it.
 A durable goal can commit one or two reviewed file changes to a dedicated

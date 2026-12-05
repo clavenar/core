@@ -10,7 +10,7 @@ use clv_abi::audit::{
 use clv_abi::budget::{
     CPU_TIME_NANOSECONDS, CPU_TIME_USAGE, GoalBudgetScope, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET,
     MODEL_TOKEN_BUDGET, MODEL_TOKEN_LIMIT_CONFIGURED, READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
-    WRITABLE_PAGE_USAGE,
+    WRITABLE_HELPER_LIMIT, WRITABLE_PAGE_USAGE, WritablePages,
 };
 use clv_abi::goal::{
     GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_DURABLE_FAILURE,
@@ -34,10 +34,19 @@ pub(super) fn budget(scheduler: &Scheduler, frame: &mut TrapFrame) -> usize {
         return SYSCALL_ERROR;
     };
     if view == WRITABLE_PAGE_USAGE {
-        if selector != 0 {
-            return SYSCALL_ERROR;
-        }
-        let Some(pages) = scheduler.goal_writable_pages(goal, scope) else {
+        let pages = match selector {
+            0 => scheduler.goal_writable_pages(goal, scope),
+            WRITABLE_HELPER_LIMIT => {
+                scheduler
+                    .goal_budgets(goal, scope)
+                    .map(|budgets| WritablePages {
+                        limit: budgets.helper_writable_page_limit,
+                        ..WritablePages::default()
+                    })
+            }
+            _ => None,
+        };
+        let Some(pages) = pages else {
             return SYSCALL_ERROR;
         };
         let (version, total, helpers, limit) = pages.registers();

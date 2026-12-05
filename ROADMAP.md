@@ -1161,6 +1161,11 @@ recipe. Signed RV64 and AMD64 guests carry it through offline backup and
 inspection for an MCP call, a resource read and pending and settled model
 decisions. [Managed Native HTTPS recovery](docs/qemu-walkthroughs.md#run-and-recover-a-managed-native-mcp-call)
 
+Core 0.11.278 and ABI 0.0.268 add a shared helper allowance for live writable
+pages. Delegation checks both ceilings before issuing startup grants, and
+the shell retains the selected helper ceiling for the closed goal.
+[Native helper memory ceiling](docs/native-syscall-abi.md#live-writable-pages)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

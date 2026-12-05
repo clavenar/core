@@ -1439,7 +1439,7 @@ The loader accepts static, little-endian ELF64 executables with a
 read/execute segment at `0x00400000`. An external ELF may also supply a
 separate read/write segment. The first instruction at the entry
 must be 16-bit aligned and entirely present in the file-backed segment.
-The build and loader use the same image limits. The shell gets 120 KiB on
+The build and loader use the same image limits. The shell gets 124 KiB on
 RV64 and 136 KiB on AMD64. On RV64, the other limits are
 `hello` 112 KiB, `echo` 16 KiB, `grep` 32 KiB and TLS-enabled `netd` 212 KiB.
 The standard mapped limit is 112 KiB. [Bundled image limits](../native/kernel/src/image_limits.rs)
@@ -4568,6 +4568,16 @@ goal audit. Completed members return their pages to the goal's allowance.
 
 ```sh
 python3 -B -m unittest discover -s tests -k goal_writable_page_limit -v
+```
+
+Set `--helper-writable-pages N` to limit the live helper group. A helper
+launch needs room in both its shared allowance and the whole goal. The
+shell reports the separate ceiling as `helper_writable_page_limit` while
+the goal is open and after close. Checkpoint admission currently requires
+an unlimited separate helper allowance.
+
+```sh
+python3 -B -m unittest discover -s tests -k helper_writable_page_limit -v
 ```
 
 A local search checkpoint keeps the ceiling. Add `--writable-pages 256` to
