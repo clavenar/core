@@ -946,6 +946,11 @@ input. A Confidential label gates file grants, directory lookup and reads
 and persists on an open handle after unlink. The durable RamFS tree accepts
 ordinary files. [Classify a Native goal as Confidential](docs/qemu-walkthroughs.md#classify-a-native-goal-as-confidential)
 
+Core 0.11.228 labels approved per-run WASI input in the managed Native
+boot archive. The launcher checks the pinned release before staging input.
+The kernel enforces the label at file grant, directory lookup and read.
+The receipt records the input classification and digest.
+
 Managed local goals confirm their egress policy from guest status when
 the pinned release advertises offline policy support. Publication and
 classifier goals use `offline`. Protected search confirms `guest-only`

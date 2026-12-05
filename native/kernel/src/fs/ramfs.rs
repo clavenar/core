@@ -34,6 +34,7 @@ struct InitrdFile {
     name: Name,
     contents: [u8; INITRD_FILE_MAX_BYTES],
     length: usize,
+    protection: FileProtection,
 }
 
 impl InitrdAssets {
@@ -45,7 +46,12 @@ impl InitrdAssets {
         self.0.fill_with(|| None);
     }
 
-    pub(crate) fn insert(&mut self, basename: &[u8], contents: &[u8]) -> Option<()> {
+    pub(crate) fn insert(
+        &mut self,
+        basename: &[u8],
+        contents: &[u8],
+        protection: FileProtection,
+    ) -> Option<()> {
         if !basename
             .iter()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
@@ -58,6 +64,7 @@ impl InitrdAssets {
             name: Name::new(basename)?,
             contents: [0; INITRD_FILE_MAX_BYTES],
             length: contents.len(),
+            protection,
         };
         file.contents
             .get_mut(..file.length)?
@@ -310,8 +317,14 @@ impl RamFs {
 
     fn file_protection(&self, node: Node) -> FileProtection {
         match node {
-            Node::Directory(_) | Node::InitrdFile(_) => FileProtection::Ordinary,
+            Node::Directory(_) => FileProtection::Ordinary,
             Node::BootFile(index) => BOOT_FILES[index].protection,
+            Node::InitrdFile(index) => {
+                self.initrd.0[index]
+                    .as_ref()
+                    .expect("mounted initrd file must exist")
+                    .protection
+            }
             Node::WritableFile(index) => self.writable[index]
                 .as_ref()
                 .map_or(FileProtection::Ordinary, |file| file.protection),
@@ -686,9 +699,11 @@ impl RamFs {
         let mount =
             (parent == DirectoryId::Root && self.initrd_mounted).then_some(INITRD_DIRECTORY_NAME);
         let initrd_names = self.initrd.0.iter().map(|file| {
-            let file = file
-                .as_ref()
-                .filter(|_| parent == DirectoryId::Initrd && self.initrd_mounted)?;
+            let file = file.as_ref().filter(|file| {
+                parent == DirectoryId::Initrd
+                    && self.initrd_mounted
+                    && file.protection <= allowed_protection
+            })?;
             Some(file.name.as_bytes())
         });
         // Keep cursor positions tied to slots across removals.

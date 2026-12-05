@@ -327,9 +327,12 @@ def resolve_wasi_import_approval(release, module_sha256, requested=None):
     return approval
 
 
-def command_boot_archive(bundle, module_path, module_pin, input_path, input_pin, *, preopened_files=False):
+def command_boot_archive(bundle, module_path, module_pin, input_path, input_pin, *, preopened_files=False,
+                         confidential_input=False):
     if preopened_files and (input_path is None or bundle.identity.get("portable_command_files") != 1):
         raise ValueError("WASI file archives require an approved archive and a release that supports preopened files")
+    if confidential_input and (input_path is None or bundle.identity.get("confidential_boot_input") != 1):
+        raise ValueError("Confidential input requires a pinned release that supports Confidential boot files")
     worker = bundle.identity.get("portable_worker")
     if worker is None:
         raise ValueError("an external WASI command or input requires a bundle with a separate portable worker")
@@ -350,10 +353,15 @@ def command_boot_archive(bundle, module_path, module_pin, input_path, input_pin,
     if input_path is not None:
         data = read_approved_stdin(input_path, input_pin, limit=portable_stdin_limit(bundle.metadata),
                                    preopened_files=preopened_files)
-        command["input"] = {"name": APPROVED_WASI_INPUT, "sha256": input_pin, "bytes": len(data)}
+        stdin = {"name": APPROVED_WASI_INPUT, "sha256": input_pin, "bytes": len(data)}
         if preopened_files:
-            command["input"]["format"] = "newc"
-        files.append((f"wasm/{APPROVED_WASI_INPUT}".encode("ascii"), data))
+            stdin["format"] = "newc"
+        directory = "wasm"
+        if confidential_input:
+            stdin["classification"] = "confidential"
+            directory = "wasm/confidential"
+        files.append((f"{directory}/{APPROVED_WASI_INPUT}".encode("ascii"), data))
+        command["input"] = stdin
     return newc_archive(files), command
 
 
@@ -618,6 +626,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if type(support) is not int or support != 1:
             raise ValueError("unrecognized protected Wasm audit representation")
         release["protected_wasm_reply"] = support
+    if "confidential_boot_input" in metadata:
+        support = metadata["confidential_boot_input"]
+        if type(support) is not int or support != 1 or not supports_confidential_goals(release):
+            raise ValueError("invalid Confidential boot input support")
+        release["confidential_boot_input"] = support
     if "offline_goal_policy" in metadata:
         policy = metadata["offline_goal_policy"]
         if type(policy) is not int or policy != 1:

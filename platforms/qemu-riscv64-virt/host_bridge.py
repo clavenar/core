@@ -41,7 +41,8 @@ from machine_resources import Limits, systemd_parent
 from machine_goal import (
     COUNTER_GUEST_FILE, DEFINITIONS, INPUT_METRICS, MEASURE_INPUT_GOAL, NATIVE_CHECKPOINT_GOAL, NATIVE_INSPECT_GOAL,
     NATIVE_GOALS, NATIVE_ORGANIZER_GOAL, READ_ONLY_RECOVERY_GOALS,
-    RECOVERY_GOALS, SERVICE_MODES, UPDATE_TREE_GOAL, WASI_COMMAND_GOAL, default_goal, public_rank_result, public_wasi_result, read_goal,
+    RECOVERY_GOALS, SERVICE_MODES, UPDATE_TREE_GOAL, WASI_COMMAND_GOAL, goal_from_spec, default_goal,
+    public_rank_result, public_wasi_result, read_goal_spec,
 )
 from machine_lease import notify_ready, owned_command, supervise
 from firecracker_native import MAX_FIRECRACKER_BYTES, run_firecracker
@@ -1232,10 +1233,14 @@ def run_command(parser, lease_options, args, boot_sources):
             parser.error("a managed goal requires --machine-dir for the result")
         try:
             goal_release = release
+            spec, goal_source = read_goal_spec(args.goal_spec) if args.goal_spec else (None, None)
             if per_run_wasi:
+                confidential_input = (wasi_input is not None and isinstance(spec, dict)
+                                      and spec.get("classification") == "confidential")
                 command_initrd, command = command_boot_archive(bundle, args.wasi_command, args.module_sha256,
                                                                wasi_input, args.stdin_sha256,
-                                                               preopened_files=args.wasi_files is not None)
+                                                               preopened_files=args.wasi_files is not None,
+                                                               confidential_input=confidential_input)
                 goal_release = release | {"approved_wasi_command": command}
             sd_tree = release["unleashed_sd"].get("tree") if sd_firmware is not None else None
             sd_tree_audit = (release or {}).get("unleashed_tree_audit", 0)
@@ -1247,8 +1252,8 @@ def run_command(parser, lease_options, args, boot_sources):
             if args.goal_spec:
                 sd_input = release.get("unleashed_input") if sd_firmware is not None else None
                 approved_base = base if args.tree_from_machine is not None else None
-                goal = read_goal(args.goal_spec, provenance, goal_release, sd_input=sd_input,
-                                 approved_base=approved_base, **goal_inputs)
+                goal = goal_from_spec(spec, goal_source, provenance, goal_release, sd_input=sd_input,
+                                  approved_base=approved_base, **goal_inputs)
             else:
                 goal = default_goal(args.run_goal, provenance, goal_release, args.rank_counts or (4, 1),
                                     input_metric=args.input_metric, private_input=args.private_input_result,

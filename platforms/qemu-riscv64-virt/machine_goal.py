@@ -200,15 +200,18 @@ def historical_tree_spec(spec, approved_base):
     return resolved, history, earlier
 
 
-def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, input_data=None, sd_input=None,
-              sd_tree=None, approved_base=None):
+def read_goal_spec(path):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
             raise ValueError("expected a regular goal specification")
         data = source.read(4097)
     if len(data) > 4096:
         raise ValueError("goal specification exceeds 4096 bytes")
-    spec = decode_json(data)
+    return decode_json(data), data
+
+
+def goal_from_spec(spec, data, provenance=None, release=None, tree=None, bundle=None, *, input_data=None, sd_input=None,
+               sd_tree=None, approved_base=None):
     restored = None
     previous_files = None
     if isinstance(spec, dict) and "restore_generation" in spec:
@@ -226,6 +229,12 @@ def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, in
     elif restored is not None:
         goal.receipt["file_restore"] = restored
     return goal
+
+
+def read_goal(path, provenance=None, release=None, tree=None, bundle=None, *, input_data=None, sd_input=None,
+              sd_tree=None, approved_base=None):
+    return goal_from_spec(*read_goal_spec(path), provenance, release, tree, bundle, input_data=input_data,
+                      sd_input=sd_input, sd_tree=sd_tree, approved_base=approved_base)
 
 
 def reviewed_file_bytes(spec, hex_supported):
@@ -1259,6 +1268,10 @@ def wasi_command_steps(spec, release, sd_input=None):
         stdin_pin, stdin_bytes = stdin["sha256"], stdin["bytes"]
         reads += stdin_bytes
         measurement.update(input_sha256=stdin_pin, input_bytes=stdin_bytes)
+        if stdin.get("classification") == "confidential":
+            if not confidential:
+                raise ValueError("Confidential boot input requires a Confidential WASI goal")
+            measurement["input_classification"] = "confidential"
         kind = "stdin"
         if stdin.get("format") == "newc":
             kind = "files"

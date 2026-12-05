@@ -11,7 +11,7 @@ use crate::drivers::ethernet::Nic;
 use crate::drivers::virtio::console::{Console, probe_bridge};
 use crate::drivers::virtio::{net, rng};
 use crate::drivers::{gem, plic, spi_sd, uart};
-use crate::fs::ramfs::{InitrdAssets, RamFs};
+use crate::fs::ramfs::{FileProtection, InitrdAssets, RamFs};
 use crate::memory::frame::{FrameAllocator, boot_pool, boot_pool_range};
 use crate::memory::sv39;
 use crate::memory::user_image;
@@ -300,7 +300,10 @@ fn read_sd_boot_data(
     match fat16::read_boot_input(partition, &mut buffer, read) {
         Ok(Some(length)) => {
             let contents = &buffer[..length];
-            if assets.insert(b"board-input.txt", contents).is_none() {
+            if assets
+                .insert(b"board-input.txt", contents, FileProtection::Ordinary)
+                .is_none()
+            {
                 uart::write(b"spi sd input could not be added to initrd assets\r\n");
             } else {
                 uart::write(b"spi sd input sha256=");

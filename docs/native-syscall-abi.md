@@ -293,6 +293,12 @@ An unauthorized workload read returns -1, including when `open_at`
 supplied the handle. Protected files are volatile and ineligible for
 reviewed rename publication or the durable RamFS tree.
 
+The trusted Native boot loader accepts a regular newc entry at
+`wasm/confidential/<basename>` as a read-only Confidential file at
+`/initrd/<basename>`. A duplicate basename in either archive namespace
+rejects the archive. Bundles that support these entries record
+`confidential_boot_input=1` in their signed build metadata.
+
 On a protected file, a default boot-shell read returns -2. The boot shell
 uses `a3 = 1` to opt in, as `cat --show-protected <path>` does. Unknown
 flags or flag 1 from another task return -1. A policy denial occurs before

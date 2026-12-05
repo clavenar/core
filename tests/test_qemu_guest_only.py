@@ -1034,6 +1034,10 @@ class GuestOnlyShellTest(unittest.TestCase):
             symlink[14:22] = b"0000a1ff"
             cases = {
                 "duplicate": newc_archive(((b"external.elf", elf), (b"./external.elf", elf))),
+                "conflicting-labels": newc_archive((
+                    (b"external.elf", elf), (b"wasm/sealed.txt", b"public"),
+                    (b"wasm/confidential/sealed.txt", b"protected"),
+                )),
                 "short-body": valid[:len(elf) // 2],
                 "symlink": symlink,
                 "trailing-record": valid + b"unexpected",
@@ -1663,22 +1667,28 @@ class GuestOnlyShellTest(unittest.TestCase):
         with TemporaryDirectory(prefix="clv-confidential-file-") as directory:
             program = Path(directory) / "external.elf"
             build_external_probe(program, source="tests/fixtures/confidential_file_probe.rs")
-            archive = shell_program_archive(program)
+            contents = b"classified file payload"
+            archive = program.with_suffix(".cpio")
+            archive.write_bytes(newc_archive((
+                (b"external.elf", program.read_bytes()),
+                (b"wasm/confidential/sealed.txt", contents + b"\r\n"),
+            )))
             with self.boot_shell(qemu_args=("-initrd", archive)):
-                path, contents = "/work/sealed.txt", b"classified file payload"
+                path = "/work/sealed.txt"
                 self.shell.command("mkdir /work")
                 write = f"write --confidential {path} "
                 echoed = self.expect_line(write + contents.decode("ascii"), write.encode("ascii"))
                 self.assertNotIn(contents, echoed)
-                self.expect_line(f"cat {path}", b"protected file. Use cat --show-protected.")
-                self.assertNotIn(b"sealed.txt", self.shell.command("ls /work").splitlines())
-                self.expect_line("ls --show-protected /work", b"sealed.txt")
                 for flags in ("", "--guest-only "):
                     self.expect_line(f"write {flags}{path} replacement", b"cannot open path")
-                self.expect_line(f"cat --show-protected {path}", contents)
 
-                for options in ("", "--egress guest-only", "--classification confidential"):
-                    with self.subTest(options=options):
+                for root in ("/work", "/initrd"):
+                    path = f"{root}/sealed.txt"
+                    self.expect_line(f"cat {path}", b"protected file. Use cat --show-protected.")
+                    self.assertNotIn(b"sealed.txt", self.shell.command(f"ls {root}").splitlines())
+                    self.expect_line(f"ls --show-protected {root}", b"sealed.txt")
+                    self.expect_line(f"cat --show-protected {path}", contents)
+                    for options in ("", "--egress guest-only", "--classification confidential"):
                         confidential = options.endswith("confidential")
                         self.create_goal(options)
                         if confidential:
@@ -1689,7 +1699,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                         self.expect_line("goal close", b"goal closed")
 
                         self.create_goal(options)
-                        self.expect_line("goal grant-file --directory /work", b"file granted")
+                        self.expect_line(f"goal grant-file --directory {root}", b"file granted")
                         self.agent_child_handle(self.shell.command("agent run external"))
                         wait = "wait --show-protected external" if options else "wait external"
                         self.expect_line(wait, f"external exited {int(confidential):#018x}".encode("ascii"))

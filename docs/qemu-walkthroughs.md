@@ -6719,6 +6719,15 @@ protected reply to verify its digest and records the digest and byte
 counts. Use `--machine-status` to read that receipt. The `--wasi-result`
 output option requires a public WASI command.
 
+For a Confidential WASI command with `--wasi-stdin-file` or `--wasi-files`,
+pin the supplied bytes with `--stdin-sha256`. The launcher labels the
+input in the derived boot archive and requires a pinned release that
+supports Confidential boot files. The guest exposes the input under
+`/initrd` only to Confidential goals and the trusted boot shell. The
+receipt includes `input_classification`, `input_sha256` and the derived
+archive digest. Packaged public samples can still run with protected
+execution and results.
+
 ### Use a guest-only goal
 
 Choose `--egress guest-only` at goal creation to block native HTTPS and

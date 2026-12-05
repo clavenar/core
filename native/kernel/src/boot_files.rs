@@ -1,11 +1,12 @@
-use crate::fs::ramfs::{INITRD_FILE_COUNT, INITRD_FILE_MAX_BYTES, InitrdAssets};
+use crate::fs::ramfs::{FileProtection, INITRD_FILE_COUNT, INITRD_FILE_MAX_BYTES, InitrdAssets};
 use clavenar_kernel_portable::cpio;
 
 const EXTERNAL_FILE_NAMES: [&[u8]; 2] = [b"external.elf", b"external2.elf"];
+const CONFIDENTIAL_PREFIX: &[u8] = b"confidential/";
 pub(crate) const EXTERNAL_IMAGE_COUNT: usize = EXTERNAL_FILE_NAMES.len();
 pub(crate) const MAX_EXTERNAL_ELF_BYTES: usize = 128 * 1024;
 pub(crate) const MAX_BOOT_PAYLOAD_BYTES: usize = MAX_EXTERNAL_ELF_BYTES * EXTERNAL_IMAGE_COUNT
-    + INITRD_FILE_COUNT * (INITRD_FILE_MAX_BYTES + 184)
+    + INITRD_FILE_COUNT * (INITRD_FILE_MAX_BYTES + 184 + CONFIDENTIAL_PREFIX.len())
     + 1024; // External names, the directory, trailer and final sector padding.
 
 type ExternalFiles<'a> = [Option<&'a [u8]>; EXTERNAL_IMAGE_COUNT];
@@ -36,7 +37,11 @@ pub(crate) fn parse<'a>(payload: &'a [u8], assets: &mut InitrdAssets) -> Option<
             if !entry.is_regular() || entry.links != 1 {
                 return None;
             }
-            assets.insert(basename, entry.contents)?;
+            let (basename, protection) = match basename.strip_prefix(CONFIDENTIAL_PREFIX) {
+                Some(basename) => (basename, FileProtection::Confidential),
+                None => (basename, FileProtection::Ordinary),
+            };
+            assets.insert(basename, entry.contents, protection)?;
         }
         Some(())
     });
