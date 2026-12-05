@@ -836,8 +836,12 @@ machine that received the latest owner approval.
 
 Use a pinned tree backup that retains both journal slots. Set `archive`
 and `backup_pin` to its path and SHA-256. The verified inventory shows the
-earlier generation under `previous`. Restore that generation to a new
-owner review and approve the SHA-256 of the resulting one-slot tree.
+earlier generation under `previous`. The `changes` field in tree inventory
+and backup verification lists file and directory changes between the two
+generations. File rows include the relevant byte counts and SHA-256
+digests. A rename appears as deletion at the source and creation at the
+destination. Restore the earlier generation to a new owner review and
+approve the SHA-256 of the resulting one-slot tree.
 
 ```sh
 inventory=$(python3 -B "$host" --verify-tree-backup "$archive" --backup-sha256 "$backup_pin")

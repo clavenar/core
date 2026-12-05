@@ -630,9 +630,33 @@ def approved_tree(directory, digest):
 def contents_inventory(files, directories):
     return {
         "directories": [path.hex() for path in sorted(directories)],
-        "files": [{"path_hex": path.hex(), "bytes": len(data), "sha256": sha256(data).hexdigest()}
+        "files": [{"path_hex": path.hex(), **file_measurement(data)}
                   for path, data in sorted(files.items())],
     }
+
+
+def file_measurement(data):
+    return {"bytes": len(data), "sha256": sha256(data).hexdigest()}
+
+
+def tree_changes(previous, current):
+    files = []
+    for path in sorted(previous.files.keys() | current.files.keys()):
+        before, after = previous.files.get(path), current.files.get(path)
+        if before == after:
+            continue
+        if before is None:
+            operation = "create"
+        elif after is None:
+            operation = "delete"
+        else:
+            operation = "replace"
+        files.append({"path_hex": path.hex(), "operation": operation,
+                      "before": file_measurement(before) if before is not None else None,
+                      "after": file_measurement(after) if after is not None else None})
+    directories = [{"path_hex": path.hex(), "operation": "create" if path in current.directories else "delete"}
+                   for path in sorted(previous.directories ^ current.directories)]
+    return {"files": files, "directories": directories}
 
 
 def image_inventory(image):
@@ -648,6 +672,7 @@ def image_inventory(image):
             "batch_sha256": contents.batch_digest, "checksum": f"{older.checksum:08x}",
             **contents_inventory(contents.files, contents.directories),
         }
+        inventory["changes"] = tree_changes(contents, latest)
     return inventory
 
 
