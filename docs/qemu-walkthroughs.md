@@ -6757,6 +6757,14 @@ The checkpoint command reports `checkpoint denied by Secret policy`.
 The audit shows `operation=checkpoint-save denied=secret caller=shell`.
 The local search returns `Hello from Clavenar` through explicit collection.
 
+For a managed standalone launch, use `"classification":"secret"` in the
+hashed `private-search` or `wasi-command` goal specification. A WASI
+launch can use `--wasi-stdin-file` or `--wasi-files` with an approved
+digest. The launcher labels those inputs and prepares the derived boot
+archive in a sealed Linux memory file. `--machine-status` reports the
+classification and the archive digest. A successful WASI receipt also
+includes the approved import digest and the measured result digest.
+
 ### Use a guest-only goal
 
 Choose `--egress guest-only` at goal creation to block native HTTPS and

@@ -11,7 +11,7 @@ import stat
 from boot_bundle import (
     PORTABLE_DEFAULT_FUEL, PORTABLE_MAX_FUEL, PORTABLE_MODULE_BYTES, PORTABLE_SCORE_INPUTS,
     portable_fuel_limit, read_limited, resolve_wasi_import_approval, supports_confidential_goals, supports_model_token_ceiling,
-    supports_wasi_import_inspection,
+    supports_secret_goals, supports_wasi_import_inspection,
 )
 from host_json import decode_json
 from machine_artifact import SHELL_PATH_COMPONENT, TREE_FILE_MAX_BYTES, WORK_FILE_PATH, tree_slots
@@ -1091,8 +1091,8 @@ def wasi_result_bytes(status, stdout):
 
 def public_wasi_result(record):
     goal = completed_standalone_goal(record, WASI_COMMAND_GOAL)
-    if goal.get("classification") == "confidential":
-        raise ValueError("a Confidential WASI command exposes a protected result receipt")
+    if "classification" in goal:
+        raise ValueError("a classified WASI command exposes a protected result receipt")
     if goal.get("egress_policy") != "offline":
         raise ValueError("the machine did not confirm an offline WASI result")
     if goal.get("imports_sha256") != goal.get("expected_imports_sha256"):
@@ -1225,13 +1225,13 @@ def packaged_wasi_command(release, sample):
     return model | {"worker_sha256": worker["sha256"]}
 
 
-def wasi_import_inspection_audit(pin, length, *, confidential=False):
+def wasi_import_inspection_audit(pin, length, *, protected=False):
     audit = (
         rb"(?m)^goal=(?P<inspected_goal>" + HANDLE + rb") entries=1 overwritten=0\r?\n"
         + rb"agent=" + HANDLE + rb" child=(?P<inspected_child>" + HANDLE + rb") "
         + f"source=file args=0 fuel={PORTABLE_DEFAULT_FUEL} stdout=disabled ".encode("ascii")
     )
-    if confidential:
+    if protected:
         return (audit + rb"reply=protected queued=yes collected=yes completion=exited "
                 + f"verified_module_bytes={length} entry=command".encode("ascii") + rb"\r?$")
     return (
@@ -1242,7 +1242,7 @@ def wasi_import_inspection_audit(pin, length, *, confidential=False):
     )
 
 
-def wasi_import_inspection_steps(command, *, confidential=False):
+def wasi_import_inspection_steps(command, *, protected=False):
     worker = command["worker_sha256"]
     pin, length = command["sha256"], command["bytes"]
     return (
@@ -1255,7 +1255,7 @@ def wasi_import_inspection_steps(command, *, confidential=False):
         ("wait external", rb"(?m)^external exited 0x0000000000000000\r?$"),
         ("recv external", rb"(?m)^WASI imports sha256=(?P<inspection_digest>[0-9a-f]{64})\r?$"),
         ("goal close", b"goal closed"),
-        ("goal audit --last-closed --wasm", wasi_import_inspection_audit(pin, length, confidential=confidential)),
+        ("goal audit --last-closed --wasm", wasi_import_inspection_audit(pin, length, protected=protected)),
     )
 
 
@@ -1297,7 +1297,8 @@ def wasi_command_steps(spec, release, sd_input=None):
     fuel, reply_limit, options = wasi_command_options(
         spec, hex_arguments=release.get("wasi_hex_arguments") == 1, fuel_limit=portable_fuel_limit(release)
     )
-    confidential = spec.get("classification") == "confidential"
+    classification = spec.get("classification")
+    protected = classification is not None
     sample = spec.get("packaged_sample")
     command = packaged_wasi_command(release, sample)
     if command is None or release.get("offline_goal_policy") != 1:
@@ -1314,12 +1315,12 @@ def wasi_command_steps(spec, release, sd_input=None):
     import_check = ()
     inspection = ()
     imports_pin = resolve_wasi_import_approval(release, pin, spec.get("expected_imports_sha256"))
-    if confidential and (imports_pin is None or not supports_wasi_import_inspection(release)):
-        raise ValueError("a Confidential WASI command requires approved imports and import inspection")
+    if protected and (imports_pin is None or not supports_wasi_import_inspection(release)):
+        raise ValueError("a protected WASI command requires approved imports and import inspection")
     if imports_pin is not None:
         measurement["expected_imports_sha256"] = imports_pin
         if supports_wasi_import_inspection(release):
-            inspection = wasi_import_inspection_steps(command, confidential=confidential)
+            inspection = wasi_import_inspection_steps(command, protected=protected)
         options.append(f" --wasi-imports-sha256 {imports_pin}")
         import_audit = rb" expected_imports_sha256=(?P<imports_sha256>[0-9a-f]{64}) imports=matched"
         import_check = (("goal audit --wasm",
@@ -1334,17 +1335,17 @@ def wasi_command_steps(spec, release, sd_input=None):
         stdin_pin, stdin_bytes = stdin["sha256"], stdin["bytes"]
         reads += stdin_bytes
         measurement.update(input_sha256=stdin_pin, input_bytes=stdin_bytes)
-        if stdin.get("classification") == "confidential":
-            if not confidential:
-                raise ValueError("Confidential boot input requires a Confidential WASI goal")
-            measurement["input_classification"] = "confidential"
+        if input_classification := stdin.get("classification"):
+            if input_classification != classification:
+                raise ValueError("the boot input classification differs from the WASI goal")
+            measurement["input_classification"] = input_classification
         kind = "stdin"
         if stdin.get("format") == "newc":
             kind = "files"
             measurement["input_format"] = "newc"
         options.append(f" --wasi-{kind} {stdin['name']} --stdin-sha256 {stdin_pin}")
         input_audit = f" {kind}=bound expected_{kind}_sha256={stdin_pin} verified_{kind}_bytes={stdin_bytes}".encode("ascii")
-        if confidential:
+        if protected:
             input_audit = f" {kind}=bound verified_{kind}_bytes={stdin_bytes}".encode("ascii")
     audit_prefix = (
         rb"(?m)^agent=" + HANDLE + rb" child=(?P<wasm_child>" + HANDLE + rb") "
@@ -1356,7 +1357,7 @@ def wasi_command_steps(spec, release, sd_input=None):
         + f"verified_module_bytes={length} ".encode("ascii")
         + rb"result_sha256=(?P<result_sha256>[0-9a-f]{64}) entry=command" + input_audit + import_audit + rb"\r?$"
     )
-    if confidential:
+    if protected:
         import_check = ()
         audit = (audit_prefix + rb"reply=protected queued=yes collected=yes completion=exited "
                  + f"verified_module_bytes={length} entry=command".encode("ascii") + input_audit + rb"\r?$")
@@ -1375,17 +1376,17 @@ def wasi_command_steps(spec, release, sd_input=None):
         ("goal close", b"goal closed"),
         ("goal audit --last-closed --wasm", audit),
     )
-    if confidential:
-        protected = []
+    if protected:
+        protected_steps = []
         for action, expected in steps:
             if action == "wait external":
-                protected.append((action, rb"external exited \(detail protected\)"))
+                protected_steps.append((action, rb"external exited \(detail protected\)"))
                 action = "wait --show-protected external"
             elif action == "recv external":
-                protected.append((action, b"protected reply pending"))
+                protected_steps.append((action, b"protected reply pending"))
                 action = "recv --show-protected external"
-            protected.append((action, expected))
-        steps = tuple(protected)
+            protected_steps.append((action, expected))
+        steps = tuple(protected_steps)
     return steps, measurement
 
 
@@ -1542,11 +1543,17 @@ class MachineGoal:
         if (not isinstance(spec, dict) or type(spec.get("schema")) is not int or spec["schema"] != 1
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
+        classification = spec.get("classification")
         if "classification" in spec:
-            if (spec["classification"] != "confidential"
-                    or spec["definition"] not in ("private-search", "pause-search", WASI_COMMAND_GOAL)):
+            if classification == "secret":
+                if spec["definition"] not in ("private-search", WASI_COMMAND_GOAL):
+                    raise ValueError("Secret classification requires a volatile local search or WASI command")
+                if not supports_secret_goals(release or {}):
+                    raise ValueError("the pinned release does not support Secret goals")
+            elif (classification != "confidential"
+                  or spec["definition"] not in ("private-search", "pause-search", WASI_COMMAND_GOAL)):
                 raise ValueError("Confidential classification requires a protected local search or WASI command")
-            if not supports_confidential_goals(release or {}):
+            elif not supports_confidential_goals(release or {}):
                 raise ValueError("the pinned release does not support Confidential goals")
         self.offline_policy_supported = (release or {}).get("offline_goal_policy") == 1
         hex_supported = (release or {}).get("hex_file_grants") is True
@@ -1756,12 +1763,12 @@ class MachineGoal:
                 policy = self.receipt.get("classification", "guest-only")
             elif command is not None and command.startswith("goal create "):
                 policy = "guest-only" if " --egress guest-only" in command else "offline"
-                if self.receipt.get("classification") == "confidential":
+                if classification := self.receipt.get("classification"):
                     if policy == "guest-only":
-                        command = command.replace(" --egress guest-only", " --classification confidential", 1)
+                        command = command.replace(" --egress guest-only", f" --classification {classification}", 1)
                     else:
-                        command = command.replace("goal create ", "goal create --classification confidential ", 1)
-                    policy = "confidential"
+                        command = command.replace("goal create ", f"goal create --classification {classification} ", 1)
+                    policy = classification
                 elif policy == "offline":
                     command = command.replace("goal create ", "goal create --egress offline ", 1)
             else:
@@ -1876,10 +1883,10 @@ class MachineGoal:
         fields = {key: value.decode("ascii") for key, value in groups.items() if value is not None}
         if "inspection_digest" in fields:
             self.wasi_import_digest = fields.pop("inspection_digest")
-        confidential = self.receipt.get("classification") == "confidential"
+        protected = "classification" in self.receipt
         if "inspected_goal" in fields:
             digest = self.wasi_import_digest
-            if confidential and digest is not None:
+            if protected and digest is not None:
                 fields["inspection_reply_sha256"] = sha256(bytes.fromhex(digest)).hexdigest()
             confirm_wasi_import_audit(
                 fields, self.receipt["inspection_goal_id"], self.receipt["inspection_child_id"], digest
@@ -1989,16 +1996,16 @@ class MachineGoal:
             expected_reads = self.receipt["module_bytes"] + self.receipt.get("input_bytes", 0)
             if fields["read_bytes"] != expected_reads:
                 raise ValueError("Wasm read count differs from the admitted module and input sizes")
-        if confidential and "worker_exit_status" in fields:
+        if protected and "worker_exit_status" in fields:
             self.protected_wasi_exit = fields.pop("worker_exit_status")
         if "wasi_status" in fields:
             status = int(fields.pop("wasi_status"))
-            worker_exit = self.protected_wasi_exit if confidential else self.receipt.get("worker_exit_status")
+            worker_exit = self.protected_wasi_exit if protected else self.receipt.get("worker_exit_status")
             if status >= 2**32 or int(status != 0) != worker_exit:
                 raise ValueError("WASI status differs from the worker exit")
             self.wasi_reply = wasi_console_reply(status, fields.pop("wasi_stdout", "").encode("ascii"))
         if "wasm_child" in fields:
-            if confidential:
+            if protected:
                 if self.wasi_reply is None:
                     raise ValueError("the trusted shell did not collect the protected WASI reply")
                 fields["imports_sha256"] = self.receipt["inspected_imports_sha256"]
@@ -2015,7 +2022,7 @@ class MachineGoal:
                     self.receipt["failure"] = "wasi-result-mismatch"
                     raise ValueError("the WASI reply differs from its approved digest")
                 pin = verified_pin
-                if confidential:
+                if protected:
                     fields["result_sha256"] = verified_pin
                     if not self.retain_protected_wasi_reply:
                         self.wasi_reply = None

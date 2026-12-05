@@ -3,6 +3,7 @@ use clavenar_kernel_portable::cpio;
 
 const EXTERNAL_FILE_NAMES: [&[u8]; 2] = [b"external.elf", b"external2.elf"];
 const CONFIDENTIAL_PREFIX: &[u8] = b"confidential/";
+const SECRET_PREFIX: &[u8] = b"secret/";
 pub(crate) const EXTERNAL_IMAGE_COUNT: usize = EXTERNAL_FILE_NAMES.len();
 pub(crate) const MAX_EXTERNAL_ELF_BYTES: usize = 128 * 1024;
 pub(crate) const MAX_BOOT_PAYLOAD_BYTES: usize = MAX_EXTERNAL_ELF_BYTES * EXTERNAL_IMAGE_COUNT
@@ -37,10 +38,14 @@ pub(crate) fn parse<'a>(payload: &'a [u8], assets: &mut InitrdAssets) -> Option<
             if !entry.is_regular() || entry.links != 1 {
                 return None;
             }
-            let (basename, protection) = match basename.strip_prefix(CONFIDENTIAL_PREFIX) {
-                Some(basename) => (basename, FileProtection::Confidential),
-                None => (basename, FileProtection::Ordinary),
-            };
+            let (basename, protection) =
+                if let Some(name) = basename.strip_prefix(CONFIDENTIAL_PREFIX) {
+                    (name, FileProtection::Confidential)
+                } else if let Some(name) = basename.strip_prefix(SECRET_PREFIX) {
+                    (name, FileProtection::Secret)
+                } else {
+                    (basename, FileProtection::Ordinary)
+                };
             assets.insert(basename, entry.contents, protection)?;
         }
         Some(())

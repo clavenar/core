@@ -1,6 +1,7 @@
 """Supervise a native guest and its service broker under a host wall-clock lease."""
 
 import ctypes
+from contextlib import ExitStack
 from hashlib import sha256
 import json
 import os
@@ -12,7 +13,7 @@ from signal import SIGHUP, SIGINT, SIGKILL, SIGTERM, signal
 from subprocess import PIPE, Popen, TimeoutExpired
 import time
 
-from boot_images import BootFile, snapshot
+from boot_images import BootFile, sealed_boot_file, snapshot
 from machine_account import accounting
 from machine_checkpoint import (
     MODEL_TOKEN_BUDGET_EXHAUSTED, checkpoint_image, confirm_native_checkpoint,
@@ -143,18 +144,26 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
         # broker is stopped in the middle of a host request.
         owner_events, worker_events = socket.socketpair(type=socket.SOCK_DGRAM)
         with (owner_events, worker_events, control_endpoint(record) as control,
-              runtime_directory(record) as directory, worker_group(cgroup_parent, record, limits) as domain):
+              runtime_directory(record) as directory, worker_group(cgroup_parent, record, limits) as domain,
+              ExitStack() as boot_inputs):
             cgroup_fd = domain.procs_fd if domain else None
             env = {**os.environ, "TMPDIR": directory, "CLV_LEASED_WORKER": "1"}
             env.pop("CLV_LEASED_SD_TREE_SHA256", None)
             env.pop("CLV_LEASED_SD_TREE_READ_ONLY", None)
+            env.pop("CLV_LEASED_SECRET_INITRD", None)
             if initrd is not None:
-                archive = Path(directory) / "command.cpio"
-                digest = sha256(initrd).hexdigest()
-                archive.write_bytes(initrd)
+                secret = goal is not None and goal.receipt.get("classification") == "secret"
+                if secret:
+                    archive = boot_inputs.enter_context(sealed_boot_file(initrd))
+                    env["CLV_LEASED_SECRET_INITRD"] = "1"
+                else:
+                    path = Path(directory) / "command.cpio"
+                    path.write_bytes(initrd)
+                    archive = BootFile(path, sha256(initrd).hexdigest())
                 if record:
-                    record.update(record.data["state"], derived_initrd_sha256=digest)
-                command = [*command, "--initrd", archive, "--initrd-sha256", digest]
+                    record.update(record.data["state"], derived_initrd_sha256=archive.digest,
+                                  **({"derived_initrd_storage": "sealed-memory"} if secret else {}))
+                command = [*command, "--initrd", archive.path, "--initrd-sha256", archive.digest]
             sd_copy = sd_media = None
             if sd_boot is not None:
                 source, sd_media = sd_boot

@@ -236,10 +236,18 @@ def supports_model_token_ceiling(release):
     return bool(release.get("goal_create_support", {}).get("layout_bitmap", 0) & (1 << 11))
 
 
-def supports_confidential_goals(release):
+def supports_goal_egress(release, bit):
     support = release.get("goal_create_support")
     bitmap = support.get("egress_bitmap") if isinstance(support, dict) else None
-    return type(bitmap) is int and bool(bitmap & (1 << 3))
+    return type(bitmap) is int and bool(bitmap & (1 << bit))
+
+
+def supports_confidential_goals(release):
+    return supports_goal_egress(release, 3)
+
+
+def supports_secret_goals(release):
+    return supports_goal_egress(release, 4)
 
 
 WASM_MODULE_LIMIT_FIELDS = ("imports", "functions", "types", "locals", "operands", "control_blocks", "call_frames")
@@ -328,11 +336,15 @@ def resolve_wasi_import_approval(release, module_sha256, requested=None):
 
 
 def command_boot_archive(bundle, module_path, module_pin, input_path, input_pin, *, preopened_files=False,
-                         confidential_input=False):
+                         input_classification=None):
     if preopened_files and (input_path is None or bundle.identity.get("portable_command_files") != 1):
         raise ValueError("WASI file archives require an approved archive and a release that supports preopened files")
-    if confidential_input and (input_path is None or bundle.identity.get("confidential_boot_input") != 1):
-        raise ValueError("Confidential input requires a pinned release that supports Confidential boot files")
+    if input_classification is not None:
+        if input_classification not in ("confidential", "secret"):
+            raise ValueError("unknown WASI input classification")
+        if input_path is None or bundle.identity.get(f"{input_classification}_boot_input") != 1:
+            label = input_classification.capitalize()
+            raise ValueError(f"{label} input requires a pinned release that supports {label} boot files")
     worker = bundle.identity.get("portable_worker")
     if worker is None:
         raise ValueError("an external WASI command or input requires a bundle with a separate portable worker")
@@ -357,9 +369,9 @@ def command_boot_archive(bundle, module_path, module_pin, input_path, input_pin,
         if preopened_files:
             stdin["format"] = "newc"
         directory = "wasm"
-        if confidential_input:
-            stdin["classification"] = "confidential"
-            directory = "wasm/confidential"
+        if input_classification is not None:
+            stdin["classification"] = input_classification
+            directory = f"wasm/{input_classification}"
         files.append((f"{directory}/{APPROVED_WASI_INPUT}".encode("ascii"), data))
         command["input"] = stdin
     return newc_archive(files), command
@@ -371,7 +383,8 @@ def confidential_score_boot(bundle, module_pin, input_pin):
     if stdin is None or sample["sha256"] != module_pin or stdin["sha256"] != input_pin:
         raise ValueError("the Confidential boot input differs from the signed classifier sample")
     module, data = bundle.directory / sample["name"], bundle.directory / stdin["name"]
-    archive, command = command_boot_archive(bundle, module, module_pin, data, input_pin, confidential_input=True)
+    archive, command = command_boot_archive(bundle, module, module_pin, data, input_pin,
+                                            input_classification="confidential")
     return (module, data), sha256(archive).hexdigest(), command
 
 
@@ -650,6 +663,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False, publisher_key=N
         if type(support) is not int or support != 1 or not supports_confidential_goals(release):
             raise ValueError("invalid Confidential boot input support")
         release["confidential_boot_input"] = support
+    if "secret_boot_input" in metadata:
+        support = metadata["secret_boot_input"]
+        if type(support) is not int or support != 1 or not supports_secret_goals(release):
+            raise ValueError("invalid Secret boot input support")
+        release["secret_boot_input"] = support
     if "offline_goal_policy" in metadata:
         policy = metadata["offline_goal_policy"]
         if type(policy) is not int or policy != 1:

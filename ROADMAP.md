@@ -997,6 +997,11 @@ The profile pins the module before granting input, protects result and
 completion details and refuses checkpoints and publication.
 [Keep a Hosted Secret goal in memory](README.md#keep-a-hosted-secret-goal-in-memory)
 
+Core 0.11.235 adds managed Secret local search and WASI execution. The
+launcher uses a sealed memory file for the classified boot archive and
+verifies its digest before boot. The managed receipt records the input
+label and measured digests. [Keep a Native Secret goal in RAM](docs/qemu-walkthroughs.md#keep-a-native-secret-goal-in-ram)
+
 Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
 Local qualification also runs the roster on AMD64 KVM. Receipts bind
 the cases to one source revision, ABI source digest and base kernel per

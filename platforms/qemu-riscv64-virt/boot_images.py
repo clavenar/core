@@ -1,7 +1,9 @@
 """Measure the private boot files that the QEMU worker will actually open."""
 
 from argparse import ArgumentTypeError
-from hashlib import sha256
+from contextlib import contextmanager
+import fcntl
+from hashlib import file_digest, sha256
 import os
 from pathlib import Path
 import stat
@@ -11,6 +13,36 @@ from typing import NamedTuple
 class BootFile(NamedTuple):
     path: Path
     digest: str
+
+
+def boot_file_seals():
+    if not hasattr(os, "memfd_create"):
+        raise OSError("the Secret initrd requires Linux memory files")
+    return fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE
+
+
+@contextmanager
+def sealed_boot_file(data):
+    seals = boot_file_seals()
+    fd = os.memfd_create("clavenar-initrd", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    with os.fdopen(fd, "wb") as file:
+        file.write(data)
+        file.flush()
+        os.fchmod(fd, 0o400)
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, seals)
+        yield BootFile(Path(f"/proc/{os.getpid()}/fd/{fd}"), sha256(data).hexdigest())
+
+
+def verify_sealed_boot_file(source, expected):
+    required = boot_file_seals()
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NONBLOCK), "rb") as file:
+        seals = fcntl.fcntl(file.fileno(), fcntl.F_GET_SEALS)
+        if seals & required != required:
+            raise ValueError("the Secret initrd must be a sealed memory file")
+        measured = file_digest(file, "sha256").hexdigest()
+    if measured != expected:
+        raise ValueError("the Secret initrd differs from its approval")
+    return BootFile(source, measured)
 
 
 def digest_argument(value):

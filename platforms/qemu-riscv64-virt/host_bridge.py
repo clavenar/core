@@ -19,7 +19,7 @@ from typing import BinaryIO, NamedTuple
 from uuid import uuid4
 
 from boot_bundle import boot_bundle, command_boot_archive, load_publisher_key, native_bundle_directory
-from boot_images import digest_argument, snapshot
+from boot_images import digest_argument, snapshot, verify_sealed_boot_file
 from bridge_protocol import (
     BUDGET_EXHAUSTED, CHECKPOINT_LOOKUP, CHECKPOINT_SEARCH, COMBINED_PLAN, COMBINED_TOOL,
     HostRequest, INVALID_REPLY, MCP_SEARCH, MOCK_GREETING, MODEL_GREETING, ORGANIZER_MCP_PLAN,
@@ -1242,13 +1242,18 @@ def run_command(parser, lease_options, args, boot_sources):
         try:
             goal_release = release
             spec, goal_source = read_goal_spec(args.goal_spec) if args.goal_spec else (None, None)
+            classification = spec.get("classification") if isinstance(spec, dict) else None
+            if classification == "secret" and (not (pinned_bundle and args.standalone and args.goal_sha256)
+                    or any((args.native_tap, args.scratch_tree, args.scratch_checkpoint, args.durable_disk,
+                            args.checkpoint_disk, args.checkpoint_from_machine, args.retain_checkpoint,
+                            args.retain_tree, args.artifact_path))):
+                raise ValueError("Secret goals require a pinned standalone machine with volatile state")
             if per_run_wasi:
-                confidential_input = (wasi_input is not None and isinstance(spec, dict)
-                                      and spec.get("classification") == "confidential")
+                input_classification = classification if wasi_input is not None else None
                 command_initrd, command = command_boot_archive(bundle, args.wasi_command, args.module_sha256,
                                                                wasi_input, args.stdin_sha256,
                                                                preopened_files=args.wasi_files is not None,
-                                                               confidential_input=confidential_input)
+                                                               input_classification=input_classification)
                 goal_release = release | {"approved_wasi_command": command}
             sd_tree = release["unleashed_sd"].get("tree") if sd_firmware is not None else None
             sd_tree_audit = (release or {}).get("unleashed_tree_audit", 0)
@@ -1274,8 +1279,9 @@ def run_command(parser, lease_options, args, boot_sources):
         definition = goal.receipt["definition"]
         if args.wasi_result and definition != WASI_COMMAND_GOAL:
             parser.error("--wasi-result requires a wasi-command goal")
-        if args.wasi_result and goal.receipt.get("classification") == "confidential":
-            parser.error("a Confidential WASI command exposes a protected result receipt")
+        if args.wasi_result and "classification" in goal.receipt:
+            label = goal.receipt["classification"].capitalize()
+            parser.error(f"a {label} WASI command exposes a protected result receipt")
         if args.protected_wasi_result:
             if definition != WASI_COMMAND_GOAL or goal.receipt.get("input_classification") != "confidential":
                 parser.error("protected WASI collection requires an approved Confidential boot input")
@@ -1626,7 +1632,10 @@ def run_command(parser, lease_options, args, boot_sources):
                 qboot = snapshot(args.qboot_firmware, root / QBOOT_ROM, args.qboot_sha256, maximum=MAX_QBOOT_BYTES)
                 firmware = {"medium": "qboot", "code_sha256": qboot.digest}
             kernel = snapshot(args.kernel, root / "kernel.elf", args.kernel_sha256)
-            initrd = snapshot(args.initrd, root / "initrd", args.initrd_sha256) if args.initrd else None
+            if restricted and os.getenv("CLV_LEASED_SECRET_INITRD") == "1":
+                initrd = verify_sealed_boot_file(args.initrd, args.initrd_sha256)
+            else:
+                initrd = snapshot(args.initrd, root / "initrd", args.initrd_sha256) if args.initrd else None
             if args.uefi_boot:
                 media = release["boot_media"]
                 image = snapshot(args.bundle / media["file"], root / media["file"],
